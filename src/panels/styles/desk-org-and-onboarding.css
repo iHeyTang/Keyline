@@ -3,7 +3,7 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Borderless subtle fill on Apple pearl sidebar) */
+/* Sidebar "+ 新建任务" CTA (Clean full-width borderless fill on Apple pearl sidebar) */
 .pp-sidebar-cta-wrap {
   flex: none;
   padding: 2px 10px 10px;
@@ -15,16 +15,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 31px;
+  gap: 5px;
+  height: 32px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 0;
   background: var(--pp-sidebar-cta-bg);
   box-shadow: none;
   color: var(--keyline-text-primary);
   font-size: 12.5px;
   font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 110ms ease, transform 100ms ease;
 }
@@ -414,6 +415,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
   padding: 26px 32px 28px;
@@ -426,17 +428,20 @@
 .pp-task-thread-loading {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 32px 28px;
+  overflow: hidden;
 }
 
 .pp-task-thread-inner {
+  --pp-thread-gap: 22px;
   width: 100%;
   max-width: 820px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: var(--pp-thread-gap);
 }
 
 .pp-thread-to-chip {
@@ -456,13 +461,19 @@
 }
 
 /* Keep the original borderless header style: scale up the speaker mark, add top breathing room,
-   and subtly indent the body rail beneath the hanging avatar line */
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
+   and subtly indent the body rail beneath the hanging avatar line.
+   Match `.pp-assistant-msg` as a descendant of `.pp-task-thread-inner` so turns wrapped with
+   an engine-switch divider (`.pp-thread-turn-group`) or share-select frame keep identical layout. */
+.pp-thread-turn-group {
+  min-width: 0;
+}
+
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) {
   --pp-turn-body-indent: 20px;
   gap: 10px;
 }
 
-.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) {
   --pp-turn-body-indent: 14px;
 }
 
@@ -470,30 +481,31 @@
   margin-top: 18px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) > :not(.pp-assistant-header):not(.pp-trace-with-header) {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > :not(.pp-assistant-header):not(.pp-trace-with-header) {
   margin-inline-start: var(--pp-turn-body-indent);
   max-width: calc(100% - var(--pp-turn-body-indent));
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header {
   gap: 10px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header > .pp-trace-rail {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header > .pp-trace-rail {
   margin: 0 0 2px 19px;
   padding: 2px 0 2px 16px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-assistant-header,
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header > .pp-assistant-header {
   gap: 10px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar,
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar[data-live="true"] {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar,
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar[data-live="true"],
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-turn-avatar-wrap .pp-mofli-avatar {
   width: 40px;
   height: 40px;
   padding: 0;
-  margin-inline-end: -9px;
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -501,13 +513,13 @@
   overflow: visible;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
   font-size: 15px;
   font-weight: var(--keyline-font-weight-semibold);
   letter-spacing: -0.01em;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
   flex: none;
   padding: 3px 9px;
   border-radius: 6px;
@@ -586,6 +598,14 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+.pp-trigger-source-meta {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .pp-trigger-source-actions {
@@ -694,10 +714,38 @@
 }
 
 .pp-composer-routing-text {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pp-composer-routing-toggle {
+  appearance: none;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-composer-routing-toggle:hover {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-composer-routing-strip[data-skipped="true"] .pp-composer-routing-badge {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-secondary);
 }
 
 .pp-xray-embedded .pp-composer-routing-strip {
@@ -839,7 +887,8 @@
   padding: 5px 8px;
 }
 
-.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-stream {
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-stream,
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-loading {
   padding: 18px 12px 22px;
 }
 
@@ -933,7 +982,7 @@
 
 .pp-org-switcher {
   position: relative;
-  padding: 0 10px 8px;
+  padding: 0 10px 3px;
   z-index: 30;
 }
 
@@ -942,24 +991,25 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 8px;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--keyline-text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .pp-org-switcher-btn:hover,
 .pp-org-switcher-btn[aria-expanded="true"] {
   background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
 }
 
 .pp-org-avatar {
@@ -1008,7 +1058,18 @@
 .pp-org-switcher-chevron {
   flex: none;
   color: var(--pp-glass-ink-muted);
-  opacity: 0.78;
+  opacity: 0.62;
+}
+
+.pp-sidebar .pp-org-switcher .kl-workstation-dot,
+.pp-sidebar .pp-org-switcher .kl-workstation-request {
+  width: 6px;
+  height: 6px;
+}
+
+.pp-sidebar .pp-org-switcher .pp-org-switcher-chevron {
+  width: 10.5px;
+  height: 10.5px;
 }
 
 .pp-org-popover {
@@ -1921,7 +1982,7 @@
   text-align: start;
 }
 
-.pp-onboard-select.keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
+.pp-onboard-select.keyline-capsule-select[data-variant="compact"] > .keyline-select:where(:focus-visible:not(:disabled)) {
   outline: none;
   background-color: transparent;
 }
@@ -2598,10 +2659,12 @@
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-engine-search-clear:hover {
     background: rgb(255 255 255 / 18%);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-status="failed"] .pp-trace-glyph,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-item[data-kind="error"] .pp-trace-glyph,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-state[data-tone="failed"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-err-text,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-inline-error,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-detail-error,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-pre-err,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-trace-file-mark[data-tone="delete"] {
     color: #f87171;
@@ -2610,6 +2673,37 @@
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-msg-action-btn[data-copied="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-msg-action-btn[data-copied="true"]:hover {
     color: #4ade80;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status) {
+    --pp-media-accent: #93c5fd;
+    --pp-media-pill-fg: #bfdbfe;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="image"] {
+    --pp-media-accent: #fbbf24;
+    --pp-media-pill-fg: #fde68a;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="video"] {
+    --pp-media-accent: #a5b4fc;
+    --pp-media-pill-fg: #c7d2fe;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="music"] {
+    --pp-media-accent: #fb7185;
+    --pp-media-pill-fg: #fecdd3;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="speech"] {
+    --pp-media-accent: #2dd4bf;
+    --pp-media-pill-fg: #99f6e4;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-copy-btn[data-copied="true"] {
+    color: #4ade80;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-copy-btn[data-copy-error="true"] {
+    color: #fca5a5;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-warning,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-beat .pp-trace-state[data-tone="warn"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-trace-item .pp-trace-state[data-tone="warn"] {
+    color: #fcd34d;
   }
 }
 
@@ -2645,10 +2739,12 @@
   background: rgb(255 255 255 / 18%);
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-status="failed"] > .pp-trace-glyph,
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-kind="error"] > .pp-trace-glyph,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-status="failed"] .pp-trace-glyph,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-item[data-kind="error"] .pp-trace-glyph,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-state[data-tone="failed"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-err-text,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-inline-error,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-detail-error,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-pre-err,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-trace-file-mark[data-tone="delete"] {
   color: #f87171;
@@ -2658,6 +2754,45 @@
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-msg-action-btn[data-copied="true"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-msg-action-btn[data-copied="true"]:hover {
   color: #4ade80;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status) {
+  --pp-media-accent: #93c5fd;
+  --pp-media-pill-fg: #bfdbfe;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="image"] {
+  --pp-media-accent: #fbbf24;
+  --pp-media-pill-fg: #fde68a;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="video"] {
+  --pp-media-accent: #a5b4fc;
+  --pp-media-pill-fg: #c7d2fe;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="music"] {
+  --pp-media-accent: #fb7185;
+  --pp-media-pill-fg: #fecdd3;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status)[data-media-kind="speech"] {
+  --pp-media-accent: #2dd4bf;
+  --pp-media-pill-fg: #99f6e4;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-copy-btn[data-copied="true"] {
+  color: #4ade80;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-copy-btn[data-copy-error="true"] {
+  color: #fca5a5;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-warning,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-beat .pp-trace-state[data-tone="warn"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-trace-item .pp-trace-state[data-tone="warn"] {
+  color: #fcd34d;
 }
 
 .pp-onboard-dot-sep {

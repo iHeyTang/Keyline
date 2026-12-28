@@ -19,6 +19,7 @@ const HELLO_TIMEOUT_MS = 5_000;
 const DEFAULT_MCP_RECONNECT_GRACE_MS = 30_000;
 const DEFAULT_IDLE_ORPHAN_EXIT_MS = 60_000;
 const DEFAULT_EXITED_PROC_RETENTION_MS = 180_000;
+const DEFAULT_UNATTACHED_PROC_REAP_MS = 5 * 60 * 1000;
 const MAX_BUFFERED_EVENTS_PER_PROC = 8_000;
 const MAX_BUFFERED_BYTES_PER_PROC = 16 * 1024 * 1024;
 
@@ -55,6 +56,7 @@ export interface RuntimeBrokerServerOptions {
   mcpReconnectGraceMs?: number;
   idleOrphanExitMs?: number;
   exitedProcRetentionMs?: number;
+  unattachedProcReapMs?: number;
   onShutdownComplete?: () => void;
 }
 
@@ -78,6 +80,7 @@ interface HostedProcess {
   events: RuntimeBrokerEvent[];
   attachedClient: BrokerClientConn | null;
   retentionTimer?: ReturnType<typeof setTimeout>;
+  unattachedReapTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface BrokerClientConn {
@@ -95,6 +98,7 @@ interface QueuedMcpRequest {
   headers: Record<string, string>;
   body: Buffer;
   res: ServerResponse;
+  disconnected: AbortController;
   settled: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -142,7 +146,7 @@ export function resolveRuntimeBrokerSocketPath(dataDir: string): string {
 }
 
 function killChildProcessGroup(child: ChildProcessWithoutNullStreams): void {
-  if (child.killed || child.exitCode !== null || child.signalCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   const pid = child.pid;
   const signalTarget = (sig: NodeJS.Signals) => {
     if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
@@ -185,6 +189,7 @@ export class RuntimeBrokerServer {
   private readonly mcpReconnectGraceMs: number;
   private readonly idleOrphanExitMs: number;
   private readonly exitedProcRetentionMs: number;
+  private readonly unattachedProcReapMs: number;
 
   private udsServer: net.Server | null = null;
   private mcpProxyServer: HttpServer | null = null;
@@ -210,6 +215,7 @@ export class RuntimeBrokerServer {
     this.mcpReconnectGraceMs = Math.max(500, options.mcpReconnectGraceMs ?? DEFAULT_MCP_RECONNECT_GRACE_MS);
     this.idleOrphanExitMs = Math.max(1_000, options.idleOrphanExitMs ?? DEFAULT_IDLE_ORPHAN_EXIT_MS);
     this.exitedProcRetentionMs = Math.max(5_000, options.exitedProcRetentionMs ?? DEFAULT_EXITED_PROC_RETENTION_MS);
+    this.unattachedProcReapMs = Math.max(1_000, options.unattachedProcReapMs ?? DEFAULT_UNATTACHED_PROC_REAP_MS);
   }
 
   getInfo(): RuntimeBrokerManifest & { activeProcesses: number; engineConnected: boolean } {
@@ -390,6 +396,7 @@ export class RuntimeBrokerServer {
       const proc = this.processes.get(procId);
       if (proc && proc.attachedClient === client) {
         proc.attachedClient = null;
+        this.scheduleUnattachedReap(proc);
       }
     }
     client.attachedProcIds.clear();
@@ -451,6 +458,7 @@ export class RuntimeBrokerServer {
           const proc = this.processes.get(procId);
           if (proc && proc.attachedClient === prev) {
             proc.attachedClient = null;
+            this.scheduleUnattachedReap(proc);
           }
         }
         prev.attachedProcIds.clear();
@@ -583,6 +591,7 @@ export class RuntimeBrokerServer {
           proc.attachedClient.attachedProcIds.delete(procId);
         }
         proc.attachedClient = client;
+        this.clearUnattachedReap(proc);
         client.attachedProcIds.add(procId);
         const replay = proc.events.filter((ev) => ev.seq > afterSeq);
         return {
@@ -596,6 +605,7 @@ export class RuntimeBrokerServer {
         const proc = this.processes.get(procId);
         if (proc && proc.attachedClient === client) {
           proc.attachedClient = null;
+          this.scheduleUnattachedReap(proc);
         }
         client.attachedProcIds.delete(procId);
         return { ok: true };
@@ -613,8 +623,17 @@ export class RuntimeBrokerServer {
       case "proc.release": {
         const procId = String(args.procId ?? "");
         const proc = this.processes.get(procId);
-        if (proc && !proc.alive) {
-          this.cleanupProcessRecord(proc);
+        if (proc) {
+          if (proc.alive && args.killIfAlive === true) {
+            if (proc.stdinOpen) {
+              proc.stdinOpen = false;
+              try { proc.child.stdin.end(); } catch { /* ignore */ }
+            }
+            killChildProcessGroup(proc.child);
+          }
+          if (!proc.alive) {
+            this.cleanupProcessRecord(proc);
+          }
         }
         return { ok: true };
       }
@@ -651,11 +670,14 @@ export class RuntimeBrokerServer {
       ? args.procId.trim()
       : `bproc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
+    const windowsVerbatimArguments = args.windowsVerbatimArguments === true;
     const child = spawn(executable, launchArgs, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
+      windowsHide: true,
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
 
     const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -718,6 +740,7 @@ export class RuntimeBrokerServer {
       proc.alive = false;
       proc.stdinOpen = false;
       proc.exitedAt = Date.now();
+      this.clearUnattachedReap(proc);
       recordAndEmit({ kind: "error", error: msg });
       this.scheduleExitedRetention(proc);
       this.refreshIdleOrphanTimer();
@@ -728,6 +751,7 @@ export class RuntimeBrokerServer {
       proc.exitCode = code;
       proc.exitSignal = signal;
       proc.exitedAt = Date.now();
+      this.clearUnattachedReap(proc);
       try { stdoutLines.close(); } catch { /* ignore */ }
       try { stderrLines.close(); } catch { /* ignore */ }
       recordAndEmit({ kind: "exit", code, signal });
@@ -737,6 +761,31 @@ export class RuntimeBrokerServer {
 
     this.refreshIdleOrphanTimer();
     return this.serializeProcInfo(proc);
+  }
+
+  private scheduleUnattachedReap(proc: HostedProcess): void {
+    this.clearUnattachedReap(proc);
+    if (!proc.alive || proc.attachedClient || this.closed || this.shuttingDown) return;
+    const delay = this.restartGraceActive
+      ? Math.max(this.unattachedProcReapMs, this.mcpReconnectGraceMs + 30_000)
+      : this.unattachedProcReapMs;
+    proc.unattachedReapTimer = setTimeout(() => {
+      proc.unattachedReapTimer = undefined;
+      if (!proc.alive || proc.attachedClient || this.closed || this.shuttingDown) return;
+      if (proc.stdinOpen) {
+        proc.stdinOpen = false;
+        try { proc.child.stdin.end(); } catch { /* ignore */ }
+      }
+      killChildProcessGroup(proc.child);
+    }, delay);
+    proc.unattachedReapTimer.unref?.();
+  }
+
+  private clearUnattachedReap(proc: HostedProcess): void {
+    if (proc.unattachedReapTimer) {
+      clearTimeout(proc.unattachedReapTimer);
+      proc.unattachedReapTimer = undefined;
+    }
   }
 
   private scheduleExitedRetention(proc: HostedProcess): void {
@@ -751,6 +800,7 @@ export class RuntimeBrokerServer {
   }
 
   private cleanupProcessRecord(proc: HostedProcess): void {
+    this.clearUnattachedReap(proc);
     if (proc.retentionTimer) {
       clearTimeout(proc.retentionTimer);
       proc.retentionTimer = undefined;
@@ -819,6 +869,7 @@ export class RuntimeBrokerServer {
       headers,
       body,
       res,
+      disconnected: new AbortController(),
       settled: false,
     };
     res.on("close", () => {
@@ -826,6 +877,9 @@ export class RuntimeBrokerServer {
         entry.settled = true;
         if (entry.timer) clearTimeout(entry.timer);
         this.queuedMcpRequests.delete(entry.id);
+        // Only this downstream call lost its client. Mark it settled first so
+        // aborting its upstream request cannot enqueue a retry on restart.
+        if (!res.writableEnded) entry.disconnected.abort();
       }
     });
 
@@ -888,6 +942,7 @@ export class RuntimeBrokerServer {
         port: Number(parsed.port),
         path: parsed.pathname,
         method: entry.method,
+        signal: entry.disconnected.signal,
         headers: {
           ...entry.headers,
           "content-length": String(entry.body.byteLength),

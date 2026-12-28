@@ -1,13 +1,12 @@
 import { evaluateSignalFilter } from "./signal-flow-engine.ts";
 import { canShareFlow, exportPortableFlow, restorePortableFlow, validatePortableFlows, type PortableFlow } from "./portable-flows.ts";
-import { verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { KEYLINE_APP_VERSION, scrubDiagnosticText } from "./diagnostics-updater.ts";
-import { assertAppVersionCompatible } from "./version-compat.ts";
+import { assertAppVersionCompatible, extractMinAppVersion, maxMinAppVersion } from "./version-compat.ts";
 import { computeScheduleOccurrences } from "./background-store.ts";
 import { scheduleConfig, scheduleVariableIssues } from "./schedule-config.ts";
 import { normalizeToolGateMode } from "./automation-pipeline.ts";
@@ -107,12 +106,13 @@ export interface KpackPluginRefEntry {
   archivePath?: string;
   permissions: string[];
   hasSidecar?: boolean;
-  runtimeMode?: "daemon" | "sandbox-fn";
+  runtimeMode?: "daemon" | "sandbox-fn" | "declarative";
   sidecarCommand?: string;
   sidecarInstallPackage?: string;
   riskLevel?: "standard" | "elevated";
   riskNotice?: string;
   os?: string[];
+  minAppVersion?: string;
   contributesSummary?: string[];
 }
 
@@ -191,7 +191,6 @@ export interface KpackAutomationDraftEntry {
 }
 
 export interface KpackCompatibility {
-  connectorProvider?: 1;
   pluginSchema: KeylinePluginManifest["schemaVersion"];
   os?: KeylinePluginOs[];
   startOnEnable?: true;
@@ -204,7 +203,6 @@ function pluginRequirements(previews: KeylinePluginImportPreview[]): KpackCompat
     if (preview.pluginSchema && preview.pluginSchema > requirements.pluginSchema) {
       requirements.pluginSchema = preview.pluginSchema;
     }
-    if (preview.connectorProvider) requirements.connectorProvider = 1;
     if (preview.startOnEnable) requirements.startOnEnable = true;
     if (preview.os?.length) {
       const supported = preview.os;
@@ -857,7 +855,6 @@ function inspectPluginArchiveBuffer(
   const manifest: KeylinePluginManifest = validateKeylinePluginManifest(
     JSON.parse(manifestEntry.data.toString("utf8")),
   );
-  verifyProviderPackage(manifest.slug, manifest.contributes.provider?.id, entries);
   const checksumEntry = entries.find((e) => e.name === KTOOL_CHECKSUMS_FILE);
   let checksumVerified = false;
   if (checksumEntry) {
@@ -878,7 +875,6 @@ function inspectPluginArchiveBuffer(
   return {
     format: "kplugin-zip-v1",
     pluginSchema: manifest.schemaVersion,
-    ...(c.provider ? { connectorProvider: 1 as const } : {}),
     ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
     slug: manifest.slug,
     name: manifest.name,
@@ -891,10 +887,12 @@ function inspectPluginArchiveBuffer(
     permissions: manifest.runtime.permissions,
     elevatedPermissions: manifest.runtime.permissions.filter((p) => PLUGIN_ELEVATED_PERM_SET.has(p)),
     ...(manifest.os ? { os: manifest.os } : {}),
+    ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
+    ...(manifest.engines?.keyline ? { enginesKeyline: manifest.engines.keyline } : {}),
     riskLevel: manifest.riskLevel,
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
     contributionSummary: {
-      connectors: c.provider ? 1 : c.connectors?.length ?? 0,
+      connectors: c.connectors?.length ?? 0,
       workspaceHooks: c.workspaceHooks?.length ?? 0,
       projectSettings: c.projectSettings?.length ?? 0,
       statusBadges: c.statusBadges?.length ?? 0,
@@ -939,6 +937,7 @@ function buildPluginRefEntryFromPreview(
     riskLevel: preview.riskLevel,
     ...(preview.riskNotice ? { riskNotice: preview.riskNotice } : {}),
     ...(preview.os?.length ? { os: [...preview.os] } : {}),
+    ...(preview.minAppVersion ? { minAppVersion: preview.minAppVersion } : {}),
     contributesSummary: summarizePluginContributions(preview.contributionSummary),
   };
 }
@@ -1193,7 +1192,7 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     }
   }
 
-  const scheduleOwners = new Set([...scheduleIds].map(id => scheduleById.get(id)?.targetAgentId));
+  const scheduleOwners = new Set<string | undefined>();
   for (const {source, target, orgId} of events) {
     if (target.kind === "create_matter" || target.kind === "wake_or_create_matter") {
       const owner = target.ownerAgentId && agentById.get(target.ownerAgentId);
@@ -1211,30 +1210,11 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
   }
   for (const agentId of agentIds) {
     collectPartnerCapabilities(agentId);
-    // Adding a schedule's partner should not offer that person's unrelated work on the next preflight.
-    if (scheduleOwners.has(agentId)) continue;
-    for (const pb of allPlaybooks) {
-      if (!pb.isBuiltin && pb.agentId === agentId && !playbookIds.has(pb.id)) {
-        linkedPlaybookIds.add(pb.id);
-      }
-    }
-    for (const sch of allSchedules) {
-      if (sch.targetAgentId === agentId && !scheduleIds.has(sch.id)) {
-        linkedScheduleIds.add(sch.id);
-      }
-    }
   }
 
-  // A standalone schedule may use a tool or shortcut not pinned to its partner.
-  // Only include the scheduled partner, not that partner's unrelated schedules.
+  // A standalone schedule may use a tool or shortcut.
   for (const id of [...scheduleIds, ...linkedScheduleIds]) {
     const sch = scheduleById.get(id)!;
-    const partner = sch.targetAgentId ? agentById.get(sch.targetAgentId) : undefined;
-    if (partner && !agentIds.has(partner.id) && !linkedAgentIds.has(partner.id)
-      && (!sch.orgId || partner.orgId === sch.orgId)) {
-      linkedAgentIds.add(partner.id);
-      collectPartnerCapabilities(partner.id);
-    }
     const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
     if (tool && tool.sourceKind !== "builtin" && !toolIds.has(tool.id)) linkedToolIds.add(tool.id);
     const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
@@ -1281,7 +1261,6 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
     const toolSlug = tool && (tool.sourceKind === "builtin" || tools.includes(tool)) ? tool.slug : undefined;
     const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
-    if (sch.targetAgentId && !agentIds.has(sch.targetAgentId)) pending.add("agent");
     if (sch.projectId) pending.add("project");
     if (sch.toolId && !toolSlug) pending.add("tool");
     if (sch.toolInputJson?.trim() && sch.toolInputJson.trim() !== "{}") pending.add("input");
@@ -1482,7 +1461,7 @@ export function buildPackDraftPreflight(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与小工具密钥（ctx.secrets）",
+        `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与小工具密钥（ctx.secrets）`,
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
@@ -1522,12 +1501,15 @@ export function exportKpackArchive(
     const totalRedacted = cleanSummary.redactedCount + cleanDescription.redactedCount;
     const pluginRef = buildPluginRefEntryFromPreview(p);
 
+    const pluginMinApp = extractMinAppVersion({ minAppVersion: p.minAppVersion, enginesKeyline: p.enginesKeyline });
     const manifest: KpackManifestV1 = {
       format: KPACK_FORMAT_V1,
       id: randomUUID(),
       slug,
       kind: "plugin",
       compatibility: pluginRequirements([p]),
+      ...(pluginMinApp ? { minAppVersion: pluginMinApp } : {}),
+      ...(p.enginesKeyline ? { engines: { keyline: p.enginesKeyline } } : {}),
       title,
       summary: cleanSummary.text,
       ...(cleanDescription.text ? { description: cleanDescription.text } : {}),
@@ -1593,7 +1575,7 @@ export function exportKpackArchive(
         findings,
         guaranteedExcluded: [
           "插件本地数据目录（plugins-data）与运行时缓存",
-          "系统钥匙串与连接器凭据（飞书 / 微信 / GitHub Token 等）",
+          `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与连接器凭据（飞书 / 微信 / GitHub Token 等）`,
           "个人长期记忆、聊天记录与项目私有文件",
         ],
       },
@@ -1637,9 +1619,6 @@ export function exportKpackArchive(
       ...(pb.acceptExtensions?.length ? { acceptExtensions: [...pb.acceptExtensions] } : {}),
       ...(pb.matchApps?.length ? { matchApps: [...pb.matchApps] } : {}),
       ...(pb.matchUrlPatterns?.length ? { matchUrlPatterns: [...pb.matchUrlPatterns] } : {}),
-      ...(pb.agentId && partnerKeyById.has(pb.agentId)
-        ? { preferredPartnerKey: partnerKeyById.get(pb.agentId) }
-        : {}),
     };
   });
 
@@ -1647,11 +1626,6 @@ export function exportKpackArchive(
   const playbookKeyById = new Map<string, string>();
   resolved.playbooks.forEach((pb, idx) => {
     playbookKeyById.set(pb.id, playbookEntries[idx]!.localKey);
-    if (pb.agentId && partnerKeyById.has(pb.agentId)) {
-      const list = playbookKeysByAgentId.get(pb.agentId) ?? [];
-      list.push(playbookEntries[idx]!.localKey);
-      playbookKeysByAgentId.set(pb.agentId, list);
-    }
   });
 
   let hasMicroToolScripts = false;
@@ -1718,7 +1692,6 @@ export function exportKpackArchive(
     return {
       localKey: partnerKeyById.get(p.id)!,
       name: p.name,
-      ...(p.roleTitle ? { roleTitle: p.roleTitle } : {}),
       description: cleanDesc.text,
       systemPrompt: cleanPrompt.text,
       avatar: p.avatar,
@@ -1753,9 +1726,6 @@ export function exportKpackArchive(
       ...(sch.workflowMode ? { workflowMode: sch.workflowMode } : {}),
       ...(typeof sch.requireApprovalOnWrite === "boolean"
         ? { requireApprovalOnWrite: sch.requireApprovalOnWrite }
-        : {}),
-      ...(sch.targetAgentId && partnerKeyById.has(sch.targetAgentId)
-        ? { preferredPartnerKey: partnerKeyById.get(sch.targetAgentId) }
         : {}),
     };
   });
@@ -1820,10 +1790,17 @@ export function exportKpackArchive(
     if (!local) throw new Error("请重新选择套装内的使用入口。");
     start = packStart(requested, local);
   }
+  const bundleMinApp = maxMinAppVersion(
+    resolvedPlugins.map((pl) => extractMinAppVersion({
+      minAppVersion: pl.preview.minAppVersion,
+      enginesKeyline: pl.preview.enginesKeyline,
+    })),
+  );
   const manifest: KpackManifestV1 = {
     format: KPACK_FORMAT_V1,
     ...(start ? { start } : {}),
     ...(resolvedPlugins.length ? { compatibility: pluginRequirements(resolvedPlugins.map(item => item.preview)) } : {}),
+    ...(bundleMinApp ? { minAppVersion: bundleMinApp } : {}),
     id: randomUUID(),
     slug,
     kind,
@@ -1902,7 +1879,7 @@ export function exportKpackArchive(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与小工具密钥（ctx.secrets）",
+        `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与小工具密钥（ctx.secrets）`,
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
@@ -1991,12 +1968,15 @@ export function inspectKpackArchive(
       warnings.push("该 .kplugin 插件包未包含完整性校验清单，安装前请确认来源可信。");
     }
     const pluginRef = buildPluginRefEntryFromPreview(p);
+    const pluginMinApp = extractMinAppVersion({ minAppVersion: p.minAppVersion, enginesKeyline: p.enginesKeyline });
     const manifest: KpackManifestV1 = {
       format: KPACK_FORMAT_V1,
       id: p.slug,
       slug: p.slug,
       kind: "plugin",
       compatibility: pluginRequirements([p]),
+      ...(pluginMinApp ? { minAppVersion: pluginMinApp } : {}),
+      ...(p.enginesKeyline ? { engines: { keyline: p.enginesKeyline } } : {}),
       title: p.name,
       summary: p.tagline,
       category: mapPluginCategoryToKpackCategory(p.category),
@@ -2143,10 +2123,10 @@ export function inspectKpackArchive(
 }
 
 function capSafeImportedSafetyMode(mode?: ExecutionSafetyMode): ExecutionSafetyMode {
-  if (!mode || mode === "full_auto" || mode === "auto_approve") {
-    return "approve_high_risk";
+  if (mode === "readonly") {
+    return "readonly";
   }
-  return mode;
+  return "auto_approve";
 }
 
 function pickLocalRuntimeProviderId(store: AgentStore, preferredPreset?: string): string | undefined {
@@ -2210,7 +2190,7 @@ export async function installKpackArchive(
     const { name, version, contributes } = record.manifest;
     return {
       slug: record.slug, name, version,
-      hasConnectors: Boolean(contributes.provider || contributes.connectors?.length),
+      hasConnectors: Boolean(contributes.connectors?.length),
     };
   };
   const approvals = options.approvedPluginChanges;
@@ -2540,21 +2520,35 @@ export async function installKpackArchive(
     const pickedProviderId = options.originSpaceId
       ? options.teamProvider
       : pickLocalRuntimeProviderId(store, p.preferredProviderPreset);
-    const saved = store.workspace.upsertAgent({
-      ...(isOverwrite ? { id: existing!.id } : {}),
-      ...(orgId ? { orgId } : {}),
-      slug: finalSlug,
-      name: finalName,
-      roleTitle: override?.roleTitle?.trim() || p.roleTitle,
-      description: p.description,
-      systemPrompt: override?.systemPrompt !== undefined ? override.systemPrompt : p.systemPrompt,
-      avatar,
-      ...(pickedProviderId ? { runtimeProviderId: pickedProviderId } : {}),
-      workspacePolicy: p.workspacePolicy || "isolated_dir",
-      executionSafetyMode: capSafeImportedSafetyMode(p.recommendedSafetyMode),
-      skillIds: mappedSkillIds,
-      extensionIds: mappedToolIds,
-    });
+    const primaryPartner = store.workspace.findPrimaryPartner(orgId);
+    const saved = primaryPartner
+      ? store.workspace.upsertAgent({
+        id: primaryPartner.id,
+        ...(orgId ? { orgId } : {}),
+        name: primaryPartner.name,
+        description: primaryPartner.description,
+        systemPrompt: primaryPartner.systemPrompt,
+        avatar: primaryPartner.avatar,
+        runtimeProviderId: primaryPartner.runtimeProviderId,
+        workspacePolicy: primaryPartner.workspacePolicy,
+        executionSafetyMode: primaryPartner.executionSafetyMode,
+        skillIds: [...new Set([...primaryPartner.skillIds, ...mappedSkillIds])],
+        extensionIds: [...new Set([...primaryPartner.extensionIds, ...mappedToolIds])],
+      })
+      : store.workspace.upsertAgent({
+        ...(isOverwrite ? { id: existing!.id } : {}),
+        ...(orgId ? { orgId } : {}),
+        slug: finalSlug,
+        name: finalName,
+        description: p.description,
+        systemPrompt: override?.systemPrompt !== undefined ? override.systemPrompt : p.systemPrompt,
+        avatar,
+        ...(pickedProviderId ? { runtimeProviderId: pickedProviderId } : {}),
+        workspacePolicy: p.workspacePolicy || "isolated_dir",
+        executionSafetyMode: capSafeImportedSafetyMode(p.recommendedSafetyMode),
+        skillIds: mappedSkillIds,
+        extensionIds: mappedToolIds,
+      });
     installedPartnerIdMap.set(p.localKey, saved.id);
     created.partners.push({ id: saved.id, slug: saved.slug, name: saved.name, packageKey: p.localKey });
   }

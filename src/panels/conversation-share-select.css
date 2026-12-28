@@ -1,0 +1,243 @@
+/* In-stream conversation multi-select for sharing (`ConversationShareSelectBar.tsx`)
+   Paper-native borderless grammar:
+   - ZERO bordered card boxes around selected messages
+   - Selected rows stay 100% crisp on Keyline's pure paper canvas
+   - Unselected rows softly recede (opacity 0.44 -> 0.78 on hover) for instant visual scan
+   - Zero vertical padding/margin so continuous autonomous timeline rails never break */
+
+.kl-share-sel-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0 8px;
+  margin: 0 -8px;
+  border-radius: 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.kl-share-sel-row:not([data-group-part]):hover {
+  background: var(--pp-row-hover, color-mix(in srgb, var(--keyline-text-primary) 2.6%, transparent));
+}
+
+.kl-share-sel-row:focus-visible {
+  background-color: var(--keyline-state-focus);
+}
+
+.kl-share-sel-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 9px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--keyline-text-secondary) 36%, transparent);
+  background: transparent;
+  color: #ffffff;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kl-share-sel-spacer {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.kl-share-sel-row:hover .kl-share-sel-check {
+  border-color: color-mix(in srgb, var(--keyline-accent) 70%, transparent);
+}
+
+.kl-share-sel-row[data-selected="true"] .kl-share-sel-check {
+  border-color: var(--keyline-accent);
+  background: var(--keyline-accent);
+}
+
+.kl-share-sel-row[data-selected="true"]:active .kl-share-sel-check,
+.kl-share-sel-row:active .kl-share-sel-check {
+  transform: scale(0.92);
+}
+
+.kl-share-sel-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+  opacity: 0.44;
+  transition: opacity 150ms ease;
+}
+
+.kl-share-sel-row:hover .kl-share-sel-body {
+  opacity: 0.78;
+}
+
+.kl-share-sel-row[data-selected="true"] .kl-share-sel-body {
+  opacity: 1;
+}
+
+/* Quietly recede non-shareable ambient rows (wiki receipts, system notices) during selection */
+.pp-task-thread-inner[data-share-select="true"] .pp-thread-receipt,
+.pp-task-thread-inner[data-share-select="true"] .pp-stream-wiki-strip,
+.pp-task-thread-inner[data-share-select="true"] .pp-thread-system-event {
+  width: auto;
+  opacity: 0.34;
+  pointer-events: none;
+  margin-inline-start: 30px;
+  transition: opacity 150ms ease;
+}
+
+/* Ensure right-aligned user bubbles stay right-aligned inside the selectable frame */
+.kl-share-sel-body > .pp-user-msg-wrap {
+  width: 100%;
+}
+
+/* Floating bottom selection bar replacing composer */
+.kl-share-sel-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 10px 14px 10px 16px;
+  box-sizing: border-box;
+  border-radius: 16px;
+  border: 1px solid var(--keyline-surface-border);
+  background: color-mix(in srgb, var(--keyline-surface-dialog) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  box-shadow: 0 8px 28px rgb(15 17 21 / 9%), inset 0 0.5px 0 rgb(255 255 255 / 50%);
+  animation: kl-share-bar-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .kl-share-sel-bar {
+    background: color-mix(in srgb, var(--keyline-surface-dialog) 92%, transparent);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 36%), inset 0 0.5px 0 rgb(255 255 255 / 10%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .kl-share-sel-bar {
+  background: color-mix(in srgb, var(--keyline-surface-dialog) 92%, transparent);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 36%), inset 0 0.5px 0 rgb(255 255 255 / 10%);
+}
+
+@keyframes kl-share-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kl-share-sel-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.kl-share-sel-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--keyline-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kl-share-sel-count[data-empty="true"] {
+  color: var(--keyline-text-secondary);
+  font-weight: 450;
+}
+
+.kl-share-sel-count-dot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  color: #ffffff;
+}
+
+.kl-share-sel-count[data-empty="true"] .kl-share-sel-count-dot {
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--keyline-text-secondary) 40%, transparent);
+}
+
+.kl-share-sel-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kl-share-sel-quick-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.kl-share-sel-quick-btn:hover {
+  background: var(--keyline-state-hover);
+  color: var(--keyline-text-primary);
+}
+
+.kl-share-sel-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* Primary accent CTA shared between selection bar & ShareViewModal */
+.keyline-button.kl-share-accent-btn[data-variant="filled"] {
+  --keyline-button-fill: var(--keyline-accent);
+  --keyline-button-hover-fill: color-mix(in srgb, var(--keyline-accent) 88%, #000);
+  --keyline-button-pressed-fill: color-mix(in srgb, var(--keyline-accent) 78%, #000);
+  --keyline-button-focus-fill: color-mix(in srgb, var(--keyline-accent) 88%, #000);
+  color: #ffffff;
+  font-weight: 560;
+  padding-inline: 14px;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--keyline-accent) 30%, transparent);
+}
+
+.keyline-button.kl-share-accent-btn[data-variant="filled"]:disabled {
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kl-share-sel-row,
+  .kl-share-sel-check,
+  .kl-share-sel-body,
+  .kl-share-sel-bar {
+    animation: none;
+    transition: none;
+  }
+}

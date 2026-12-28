@@ -1,14 +1,24 @@
 import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  inspectCodeBuddy,
+  logoutCodeBuddy,
+  readLocalCodeBuddyAuthStatus,
+  signInCodeBuddy,
+  type CodeBuddySite,
+} from "./codebuddy-control.ts";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { checkKimiAuth, isKimiCodeVersion } from "./kimi-control.ts";
+import { checkCopilotAuth } from "./copilot-control.ts";
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   RuntimeAuthStateInfo,
   RuntimeAuthStatus,
   RuntimeInstallJob,
   RuntimeLoginJob,
+  RuntimeLogoutResult,
   RuntimePreset,
   RuntimeProviderInput,
   RuntimeProviderRecord,
@@ -17,6 +27,9 @@ import type {
 import {
   CLI_INSTALL_MAX_LOG_LINES,
   CLI_INSTALL_TIMEOUT_MS,
+  findManagedNpmCli,
+  queryManagedNpmVersion,
+  readManagedNpmSource,
   resolveCliPackageInstallPlan,
   spawnCliInstallJob,
   stripAnsi,
@@ -42,7 +55,9 @@ import {
   ensureIsolatedSlotDir,
   extractProviderConfigEnv,
   getProviderSlotMeta,
+  removeIsolatedSlotDirIfManaged,
 } from "./runtime-pool.ts";
+import { localRuntimePath } from "./windows-path.ts";
 
 export { stripAnsi };
 
@@ -114,7 +129,7 @@ export function parseAuthStatusOutput(
   const lower = combined.toLowerCase();
   const firstLine = combined.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
   if (
-    /not logged in|unauthenticated|authentication required|please (?:use \/login|sign in|log ?in)|not signed in|no active session|login required|未登录|请先登录/i.test(lower)
+    /not logged in|not authenticated|unauthenticated|authentication required|please (?:use \/login|sign in|log ?in)|not signed in|no active session|login required|未登录|请先登录/i.test(lower)
   ) {
     return { status: "unauthenticated", ...(firstLine ? { detail: firstLine.slice(0, 120) } : {}) };
   }
@@ -148,7 +163,8 @@ export function parseLoginLineSignals(rawLine: string): {
     }
   }
 
-  const explicitCode = /(?:code|验证码|授权码)\s*[:：]?\s*([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b/i.exec(line);
+  const explicitCode = /(?:code|验证码|授权码)\s*[:：]?\s*([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b/i.exec(line)
+    ?? /enter code:\s*([a-z0-9]{6,12})\b/i.exec(line);
   if (explicitCode?.[1]) {
     result.deviceCode = explicitCode[1].toUpperCase();
   } else if (/(?:enter|input|type|copy|paste|verify|device|输入|填写)/i.test(line)) {
@@ -207,25 +223,7 @@ function hasConfiguredApiKeyForEntry(
 function checkIsolatedOAuthDirCreds(
   preset: RuntimePreset | undefined,
   isolatedDir: string,
-  env: Record<string, string>,
 ): RuntimeAuthStatus {
-  if (preset === "gemini") {
-    const geminiDir = join(isolatedDir, ".gemini");
-    return existsSync(join(geminiDir, "oauth_creds.json")) || existsSync(join(geminiDir, "google_accounts.json"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
-  if (preset === "opencode") {
-    const dataDir = env.XDG_DATA_HOME?.trim() || join(isolatedDir, "data");
-    return existsSync(join(dataDir, "opencode", "auth.json")) || existsSync(join(dataDir, "opencode", "opencode.db"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
-  if (preset === "kimi") {
-    return existsSync(join(isolatedDir, "credentials.json")) || existsSync(join(isolatedDir, "config.toml"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
   if (preset === "hermes") {
     return existsSync(join(isolatedDir, "auth.json")) || existsSync(join(isolatedDir, ".env"))
       ? "authenticated"
@@ -263,6 +261,7 @@ function readQrPngAsDataUrl(filePath: string): string | undefined {
 interface InternalLoginJob {
   record: RuntimeLoginJob;
   child?: ChildProcess;
+  controller?: AbortController;
   timer?: NodeJS.Timeout;
 }
 
@@ -278,9 +277,13 @@ export class RuntimeLifecycleService {
   private readonly fetchImpl: typeof fetch;
   private readonly onProviderUpsert: (input: RuntimeProviderInput) => RuntimeProviderRecord;
   private readonly onProviderUpdated?: () => void;
-  private readonly updateCache = new Map<string, RuntimeUpdateInfo>();
+  private readonly updateCache = new Map<string, { info: RuntimeUpdateInfo; sourceKey?: string }>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
+  private readonly authInFlight = new Map<string, { providerId: string; promise: Promise<RuntimeAuthStateInfo> }>();
+  private authCacheEpoch = 0;
+  private readonly authProviderEpoch = new Map<string, number>();
   private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
+  private readonly preparingInstalls = new Set<RuntimePreset>();
   private readonly loginJobs = new Map<string, InternalLoginJob>();
 
   constructor(options: RuntimeLifecycleOptions) {
@@ -390,13 +393,30 @@ export class RuntimeLifecycleService {
         };
       }
 
+      const npmPrefix = managedNpmPrefixDir(this.dataDir);
+      const command = localRuntimePath(provider.command ?? "");
+      const fromPrefix = relative(localRuntimePath(npmPrefix), command);
+      const managed = isAbsolute(command) && !isAbsolute(fromPrefix)
+        && fromPrefix !== ".." && !fromPrefix.startsWith(`..${sep}`);
+      const managedPackage = managed && entry.packageSpec?.manager === "npm" ? entry.packageSpec.packageName : undefined;
+      const npmSource = managedPackage
+        ? await readManagedNpmSource(npmPrefix, managedPackage).catch(() => undefined)
+        : undefined;
+      const sourceKey = npmSource?.cacheKey;
       const cached = this.updateCache.get(provider.id);
-      if (!options.force && cached && now - cached.checkedAt < UPDATE_CACHE_TTL_MS && cached.installedVersion === installedVersion) {
-        return cached;
+      if (!options.force && (!managedPackage || npmSource) && cached && cached.sourceKey === sourceKey
+        && now - cached.info.checkedAt < UPDATE_CACHE_TTL_MS && cached.info.installedVersion === installedVersion) {
+        return cached.info;
       }
 
-      const fetched = await this.fetchLatestPackageVersion(entry);
-      const latestVersion = fetched.version;
+      let fetched: { version?: string; error?: string };
+      if (managedPackage) {
+        const unavailable = { error: "无法获取 Keyline 托管 npm 最新版本。" };
+        fetched = npmSource ? await queryManagedNpmVersion(npmPrefix, managedPackage, npmSource).catch(() => unavailable) : unavailable;
+      } else {
+        fetched = await this.fetchLatestPackageVersion(entry);
+      }
+      const latestVersion = extractSemver(fetched.version);
       const updateAvailable = Boolean(
         installedVersion && latestVersion && compareSemver(latestVersion, installedVersion) > 0,
       );
@@ -411,12 +431,34 @@ export class RuntimeLifecycleService {
         checkedAt: now,
         ...(fetched.error ? { error: fetched.error } : {}),
       };
-      this.updateCache.set(provider.id, info);
+      if (!managedPackage || !fetched.error) this.updateCache.set(provider.id, { info, sourceKey });
       return info;
     }));
   }
 
+  private getAuthEpoch(providerId: string): number {
+    return this.authCacheEpoch + (this.authProviderEpoch.get(providerId) ?? 0);
+  }
+
+  private bumpAuthEpoch(providerId?: string): void {
+    if (providerId) {
+      this.authProviderEpoch.set(providerId, (this.authProviderEpoch.get(providerId) ?? 0) + 1);
+      for (const [key, entry] of this.authInFlight) {
+        if (entry.providerId === providerId) this.authInFlight.delete(key);
+      }
+    } else {
+      this.authCacheEpoch += 1;
+      this.authInFlight.clear();
+    }
+  }
+
+  private setAuthCache(providerId: string, info: RuntimeAuthStateInfo): void {
+    this.bumpAuthEpoch(providerId);
+    this.authCache.set(providerId, info);
+  }
+
   invalidateAuthCache(providerId?: string): void {
+    this.bumpAuthEpoch(providerId);
     if (providerId) {
       this.authCache.delete(providerId);
     } else {
@@ -446,51 +488,179 @@ export class RuntimeLifecycleService {
       return apiKeyState;
     }
 
-    if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
-      if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
-        const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir, providerExtraEnv);
+    if (provider.available && provider.command && entry?.preset === "codebuddy") {
+      const localStatus = readLocalCodeBuddyAuthStatus(extendedEnv(providerExtraEnv));
+      if (localStatus) {
         const info: RuntimeAuthStateInfo = {
           providerId: provider.id,
-          preset: provider.preset,
-          status: inferred,
-          ...(inferred === "unauthenticated" ? { detail: "独立账号尚未登录" } : {}),
+          preset: entry.preset,
+          status: localStatus,
           checkedAt: now,
         };
         this.authCache.set(provider.id, info);
         return info;
       }
-      const unknown: RuntimeAuthStateInfo = {
-        providerId: provider.id,
-        preset: provider.preset,
-        status: "unknown",
-        checkedAt: now,
+    }
+
+    const inFlightKey = JSON.stringify([
+      provider.id,
+      Boolean(provider.available),
+      provider.command ?? "",
+      provider.preset ?? "",
+      slotMeta.authMode ?? "",
+      slotMeta.isolatedDir ?? "",
+      Object.entries(providerExtraEnv).sort(([a], [b]) => a.localeCompare(b)),
+    ]);
+    const existingInFlight = this.authInFlight.get(inFlightKey);
+    if (existingInFlight) return existingInFlight.promise;
+
+    const startEpoch = this.getAuthEpoch(provider.id);
+    const promise = this.probeAuthStatus(provider, entry, slotMeta, now)
+      .then(({ info, cacheable }) => {
+        if (cacheable && this.getAuthEpoch(provider.id) === startEpoch) {
+          this.authCache.set(provider.id, info);
+        }
+        return info;
+      })
+      .finally(() => {
+        if (this.authInFlight.get(inFlightKey)?.promise === promise) {
+          this.authInFlight.delete(inFlightKey);
+        }
+      });
+    this.authInFlight.set(inFlightKey, { providerId: provider.id, promise });
+    return promise;
+  }
+
+  private async probeAuthStatus(
+    provider: RuntimeProviderRecord,
+    entry: RuntimeCatalogEntry | undefined,
+    slotMeta: ReturnType<typeof getProviderSlotMeta>,
+    now: number,
+  ): Promise<{ info: RuntimeAuthStateInfo; cacheable: boolean }> {
+    const providerExtraEnv = slotMeta.env;
+
+    if (provider.available && provider.command && entry?.preset === "opencode") {
+      // OpenCode also provides models without an account. An empty list is not a login requirement.
+      const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
+      let status: RuntimeAuthStatus = "unknown";
+      if (executable) {
+        const res = await runExecFile(executable, ["--standalone", "auth", "list", "--format", "json"], 8_000, providerExtraEnv);
+        try {
+          const providers = JSON.parse(res.stdout);
+          if (res.code === 0 && Array.isArray(providers) && providers.length) status = "authenticated";
+        } catch { /* Older releases don't support structured output. */ }
+      }
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
       };
-      this.authCache.set(provider.id, unknown);
-      return unknown;
+    }
+
+    if (provider.available && provider.command && (entry?.preset === "kimi" || entry?.preset === "copilot")) {
+      const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
+      const check = entry.preset === "kimi" ? checkKimiAuth : checkCopilotAuth;
+      const status = executable
+        ? await check(executable, extendedEnv(providerExtraEnv)).catch(() => "unknown" as const)
+        : "unknown";
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
+      };
+    }
+
+    if (provider.available && provider.command && entry?.preset === "codebuddy") {
+      const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
+      const env = extendedEnv(providerExtraEnv);
+      const state = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
+      return {
+        info: {
+          providerId: provider.id, preset: entry.preset, checkedAt: now,
+          status: !state ? "unknown" : state.authenticated ? "authenticated" : "unauthenticated",
+        },
+        cacheable: true,
+      };
+    }
+
+    if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
+      if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
+        const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir);
+        return {
+          info: {
+            providerId: provider.id,
+            preset: provider.preset,
+            status: inferred,
+            ...(inferred === "unauthenticated" ? { detail: "独立账号尚未登录" } : {}),
+            checkedAt: now,
+          },
+          cacheable: true,
+        };
+      }
+      return {
+        info: {
+          providerId: provider.id,
+          preset: provider.preset,
+          status: "unknown",
+          checkedAt: now,
+        },
+        cacheable: true,
+      };
     }
 
     const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, provider.preset));
     if (!executable) {
-      const unknown: RuntimeAuthStateInfo = {
-        providerId: provider.id,
-        preset: provider.preset,
-        status: "unknown",
-        checkedAt: now,
+      return {
+        info: {
+          providerId: provider.id,
+          preset: provider.preset,
+          status: "unknown",
+          checkedAt: now,
+        },
+        cacheable: false,
       };
-      return unknown;
     }
 
-    const res = await runExecFile(executable, entry.authSpec.statusArgs, AUTH_PROBE_TIMEOUT_MS, providerExtraEnv);
+    if (entry.preset === "amp" && (providerExtraEnv.AMP_API_KEY ?? process.env.AMP_API_KEY)?.trim()) {
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status: "authenticated", checkedAt: now },
+        cacheable: false,
+      };
+    }
+    const timeout = entry.preset === "doubao" || entry.preset === "qoder" ? 20_000 : AUTH_PROBE_TIMEOUT_MS;
+    const res = await runExecFile(executable, entry.authSpec.statusArgs, timeout, providerExtraEnv);
+    if (entry.preset === "grok" || entry.preset === "qoder" || entry.preset === "amp") {
+      // These CLIs exit successfully even when signed out. Never forward account data.
+      let status: RuntimeAuthStatus = "unknown";
+      try {
+        const payload = JSON.parse(res.stdout);
+        let flag: unknown;
+        if (entry.preset === "grok") flag = payload.isAuthenticated;
+        if (entry.preset === "qoder") flag = payload.logged_in;
+        if (entry.preset === "amp" && Array.isArray(payload.accounts)) {
+          flag = payload.accounts.some((account: { active?: boolean } | null) => account && account.active !== false);
+        }
+        if (res.code === 0 && typeof flag === "boolean") status = flag ? "authenticated" : "unauthenticated";
+      } catch { /* Incomplete output is not evidence of a login. */ }
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
+      };
+    }
     const parsed = parseAuthStatusOutput(res.code, res.stdout, res.stderr);
-    const info: RuntimeAuthStateInfo = {
-      providerId: provider.id,
-      preset: provider.preset,
-      status: parsed.status,
-      ...(parsed.detail ? { detail: parsed.detail } : {}),
-      checkedAt: now,
+    if (entry.preset === "agy" && res.code === 0 && parsed.status === "unknown") parsed.status = "authenticated";
+    if (entry.preset === "doubao" && /auth_unavailable|设备注册失败/i.test(res.stdout + res.stderr)) {
+      parsed.status = "unknown";
+      parsed.detail = "无法连接豆包工作，请检查网络和本机访问权限后重试。";
+    }
+    return {
+      info: {
+        providerId: provider.id,
+        preset: provider.preset,
+        status: parsed.status,
+        ...(parsed.detail ? { detail: parsed.detail } : {}),
+        checkedAt: now,
+      },
+      cacheable: true,
     };
-    this.authCache.set(provider.id, info);
-    return info;
   }
 
   async checkAuthStatuses(providers: readonly RuntimeProviderRecord[], force = false): Promise<RuntimeAuthStateInfo[]> {
@@ -520,6 +690,7 @@ export class RuntimeLifecycleService {
     entry: RuntimeCatalogEntry,
     action: "install" | "upgrade",
     existing?: RuntimeProviderRecord,
+    options: { managedNpm?: boolean } = {},
   ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
     if (!spec || !canAutoInstallRuntime(entry, process.platform === "win32")) {
@@ -529,7 +700,19 @@ export class RuntimeLifecycleService {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
-    if (spec.manager === "script") {
+    const formula = entry.preset === "opencode" ? "anomalyco/tap/opencode-v2"
+      : entry.preset === "crush" ? "charmbracelet/tap/crush" : undefined;
+    if (formula && process.platform !== "win32" && !resolveExecutable("npm") && resolveExecutable("brew")) {
+      return resolveCliPackageInstallPlan({
+        manager: "homebrew", packageName: formula, action, npmMode: "isolated_prefix",
+        managedPrefixDir: managedNpmPrefixDir(this.dataDir),
+      });
+    }
+    // New machines may have no package manager. Prefer the vendor's native
+    // installer in that case, using the same HTTPS script path as other CLIs.
+    const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
+      && (entry.preset === "kimi" || (!findManagedNpmCli() && !resolveExecutable("npm")));
+    if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
       if (!scriptUrl || !scriptUrl.startsWith("https://")) {
         throw new Error(`「${entry.shortName}」缺少有效的官方安装脚本地址。`);
@@ -559,6 +742,33 @@ export class RuntimeLifecycleService {
       if (!scriptBody.trim() || Buffer.byteLength(scriptBody, "utf8") > MAX_INSTALL_SCRIPT_BYTES) {
         throw new Error("下载到的官方安装脚本内容异常或体积超限。");
       }
+      // Vendor installers can replace unrelated commands on the user's PATH.
+      // Give them an isolated home and only register the specific binary we verified.
+      let managed: Pick<CliInstallPlan, "env" | "installedExecutable" | "installScope"> = {};
+      if (entry.preset === "grok" || entry.preset === "kimi" || entry.preset === "amp") {
+        const home = join(this.dataDir, "runtimes", entry.preset);
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        const env: Record<string, string> = {
+          HOME: home, XDG_CONFIG_HOME: join(home, ".config"), ZDOTDIR: home,
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        };
+        let bin = join(home, "bin");
+        if (entry.preset === "grok") {
+          env.GROK_HOME = join(home, ".grok");
+          env.CURSOR_CONFIG_DIR = join(home, ".cursor");
+          bin = join(home, ".local", "bin");
+        } else if (entry.preset === "amp") {
+          env.AMP_HOME = join(home, ".amp");
+          bin = join(env.AMP_HOME, "bin");
+        } else {
+          env.KIMI_INSTALL_DIR = home;
+          env.KIMI_CODE_HOME = join(home, ".kimi-code");
+          env.KIMI_NO_MODIFY_PATH = "1";
+        }
+        managed = {
+          installScope: "managed", installedExecutable: join(bin, entry.command), env,
+        };
+      }
       const tempScript = join(tmpdir(), `keyline-install-${entry.preset}-${randomUUID().slice(0, 8)}.sh`);
       writeFileSync(tempScript, scriptBody, { encoding: "utf8", mode: 0o700 });
       const firstLine = scriptBody.split(/\r?\n/, 1)[0] ?? "";
@@ -568,10 +778,11 @@ export class RuntimeLifecycleService {
         : (resolveExecutable("sh") ?? "/bin/sh");
       return {
         executable: shell,
-        args: [tempScript],
+        args: [tempScript, ...(spec.installFlags ?? [])],
         manager: "script",
-        commandLine: entry.installHint,
+        commandLine: nativeFallback ? `curl -fsSL ${scriptUrl} | ${preferBash ? "bash" : "sh"}` : entry.installHint,
         cleanupPath: tempScript,
+        ...managed,
       };
     }
 
@@ -585,7 +796,12 @@ export class RuntimeLifecycleService {
         packageName: spec.packageName,
         action,
         installFlags: spec.installFlags,
-        npmMode: "auto_global_or_managed",
+        // First-use installations should not depend on global write access or
+        // replace a command outside Keyline. Settings keeps the original policy.
+        npmMode: options.managedNpm || entry.preset === "kimi"
+          || (entry.preset === "codebuddy" && action === "install")
+          ? "isolated_prefix"
+          : "auto_global_or_managed",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,
@@ -598,24 +814,33 @@ export class RuntimeLifecycleService {
   async startInstallOrUpgrade(
     preset: RuntimePreset,
     existing?: RuntimeProviderRecord,
+    options: { managedNpm?: boolean } = {},
   ): Promise<RuntimeInstallJob> {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
 
-    // Reuse an already-running job for the same preset to prevent duplicate concurrent installs
+    const action = existing?.available ? "upgrade" : "install";
+    const providerId = existing?.id ?? entry.id;
+    // Reuse an already-running job for the same preset to prevent duplicate concurrent installs.
     for (const active of this.installJobs.values()) {
       if (active.record.preset === preset && active.record.status === "running") {
         return active.snapshot();
       }
     }
 
-    const action: "install" | "upgrade" = existing?.available ? "upgrade" : "install";
-    const plan: CliInstallPlan = await this.resolveInstallCommand(entry, action, existing);
+    if (this.preparingInstalls.has(preset)) throw new Error("此工具的安装任务正在准备，请稍后重试。");
+    this.preparingInstalls.add(preset);
+    let plan: CliInstallPlan;
+    try {
+      plan = await this.resolveInstallCommand(entry, action, existing, options);
+    } finally {
+      this.preparingInstalls.delete(preset);
+    }
     const jobId = `rtjob:${randomUUID().slice(0, 12)}`;
     const record: RuntimeInstallJob = {
       jobId,
       preset: entry.preset,
-      providerId: existing?.id ?? entry.id,
+      providerId,
       name: entry.shortName,
       action,
       manager: plan.manager,
@@ -638,7 +863,9 @@ export class RuntimeLifecycleService {
         const candidateCommands = [entry.command, ...(entry.fallbackCommands ?? [])];
         let resolvedPath: string | undefined;
         // If installed in Keyline managed npm prefix, prioritize that exact binary
-        if (plan.installScope === "managed") {
+        if (plan.installedExecutable) {
+          resolvedPath = resolveExecutable(plan.installedExecutable);
+        } else if (plan.installScope === "managed") {
           const managedBin = managedNpmBinDir(this.dataDir);
           for (const cmd of candidateCommands) {
             const p = join(managedBin, process.platform === "win32" ? `${cmd}.cmd` : cmd);
@@ -648,7 +875,7 @@ export class RuntimeLifecycleService {
             }
           }
         }
-        if (!resolvedPath) {
+        if (!resolvedPath && !plan.installedExecutable && entry.preset !== "kimi") {
           for (const cmd of candidateCommands) {
             resolvedPath = resolveExecutable(cmd, extraPathsForCommand(cmd, entry.preset));
             if (resolvedPath) break;
@@ -663,7 +890,10 @@ export class RuntimeLifecycleService {
         }
 
         const { launched, version: detectedVersion } = await probeRuntimeCommand(resolvedPath);
-        if (process.platform === "win32" && !launched) {
+        if (entry.preset === "kimi" && !isKimiCodeVersion(detectedVersion)) {
+          return { ok: false, error: "未能启动新版 Kimi Code，请检查安装环境后重试。" };
+        }
+        if ((process.platform === "win32" || plan.installedExecutable) && !launched) {
           return { ok: false, error: `安装后无法启动「${entry.shortName}」，请检查可执行文件及其依赖。` };
         }
         const defaults = BUILTIN_CLI_PRESETS[entry.preset];
@@ -673,13 +903,13 @@ export class RuntimeLifecycleService {
           kind: defaults.kind,
           preset: entry.preset,
           command: resolvedPath,
-          config: existing?.config ?? { ...defaults.config },
+          config: { ...(existing?.config ?? defaults.config), ...(plan.installedExecutable ? { manualCommand: true } : {}) },
           available: true,
           ...(detectedVersion ? { detectedVersion } : {}),
           lastCheckedAt: Date.now(),
         });
         this.updateCache.delete(saved.id);
-        this.authCache.delete(saved.id);
+        this.invalidateAuthCache(saved.id);
         this.onProviderUpdated?.();
 
         return {
@@ -720,9 +950,241 @@ export class RuntimeLifecycleService {
     return job.cancel("已取消安装。");
   }
 
+  private resolveManagedInstallKind(provider?: Pick<RuntimeProviderRecord, "command" | "preset">): "npm" | "script" | null {
+    const rawCmd = provider?.command?.trim();
+    if (!rawCmd || !isAbsolute(rawCmd)) return null;
+    const normalized = resolve(localRuntimePath(rawCmd));
+    const npmPrefix = resolve(managedNpmPrefixDir(this.dataDir));
+    const relNpm = relative(npmPrefix, normalized);
+    if (relNpm && !isAbsolute(relNpm) && relNpm !== ".." && !relNpm.startsWith(`..${sep}`)) {
+      return "npm";
+    }
+    const preset = provider?.preset?.trim();
+    if (preset) {
+      const scriptRoot = resolve(join(this.dataDir, "runtimes", preset));
+      const relScript = relative(scriptRoot, normalized);
+      if (relScript && !isAbsolute(relScript) && relScript !== ".." && !relScript.startsWith(`..${sep}`)) {
+        return "script";
+      }
+    }
+    return null;
+  }
+
+  isManagedInstall(provider?: Pick<RuntimeProviderRecord, "command" | "preset">): boolean {
+    return this.resolveManagedInstallKind(provider) !== null;
+  }
+
+  async uninstallManaged(
+    preset: RuntimePreset,
+    provider?: RuntimeProviderRecord,
+  ): Promise<{ uninstalled: boolean; scope?: "npm" | "script"; detail?: string }> {
+    const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
+    const kind = this.resolveManagedInstallKind(provider ?? (entry ? { preset: entry.preset, command: undefined } : undefined));
+    if (!kind) {
+      return { uninstalled: false, detail: "该引擎并非由 Keyline 托管安装，仅从列表移除。" };
+    }
+    if (kind === "script") {
+      const runtimesRoot = resolve(join(this.dataDir, "runtimes"));
+      const target = resolve(join(runtimesRoot, preset));
+      if (!target.startsWith(`${runtimesRoot}${sep}`)) {
+        return { uninstalled: false, detail: "托管目录路径超出预期范围。" };
+      }
+      if (existsSync(target)) {
+        rmSync(target, { recursive: true, force: true });
+      }
+      clearLoginShellPathCache();
+      return { uninstalled: true, scope: "script" };
+    }
+
+    const packageName = entry?.packageSpec?.manager === "npm" ? entry.packageSpec.packageName : undefined;
+    if (!packageName) {
+      return { uninstalled: false, detail: "缺少托管 npm 包名，无法自动卸载。" };
+    }
+    const prefix = managedNpmPrefixDir(this.dataDir);
+    if (!existsSync(prefix)) {
+      return { uninstalled: true, scope: "npm" };
+    }
+    const managedNpmCli = findManagedNpmCli();
+    let res: { code: number | null; stdout: string; stderr: string };
+    if (managedNpmCli) {
+      res = await runExecFile(
+        process.execPath,
+        [managedNpmCli, "uninstall", "--prefix", prefix, "--no-audit", "--no-fund", packageName],
+        60_000,
+      );
+    } else {
+      const npmBin = resolveExecutable("npm");
+      if (!npmBin) {
+        throw new Error("未找到 npm，无法卸载 Keyline 托管安装的 CLI。");
+      }
+      res = await runExecFile(
+        npmBin,
+        ["uninstall", "--prefix", prefix, "--no-audit", "--no-fund", packageName],
+        60_000,
+      );
+    }
+    clearLoginShellPathCache();
+    if (res.code !== 0) {
+      const detail = stripAnsi(`${res.stderr}\n${res.stdout}`).trim().split(/\r?\n/).find(Boolean);
+      throw new Error(detail ? `卸载托管 CLI 失败：${detail}` : "卸载托管 CLI 失败。");
+    }
+    return { uninstalled: true, scope: "npm" };
+  }
+
+  private clearManagedIsolatedSlotAuth(
+    entry: RuntimeCatalogEntry,
+    provider?: RuntimeProviderRecord,
+  ): boolean {
+    if (!provider) return false;
+    const slotMeta = getProviderSlotMeta(provider);
+    if (slotMeta.authMode !== "oauth_isolated" || !slotMeta.isolatedDir || !entry.multiSlotSpec?.oauthIsolation) {
+      return false;
+    }
+    const removed = removeIsolatedSlotDirIfManaged(this.dataDir, slotMeta.isolatedDir);
+    ensureIsolatedSlotDir({
+      dataDir: this.dataDir,
+      slotId: provider.id,
+      oauthSpec: entry.multiSlotSpec.oauthIsolation,
+      existingDir: slotMeta.isolatedDir,
+    });
+    return removed;
+  }
+
+  async logout(
+    preset: RuntimePreset,
+    provider?: RuntimeProviderRecord,
+  ): Promise<RuntimeLogoutResult> {
+    const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
+    if (!entry) throw new Error(`未找到引擎预设：${preset}`);
+    const authSpec = entry.authSpec;
+    const targetProviderId = provider?.id ?? entry.id;
+
+    for (const existing of this.loginJobs.values()) {
+      if (existing.record.providerId === targetProviderId && existing.record.status === "running") {
+        this.cancelLoginJob(existing.record.jobId);
+      }
+    }
+
+    const slotMeta = provider ? getProviderSlotMeta(provider) : undefined;
+    const isIsolatedOAuth = Boolean(
+      provider && slotMeta?.authMode === "oauth_isolated" && entry.multiSlotSpec?.oauthIsolation,
+    );
+
+    if (!authSpec) {
+      throw new Error(`「${entry.shortName}」使用 API Key 或本机配置，无需退出账号登录。`);
+    }
+
+    const rawCmd = provider?.command?.trim() || entry.command;
+    const executable = resolveExecutable(rawCmd, extraPathsForCommand(rawCmd, entry.preset));
+    if (!executable) {
+      throw new Error(`尚未检测到「${entry.shortName}」可执行文件，请先安装或指定路径。`);
+    }
+
+    const extraEnv: Record<string, string> = {
+      ...(provider ? extractProviderConfigEnv(provider) : {}),
+    };
+    if (isIsolatedOAuth && provider && entry.multiSlotSpec?.oauthIsolation) {
+      const ensured = ensureIsolatedSlotDir({
+        dataDir: this.dataDir,
+        slotId: provider.id,
+        oauthSpec: entry.multiSlotSpec.oauthIsolation,
+        existingDir: slotMeta?.isolatedDir,
+      });
+      Object.assign(extraEnv, ensured.env);
+    }
+
+    if (preset === "codebuddy") {
+      await logoutCodeBuddy(executable, extendedEnv(extraEnv));
+      this.setAuthCache(targetProviderId, {
+        providerId: targetProviderId,
+        preset,
+        status: "unauthenticated",
+        checkedAt: Date.now(),
+      });
+      this.onProviderUpdated?.();
+      return { providerId: targetProviderId, preset, loggedOut: true };
+    }
+
+    if (authSpec.logoutArgs?.length) {
+      let res = await runExecFile(executable, authSpec.logoutArgs, 15_000, extraEnv);
+      if (res.code !== 0 && authSpec.fallbackLogoutArgs?.length) {
+        const retry = await runExecFile(executable, authSpec.fallbackLogoutArgs, 15_000, extraEnv);
+        if (retry.code === 0) res = retry;
+      }
+      const clearedIsolatedDir = isIsolatedOAuth ? this.clearManagedIsolatedSlotAuth(entry, provider) : false;
+      if (res.code === 0 || clearedIsolatedDir) {
+        this.setAuthCache(targetProviderId, {
+          providerId: targetProviderId,
+          preset,
+          status: "unauthenticated",
+          checkedAt: Date.now(),
+        });
+        this.onProviderUpdated?.();
+        return {
+          providerId: targetProviderId,
+          preset,
+          loggedOut: true,
+          ...(clearedIsolatedDir ? { clearedIsolatedDir: true } : {}),
+        };
+      }
+
+      // Some CLIs exit non-zero when already logged out. Re-probe before failing.
+      this.invalidateAuthCache(targetProviderId);
+      if (provider) {
+        const checked = await this.checkAuthStatus(provider, true).catch(() => undefined);
+        if (checked?.status === "unauthenticated") {
+          this.onProviderUpdated?.();
+          return { providerId: targetProviderId, preset, loggedOut: true };
+        }
+      }
+
+      const detail = stripAnsi(`${res.stderr}\n${res.stdout}`).trim().split(/\r?\n/).find(Boolean)?.slice(0, 200);
+      if (authSpec.logoutTerminalCommand) {
+        return {
+          providerId: targetProviderId,
+          preset,
+          loggedOut: false,
+          requiresTerminal: true,
+          terminalCommand: authSpec.logoutTerminalCommand,
+          ...(detail ? { detail } : {}),
+        };
+      }
+      throw new Error(detail ? `退出「${entry.shortName}」登录失败：${detail}` : `退出「${entry.shortName}」登录失败。`);
+    }
+
+    if (isIsolatedOAuth) {
+      const clearedIsolatedDir = this.clearManagedIsolatedSlotAuth(entry, provider);
+      this.setAuthCache(targetProviderId, {
+        providerId: targetProviderId,
+        preset,
+        status: "unauthenticated",
+        checkedAt: Date.now(),
+      });
+      this.onProviderUpdated?.();
+      return {
+        providerId: targetProviderId,
+        preset,
+        loggedOut: true,
+        ...(clearedIsolatedDir ? { clearedIsolatedDir: true } : {}),
+      };
+    }
+
+    this.invalidateAuthCache(targetProviderId);
+    return {
+      providerId: targetProviderId,
+      preset,
+      loggedOut: false,
+      requiresTerminal: true,
+      terminalCommand: authSpec.logoutTerminalCommand ?? authSpec.terminalCommand,
+    };
+  }
+
   startLogin(
     preset: RuntimePreset,
     provider?: RuntimeProviderRecord,
+    codeBuddySite: CodeBuddySite = "internal",
+    kimiRegion: "global" | "mainland-cn" = "mainland-cn",
+    options?: { reauth?: boolean },
   ): RuntimeLoginJob {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
@@ -735,6 +1197,7 @@ export class RuntimeLifecycleService {
       throw new Error(`尚未检测到「${entry.shortName}」可执行文件，请先安装或指定路径。`);
     }
 
+    const reauth = Boolean(options?.reauth);
     const slotMeta = provider ? getProviderSlotMeta(provider) : undefined;
     const loginExtraEnv: Record<string, string> = {
       ...(provider ? extractProviderConfigEnv(provider) : {}),
@@ -752,6 +1215,7 @@ export class RuntimeLifecycleService {
     const args = authSpec.mode === "device_or_qr" && authSpec.qrLoginArgs?.length
       ? [...authSpec.qrLoginArgs]
       : (authSpec.loginArgs ? [...authSpec.loginArgs] : []);
+    if (preset === "kimi") args.push("--region", kimiRegion);
     const displayCmd = args.length > 0 ? `${entry.command} ${args.join(" ")}` : entry.command;
     const targetProviderId = provider?.id ?? entry.id;
 
@@ -769,18 +1233,52 @@ export class RuntimeLifecycleService {
       providerId: targetProviderId,
       name: slotMeta?.slotLabel ? `${entry.shortName} · ${slotMeta.slotLabel}` : entry.shortName,
       mode: authSpec.mode,
+      ...(authSpec.mode === "browser_oauth" ? { opensBrowser: true } : {}),
       commandLine: displayCmd,
       status: "running",
       logs: [],
       startedAt: Date.now(),
     };
 
+    if (preset === "codebuddy") {
+      const controller = new AbortController();
+      record.opensBrowser = true;
+      this.loginJobs.set(jobId, { record, controller });
+      void signInCodeBuddy(executable, extendedEnv(loginExtraEnv), {
+        site: codeBuddySite, signal: controller.signal, reauth,
+        onUrl: url => { if (record.status === "running") record.authUrl = url; },
+      }).then(() => {
+        if (record.status !== "running") return;
+        record.status = "succeeded";
+        record.finishedAt = Date.now();
+        delete record.authUrl;
+        this.setAuthCache(record.providerId, {
+          providerId: record.providerId, preset, status: "authenticated", checkedAt: Date.now(),
+        });
+        this.onProviderUpdated?.();
+      }, failure => {
+        if (record.status !== "running") return;
+        record.status = "failed";
+        record.finishedAt = Date.now();
+        delete record.authUrl;
+        record.error = failure instanceof Error ? failure.message : "WorkBuddy 登录失败，请重试。";
+      });
+      return { ...record, logs: [] };
+    }
+
+    const privateAuth = authSpec.mode === "browser_oauth";
+    const clearPrivateAuth = () => {
+      if (!privateAuth) return;
+      delete record.authUrl;
+      delete record.deviceCode;
+    };
     const appendOutput = (chunk: string) => {
+      if (record.status !== "running") return;
       const clean = stripAnsi(chunk);
       for (const raw of clean.split(/\r?\n/)) {
         const line = raw.trim();
         if (!line) continue;
-        record.logs.push(line.slice(0, 400));
+        if (!privateAuth) record.logs.push(line.slice(0, 400));
         if (record.logs.length > 120) {
           record.logs.splice(0, record.logs.length - 120);
         }
@@ -794,54 +1292,87 @@ export class RuntimeLifecycleService {
       }
     };
 
-    const child = spawnRuntime(executable, args, {
-      env: extendedEnv(loginExtraEnv),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    const job: InternalLoginJob = { record, child };
+    const job: InternalLoginJob = { record };
     this.loginJobs.set(jobId, job);
 
-    child.stdout?.on("data", (buf) => appendOutput(String(buf)));
-    child.stderr?.on("data", (buf) => appendOutput(String(buf)));
-
-    job.timer = setTimeout(() => {
+    const launchLoginChild = () => {
       if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = "等待登录授权超时，请重试或改用终端完成登录。";
-      record.finishedAt = Date.now();
-      try { child.kill("SIGTERM"); } catch { /* ignore */ }
-    }, LOGIN_TIMEOUT_MS);
-    job.timer.unref();
+      const child = spawnRuntime(executable, args, {
+        env: extendedEnv(loginExtraEnv),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      job.child = child;
 
-    child.once("error", (err) => {
-      if (job.timer) clearTimeout(job.timer);
-      if (record.status !== "running") return;
-      record.status = "failed";
-      record.error = err.message || "无法启动登录进程。";
-      record.finishedAt = Date.now();
-    });
+      child.stdout?.on("data", (buf) => appendOutput(String(buf)));
+      child.stderr?.on("data", (buf) => appendOutput(String(buf)));
 
-    child.once("close", (code) => {
-      if (job.timer) clearTimeout(job.timer);
-      if (record.status !== "running") return;
-      if (code === 0) {
-        record.status = "succeeded";
-        record.finishedAt = Date.now();
-        this.authCache.set(record.providerId, {
-          providerId: record.providerId,
-          preset: entry.preset,
-          status: "authenticated",
-          checkedAt: Date.now(),
-        });
-        this.onProviderUpdated?.();
-      } else {
+      job.timer = setTimeout(() => {
+        if (record.status !== "running") return;
         record.status = "failed";
-        const tail = [...record.logs].reverse().find(Boolean);
-        record.error = tail || `登录进程未完成（退出码 ${code ?? -1}）。`;
+        record.error = "等待登录授权超时，请重新登录。";
+        clearPrivateAuth();
         record.finishedAt = Date.now();
-      }
-    });
+        try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      }, LOGIN_TIMEOUT_MS);
+      job.timer.unref();
+
+      child.once("error", (err) => {
+        if (job.timer) clearTimeout(job.timer);
+        if (record.status !== "running") return;
+        record.status = "failed";
+        record.error = err.message || "无法启动登录进程。";
+        clearPrivateAuth();
+        record.finishedAt = Date.now();
+      });
+
+      child.once("close", (code) => {
+        if (job.timer) clearTimeout(job.timer);
+        if (record.status !== "running") return;
+        clearPrivateAuth();
+        if (code === 0) {
+          record.status = "succeeded";
+          record.finishedAt = Date.now();
+          this.setAuthCache(record.providerId, {
+            providerId: record.providerId,
+            preset: entry.preset,
+            status: "authenticated",
+            checkedAt: Date.now(),
+          });
+          this.onProviderUpdated?.();
+        } else {
+          record.status = "failed";
+          const tail = [...record.logs].reverse().find(Boolean);
+          record.error = tail || `登录进程未完成（退出码 ${code ?? -1}）。`;
+          record.finishedAt = Date.now();
+        }
+      });
+    };
+
+    const shouldLogoutBeforeReauth = reauth && (
+      Boolean(authSpec.logoutArgs?.length)
+      || Boolean(provider && slotMeta?.authMode === "oauth_isolated" && entry.multiSlotSpec?.oauthIsolation)
+    );
+    if (shouldLogoutBeforeReauth) {
+      void (async () => {
+        try {
+          if (authSpec.logoutArgs?.length) {
+            const out = await runExecFile(executable, authSpec.logoutArgs, 10_000, loginExtraEnv);
+            if (out.code !== 0 && authSpec.fallbackLogoutArgs?.length) {
+              await runExecFile(executable, authSpec.fallbackLogoutArgs, 10_000, loginExtraEnv);
+            }
+          }
+          if (provider && slotMeta?.authMode === "oauth_isolated" && entry.multiSlotSpec?.oauthIsolation) {
+            this.clearManagedIsolatedSlotAuth(entry, provider);
+          }
+          this.invalidateAuthCache(targetProviderId);
+        } catch {
+          // Best-effort logout before re-auth; still proceed to fresh login.
+        }
+        launchLoginChild();
+      })();
+    } else {
+      launchLoginChild();
+    }
 
     return { ...record, logs: [...record.logs] };
   }
@@ -859,15 +1390,20 @@ export class RuntimeLifecycleService {
       if (job.timer) clearTimeout(job.timer);
       job.record.status = "cancelled";
       job.record.finishedAt = Date.now();
+      job.controller?.abort();
+      delete job.record.authUrl;
+      delete job.record.deviceCode;
+      delete job.record.qrDataUrl;
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
     }
     return { ...job.record, logs: [...job.record.logs] };
   }
 
-  /** Resolves the exact executable + login args + isolated env for explicit Terminal fallback on TUI-only CLIs. */
+  /** Resolves the exact executable + login/logout args + isolated env for explicit Terminal fallback on TUI-only CLIs. */
   resolveTerminalLoginCommand(
     preset: RuntimePreset,
     provider?: RuntimeProviderRecord,
+    action: "login" | "logout" = "login",
   ): { executable: string; args: string[]; display: string; env?: Record<string, string> } {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry?.authSpec) throw new Error(`未找到「${preset}」的登录配置。`);
@@ -890,7 +1426,10 @@ export class RuntimeLifecycleService {
       Object.assign(extraEnv, ensured.env);
     }
 
-    const parts = entry.authSpec.terminalCommand.trim().split(/\s+/);
+    const rawTemplate = action === "logout"
+      ? (entry.authSpec.logoutTerminalCommand ?? entry.authSpec.terminalCommand)
+      : entry.authSpec.terminalCommand;
+    const parts = rawTemplate.trim().split(/\s+/);
     const args = parts.slice(1);
     const envEntries = Object.entries(extraEnv);
     if (process.platform === "win32") {
@@ -908,7 +1447,7 @@ export class RuntimeLifecycleService {
     return {
       executable,
       args,
-      display: `${envPrefix}${entry.authSpec.terminalCommand}`,
+      display: `${envPrefix}${rawTemplate}`,
       ...(envEntries.length > 0 ? { env: extraEnv } : {}),
     };
   }
@@ -919,9 +1458,11 @@ export class RuntimeLifecycleService {
     }
     for (const job of this.loginJobs.values()) {
       if (job.timer) clearTimeout(job.timer);
+      job.controller?.abort();
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
     }
     this.installJobs.clear();
     this.loginJobs.clear();
+    this.authInFlight.clear();
   }
 }

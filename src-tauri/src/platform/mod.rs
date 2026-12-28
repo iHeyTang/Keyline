@@ -15,6 +15,19 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+pub(crate) fn webview_window<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    manager: &'a M,
+    label: impl Into<String>,
+    url: tauri::WebviewUrl,
+) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    let builder = tauri::WebviewWindowBuilder::new(manager, label, url);
+    #[cfg(target_os = "windows")]
+    if let Some(args) = software_webview_arguments() {
+        return builder.additional_browser_args(args);
+    }
+    builder
+}
+
 pub const CONTEXT_SHADOW_INSET: f64 = if cfg!(target_os = "macos") { 32.0 } else { 0.0 };
 pub const LAUNCHER_SHADOW_INSET: f64 = if cfg!(target_os = "macos") { 60.0 } else { 0.0 };
 
@@ -188,7 +201,7 @@ pub(crate) fn format_parent_label(path: &Path, home: Option<&Path>) -> String {
             return "~".to_owned();
         }
         if let Ok(rel) = parent.strip_prefix(h) {
-            let text = rel.to_string_lossy();
+            let text = rel.to_string_lossy().replace('\\', "/");
             if text.is_empty() {
                 return "~".to_owned();
             }

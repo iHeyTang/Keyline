@@ -12,10 +12,9 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-#[cfg(not(unix))]
-use std::process::Child;
-#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(not(unix))]
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 #[cfg(unix)]
@@ -36,8 +35,6 @@ use tauri::{
     http::{header, Method, Request, Response, StatusCode},
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
-#[cfg(not(unix))]
-use tauri::path::BaseDirectory;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -134,12 +131,11 @@ struct ContextGrant {
 }
 
 struct Worker {
-    #[cfg(unix)]
     daemon_pid: u32,
     #[cfg(unix)]
     socket_shutdown: Option<UnixStream>,
     #[cfg(not(unix))]
-    child: Child,
+    socket_shutdown: Option<TcpStream>,
     client: Arc<Client>,
 }
 
@@ -167,12 +163,8 @@ pub(crate) struct SendRequest {
     reply_to: Option<String>,
     task_id: Option<String>,
     topic_anchor_id: Option<String>,
-    channel_id: Option<String>,
-    agent_id: Option<String>,
-    #[serde(default)]
-    mentions: Vec<String>,
-    execution_safety_mode: Option<String>,
-    runtime_provider_id: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -500,12 +492,35 @@ impl AgentState {
             .ok_or_else(|| start_error().into())
     }
 
-    fn call(&self, app: &AppHandle, method: &'static str, args: Value) -> Reply {
+    fn call(&self, app: &AppHandle, method: &str, args: Value) -> Reply {
         let client = self.client(app)?;
         self.call_client(&client, method, args)
     }
 
-    fn call_client(&self, client: &Client, method: &'static str, args: Value) -> Reply {
+    fn call_with_options(
+        &self,
+        app: &AppHandle,
+        method: &str,
+        args: Value,
+        meta: Option<Value>,
+        timeout_override: Option<Duration>,
+    ) -> Reply {
+        let client = self.client(app)?;
+        self.call_client_with_options(&client, method, args, meta, timeout_override)
+    }
+
+    fn call_client(&self, client: &Client, method: &str, args: Value) -> Reply {
+        self.call_client_with_options(client, method, args, None, None)
+    }
+
+    fn call_client_with_options(
+        &self,
+        client: &Client,
+        method: &str,
+        args: Value,
+        meta: Option<Value>,
+        timeout_override: Option<Duration>,
+    ) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = bounded(1);
         {
@@ -522,24 +537,26 @@ impl AgentState {
             }
             pending.insert(id, reply);
         }
-        let timeout = rpc_timeout_for_method(method);
-        let result = client
-            .write(json!({ "id": id, "method": method, "args": args }))
-            .and_then(|()| {
-                response
-                    .recv_timeout(timeout)
-                    .map_err(|error| match error {
-                        RecvTimeoutError::Timeout => {
-                            eprintln!(
-                                "[keyline-agent] RPC timeout after {}s: method={}",
-                                timeout.as_secs(),
-                                method
-                            );
-                            rpc_timeout_error(method, timeout)
-                        }
-                        RecvTimeoutError::Disconnected => worker_error().into(),
-                    })?
-            });
+        let timeout = timeout_override.unwrap_or_else(|| rpc_timeout_for_method(method));
+        let mut frame = json!({ "id": id, "method": method, "args": args });
+        if let Some(meta_val) = meta {
+            frame["meta"] = meta_val;
+        }
+        let result = client.write(frame).and_then(|()| {
+            response
+                .recv_timeout(timeout)
+                .map_err(|error| match error {
+                    RecvTimeoutError::Timeout => {
+                        eprintln!(
+                            "[keyline-agent] RPC timeout after {}s: method={}",
+                            timeout.as_secs(),
+                            method
+                        );
+                        rpc_timeout_error(method, timeout)
+                    }
+                    RecvTimeoutError::Disconnected => worker_error().into(),
+                })?
+        });
         if let Ok(mut pending) = client.pending.lock() {
             pending.remove(&id);
         }
@@ -622,7 +639,6 @@ impl AgentState {
             runtime.worker.take()
         };
         drop(scheduler);
-        #[cfg(unix)]
         if let Some(worker) = worker {
             if preserve_daemon {
                 // UI-only hot swap: detach cleanly and keep the detached Agent daemon running.
@@ -643,13 +659,63 @@ impl AgentState {
                 wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(2_500));
             }
         }
-        #[cfg(not(unix))]
-        {
-            let _ = preserve_async;
-            drop(worker);
-        }
         if !preserve_daemon {
             credentials::ephemeral_secret_purge_all();
+        }
+    }
+
+    pub(crate) fn hot_restart_worker(&self, app: &AppHandle) -> Result<(), String> {
+        let old_worker = {
+            let mut runtime = self.runtime.lock().map_err(|_| worker_error())?;
+            if runtime.closed {
+                return Err(worker_error().into());
+            }
+            runtime.worker.take()
+        };
+        if let Some(worker) = old_worker {
+            let daemon_pid = worker.daemon_pid;
+            if worker.client.is_live() {
+                let _ = self.call_client(
+                    &worker.client,
+                    "daemon_shutdown",
+                    json!({
+                        "preserveAsyncCommands": true,
+                        "reason": "ota_runtime_swap",
+                    }),
+                );
+            }
+            drop(worker);
+            wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(3_500));
+        }
+
+        let boot_new = || -> Result<(), String> {
+            let client = self.client(app)?;
+            let _ = self.call_client(&client, "daemon_ping", json!({}))?;
+            Ok(())
+        };
+
+        match boot_new() {
+            Ok(()) => {
+                if let Some(ota) = app.try_state::<crate::ota::HotUiAssetState>() {
+                    let _ = ota.mark_runtime_healthy();
+                }
+                Ok(())
+            }
+            Err(boot_err) => {
+                eprintln!("[keyline-ota] New runtime failed health check ({boot_err}); attempting rollback");
+                if let (Some(ota), Ok(data_dir)) = (
+                    app.try_state::<crate::ota::HotUiAssetState>(),
+                    data_directory(app),
+                ) {
+                    if ota.rollback_trial_runtime(&data_dir).unwrap_or(false) {
+                        if let Ok(mut runtime) = self.runtime.lock() {
+                            runtime.worker.take();
+                        }
+                        let _ = boot_new();
+                    }
+                }
+                Err(boot_err)
+            }
         }
     }
 }
@@ -660,6 +726,16 @@ pub(crate) fn notify_browser_native_event(app: &AppHandle, event: Value) {
         return;
     };
     let _ = agent.call_client(&client, "browser_native_event", event);
+}
+
+fn timeout_from_class(class: Option<&str>) -> Option<Duration> {
+    match class?.trim() {
+        "ack" => Some(ACK_TIMEOUT),
+        "io" => Some(IO_RPC_TIMEOUT),
+        "long" => Some(LONG_RPC_TIMEOUT),
+        "extended" => Some(Duration::from_secs(150)),
+        _ => None,
+    }
 }
 
 fn rpc_timeout_for_method(method: &str) -> Duration {
@@ -679,6 +755,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "runtime_quota_status"
         | "runtime_discover"
         | "browser_tab_create"
+        | "browser_tab_reopen"
         | "plugin_capability_invoke"
         | "plugin_capability_decide"
         | "plugin_capability_open"
@@ -707,6 +784,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
         // sit around 10–30s or perform multi-step disk/git/network I/O.
         "runtime_probe"
+        | "runtime_setup_path"
+        | "runtime_install_start"
         | "runtime_models"
         | "runtime_keyline_model_set"
         | "runtime_slot_create"
@@ -722,6 +801,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_sync_chats"
         | "connector_send_to_channel"
         | "connector_digest_now"
+        | "connector_channel_set_linked_projects"
         | "connector_channel_history_search"
         | "plugin_inspect"
         | "plugin_import"
@@ -784,6 +864,9 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_workspace_ci_checks"
         | "matter_workspace_undo_list"
         | "matter_workspace_undo_restore"
+        | "matter_independent_verify"
+        | "matter_review_action"
+        | "workspace_migrate_legacy_chats"
         | "channel_rewind_to_run"
         | "workspace_files_search"
         | "workspace_backup_export"
@@ -792,6 +875,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_restore"
         | "browser_tab_activate"
         | "browser_tab_keep"
+        | "workbench_reference_create"
         | "browser_reference_create"
         | "browser_tab_close"
         | "browser_tabs_close_scope"
@@ -840,6 +924,7 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         | "background_snapshot"
         | "matter_list"
         | "matter_xray"
+        | "matter_navigation"
         | "activity_feed"
         | "inbox_list" => {
             if crate::i18n::is_en() {
@@ -914,14 +999,11 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join("agent"))
 }
 
-#[cfg(unix)]
 const DAEMON_MANIFEST_FILENAME: &str = "agent-daemon.json";
 #[cfg(unix)]
 const DAEMON_SOCKET_FILENAME: &str = "agent-daemon.sock";
-#[cfg(unix)]
 const DAEMON_STARTUP_ERROR_FILENAME: &str = "daemon-startup-error.json";
 
-#[cfg(unix)]
 fn read_daemon_startup_error(data_dir: &std::path::Path) -> Option<String> {
     let raw = fs::read_to_string(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME)).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
@@ -932,19 +1014,32 @@ fn read_daemon_startup_error(data_dir: &std::path::Path) -> Option<String> {
         Some(msg.to_owned())
     }
 }
-#[cfg(unix)]
+
 const DAEMON_PROTOCOL_VERSION: u64 = 1;
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonManifestFile {
     pid: u32,
+    #[cfg_attr(not(unix), allow(dead_code))]
     socket_path: String,
+    #[cfg_attr(unix, allow(dead_code))]
+    #[serde(default)]
+    port: Option<u16>,
     token: String,
     runtime_hash: String,
     #[serde(default)]
     protocol_version: u64,
+}
+
+fn read_daemon_manifest(data_dir: &std::path::Path) -> Option<DaemonManifestFile> {
+    let raw = fs::read_to_string(data_dir.join(DAEMON_MANIFEST_FILENAME)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn daemon_host_info_value(app: &AppHandle) -> Option<Value> {
+    app.try_state::<crate::ota::HotUiAssetState>()
+        .and_then(|ota| serde_json::to_value(ota.host_runtime_info()).ok())
 }
 
 #[cfg(unix)]
@@ -1040,25 +1135,23 @@ fn resolve_daemon_socket_path(data_dir: &std::path::Path) -> Result<PathBuf, Str
 }
 
 #[cfg(unix)]
-fn read_daemon_manifest(data_dir: &std::path::Path) -> Option<DaemonManifestFile> {
-    let raw = fs::read_to_string(data_dir.join(DAEMON_MANIFEST_FILENAME)).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-#[cfg(unix)]
-fn connect_and_handshake_daemon(
+fn connect_and_handshake_daemon_with_host_info(
     socket_path: &str,
     token: &str,
     client_role: &str,
+    host_info: Option<Value>,
 ) -> Result<BufReader<UnixStream>, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let hello = json!({
+    let mut hello = json!({
         "type": "hello",
         "token": token,
         "clientRole": client_role,
     });
+    if let Some(info) = host_info {
+        hello["hostInfo"] = info;
+    }
     let mut line = serde_json::to_vec(&hello).map_err(|_| protocol_error())?;
     line.push(b'\n');
     stream.write_all(&line).map_err(|e| e.to_string())?;
@@ -1079,6 +1172,15 @@ fn connect_and_handshake_daemon(
     let _ = reader.get_ref().set_read_timeout(None);
     let _ = reader.get_ref().set_write_timeout(None);
     Ok(reader)
+}
+
+#[cfg(unix)]
+fn connect_and_handshake_daemon(
+    socket_path: &str,
+    token: &str,
+    client_role: &str,
+) -> Result<BufReader<UnixStream>, String> {
+    connect_and_handshake_daemon_with_host_info(socket_path, token, client_role, None)
 }
 
 #[cfg(unix)]
@@ -1124,14 +1226,19 @@ impl Worker {
             start_error().to_owned()
         })?;
 
+        let host_info = daemon_host_info_value(app);
+
         // 1. Try attaching to an already-running compatible daemon (enables 0-interruption UI hot-swaps).
         if let Some(manifest) = read_daemon_manifest(&data_dir) {
             if manifest.protocol_version == DAEMON_PROTOCOL_VERSION && is_unix_pid_alive(manifest.pid)
             {
                 if manifest.runtime_hash == staged.runtime_hash {
-                    if let Ok(reader) =
-                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
-                    {
+                    if let Ok(reader) = connect_and_handshake_daemon_with_host_info(
+                        &manifest.socket_path,
+                        &manifest.token,
+                        "host",
+                        host_info.clone(),
+                    ) {
                         return Self::from_unix_stream(app, manifest.pid, reader);
                     }
                 } else {
@@ -1202,9 +1309,12 @@ impl Worker {
                 if manifest.pid == spawned_pid
                     && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
                 {
-                    if let Ok(reader) =
-                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
-                    {
+                    if let Ok(reader) = connect_and_handshake_daemon_with_host_info(
+                        &manifest.socket_path,
+                        &manifest.token,
+                        "host",
+                        host_info.clone(),
+                    ) {
                         connected = Some(reader);
                         break;
                     }
@@ -1314,54 +1424,122 @@ impl Drop for Worker {
 }
 
 #[cfg(not(unix))]
-fn worker_command(
-    app: &AppHandle,
-    launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
-) -> Result<Command, String> {
-    let runner = app
-        .path()
-        .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
-        .map_err(|_| start_error())?;
-    let data_dir = data_directory(app)?;
-    let mut directory = fs::DirBuilder::new();
-    directory.recursive(true);
-    directory.create(&data_dir).map_err(|_| start_error())?;
-    let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
-    // Node 22 can fail with EISDIR on verbatim drive paths during both
-    // module loading and task setup. The data root also feeds managed CLIs.
-    #[cfg(windows)]
-    let (runner, data_dir) = (dunce::simplified(&runner), dunce::simplified(&data_dir));
-    let node = std::env::current_exe()
-        .map_err(|_| start_error())?
-        .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
-    let mut command = Command::new(node);
-    command
-        .arg("--max-old-space-size=512")
-        .arg(runner)
-        .arg("--data-dir")
-        .arg(data_dir)
-        .env("KEYLINE_INSTANCE_ID", &app.config().identifier);
-    if let Some(ctx) = launch_ctx {
-        command
-            .arg("--launch-session-id")
-            .arg(&ctx.launch_session_id);
-        if let Some(reason) = ctx.abnormal_exit_reason {
-            command.arg("--abnormal-exit-reason").arg(reason);
-        }
-        if let Some(prev_id) = ctx.previous_session_id.as_deref() {
-            command.arg("--previous-session-id").arg(prev_id);
-        }
-        if let Some(prev_started_at) = ctx.previous_started_at {
-            command
-                .arg("--previous-session-started-at")
-                .arg(prev_started_at.to_string());
-        }
+fn is_windows_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
     }
     #[cfg(target_os = "windows")]
     {
-        command.creation_flags(0x08000000);
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE as u32
+        }
     }
-    Ok(command)
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_or_terminate_daemon_pid(pid: u32, graceful_wait: Duration) {
+    let deadline = Instant::now() + graceful_wait;
+    while Instant::now() < deadline {
+        if !is_windows_pid_alive(pid) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    #[cfg(target_os = "windows")]
+    if is_windows_pid_alive(pid) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                let _ = TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn connect_and_handshake_daemon_tcp(
+    port: u16,
+    token: &str,
+    client_role: &str,
+    host_info: Option<Value>,
+) -> Result<BufReader<TcpStream>, String> {
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let mut stream =
+        TcpStream::connect_timeout(&addr.into(), Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut hello = json!({
+        "type": "hello",
+        "token": token,
+        "clientRole": client_role,
+    });
+    if let Some(info) = host_info {
+        hello["hostInfo"] = info;
+    }
+    let mut line = serde_json::to_vec(&hello).map_err(|_| protocol_error())?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream);
+    let mut response_line = String::new();
+    let bytes = reader.read_line(&mut response_line).map_err(|e| e.to_string())?;
+    if bytes == 0 {
+        return Err("Daemon closed loopback connection during handshake.".into());
+    }
+    let welcome: Value = serde_json::from_str(&response_line).map_err(|_| protocol_error())?;
+    if welcome.get("type").and_then(Value::as_str) != Some("welcome") {
+        return Err("Daemon handshake rejected.".into());
+    }
+    let _ = reader.get_ref().set_read_timeout(None);
+    let _ = reader.get_ref().set_write_timeout(None);
+    Ok(reader)
+}
+
+#[cfg(not(unix))]
+fn shutdown_mismatched_daemon_tcp(manifest: &DaemonManifestFile) {
+    if let Some(port) = manifest.port {
+        if let Ok(mut reader) = connect_and_handshake_daemon_tcp(port, &manifest.token, "control", None) {
+            let stream = reader.get_mut();
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let req = json!({
+                "id": 1,
+                "method": "daemon_shutdown",
+                "args": {
+                    "preserveAsyncCommands": true,
+                    "reason": "runtime_hash_mismatch",
+                }
+            });
+            if let Ok(mut buf) = serde_json::to_vec(&req) {
+                buf.push(b'\n');
+                let _ = stream.write_all(&buf);
+                let _ = stream.flush();
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    wait_or_terminate_daemon_pid(manifest.pid, Duration::from_secs(3));
 }
 
 #[cfg(not(unix))]
@@ -1370,16 +1548,150 @@ impl Worker {
         app: &AppHandle,
         launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
     ) -> Result<Self, String> {
-        let child = worker_command(app, launch_ctx)?
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| start_error())?;
+        let data_dir = data_directory(app)?;
+        let mut directory = fs::DirBuilder::new();
+        directory.recursive(true);
+        directory.create(&data_dir).map_err(|_| start_error())?;
+        let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
+        #[cfg(windows)]
+        let data_dir = dunce::simplified(&data_dir).to_path_buf();
+
+        let staged = crate::updater::stage_content_addressed_runtime(app).map_err(|err| {
+            eprintln!("[keyline-agent] Failed to stage runtime: {err}");
+            start_error().to_owned()
+        })?;
+        let host_info = daemon_host_info_value(app);
+
+        // 1. Try attaching to an already-running compatible loopback daemon (enables 0-interruption UI hot-swaps on Windows).
+        if let Some(manifest) = read_daemon_manifest(&data_dir) {
+            if manifest.protocol_version == DAEMON_PROTOCOL_VERSION
+                && is_windows_pid_alive(manifest.pid)
+            {
+                if manifest.runtime_hash == staged.runtime_hash {
+                    if let Some(port) = manifest.port {
+                        if let Ok(reader) = connect_and_handshake_daemon_tcp(
+                            port,
+                            &manifest.token,
+                            "host",
+                            host_info.clone(),
+                        ) {
+                            return Self::from_tcp_stream(app, manifest.pid, reader);
+                        }
+                    }
+                } else {
+                    shutdown_mismatched_daemon_tcp(&manifest);
+                }
+            }
+        }
+
+        // 2. Spawn a detached Windows loopback daemon from the content-addressed runtime snapshot.
+        let _ = fs::remove_file(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME));
+        let mut command = Command::new(&staged.node_path);
+        command
+            .arg("--max-old-space-size=512")
+            .arg(&staged.runner_path)
+            .arg("--daemon")
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .arg("--socket")
+            .arg("tcp")
+            .arg("--runtime-hash")
+            .arg(&staged.runtime_hash)
+            .env("KEYLINE_INSTANCE_ID", &app.config().identifier)
+            .env("KEYLINE_LOCALE", if crate::i18n::is_en() { "en-US" } else { "zh-CN" })
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+
+        let stderr_cfg = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data_dir.join("daemon.log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        command.stderr(stderr_cfg);
+
+        if let Some(ctx) = launch_ctx {
+            command
+                .arg("--launch-session-id")
+                .arg(&ctx.launch_session_id);
+            if let Some(reason) = ctx.abnormal_exit_reason {
+                command.arg("--abnormal-exit-reason").arg(reason);
+            }
+            if let Some(prev_id) = ctx.previous_session_id.as_deref() {
+                command.arg("--previous-session-id").arg(prev_id);
+            }
+            if let Some(prev_started_at) = ctx.previous_started_at {
+                command
+                    .arg("--previous-session-started-at")
+                    .arg(prev_started_at.to_string());
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
+            command.creation_flags(0x08000000 | 0x00000200);
+        }
+
+        let mut child = command.spawn().map_err(|_| start_error())?;
+        let spawned_pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut connected = None;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                if let Some(detail) = read_daemon_startup_error(&data_dir) {
+                    return Err(detail);
+                }
+                return Err(start_error().into());
+            }
+            if let Some(manifest) = read_daemon_manifest(&data_dir) {
+                if manifest.pid == spawned_pid
+                    && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
+                {
+                    if let Some(port) = manifest.port {
+                        if let Ok(reader) = connect_and_handshake_daemon_tcp(
+                            port,
+                            &manifest.token,
+                            "host",
+                            host_info.clone(),
+                        ) {
+                            connected = Some(reader);
+                            break;
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        let Some(reader) = connected else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(start_error().into());
+        };
+
+        let _ = thread::Builder::new()
+            .name("keyline-daemon-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+
+        Self::from_tcp_stream(app, spawned_pid, reader)
+    }
+
+    fn from_tcp_stream(
+        app: &AppHandle,
+        daemon_pid: u32,
+        mut reader_buf: BufReader<TcpStream>,
+    ) -> Result<Self, String> {
+        let stream = reader_buf.get_ref();
+        let mut write_stream = stream.try_clone().map_err(|_| start_error())?;
+        let shutdown_handle = stream.try_clone().map_err(|_| start_error())?;
         let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
         let (stop, stopped) = bounded::<()>(1);
-        let mut worker = Self {
-            child,
+        let worker = Self {
+            daemon_pid,
+            socket_shutdown: Some(shutdown_handle),
             client: Arc::new(Client {
                 app: app.clone(),
                 input,
@@ -1390,8 +1702,7 @@ impl Worker {
                 tool_count: AtomicUsize::new(0),
             }),
         };
-        let stdout = worker.child.stdout.take().ok_or_else(start_error)?;
-        let mut stdin = worker.child.stdin.take().ok_or_else(start_error)?;
+
         let writer = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-write".into())
@@ -1401,23 +1712,24 @@ impl Worker {
                         recv(stopped) -> _ => break,
                         recv(frames) -> frame => {
                             let Ok(frame) = frame else { break };
-                            if !writer.is_live() || stdin.write_all(&frame).is_err() {
+                            if !writer.is_live() || write_stream.write_all(&frame).is_err() {
                                 break;
                             }
                         }
                     }
                 }
+                let _ = write_stream.shutdown(Shutdown::Both);
                 writer.disconnect(true);
             })
             .map_err(|_| start_error())?;
+
         let reader = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-read".into())
             .spawn(move || {
-                let mut stdout = BufReader::new(stdout);
                 while reader.is_live() {
                     let mut line = Vec::new();
-                    let valid_size = stdout
+                    let valid_size = reader_buf
                         .by_ref()
                         .take((MAX_RPC_LINE + 1) as u64)
                         .read_until(b'\n', &mut line)
@@ -1435,6 +1747,7 @@ impl Worker {
                 reader.disconnect(true);
             })
             .map_err(|_| start_error())?;
+
         Ok(worker)
     }
 }
@@ -1443,8 +1756,9 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.client.disconnect(false);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(stream) = self.socket_shutdown.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -1533,18 +1847,53 @@ impl Client {
             }
             return true;
         }
+        if let Some(event_name) = frame.get("event").and_then(Value::as_str).map(str::to_owned) {
+            if frame.get("route").is_some_and(Value::is_object) {
+                let route = frame["route"].take();
+                let payload = frame["payload"].take();
+                let visible_only = route
+                    .get("visibleOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(targets) = route.get("targets").and_then(Value::as_array) {
+                    let is_visible = |label: &str| {
+                        self.app
+                            .get_webview_window(label)
+                            .is_some_and(|win| win.is_visible().unwrap_or(false))
+                    };
+                    for target in targets.iter().filter_map(Value::as_str) {
+                        if target == "*" {
+                            for label in self.app.webview_windows().keys() {
+                                if !visible_only || is_visible(label) {
+                                    let _ = self.app.emit_to(label.as_str(), &event_name, payload.clone());
+                                }
+                            }
+                        } else if target == "pinned-tool-*" {
+                            for label in self.app.webview_windows().keys() {
+                                if crate::launcher::pinned::is_pinned_label(label)
+                                    && (!visible_only || is_visible(label))
+                                {
+                                    let _ = self.app.emit_to(label.as_str(), &event_name, payload.clone());
+                                }
+                            }
+                        } else if !visible_only || is_visible(target) {
+                            let _ = self.app.emit_to(target, &event_name, payload.clone());
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
         if frame.get("event").and_then(Value::as_str) == Some("agent-delta") {
             let payload = frame["payload"].take();
-            if self
-                .app
-                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
-                .is_some_and(|win| win.is_visible().unwrap_or(false))
-            {
-                let _ = self.app.emit_to(
-                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                    "agent-delta",
-                    payload,
-                );
+            for label in [crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL, "launcher"] {
+                if self
+                    .app
+                    .get_webview_window(label)
+                    .is_some_and(|win| win.is_visible().unwrap_or(false))
+                {
+                    let _ = self.app.emit_to(label, "agent-delta", payload.clone());
+                }
             }
             return true;
         }
@@ -1556,7 +1905,15 @@ impl Client {
                 .is_some_and(|runs| {
                     runs.iter()
                         .any(|run| run.get("status").and_then(Value::as_str) == Some("running"))
-                });
+                })
+                || payload
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tasks| {
+                        tasks
+                            .iter()
+                            .any(|task| task.get("status").and_then(Value::as_str) == Some("running"))
+                    });
             let is_visible = |label: &str| {
                 self.app
                     .get_webview_window(label)
@@ -1658,6 +2015,7 @@ impl Client {
             Some("cloud-state-update") => Some("cloud-state-update"),
             Some("plugin-event") => Some("plugin-event"),
             Some("plugin-capabilities-changed") => Some("plugin-capabilities-changed"),
+            Some("learning-receipt") => Some("learning-receipt"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {
@@ -1982,6 +2340,109 @@ impl Client {
             }
             return;
         }
+        if matches!(
+            method.as_str(),
+            "ota.host_info"
+                | "ota.stage_bundle"
+                | "ota.apply_update"
+                | "ota.set_channel"
+                | "ota.rollback_to_embedded"
+        ) {
+            let client = self.clone();
+            let backup_id = id.clone();
+            if thread::Builder::new()
+                .name("keyline-ota-host".into())
+                .spawn(move || {
+                    let ota = client.app.state::<crate::ota::HotUiAssetState>();
+                    let result: Reply = match method.as_str() {
+                        "ota.host_info" => serde_json::to_value(ota.host_runtime_info())
+                            .map_err(|e| e.to_string()),
+                        "ota.stage_bundle" => {
+                            let res = ota.stage_verified_bundle(args);
+                            if res.is_ok() {
+                                let _ = client
+                                    .app
+                                    .emit("ota-state-changed", ota.host_runtime_info());
+                            }
+                            res
+                        }
+                        "ota.set_channel" => {
+                            let channel = args
+                                .get("channel")
+                                .and_then(Value::as_str)
+                                .unwrap_or("stable");
+                            ota.set_channel(channel).and_then(|info| {
+                                let _ = client.app.emit("ota-state-changed", &info);
+                                serde_json::to_value(info).map_err(|e| e.to_string())
+                            })
+                        }
+                        "ota.rollback_to_embedded" => {
+                            ota.rollback_all_to_embedded().and_then(|info| {
+                                crate::ota::reload_all_ui_webviews(&client.app);
+                                let _ = client.app.emit("ota-state-changed", &info);
+                                serde_json::to_value(info).map_err(|e| e.to_string())
+                            })
+                        }
+                        "ota.apply_update" => {
+                            let has_pending_runtime = ota.has_pending_runtime();
+                            if !has_pending_runtime {
+                                match ota.activate_pending_ui_live() {
+                                    Ok(Some(trial_ver)) => {
+                                        crate::ota::arm_ui_boot_watchdog(&client.app, trial_ver);
+                                        crate::ota::reload_all_ui_webviews(&client.app);
+                                        let info = ota.host_runtime_info();
+                                        let _ = client.app.emit("ota-state-changed", &info);
+                                        Ok(json!({
+                                            "ok": true,
+                                            "mode": "ui_only",
+                                            "info": info,
+                                        }))
+                                    }
+                                    Ok(None) => Err("当前没有待生效的界面热更包。".into()),
+                                    Err(err) => Err(err),
+                                }
+                            } else {
+                                match ota.promote_pending_runtime() {
+                                    Ok(Some(rt_record)) => {
+                                        let ui_trial = ota.activate_pending_ui_live().ok().flatten();
+                                        let app_clone = client.app.clone();
+                                        let _ = thread::Builder::new()
+                                            .name("keyline-ota-runtime-swap".into())
+                                            .spawn(move || {
+                                                thread::sleep(Duration::from_millis(80));
+                                                let _ = app_clone
+                                                    .state::<AgentState>()
+                                                    .hot_restart_worker(&app_clone);
+                                                if let Some(ui_ver) = ui_trial {
+                                                    crate::ota::arm_ui_boot_watchdog(&app_clone, ui_ver);
+                                                    crate::ota::reload_all_ui_webviews(&app_clone);
+                                                }
+                                                let info = app_clone
+                                                    .state::<crate::ota::HotUiAssetState>()
+                                                    .host_runtime_info();
+                                                let _ = app_clone.emit("ota-state-changed", &info);
+                                            });
+                                        Ok(json!({
+                                            "ok": true,
+                                            "mode": "runtime_swap",
+                                            "runtimeVersion": rt_record.version,
+                                        }))
+                                    }
+                                    Ok(None) => Err("当前没有待生效的后台热更包。".into()),
+                                    Err(err) => Err(err),
+                                }
+                            }
+                        }
+                        _ => Err("未知 OTA 宿主操作。".into()),
+                    };
+                    client.finish_host_call(id, result);
+                })
+                .is_err()
+            {
+                self.finish_host_call(backup_id, Err("无法执行 OTA 宿主操作。".into()));
+            }
+            return;
+        }
         if matches!(method.as_str(), "app.request_exit" | "app.apply_staged_update") {
             let client = self.clone();
             let backup_id = id.clone();
@@ -2175,510 +2636,48 @@ fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
     Ok(window.app_handle().clone())
 }
 
-const WORKSPACE_RPC_METHODS: &[&str] = &[
-    "runtime_providers_list",
-    "runtime_provider_upsert",
-    "runtime_provider_delete",
-    "runtime_slot_create",
-    "runtime_slot_update",
-    "runtime_slot_delete",
-    "runtime_slot_clear_cooldown",
-    "runtime_pool_settings_get",
-    "runtime_pool_settings_update",
-    "runtime_probe",
-    "runtime_discover",
-    "runtime_check_updates",
-    "runtime_auth_status",
-    "runtime_quota_status",
-    "runtime_install_start",
-    "runtime_install_status",
-    "runtime_install_list",
-    "runtime_install_cancel",
-    "runtime_login_start",
-    "runtime_login_status",
-    "runtime_login_cancel",
-    "runtime_terminal_login_command",
-    "runtime_models",
-    "runtime_keyline_model_set",
-    "agents_list",
-    "agent_get",
-    "agent_workspace_info",
-    "workspace_files_list",
-    "workspace_files_search",
-    "workspace_file_read",
-    "agent_upsert",
-    "agent_archive",
-    "agents_reorder",
-    "skills_list",
-    "skills_reload",
-    "skills_discover_local",
-    "skills_remote_browse",
-    "skill_install_remote",
-    "skills_check_updates",
-    "skill_sync_upstream",
-    "skills_sync_all_upstream",
-    "skill_set_enabled",
-    "skill_import",
-    "skill_import_dir",
-    "skill_scaffold",
-    "skill_upsert",
-    "skill_read_file",
-    "skill_write_file",
-    "skill_delete_file",
-    "skill_resolve_dir",
-    "skill_remove",
-    "mcp_servers_list",
-    "mcp_server_upsert",
-    "mcp_server_delete",
-    "mcp_server_test",
-    "usage_summary",
-    "usage_analytics_summary",
-    "subtask_reassign",
-    "subtask_skip",
-    "subtask_add",
-    "matter_ledger_patch",
-    "matter_ledger_reconcile",
-    "endpoints_list",
-    "endpoint_upsert",
-    "endpoint_toggle",
-    "endpoint_delete",
-    "endpoint_sync_now",
-    "connector_platforms_list",
-    "connector_provider_ui_list",
-    "plugins_list",
-    "plugin_capability_list",
-    "plugin_capability_dismiss_reminders",
-    "plugin_capability_skill",
-    "plugin_capability_grant",
-    "plugin_capability_invoke",
-    "plugin_capability_decide",
-    "plugin_capability_refresh",
-    "plugin_capability_open",
-    "plugin_capability_reference",
-    "plugin_capability_auth",
-    "plugin_capability_subscription",
-    "plugin_capability_flow_status",
-    "plugin_capability_flow_upsert",
-    "feishu_oauth_begin",
-    "feishu_oauth_poll",
-    "plugin_inspect",
-    "plugin_import",
-    "plugin_toggle",
-    "plugin_uninstall",
-    "plugin_sidecar_install",
-    "plugin_sidecar_status",
-    "plugin_sidecar_install_cancel",
-    "plugin_sidecar_install_list",
-    "plugin_project_settings_list",
-    "plugin_project_settings_set",
-    "plugin_workspace_contributions",
-    "plugin_panel_html",
-    "plugin_island_snapshot",
-    "plugin_island_refresh",
-    "plugin_island_action",
-    "plugin_island_widget_html",
-    "plugin_readme",
-    "plugin_micro_tool_html",
-    "host_locale_set",
-    "plugin_rpc",
-    "plugin_action_invoke",
-    "execution_backends_list",
-    "execution_backend_binding_get",
-    "execution_backend_binding_set",
-    "execution_backend_probe",
-    "execution_backend_port_forward",
-    "github_status",
-    "github_repos_list",
-    "github_gh_cli_inspect",
-    "github_gh_cli_import",
-    "connectors_list",
-    "connector_upsert",
-    "connector_toggle",
-    "connector_delete",
-    "connector_test",
-    "connector_qr_begin",
-    "connector_qr_image",
-    "connector_qr_poll",
-    "connector_qr_cancel",
-    "connector_sync_now",
-    "connector_sync_chats",
-    "connector_send_to_channel",
-    "connector_system_wake",
-    "connector_channels_list",
-    "connector_events_list",
-    "connector_digest_now",
-    "connector_channel_history_search",
-    "channels_list",
-    "channel_get",
-    "channel_create",
-    "channel_update",
-    "channel_members_set",
-    "channel_sessions_list",
-    "channel_session_upsert",
-    "channel_session_reset",
-    "mailbox_send",
-    "mailbox_list",
-    "mailbox_mark_read",
-    "task_dependency_add",
-    "task_dependency_remove",
-    "task_dependencies_list",
-    "task_review_create",
-    "task_review_decide",
-    "task_review_submit",
-    "task_reviews_list",
-    "approval_create",
-    "approval_resolve",
-    "approvals_list",
-    "run_logs",
-    "run_tool_image_resolve",
-    "run_tool_image_read",
-    "channel_workspace_bundle",
-    "quick_actions_list",
-    "quick_action_upsert",
-    "quick_action_set_project",
-    "quick_action_delete",
-    "launcher_pins_get",
-    "launcher_pins_set",
-    "activity_feed",
-    "agent_set_extensions",
-    "agent_set_secretary",
-    "secretary_topic_create",
-    "matter_list",
-    "matter_xray",
-    "async_command_status",
-    "async_command_cancel",
-    "wakeup_watch_list",
-    "wakeup_watch_check_now",
-    "wakeup_watch_trigger_now",
-    "wakeup_watch_cancel",
-    "wakeup_watch_signal",
-    "matter_create",
-    "matter_rename",
-    "matter_set_project",
-    "matter_set_owner",
-    "matter_set_safety_mode",
-    "matter_instruct",
-    "matter_prioritize_followup",
-    "matter_cancel_followup",
-    "matter_stop_turn",
-    "matter_mark_viewed",
-    "matter_set_disposition",
-    "matter_retry_with_runtime",
-    "matter_distill_draft",
-    "matter_delete",
-    "projects_list",
-    "project_upsert",
-    "project_bootstrap_task",
-    "projects_reorder",
-    "project_wiki_tree",
-    "project_wiki_read",
-    "project_wiki_write",
-    "project_wiki_save_file",
-    "project_wiki_mkdir",
-    "project_wiki_rename",
-    "project_wiki_delete",
-    "project_wiki_promote_doc",
-    "project_wiki_history",
-    "project_wiki_diff",
-    "project_wiki_rollback",
-    "project_wiki_rollback_matter",
-    "project_wiki_audit",
-    "project_wiki_resolve_proposal",
-    "project_wiki_set_protection",
-    "project_set_archived",
-    "project_delete",
-    "all_tasks_list",
-    "tools_list",
-    "tool_upsert",
-    "tool_set_enabled",
-    "tool_set_launcher",
-    "tool_set_project",
-    "tool_set_scope",
-    "tool_delete",
-    "tools_sync_builtins",
-    "tool_inspect_import",
-    "tool_import_package",
-    "tool_import_ktool",
-    "tool_export_package",
-    "tool_data_info",
-    "tool_data_clear",
-    "tool_data_resolve_dir",
-    "tool_source_resolve_dir",
-    "tool_run",
-    "tool_embed_get",
-    "tool_extract_table",
-    "tool_a2ui_init",
-    "tool_a2ui_action",
-    "tool_a2ui_close",
-    "tool_record_human_run",
-    "doc_list",
-    "doc_get",
-    "doc_upsert",
-    "doc_revisions",
-    "doc_set_status",
-    "doc_delete",
-    "inbox_list",
-    "inbox_dismiss",
-    "organizations_list",
-    "organization_upsert",
-    "organization_delete",
-    "organization_set_active",
-    "schedule_create",
-    "schedule_update",
-    "schedule_set_enabled",
-    "schedule_delete",
-    "schedule_run_now",
-    "schedule_history",
-    "automation_tasks_list",
-    "automation_delivery_get",
-    "automation_delivery_retry",
-    "automation_delivery_confirm",
-    "memory_list",
-    "memory_update",
-    "memory_delete",
-    "partner_architect_draft",
-    "partner_creation_start",
-    "partner_creation_action",
-    "partner_sandbox_test",
-    "matter_workspace_diff",
-    "matter_workspace_apply",
-    "matter_workspace_discard",
-    "matter_set_workspace_path",
-    "matter_workspace_delivery_profile",
-    "matter_workspace_create_pr",
-    "matter_workspace_ci_checks",
-    "matter_workspace_undo_list",
-    "matter_workspace_undo_restore",
-    "channel_rewind_to_run",
-    "context_quick_run",
-    "context_quick_abort",
-    "quick_action_routing_get",
-    "quick_action_routing_update",
-    "remote_approval_settings_get",
-    "remote_approval_settings_update",
-    "workspace_fulltext_search",
-    "workspace_backup_export",
-    "first_use_account",
-    "first_use_begin",
-    "workspace_backup_inspect",
-    "workspace_backup_restore",
-    "workspace_backup_export_v2",
-    "workspace_backup_inspect_v2",
-    "workspace_backup_restore_v2",
-    "workspace_snapshots_list",
-    "workspace_snapshot_create",
-    "workspace_snapshot_restore",
-    "workspace_snapshot_delete",
-    "workspace_sync_config_get",
-    "workspace_sync_config_update",
-    "workspace_sync_run",
-    "workspace_sync_detect_providers",
-    "workspace_sync_test_connection",
-    "workspace_sync_secret_set",
-    "workspace_sync_secret_clear",
-    "workspace_sync_ownership_list",
-    "workspace_sync_claim_owner",
-    "workspace_sync_conflicts_list",
-    "workspace_sync_conflict_resolve",
-    "cloud_status_get",
-    "cloud_remote_workspace",
-    "cloud_remote_watch",
-    "cloud_projection_set",
-    "cloud_entitlements_get",
-    "cloud_server_url_set",
-    "cloud_auth_send_code",
-    "cloud_auth_verify_code",
-    "cloud_auth_oauth_start",
-    "cloud_auth_oauth_complete",
-    "cloud_auth_logout",
-    "cloud_devices_refresh",
-    "cloud_device_remark",
-    "cloud_device_kick",
-    "cloud_workstation_dispatch",
-    "cloud_workstation_stop",
-    "cloud_approval_resolve",
-    "cloud_engine_consistency",
-    "team_list",
-    "team_create",
-    "team_join",
-    "personal_files",
-    "personal_file_upload",
-    "personal_file_download",
-    "personal_file_remove",
-    "personal_file_share",
-    "personal_resources",
-    "personal_resource_download",
-    "personal_resource_remove",
-    "personal_resource_share",
-    "personal_resource_unshare",
-    "team_files",
-    "team_file_upload",
-    "team_file_download",
-    "team_file_remove",
-    "space_sync_memberships",
-    "space_bind_cloud",
-    "space_detail_get",
-    "space_update_remote",
-    "space_members_list",
-    "space_member_update_role",
-    "space_member_remove",
-    "space_leave",
-    "space_delete_remote",
-    "space_invites_list",
-    "space_invite_create",
-    "space_invite_revoke",
-    "space_invite_preview",
-    "space_invite_accept",
-    "proactive_help",
-    "proactive_revision",
-    "schedule_revision",
-    "trigger_revision",
-    "proactive_settings",
-    "proactive_tool",
-    "proactive_draft_save",
-    "proactive_draft_preview",
-    "work_history_scope",
-    "work_history_search",
-    "work_history_get",
-    "work_history_read",
-    "work_history_document",
-    "work_history_save",
-    "recommendation_catalog",
-    "official_kit_archive",
-    "marketplace_catalog_list",
-    "marketplace_template_detail",
-    "marketplace_mine_list",
-    "marketplace_installed_list",
-    "marketplace_check_updates",
-    "marketplace_preflight_pack",
-    "marketplace_export_kpack",
-    "marketplace_publish",
-    "marketplace_update_published",
-    "marketplace_delete_published",
-    "marketplace_toggle_star",
-    "marketplace_report",
-    "marketplace_inspect_template",
-    "marketplace_install_remix",
-    "audit_trail_list",
-    "audit_trail_summary",
-    "audit_trail_export",
-    "audit_trail_clear",
-    "os_sandbox_settings_get",
-    "os_sandbox_settings_update",
-    "mcp_elicitation_grants_list",
-    "mcp_elicitation_grant_revoke",
-    "mcp_elicitation_grants_clear",
-    "runtime_command_grants_list",
-    "runtime_command_grant_revoke",
-    "runtime_command_grants_clear",
-    "adaptive_approval_policy_get",
-    "adaptive_approval_policy_set_mode",
-    "adaptive_approval_rule_update",
-    "adaptive_approval_rule_delete",
-    "adaptive_approval_policy_clear",
-    "adaptive_approval_tighten_from_audit",
-    "adaptive_approval_policy_curate_now",
-    "budget_routing_get",
-    "budget_routing_update",
-    "budget_routing_preview",
-    "system_assistant_settings_get",
-    "system_assistant_settings_update",
-    "micro_tool_draft",
-    "micro_tool_test",
-    "micro_tool_publish",
-    "tool_chain_run",
-    "memory_audit_conflicts",
-    "memory_consolidate",
-    "matter_extract_wiki_adr",
-    "matter_get_trace_for_distill",
-    "automation_insights_get",
-    "watcher_list",
-    "watcher_create",
-    "watcher_update",
-    "watcher_set_enabled",
-    "watcher_delete",
-    "watcher_scan_now",
-    "github_watchers_list",
-    "github_watcher_create",
-    "github_watcher_update",
-    "github_watcher_set_enabled",
-    "github_watcher_delete",
-    "github_watcher_poll_now",
-    "automation_draft_from_text",
-    "automation_apply_draft",
-    "automation_webhook_trigger",
-    "feishu_bitable_inspect",
-    "feishu_bitable_records",
-    "feishu_bitable_update_record",
-    "feishu_bitable_create_record",
-    "feishu_doc_comment",
-    "signal_flows_list",
-    "signal_flow_upsert",
-    "signal_flow_delivery_save",
-    "signal_flow_delivery_confirm_approval",
-    "signal_flow_delivery_inspect",
-    "signal_flow_delivery_retry",
-    "signal_flow_set_enabled",
-    "signal_flow_delete",
-    "signal_flow_poll_now",
-    "signal_flow_dry_run",
-    "signal_flow_runs_list",
-    "signal_flow_entities_list",
-    "signal_flow_entity_set_status",
-    "signal_flow_entity_reset",
-    "signal_flow_settings_get",
-    "signal_flow_settings_update",
-    "staged_actions_list",
-    "staged_action_create",
-    "staged_action_update",
-    "staged_action_cancel",
-    "staged_action_execute",
-    "staged_actions_execute_batch",
-    "browser_status",
-    "browser_tab_create",
-    "browser_tab_activate",
-    "browser_tab_keep",
-    "browser_reference_create",
-    "browser_tab_navigate",
-    "browser_tab_close",
-    "browser_tabs_close_scope",
-    "browser_tabs_close_all",
-    "browser_takeover_begin",
-    "browser_takeover_resume",
-    "browser_visible_tab",
-    "browser_capture_view",
-    "browser_extract_context",
-    "browser_element_picker_start",
-    "browser_element_picker_poll",
-    "browser_element_picker_stop",
-    "browser_watch_page",
-    "browser_record_start",
-    "browser_record_stop",
-    "browser_export_recorded_playbook",
-    "web_watcher_list",
-    "web_watcher_create",
-    "web_watcher_update",
-    "web_watcher_set_enabled",
-    "web_watcher_delete",
-    "web_watcher_poll_now",
-    "apple_ecosystem_status",
-    "apple_calendar_events",
-    "apple_calendar_create",
-    "apple_reminders_list",
-    "apple_reminders_create",
-    "apple_mail_search",
-    "app_update_check",
-    "app_diagnostics_export",
-    "cli_bridge_status",
-    "abnormal_exit_recovery_get",
-    "abnormal_exit_recovery_resume",
-    "abnormal_exit_recovery_dismiss",
-    "runtime_work_status",
-    "update_state_get",
-    "staged_update_dismiss",
-    "update_set_drain_mode",
-    "update_apply_now",
+// Internal Rust-to-Daemon control RPCs that WebView windows may never invoke directly.
+const INTERNAL_ONLY_RPC_METHODS: &[&str] = &[
+    "daemon_ping",
+    "daemon_shutdown",
+    "background_tick",
+    "browser_native_event",
+    "request_lookup",
+    "background_request_lookup",
+    "tool_source_from_picker",
+    "artifact_path",
 ];
+
+fn is_valid_workspace_rpc_method(method: &str) -> bool {
+    let bytes = method.as_bytes();
+    if !(2..=96).contains(&bytes.len()) {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return false;
+    }
+    !INTERNAL_ONLY_RPC_METHODS.contains(&method)
+}
+
+fn normalize_caller_role(label: &str) -> Option<&'static str> {
+    match label {
+        crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL => Some("workspace"),
+        "launcher" => Some("launcher"),
+        "settings" => Some("settings"),
+        crate::launcher::SCREENSHOT_WINDOW_LABEL => Some("screenshot"),
+        crate::launcher::DESKTOP_PET_WINDOW_LABEL => Some("pet"),
+        crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL => Some("island"),
+        "context" => Some("context"),
+        other if crate::launcher::pinned::is_pinned_label(other) => Some("pinned-tool"),
+        _ => None,
+    }
+}
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     const MAX_QUICK_IMAGES: usize = 4;
@@ -2794,68 +2793,6 @@ fn settings_receives_plugin_event(event: &str) -> bool {
     matches!(event, "plugin-event" | "plugin-capabilities-changed")
 }
 
-fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
-    if method.starts_with("signal_flow_delivery_")
-        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch")
-    {
-        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
-    }
-    if method.starts_with("proactive_") || matches!(method, "schedule_revision" | "trigger_revision") {
-        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-            || (label == "settings" && method == "proactive_settings");
-    }
-    matches!(
-        label,
-        "launcher"
-            | "settings"
-            | crate::launcher::SCREENSHOT_WINDOW_LABEL
-            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
-            | crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
-    ) || (label == "context"
-        && matches!(
-            method,
-            "channels_list"
-                | "agents_list"
-                | "organizations_list"
-                | "quick_actions_list"
-                | "quick_action_routing_get"
-                | "context_quick_run"
-                | "context_quick_abort"
-                | "matter_create"
-                | "work_history_search"
-                | "work_history_get"
-                | "work_history_document"
-                | "work_history_read"
-                | "tool_extract_table"
-                | "recommendation_catalog"
-                | "tools_list"
-                | "tool_run"
-        ))
-        || (crate::launcher::pinned::is_pinned_label(label)
-            && matches!(
-                method,
-                "tools_list"
-                    | "tool_run"
-                    | "work_history_scope"
-                    | "work_history_search"
-                    | "work_history_get"
-                    | "work_history_read"
-                    | "work_history_save"
-                    | "tool_embed_get"
-                    | "tool_extract_table"
-                    | "tool_a2ui_init"
-                    | "tool_a2ui_action"
-                    | "tool_a2ui_close"
-                    | "tool_record_human_run"
-                    | "tool_set_launcher"
-                    | "tool_export_package"
-                    | "tool_data_info"
-                    | "plugin_micro_tool_html"
-                    | "plugin_rpc"
-            ))
-}
-
 // Only return the active workspace's fields needed for desktop matching.
 fn context_project_choices(mut projects: Value, org_id: &str) -> Value {
     let Some(items) = projects.as_array_mut() else {
@@ -2890,24 +2827,22 @@ pub(crate) async fn agent_workspace_rpc(
     window: WebviewWindow,
     method: String,
     args: Option<Value>,
+    timeout_class: Option<String>,
+    stage_attachments: Option<bool>,
 ) -> Reply {
-    let label = window.label();
-    let allowed_window = is_allowed_workspace_rpc_window(label, method.as_str());
-    if !allowed_window {
+    let label = window.label().to_owned();
+    let Some(caller_role) = normalize_caller_role(label.as_str()) else {
         return Err(crate::i18n::tr(
             "当前窗口无权调用工作台接口。",
             "This window does not have permission to invoke Workspace APIs.",
         )
         .into());
-    }
-    let Some(&static_method) = WORKSPACE_RPC_METHODS
-        .iter()
-        .find(|&&candidate| candidate == method)
-    else {
+    };
+    if !is_valid_workspace_rpc_method(method.as_str()) {
         return Err(
             crate::i18n::tr("不支持的工作台方法。", "Unsupported Workspace method.").into(),
         );
-    };
+    }
     let mut payload = args.unwrap_or_else(|| json!({}));
     if !payload.is_object() {
         return Err(crate::i18n::tr(
@@ -2916,9 +2851,21 @@ pub(crate) async fn agent_workspace_rpc(
         )
         .into());
     }
-    if label == "context" && static_method == "quick_action_routing_get" {
+    let caller_meta = json!({
+        "callerRole": caller_role,
+        "callerWindow": label,
+    });
+    let timeout_override = timeout_from_class(timeout_class.as_deref());
+    if caller_role == "context" && method == "quick_action_routing_get" {
         let app = window.app_handle();
-        let mut routing = invoke(app.clone(), static_method, json!({})).await?;
+        let mut routing = invoke_with_options(
+            app.clone(),
+            method.clone(),
+            json!({}),
+            Some(caller_meta),
+            timeout_override,
+        )
+        .await?;
         if let Some(org_id) = routing.get("orgId").and_then(Value::as_str) {
             let projects = invoke(app.clone(), "projects_list", json!({ "orgId": org_id }))
                 .await
@@ -2927,7 +2874,7 @@ pub(crate) async fn agent_workspace_rpc(
         }
         return Ok(routing);
     }
-    if label == "context" && static_method == "matter_create" {
+    if caller_role == "context" && method == "matter_create" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
                 window
@@ -2937,7 +2884,7 @@ pub(crate) async fn agent_workspace_rpc(
             }
         }
     }
-    if label == "context" && static_method == "context_quick_run" {
+    if caller_role == "context" && method == "context_quick_run" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
                 let (ctx_images, ctx_files, ctx_folders) = extract_quick_context_media(&snapshot);
@@ -2955,7 +2902,9 @@ pub(crate) async fn agent_workspace_rpc(
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
     let mut staged_attachments: Vec<PreparedAttachment> = Vec::new();
-    if matches!(static_method, "matter_create" | "matter_instruct") {
+    let should_stage = stage_attachments.unwrap_or(false)
+        || matches!(method.as_str(), "matter_create" | "matter_instruct");
+    if should_stage {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {
                 draft_attachments = serde_json::from_value(raw_attachments).map_err(|_| {
@@ -2981,27 +2930,32 @@ pub(crate) async fn agent_workspace_rpc(
             }
         }
     }
-    let result = invoke(window.app_handle().clone(), static_method, payload).await;
-    if static_method == "matter_stop_turn" {
-        if let Ok(ref value) = result {
-            if let Some(ids) = value.get("stoppedRunIds").and_then(Value::as_array) {
-                let app = window.app_handle().clone();
-                let valid_ids: Vec<String> = ids
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|id| valid_id(id))
-                    .map(str::to_owned)
-                    .collect();
-                if !valid_ids.is_empty() {
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        if let Ok(client) = app.state::<AgentState>().client(&app) {
-                            for id in valid_ids {
-                                client.mark_stopped(&id);
-                            }
+    let result = invoke_with_options(
+        window.app_handle().clone(),
+        method,
+        payload,
+        Some(caller_meta),
+        timeout_override,
+    )
+    .await;
+    if let Ok(ref value) = result {
+        if let Some(ids) = value.get("stoppedRunIds").and_then(Value::as_array) {
+            let app = window.app_handle().clone();
+            let valid_ids: Vec<String> = ids
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| valid_id(id))
+                .map(str::to_owned)
+                .collect();
+            if !valid_ids.is_empty() {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(client) = app.state::<AgentState>().client(&app) {
+                        for id in valid_ids {
+                            client.mark_stopped(&id);
                         }
-                    })
-                    .await;
-                }
+                    }
+                })
+                .await;
             }
         }
     }
@@ -3250,6 +3204,188 @@ pub(crate) async fn agent_upload_abort(
     .map_err(|_| worker_error().to_owned())?
 }
 
+fn build_dropped_file_payloads(
+    opened_files: &[ContextFile],
+    context_id: &str,
+    material_only: bool,
+) -> Vec<DroppedFilePayload> {
+    let mut out = Vec::with_capacity(opened_files.len());
+    for file in opened_files {
+        let is_image = matches!(
+            file.mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        );
+        let base64 = if !material_only && is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
+            file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
+                .ok()
+                .map(|bytes| STANDARD.encode(&bytes))
+        } else {
+            None
+        };
+        let mut text_excerpt = None;
+        let mut truncated = false;
+        if !material_only && !is_image {
+            if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
+                if !prefix.iter().take(4096).any(|&b| b == 0) {
+                    let utf8_text = match std::str::from_utf8(&prefix) {
+                        Ok(s) => Some(s),
+                        Err(err)
+                            if err.valid_up_to() > 0
+                                && file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64 =>
+                        {
+                            std::str::from_utf8(&prefix[..err.valid_up_to()]).ok()
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(utf8) = utf8_text {
+                        const MAX_CHARS: usize = 14_000;
+                        text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
+                        truncated = file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64
+                            || utf8.chars().count() > MAX_CHARS;
+                    }
+                }
+            }
+        }
+        out.push(DroppedFilePayload {
+            context_id: context_id.to_owned(),
+            id: file.id.clone(),
+            name: file.name.clone(),
+            mime: file.mime.clone(),
+            size: file.size,
+            base64,
+            is_image,
+            text_excerpt,
+            truncated,
+        });
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ClipboardFilesResult {
+    None,
+    Files { files: Vec<DroppedFilePayload> },
+    Error { message: String },
+}
+
+const MAX_CLIPBOARD_RAW_VIDEO_BYTES: usize = 256 * 1024 * 1024;
+
+#[tauri::command]
+pub(crate) async fn agent_read_clipboard_files(
+    window: WebviewWindow,
+    limit: usize,
+) -> Result<ClipboardFilesResult, String> {
+    let app = check_attachment_window(&window)?;
+    let clamped_limit = limit.min(MAX_ATTACHMENTS);
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = crate::system_clipboard::read_file_paths();
+        if !paths.is_empty() {
+            if clamped_limit == 0 {
+                return Ok(ClipboardFilesResult::Error {
+                    message: crate::i18n::tr(
+                        "每次最多添加 6 个附件，请先移除部分文件。",
+                        "You can attach up to 6 files at a time. Remove a file first.",
+                    )
+                    .to_owned(),
+                });
+            }
+            if paths.len() > clamped_limit {
+                return Ok(ClipboardFilesResult::Error {
+                    message: if crate::i18n::is_en() {
+                        if clamped_limit == 1 {
+                            "You can add at most 1 more attachment.".into()
+                        } else {
+                            format!("You can add at most {clamped_limit} more attachments.")
+                        }
+                    } else {
+                        format!("还可以添加 {clamped_limit} 个附件。")
+                    },
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut opened_files = Vec::with_capacity(paths.len());
+            for path in paths {
+                if !path.is_absolute() || !seen.insert(path.clone()) {
+                    continue;
+                }
+                let Some(file) = ContextFile::open(&path) else {
+                    return Ok(ClipboardFilesResult::Error {
+                        message: format!(
+                            "{} · {}",
+                            path.file_name().unwrap_or_default().to_string_lossy(),
+                            crate::i18n::tr(
+                                "暂不支持直接粘贴文件夹、空文件或符号链接。",
+                                "Pasting folders, empty files, or symlinks is not supported.",
+                            )
+                        ),
+                    });
+                };
+                opened_files.push(file);
+            }
+            if opened_files.is_empty() {
+                return Ok(ClipboardFilesResult::None);
+            }
+            let context_id = uuid::Uuid::new_v4().to_string();
+            let out = build_dropped_file_payloads(&opened_files, &context_id, false);
+            app.state::<AgentState>().remember_grant(ContextGrant {
+                context_id,
+                image: None,
+                files: opened_files,
+            });
+            return Ok(ClipboardFilesResult::Files { files: out });
+        }
+
+        if let Some((bytes, ext)) =
+            crate::system_clipboard::read_raw_video(MAX_CLIPBOARD_RAW_VIDEO_BYTES)
+        {
+            if clamped_limit == 0 {
+                return Ok(ClipboardFilesResult::Error {
+                    message: crate::i18n::tr(
+                        "每次最多添加 6 个附件，请先移除部分文件。",
+                        "You can attach up to 6 files at a time. Remove a file first.",
+                    )
+                    .to_owned(),
+                });
+            }
+            let dir = staged_uploads_dir(&app)?;
+            let staged_path = dir.join(format!("clipboard-{}.{ext}", uuid::Uuid::new_v4()));
+            write_staged_bytes(&staged_path, &bytes)?;
+            let ro_file = match fs::File::open(&staged_path) {
+                Ok(f) => f,
+                Err(_) => {
+                    let _ = fs::remove_file(&staged_path);
+                    return Ok(ClipboardFilesResult::Error {
+                        message: crate::i18n::tr(
+                            "无法读取剪贴板中的视频数据。",
+                            "Unable to read video data from the clipboard.",
+                        )
+                        .to_owned(),
+                    });
+                }
+            };
+            let name = format!("clipboard-video.{ext}");
+            let mime = crate::context::infer_mime_from_path(std::path::Path::new(&name)).to_owned();
+            let context_file =
+                ContextFile::from_staged_file(name, mime, ro_file, bytes.len() as u64, staged_path);
+            let context_id = uuid::Uuid::new_v4().to_string();
+            let out = build_dropped_file_payloads(std::slice::from_ref(&context_file), &context_id, false);
+            app.state::<AgentState>().remember_grant(ContextGrant {
+                context_id,
+                image: None,
+                files: vec![context_file],
+            });
+            return Ok(ClipboardFilesResult::Files { files: out });
+        }
+
+        Ok(ClipboardFilesResult::None)
+    })
+    .await
+    .map_err(|_| {
+        crate::i18n::tr("读取剪贴板文件失败。", "Failed to read clipboard files.").to_owned()
+    })?
+}
+
 #[tauri::command]
 pub(crate) async fn read_dropped_files(
     window: WebviewWindow,
@@ -3295,55 +3431,7 @@ pub(crate) async fn read_dropped_files(
             opened_files.push(ContextFile::open(&path).ok_or_else(invalid)?);
         }
         let context_id = uuid::Uuid::new_v4().to_string();
-        let mut out = Vec::with_capacity(opened_files.len());
-        for file in &opened_files {
-            let is_image = matches!(
-                file.mime.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            );
-            let base64 = if !material_only && is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
-                file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
-                    .ok()
-                    .map(|bytes| STANDARD.encode(&bytes))
-            } else {
-                None
-            };
-            let mut text_excerpt = None;
-            let mut truncated = false;
-            if !material_only && !is_image {
-                if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
-                    if !prefix.iter().take(4096).any(|&b| b == 0) {
-                        let utf8_text = match std::str::from_utf8(&prefix) {
-                            Ok(s) => Some(s),
-                            Err(err)
-                                if err.valid_up_to() > 0
-                                    && file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64 =>
-                            {
-                                std::str::from_utf8(&prefix[..err.valid_up_to()]).ok()
-                            }
-                            Err(_) => None,
-                        };
-                        if let Some(utf8) = utf8_text {
-                            const MAX_CHARS: usize = 14_000;
-                            text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
-                            truncated = file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64
-                                || utf8.chars().count() > MAX_CHARS;
-                        }
-                    }
-                }
-            }
-            out.push(DroppedFilePayload {
-                context_id: context_id.clone(),
-                id: file.id.clone(),
-                name: file.name.clone(),
-                mime: file.mime.clone(),
-                size: file.size,
-                base64,
-                is_image,
-                text_excerpt,
-                truncated,
-            });
-        }
+        let out = build_dropped_file_payloads(&opened_files, &context_id, material_only);
         app.state::<AgentState>().remember_grant(ContextGrant {
             context_id,
             image: None,
@@ -3421,12 +3509,7 @@ pub(crate) async fn agent_open_terminal_dir(
             .status()
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
-        let opened = Command::new("cmd")
-            .args(["/C", "start", "", "/D"])
-            .arg(&target)
-            .arg("cmd")
-            .status()
-            .is_ok_and(|status| status.success());
+        let opened = crate::platform::open_terminal_dir(&target).is_ok();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let opened = false;
         opened.then_some(()).ok_or_else(|| {
@@ -3497,6 +3580,21 @@ async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
     tauri::async_runtime::spawn_blocking(move || app.state::<AgentState>().call(&app, method, args))
         .await
         .map_err(|_| worker_error())?
+}
+
+async fn invoke_with_options(
+    app: AppHandle,
+    method: String,
+    args: Value,
+    meta: Option<Value>,
+    timeout_override: Option<Duration>,
+) -> Reply {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AgentState>()
+            .call_with_options(&app, &method, args, meta, timeout_override)
+    })
+    .await
+    .map_err(|_| worker_error())?
 }
 
 #[tauri::command]
@@ -3653,8 +3751,10 @@ pub(crate) async fn tool_pick_data_source(
     tool_id: String,
     kind: String,
 ) -> Reply {
-    if !is_allowed_workspace_rpc_window(window.label(), "tool_a2ui_action")
-        || !matches!(kind.as_str(), "file" | "folder")
+    if !matches!(
+        normalize_caller_role(window.label()),
+        Some("workspace" | "launcher" | "settings" | "screenshot" | "pet" | "island" | "pinned-tool")
+    ) || !matches!(kind.as_str(), "file" | "folder")
     {
         return Err("当前窗口不能选择报表来源。".into());
     }
@@ -3942,7 +4042,8 @@ pub(crate) async fn agent_runtime_open_terminal_login(
             }
             // Pass arguments and environment as process data. In particular, do
             // not write account credentials into a temporary script or argv.
-            let mut child = Command::new(&exe_path)
+            let clean_exe_path = dunce::simplified(&exe_path);
+            let mut child = Command::new(clean_exe_path)
                 .args(args)
                 .envs(validated_env)
                 .creation_flags(CREATE_NEW_CONSOLE)
@@ -3996,37 +4097,20 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             return Ok(previous);
         }
         let attachments = agent.stage_attachments(&app, &request.attachments)?;
-        let mut args = json!({
-            "requestId": request.request_id,
-            "text": request.text,
-            "attachments": attachments,
-        });
+        let mut args_map = request.extra;
+        args_map.insert("requestId".into(), json!(request.request_id));
+        args_map.insert("text".into(), json!(request.text));
+        args_map.insert("attachments".into(), json!(attachments));
         if let Some(reply_to) = request.reply_to {
-            args["replyTo"] = json!(reply_to);
+            args_map.insert("replyTo".into(), json!(reply_to));
         }
         if let Some(task_id) = request.task_id {
-            args["taskId"] = json!(task_id);
+            args_map.insert("taskId".into(), json!(task_id));
         }
         if let Some(topic_anchor_id) = request.topic_anchor_id {
-            args["topicAnchorId"] = json!(topic_anchor_id);
+            args_map.insert("topicAnchorId".into(), json!(topic_anchor_id));
         }
-        if let Some(channel_id) = request.channel_id {
-            args["channelId"] = json!(channel_id);
-        }
-        if let Some(agent_id) = request.agent_id {
-            args["agentId"] = json!(agent_id);
-        }
-        if !request.mentions.is_empty() {
-            args["mentions"] = json!(request.mentions);
-        }
-        if let Some(execution_safety_mode) = request.execution_safety_mode {
-            args["executionSafetyMode"] = json!(execution_safety_mode);
-        }
-        if let Some(runtime_provider_id) = request.runtime_provider_id {
-            if !runtime_provider_id.trim().is_empty() {
-                args["runtimeProviderId"] = json!(runtime_provider_id);
-            }
-        }
+        let args = Value::Object(args_map);
         let response = match agent.call(&app, "send", args) {
             Ok(resp) => resp,
             Err(error) => {
@@ -4149,23 +4233,25 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
             return Ok(previous);
         }
         let attachments = agent.stage_attachments(&app, &message.attachments)?;
-        let mut args = json!({
-            "requestId": message.request_id,
-            "text": message.text,
-            "attachments": attachments,
-        });
+        let mut args_map = message.extra;
+        args_map.insert("requestId".into(), json!(message.request_id));
+        args_map.insert("text".into(), json!(message.text));
+        args_map.insert("attachments".into(), json!(attachments));
         if let Some(title) = title {
-            args["title"] = json!(title);
+            args_map.insert("title".into(), json!(title));
         }
-        if let Some(channel_id) = message.channel_id {
-            args["channelId"] = json!(channel_id);
-        }
-        if let Some(assignee) = assignee_agent_id.or(message.agent_id) {
-            args["assigneeAgentId"] = json!(assignee);
+        if let Some(assignee) = assignee_agent_id.or_else(|| {
+            args_map
+                .get("agentId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }) {
+            args_map.insert("assigneeAgentId".into(), json!(assignee));
         }
         if let Some(reviewer) = reviewer_agent_id {
-            args["reviewerAgentId"] = json!(reviewer);
+            args_map.insert("reviewerAgentId".into(), json!(reviewer));
         }
+        let args = Value::Object(args_map);
         let response = match agent.call_client(&client, "background_submit", args) {
             Ok(resp) => resp,
             Err(error) => {
@@ -4694,10 +4780,17 @@ pub(crate) async fn agent_skill_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该技能目录。",
-                "Unable to open this Skill directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该技能目录。",
+                    "Unable to open this Skill directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该技能目录。",
+                    "Unable to open this Skill directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4754,10 +4847,17 @@ pub(crate) async fn agent_tool_data_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具数据目录。",
-                "Unable to open this Micro-Tool data directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4812,10 +4912,17 @@ pub(crate) async fn agent_tool_source_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具源码目录。",
-                "Unable to open this Micro-Tool source directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -5026,21 +5133,36 @@ pub(crate) async fn agent_secret_approval_submit(
                     .get("service")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据服务名称。", "Missing credential service name.")
+                        }
+                        .to_owned()
                     })?;
                 let account = target
                     .get("account")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据账户名称。", "Missing credential account name.")
+                        }
+                        .to_owned()
                     })?;
                 let first = submitted.first().ok_or_else(|| {
-                    crate::i18n::tr(
-                        "请填写要存入钥匙串的密码或令牌。",
-                        "Please enter the password or token to save to Keychain.",
-                    )
+                    if cfg!(target_os = "macos") {
+                        crate::i18n::tr(
+                            "请填写要存入钥匙串的密码或令牌。",
+                            "Please enter the password or token to save to Keychain.",
+                        )
+                    } else {
+                        crate::i18n::tr(
+                            "请填写要存入系统凭据库的密码或令牌。",
+                            "Please enter the password or token to save to the system credential store.",
+                        )
+                    }
                     .to_owned()
                 })?;
                 credentials::keychain_generic_set(&app, service, account, &first.value)?;
@@ -5519,6 +5641,62 @@ pub(crate) async fn agent_draft_attachment_open(
     .map_err(|_| worker_error().to_owned())?
 }
 
+fn clipboard_export_dir(bucket: &str, id: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir()
+        .join("keyline-clipboard")
+        .join(format!("{bucket}-{id}"));
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建剪贴板临时目录。",
+            "Unable to create temporary clipboard directory.",
+        )
+        .to_owned()
+    })?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub(crate) async fn agent_draft_attachment_copy(
+    window: WebviewWindow,
+    context_id: String,
+    id: String,
+) -> Result<(), String> {
+    let app = check_draft_preview_window(&window)?;
+    if !valid_id(&context_id) || !valid_id(&id) {
+        return Err(
+            crate::i18n::tr("待发送附件标识无效。", "Invalid draft attachment ID.").into(),
+        );
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
+        let raw_name = match &attachment {
+            NativeAttachment::Image(img) => img.name.as_str(),
+            NativeAttachment::File(file) => file.name.as_str(),
+        };
+        let name = files::sanitize_name(raw_name);
+        let dir = clipboard_export_dir("draft", &id)?;
+        let target = dir.join(&name);
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        match attachment {
+            NativeAttachment::Image(img) => write_staged_bytes(&tmp, &img.bytes)?,
+            NativeAttachment::File(file) => {
+                file.copy_to(&tmp)?;
+            }
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法准备剪贴板文件。",
+                "Unable to prepare clipboard file.",
+            )
+            .into());
+        }
+        crate::system_clipboard::write_file_paths(&[target])
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
 #[tauri::command]
 pub(crate) async fn agent_artifact_get(window: WebviewWindow, id: String) -> Reply {
     let app = launcher_only(&window)?;
@@ -5562,7 +5740,7 @@ struct ResolvedArtifact {
 }
 
 const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "webm", "ogv", "mkv",
+    "mp4", "m4v", "mov", "webm", "ogv", "mkv", "avi", "wmv", "flv", "3gp",
     "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
     "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
@@ -5772,6 +5950,63 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
 }
 
 #[tauri::command]
+pub(crate) async fn agent_artifact_copy_file(
+    window: WebviewWindow,
+    id: String,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
+        let name = files::sanitize_name(&artifact.name);
+        let dir = clipboard_export_dir("artifact", &id)?;
+        let target = dir.join(&name);
+        let reuse = (|| -> bool {
+            let Ok(src_meta) = std::fs::metadata(&blob_path) else {
+                return false;
+            };
+            let Ok(dst_meta) = std::fs::symlink_metadata(&target) else {
+                return false;
+            };
+            if !dst_meta.is_file() || dst_meta.file_type().is_symlink() {
+                return false;
+            }
+            if dst_meta.len() != src_meta.len() {
+                return false;
+            }
+            match (dst_meta.modified(), src_meta.modified()) {
+                (Ok(dst_t), Ok(src_t)) => dst_t >= src_t,
+                _ => false,
+            }
+        })();
+        if !reuse {
+            let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+            if std::fs::copy(&blob_path, &tmp).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(crate::i18n::tr(
+                    "无法准备剪贴板文件。",
+                    "Unable to prepare clipboard file.",
+                )
+                .into());
+            }
+            if std::fs::rename(&tmp, &target).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(crate::i18n::tr(
+                    "无法准备剪贴板文件。",
+                    "Unable to prepare clipboard file.",
+                )
+                .into());
+            }
+        }
+        crate::system_clipboard::write_file_paths(&[target])
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_artifact_preview_html(
     window: WebviewWindow,
     id: String,
@@ -5821,6 +6056,11 @@ fn resolve_artifact_mime(name: &str, declared: &str) -> String {
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "3gp" => "video/3gpp",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "m4a" => "audio/mp4",
@@ -6047,6 +6287,7 @@ struct WorkspaceStreamQuery {
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 }
 
@@ -6062,6 +6303,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
     let mut org_id = None;
     let mut project_id = None;
     let mut root_key = None;
+    let mut root_path = None;
     let mut relative_path = String::new();
     for (k, v) in parsed.query_pairs() {
         let val = v.into_owned();
@@ -6075,11 +6317,17 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
             "orgId" => org_id = Some(val),
             "projectId" => project_id = Some(val),
             "rootKey" => root_key = Some(val),
+            "rootPath" => root_path = Some(val),
             "path" => relative_path = val,
             _ => {}
         }
     }
-    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project") || relative_path.trim().is_empty() {
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local")
+        || relative_path.trim().is_empty()
+    {
+        return None;
+    }
+    if scope == "local" && root_path.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return None;
     }
     Some(WorkspaceStreamQuery {
@@ -6089,6 +6337,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
         org_id,
         project_id,
         root_key,
+        root_path,
         relative_path,
     })
 }
@@ -6101,9 +6350,10 @@ fn resolve_workspace_target_blocking(
     org_id: Option<&str>,
     project_id: Option<&str>,
     root_key: Option<&str>,
+    root_path: Option<&str>,
     relative_path: Option<&str>,
 ) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
-    if !matches!(scope, "agent" | "matter" | "org" | "project") {
+    if !matches!(scope, "agent" | "matter" | "org" | "project" | "local") {
         return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
     }
     let mut payload = json!({ "scope": scope });
@@ -6121,6 +6371,9 @@ fn resolve_workspace_target_blocking(
     }
     if let Some(key) = root_key.filter(|s| !s.trim().is_empty()) {
         payload["rootKey"] = json!(key.trim());
+    }
+    if let Some(rp) = root_path.filter(|s| !s.trim().is_empty()) {
+        payload["rootPath"] = json!(rp.trim());
     }
     if let Some(rel) = relative_path.filter(|s| !s.trim().is_empty()) {
         payload["relativePath"] = json!(rel.trim());
@@ -6144,7 +6397,7 @@ fn resolve_workspace_target_blocking(
         )
         .to_owned()
     })?;
-    if !canonical_root.is_dir() || !canonical_target.starts_with(&canonical_root) {
+    if !canonical_root.is_dir() || (scope != "local" && !canonical_target.starts_with(&canonical_root)) {
         return Err(crate::i18n::tr(
             "安全校验失败：目标路径超出工作区范围。",
             "Security check failed: target path is outside the workspace.",
@@ -6164,6 +6417,7 @@ pub(crate) async fn agent_workspace_reveal(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: Option<String>,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6176,6 +6430,7 @@ pub(crate) async fn agent_workspace_reveal(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             relative_path.as_deref(),
         )?;
         #[cfg(target_os = "macos")]
@@ -6190,15 +6445,167 @@ pub(crate) async fn agent_workspace_reveal(
         let opened = if target.is_dir() {
             crate::platform::open_app(&target).is_ok()
         } else {
-            Command::new("explorer.exe")
-                .arg(format!("/select,{}", target.display()))
-                .status()
-                .is_ok_and(|status| status.success())
+            crate::platform::reveal_path(&target).is_ok()
         };
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
-                .into()
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中定位该路径。",
+                    "Unable to reveal this path in File Explorer.",
+                )
+            }
+            .into()
         })
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_trash(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    root_path: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err(crate::i18n::tr(
+            "不能删除当前根目录本身。",
+            "Cannot delete the active root folder itself.",
+        )
+        .into());
+    }
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local") {
+        return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({
+            "scope": scope,
+            "relativePath": relative_path.trim(),
+            "noFollowLeaf": true,
+        });
+        if let Some(id) = agent_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["agentId"] = json!(id.trim());
+        }
+        if let Some(id) = task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["taskId"] = json!(id.trim());
+        }
+        if let Some(id) = org_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["orgId"] = json!(id.trim());
+        }
+        if let Some(id) = project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["projectId"] = json!(id.trim());
+        }
+        if let Some(key) = root_key.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootKey"] = json!(key.trim());
+        }
+        if let Some(rp) = root_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootPath"] = json!(rp.trim());
+        }
+        let raw = app
+            .state::<AgentState>()
+            .call(&app, "workspace_file_resolve", payload)?;
+        let resolved: WorkspaceResolvedTarget =
+            serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+        let canonical_root = std::fs::canonicalize(&resolved.root_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区根目录。",
+                "Workspace root directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(crate::i18n::tr(
+                "安全校验失败：工作区根目录无效。",
+                "Security check failed: invalid workspace root.",
+            )
+            .into());
+        }
+        // Resolve ONLY the parent directory canonically and join the leaf lexically so
+        // trashing a symlink removes the symlink itself rather than its target.
+        let resolved_entry = PathBuf::from(&resolved.path);
+        let Some(raw_parent) = resolved_entry.parent() else {
+            return Err(crate::i18n::tr(
+                "不能删除系统根目录。",
+                "Cannot delete a filesystem root.",
+            )
+            .into());
+        };
+        let Some(leaf_name) = resolved_entry.file_name() else {
+            return Err(crate::i18n::tr(
+                "无效的目标路径。",
+                "Invalid target path.",
+            )
+            .into());
+        };
+        let canonical_parent = std::fs::canonicalize(raw_parent).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区父目录。",
+                "Workspace parent directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_parent.is_dir()
+            || (scope != "local" && !canonical_parent.starts_with(&canonical_root))
+        {
+            return Err(crate::i18n::tr(
+                "安全校验失败：目标路径超出工作区范围。",
+                "Security check failed: target path is outside the workspace.",
+            )
+            .into());
+        }
+        let entry_path = canonical_parent.join(leaf_name);
+        let meta = std::fs::symlink_metadata(&entry_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区文件或目录。",
+                "Workspace file or directory not found.",
+            )
+            .to_owned()
+        })?;
+        // Never allow trashing the active root, any ancestor of it, a filesystem root, or home.
+        if entry_path.parent().is_none()
+            || entry_path == canonical_root
+            || canonical_root.starts_with(&entry_path)
+        {
+            return Err(crate::i18n::tr(
+                "不能删除当前根目录或其上级系统目录。",
+                "Cannot delete the active root or a parent system folder.",
+            )
+            .into());
+        }
+        if !meta.file_type().is_symlink() {
+            if let Ok(canonical_entry) = std::fs::canonicalize(&entry_path) {
+                if canonical_entry == canonical_root || canonical_root.starts_with(&canonical_entry)
+                {
+                    return Err(crate::i18n::tr(
+                        "不能删除当前根目录或其上级目录。",
+                        "Cannot delete the active root or an ancestor folder.",
+                    )
+                    .into());
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            if let Ok(canonical_home) = std::fs::canonicalize(PathBuf::from(home)) {
+                if entry_path == canonical_home {
+                    return Err(crate::i18n::tr(
+                        "不能删除用户主目录。",
+                        "Cannot delete the home directory.",
+                    )
+                    .into());
+                }
+            }
+        }
+        crate::platform::trash_path(&entry_path)
     })
     .await
     .map_err(|_| worker_error().to_owned())?
@@ -6214,6 +6621,7 @@ pub(crate) async fn agent_workspace_open_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6232,6 +6640,7 @@ pub(crate) async fn agent_workspace_open_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6246,10 +6655,17 @@ pub(crate) async fn agent_workspace_open_file(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(crate::i18n::tr(
-                "出于安全考虑，此类型文件请在访达中查看后手动处理。",
-                "For security reasons, please reveal this file in Finder and handle it manually.",
-            )
+            return Err(if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在访达中查看后手动处理。",
+                    "For security reasons, please reveal this file in Finder and handle it manually.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在资源管理器中查看后手动处理。",
+                    "For security reasons, please reveal this file in File Explorer and handle it manually.",
+                )
+            }
             .into());
         }
         #[cfg(target_os = "macos")]
@@ -6272,6 +6688,52 @@ pub(crate) async fn agent_workspace_open_file(
 }
 
 #[tauri::command]
+pub(crate) async fn agent_workspace_copy_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    root_path: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err(crate::i18n::tr(
+            "请指定要复制的工作区文件。",
+            "Please specify a workspace file to copy.",
+        )
+        .into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            project_id.as_deref(),
+            root_key.as_deref(),
+            root_path.as_deref(),
+            Some(&relative_path),
+        )?;
+        if resolved.is_dir || !target.is_file() {
+            return Err(crate::i18n::tr(
+                "目标不是可复制的文件。",
+                "Target is not a copyable file.",
+            )
+            .into());
+        }
+        crate::system_clipboard::write_file_paths(&[target])
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_workspace_preview_html(
     app: AppHandle,
     window: WebviewWindow,
@@ -6281,6 +6743,7 @@ pub(crate) async fn agent_workspace_preview_html(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<String, String> {
     launcher_only(&window)?;
@@ -6300,6 +6763,7 @@ pub(crate) async fn agent_workspace_preview_html(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6331,6 +6795,7 @@ pub(crate) async fn agent_workspace_save_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<bool, String> {
     launcher_only(&window)?;
@@ -6350,6 +6815,7 @@ pub(crate) async fn agent_workspace_save_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )
     })
@@ -6469,6 +6935,7 @@ fn serve_workspace_file_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -6685,6 +7152,7 @@ fn serve_workspace_poster_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -7032,54 +7500,23 @@ mod tests {
 
     #[test]
     fn context_menu_only_gets_project_routing_fields() {
-        assert!(is_allowed_workspace_rpc_window(
-            "context",
-            "quick_action_routing_get"
-        ));
-        assert!(!is_allowed_workspace_rpc_window("context", "projects_list"));
-        assert!(!is_allowed_workspace_rpc_window(
-            "context",
-            "project_upsert"
-        ));
-        assert!(!is_allowed_workspace_rpc_window("context", "matter_list"));
-        assert!(is_allowed_workspace_rpc_window(
-            "settings",
-            "proactive_settings"
-        ));
-        for method in [
-            "cloud_remote_workspace",
-            "cloud_remote_watch",
-            "signal_flow_delivery_save",
-            "signal_flow_delivery_confirm_approval",
-            "signal_flow_delivery_inspect",
-            "signal_flow_delivery_retry",
-            "proactive_tool",
-            "proactive_revision",
-            "schedule_revision",
-            "trigger_revision",
-            "proactive_draft_save",
-            "proactive_draft_preview",
-            "proactive_help",
-        ] {
-            assert!(is_allowed_workspace_rpc_window(
-                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                method
-            ));
-            for surface in [
-                "launcher",
-                "settings",
-                "context",
-                "pinned-tool-test",
-                crate::launcher::SCREENSHOT_WINDOW_LABEL,
-                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
-                crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
-            ] {
-                assert!(!is_allowed_workspace_rpc_window(surface, method));
-            }
-        }
-        assert!(is_allowed_workspace_rpc_window("context", "work_history_read"));
-        assert!(!is_allowed_workspace_rpc_window("context", "work_history_save"));
-        assert!(!is_allowed_workspace_rpc_window("context", "artifact_read"));
+        assert_eq!(normalize_caller_role("context"), Some("context"));
+        assert_eq!(normalize_caller_role("settings"), Some("settings"));
+        assert_eq!(
+            normalize_caller_role(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL),
+            Some("workspace")
+        );
+        assert_eq!(normalize_caller_role("pinned-tool-test"), Some("pinned-tool"));
+        assert_eq!(normalize_caller_role("unknown-surface"), None);
+
+        assert!(is_valid_workspace_rpc_method("quick_action_routing_get"));
+        assert!(is_valid_workspace_rpc_method("brand_new_hot_updated_rpc"));
+        assert!(!is_valid_workspace_rpc_method("daemon_shutdown"));
+        assert!(!is_valid_workspace_rpc_method("tool_source_from_picker"));
+        assert!(!is_valid_workspace_rpc_method("background_tick"));
+        assert!(!is_valid_workspace_rpc_method("BadName"));
+        assert!(!is_valid_workspace_rpc_method("has-dash"));
+
         let projects = context_project_choices(
             json!([
                 {"orgId": "org", "id": "p", "defaultCwd": "/docs", "defaultAgentId": "editor",
@@ -7100,9 +7537,9 @@ mod tests {
         assert!(settings_receives_plugin_event("plugin-event"));
         assert!(settings_receives_plugin_event("plugin-capabilities-changed"));
         assert!(!settings_receives_plugin_event("agent-update-state"));
+        assert_eq!(normalize_caller_role("settings"), Some("settings"));
         for method in ["connector_platforms_list", "connector_provider_ui_list", "endpoints_list"] {
-            assert!(WORKSPACE_RPC_METHODS.contains(&method));
-            assert!(is_allowed_workspace_rpc_window("settings", method));
+            assert!(is_valid_workspace_rpc_method(method));
         }
     }
 
@@ -7184,6 +7621,7 @@ mod tests {
                 org_id: None,
                 project_id: None,
                 root_key: Some("agent".into()),
+                root_path: None,
                 relative_path: "renders/片头.mp4".into(),
             })
         );
@@ -7200,6 +7638,7 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/spec.pdf".into(),
             })
         );
@@ -7216,9 +7655,32 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/demo.mp4".into(),
             })
         );
+        let local_uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&rootPath=%2FUsers%2Fdemo%2Fdocs&path=assets%2Fcover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_workspace_stream_query(&local_uri),
+            Some(WorkspaceStreamQuery {
+                scope: "local".into(),
+                agent_id: None,
+                task_id: None,
+                org_id: None,
+                project_id: None,
+                root_key: None,
+                root_path: Some("/Users/demo/docs".into()),
+                relative_path: "assets/cover.png".into(),
+            })
+        );
+        let local_missing_root: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&path=cover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&local_missing_root), None);
         let invalid_scope: tauri::http::Uri =
             "keyline-artifact://localhost/_ws/file.mp4?scope=system&path=a.mp4"
                 .parse()
@@ -7477,11 +7939,34 @@ mod tests {
 
     #[test]
     fn rpc_timeout_tiers_and_messages_match_operation_categories() {
+        assert_eq!(timeout_from_class(Some("ack")), Some(ACK_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("io")), Some(IO_RPC_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("long")), Some(LONG_RPC_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("extended")), Some(Duration::from_secs(150)));
+        assert_eq!(timeout_from_class(Some("bogus")), None);
+
         assert_eq!(rpc_timeout_for_method("channel_workspace_bundle"), ACK_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("send"), ACK_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
+        for method in [
+            "runtime_setup_path",
+            "runtime_install_start",
+            "workspace_migrate_legacy_chats",
+            "matter_independent_verify",
+            "matter_review_action",
+        ] {
+            assert!(is_valid_workspace_rpc_method(method));
+            assert_eq!(rpc_timeout_for_method(method), IO_RPC_TIMEOUT);
+        }
+        for method in [
+            "workspace_review_settings_get",
+            "workspace_review_settings_set",
+            "memory_undo_learning_receipt",
+        ] {
+            assert!(is_valid_workspace_rpc_method(method));
+        }
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
         assert!(rpc_timeout_for_method("proactive_revision") > LONG_RPC_TIMEOUT);
@@ -7535,6 +8020,7 @@ mod tests {
     fn dynamic_island_window_allowed_for_workspace_rpc_and_launcher_commands() {
         let island = crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL;
         assert!(is_allowed_launcher_window(island));
+        assert_eq!(normalize_caller_role(island), Some("island"));
         for method in [
             "channel_workspace_bundle",
             "runtime_providers_list",
@@ -7544,13 +8030,29 @@ mod tests {
             "plugin_island_action",
             "plugin_island_widget_html",
             "approval_resolve",
+            "channel_mark_viewed",
         ] {
             assert!(
-                is_allowed_workspace_rpc_window(island, method),
-                "dynamic-island must be allowed to invoke {method}"
+                is_valid_workspace_rpc_method(method),
+                "dynamic-island method {method} must pass transport syntax check"
             );
         }
-        assert!(!is_allowed_workspace_rpc_window("unknown-window", "channel_workspace_bundle"));
+        assert_eq!(normalize_caller_role("unknown-window"), None);
         assert!(!is_allowed_launcher_window("unknown-window"));
+        assert_eq!(normalize_caller_role("launcher"), Some("launcher"));
+        assert_eq!(
+            normalize_caller_role(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL),
+            Some("workspace")
+        );
+
+        let parsed: SendRequest = serde_json::from_value(json!({
+            "requestId": "req-1",
+            "text": "hello",
+            "reasoningEffort": "high",
+            "futureParam": { "nested": true }
+        }))
+        .expect("SendRequest should transparently deserialize future fields");
+        assert_eq!(parsed.extra.get("reasoningEffort"), Some(&json!("high")));
+        assert_eq!(parsed.extra.get("futureParam"), Some(&json!({ "nested": true })));
     }
 }

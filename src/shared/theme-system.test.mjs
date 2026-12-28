@@ -223,3 +223,51 @@ test("all prefers-color-scheme: dark CSS rules respect explicit data-keyline-app
     `Found dark-mode CSS blocks that ignore data-keyline-appearance: ${violations.join(", ")}`,
   );
 });
+
+test("light-mode faint placeholder ink meets WCAG AA contrast (>= 4.5:1) against panel canvas", () => {
+  const hexToRgbTuple = (hex) => {
+    const clean = hex.replace("#", "");
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  };
+  const compositeOver = (fgRgb, alpha, bgHex) => {
+    const [br, bgc, bb] = hexToRgbTuple(bgHex);
+    const blend = (f, b) => Math.round(f * alpha + b * (1 - alpha)).toString(16).padStart(2, "0");
+    return `#${blend(fgRgb[0], br)}${blend(fgRgb[1], bgc)}${blend(fgRgb[2], bb)}`;
+  };
+  const parseInkAlpha = (expr, primaryHex) => {
+    const trimmed = expr.trim();
+    const css4 = /^rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([0-9.]+)%\s*\)$/.exec(trimmed);
+    if (css4) {
+      return { rgb: [Number(css4[1]), Number(css4[2]), Number(css4[3])], alpha: Number(css4[4]) / 100 };
+    }
+    const legacy = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/.exec(trimmed);
+    if (legacy) {
+      return { rgb: [Number(legacy[1]), Number(legacy[2]), Number(legacy[3])], alpha: Number(legacy[4]) };
+    }
+    const mix = /^color-mix\(\s*in\s+srgb\s*,\s*var\(--keyline-text-primary\)\s+([0-9.]+)%\s*,\s*transparent\s*\)$/.exec(trimmed);
+    if (mix) {
+      return { rgb: hexToRgbTuple(primaryHex), alpha: Number(mix[1]) / 100 };
+    }
+    assert.fail(`Expected CSS alpha color or color-mix() expression, got: ${expr}`);
+  };
+
+  // Native Classic light placeholder: rgb(24 25 28 / 65%) on #ffffff / #f4f4f6 and #24262b @ 65% on #ffffff
+  assert.ok(contrastRatio(compositeOver([24, 25, 28], 0.65, "#ffffff"), "#ffffff") >= 4.5);
+  assert.ok(contrastRatio(compositeOver([24, 25, 28], 0.65, "#f4f4f6"), "#f4f4f6") >= 4.5);
+  assert.ok(contrastRatio(compositeOver([36, 38, 43], 0.65, "#ffffff"), "#ffffff") >= 4.5);
+
+  // All non-classic built-in themes in light mode
+  for (const theme of BUILTIN_THEMES) {
+    if (theme.id === DEFAULT_THEME_ID) continue;
+    const compiled = compileThemeCssVariables(theme, "light");
+    for (const varName of ["--dl-ink-faint", "--ctx-ink-faint", "--pp-ink-faint"]) {
+      const parsed = parseInkAlpha(compiled.variables[varName], theme.light.textPrimary);
+      const ratio = contrastRatio(compositeOver(parsed.rgb, parsed.alpha, theme.light.canvas), theme.light.canvas);
+      assert.ok(ratio >= 4.5, `${theme.id} ${varName} light contrast too low: ${ratio.toFixed(2)}`);
+    }
+  }
+});

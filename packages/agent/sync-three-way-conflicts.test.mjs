@@ -249,21 +249,22 @@ test("Two diverged devices joining same cloud: takes pre-merge snapshot, preserv
     updateBackupSyncConfig(devB.store, { provider: "self_hosted", selfHostedTransport: "folder", syncFolderPath: syncDir, deviceName: "家里电脑" });
 
     // Both devices independently created overlapping AND distinct assets before ever syncing!
+    // Under v32 single-partner-per-org, each org holds 1 partner while spaces (projects), memories, and wiki files can diverge freely.
     const orgA = devA.store.workspace.upsertOrganization({ name: "默认组织" });
     devA.store.workspace.upsertAgent({ orgId: orgA.id, name: "架构师", systemPrompt: "公司版系统提示词" });
-    devA.store.workspace.upsertAgent({ orgId: orgA.id, name: "审稿员", systemPrompt: "公司审稿规则" });
-    devA.store.workspace.upsertAgent({ orgId: orgA.id, name: "A专属助手", systemPrompt: "仅 A 创建" });
     devA.store.memoryUpdate("global", "汇报偏好", "周报放周五下午（公司版）", "user");
     const projA = devA.store.workspace.upsertProject({ orgId: orgA.id, name: "研发文档", description: "共有项目", color: "#4A80F0" });
+    devA.store.workspace.upsertProject({ orgId: orgA.id, name: "审稿空间", description: "公司审稿规则", color: "#10B981" });
+    devA.store.workspace.upsertProject({ orgId: orgA.id, name: "A专属空间", description: "仅 A 创建", color: "#6366F1" });
     ensureProjectWikiScaffold(orgA.workspaceDir, projA);
     writeProjectWikiFile(orgA.workspaceDir, projA, "runbook.md", "# 运维手册\n\n公司版步骤\n");
 
     const orgB = devB.store.workspace.upsertOrganization({ name: "默认组织" });
     devB.store.workspace.upsertAgent({ orgId: orgB.id, name: "架构师", systemPrompt: "家里版系统提示词" });
-    devB.store.workspace.upsertAgent({ orgId: orgB.id, name: "审稿员", systemPrompt: "家里审稿规则" });
-    devB.store.workspace.upsertAgent({ orgId: orgB.id, name: "B专属助手", systemPrompt: "仅 B 创建" });
     devB.store.memoryUpdate("global", "汇报偏好", "周报放周一上午（家里版）", "user");
     const projB = devB.store.workspace.upsertProject({ orgId: orgB.id, name: "研发文档", description: "共有项目", color: "#4A80F0" });
+    devB.store.workspace.upsertProject({ orgId: orgB.id, name: "审稿空间", description: "家里审稿规则", color: "#10B981" });
+    devB.store.workspace.upsertProject({ orgId: orgB.id, name: "B专属空间", description: "仅 B 创建", color: "#EC4899" });
     ensureProjectWikiScaffold(orgB.workspaceDir, projB);
     writeProjectWikiFile(orgB.workspaceDir, projB, "runbook.md", "# 运维手册\n\n家里版步骤\n");
 
@@ -276,26 +277,26 @@ test("Two diverged devices joining same cloud: takes pre-merge snapshot, preserv
     const snapsB = listLocalSnapshots(devB.store);
     assert.ok(snapsB.some((s) => s.id.includes("-presyncmerge")), "must take automatic pre-sync-merge safety snapshot");
 
-    // Non-conflicting agent from A synced cleanly without being blocked by conflicts!
-    assert.ok(devB.store.workspace.listAgents(true).some((a) => a.name === "A专属助手"));
+    // Non-conflicting space from A synced cleanly without being blocked by conflicts!
+    assert.ok(devB.store.workspace.listProjects(true).some((p) => p.name === "A专属空间"));
 
     // Diverged items were NOT overwritten on B and were surfaced in conflict queue!
     assert.equal(devB.store.workspace.listAgents(true).find((a) => a.name === "架构师")?.systemPrompt, "家里版系统提示词");
     const conflictsB = await devB.engine.handle("workspace_sync_conflicts_list", {});
     const archConflict = conflictsB.find((c) => c.entityType === "agent" && c.entityName === "架构师");
-    const revConflict = conflictsB.find((c) => c.entityType === "agent" && c.entityName === "审稿员");
+    const revConflict = conflictsB.find((c) => c.entityType === "project" && c.entityName === "审稿空间");
     const memConflict = conflictsB.find((c) => c.entityType === "memory" && c.entityName.startsWith("汇报偏好"));
     const wikiConflict = conflictsB.find((c) => c.entityType === "wiki_file" && c.entityId.endsWith("runbook.md"));
     assert.ok(archConflict, "diverged agent 架构师 must appear in conflicts list");
     assert.ok(archConflict.diffs.some((d) => d.field === "systemPrompt" && d.localPreview.includes("家里版") && d.remotePreview.includes("公司版")));
-    assert.ok(revConflict, "diverged agent 审稿员 must appear in conflicts list");
+    assert.ok(revConflict, "diverged project 审稿空间 must appear in conflicts list");
     assert.ok(memConflict, "diverged memory 汇报偏好 must appear in conflicts list");
     assert.ok(wikiConflict, "diverged wiki runbook.md must appear in conflicts list");
     assert.ok(wikiConflict.wikiConflictPath && existsSync(wikiConflict.wikiConflictPath), "wiki conflict copy file must exist on disk");
 
-    // 2. Device A also pulls B before resolution -> A also detects conflicts & receives B专属助手
+    // 2. Device A also pulls B before resolution -> A also detects conflicts & receives B专属空间
     await runWorkspaceByoSync(devA.store, "both");
-    assert.ok(devA.store.workspace.listAgents(true).some((a) => a.name === "B专属助手"));
+    assert.ok(devA.store.workspace.listProjects(true).some((p) => p.name === "B专属空间"));
     assert.ok(listWorkspaceSyncConflicts(devA.store).length >= 3);
 
     // 3. Resolve on B using ALL THREE strategies via real AgentEngine RPC:
@@ -319,15 +320,15 @@ test("Two diverged devices joining same cloud: takes pre-merge snapshot, preserv
       "周报放周五下午（公司版）",
     );
 
-    // (c) keep_both for 审稿员 -> B keeps original "审稿员" AND creates "审稿员（来自 公司 Mac）"
+    // (c) keep_both for 审稿空间 -> B keeps original "审稿空间" AND creates "审稿空间（来自 公司 Mac）"
     const resKeepBoth = await devB.engine.handle("workspace_sync_conflict_resolve", {
       conflictId: revConflict.id,
       strategy: "keep_both",
       syncNow: false,
     });
     assert.equal(resKeepBoth.resolved, true);
-    assert.equal(devB.store.workspace.listAgents(true).find((a) => a.name === "审稿员")?.systemPrompt, "家里审稿规则");
-    assert.equal(devB.store.workspace.listAgents(true).find((a) => a.name === "审稿员（来自 公司 Mac）")?.systemPrompt, "公司审稿规则");
+    assert.equal(devB.store.workspace.listProjects(true).find((p) => p.name === "审稿空间")?.description, "家里审稿规则");
+    assert.equal(devB.store.workspace.listProjects(true).find((p) => p.name === "审稿空间（来自 公司 Mac）")?.description, "公司审稿规则");
 
     // (d) use_remote for Wiki runbook.md -> B updates runbook.md to 公司版步骤 and cleans up .conflict-* file!
     const resWiki = await devB.engine.handle("workspace_sync_conflict_resolve", {
@@ -356,11 +357,11 @@ test("Two diverged devices joining same cloud: takes pre-merge snapshot, preserv
       "周报放周五下午（公司版）",
     );
     assert.equal(
-      devA.store.workspace.listAgents(true).find((a) => a.name === "审稿员")?.systemPrompt,
+      devA.store.workspace.listProjects(true).find((p) => p.name === "审稿空间")?.description,
       "家里审稿规则",
     );
     assert.equal(
-      devA.store.workspace.listAgents(true).find((a) => a.name === "审稿员（来自 公司 Mac）")?.systemPrompt,
+      devA.store.workspace.listProjects(true).find((p) => p.name === "审稿空间（来自 公司 Mac）")?.description,
       "公司审稿规则",
       "A must receive the keep_both copy so both devices hold both versions",
     );

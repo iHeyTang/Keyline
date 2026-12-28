@@ -8,15 +8,18 @@ import {
   normalizeOsSandboxSettings,
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
-import {
-  BUDGET_ROUTING_SETTING_KEY,
-  normalizeBudgetRoutingPolicy,
-  type BudgetRoutingPolicy,
-} from "./budget-router.ts";
+import { KEYLINE_APP_VERSION } from "./app-version.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KEYLINE_APP_VERSION = "0.4.2";
+export { KEYLINE_APP_VERSION };
 export const APP_UPDATE_FEED_SETTING_KEY = "app.update_feed_url";
+const OFFICIAL_UPDATE_ORIGIN = "https://keyline.iheytang.com";
+const OFFICIAL_UPDATE_FEED_URL = `${OFFICIAL_UPDATE_ORIGIN}/v1/meta/region`;
+const OFFICIAL_INSTALLERS: Record<string, string> = {
+  "darwin-aarch64": "Keyline-Setup-aarch64-apple-darwin.zip",
+  "darwin-x86_64": "Keyline-Setup-x86_64-apple-darwin.zip",
+  "windows-x86_64": "Keyline-Setup-x86_64-pc-windows-msvc.exe",
+};
 
 export interface AppUpdateCheckResult {
   currentVersion: string;
@@ -26,7 +29,7 @@ export interface AppUpdateCheckResult {
   publishedAt?: string;
   downloadUrl?: string;
   feedUrl?: string;
-  status: "up_to_date" | "update_available" | "unconfigured" | "error";
+  status: "up_to_date" | "update_available" | "error";
   message: string;
 }
 
@@ -57,6 +60,58 @@ const SECRET_SCRUB_PATTERNS: readonly RegExp[] = [
   /((?:password|passwd|secret|token|api_?key|authorization)\s*[:=]\s*["']?)([^\s"',;}{]{6,})/gi,
 ];
 
+const BENIGN_SECRET_TYPE_OR_PROSE_WORDS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "unknown",
+  "any",
+  "void",
+  "never",
+  "object",
+  "undefined",
+  "null",
+  "none",
+  "true",
+  "false",
+  "record",
+  "promise",
+  "array",
+  "buffer",
+  "uint8array",
+  "date",
+  "optional",
+  "required",
+  "default",
+  "refresh",
+  "expired",
+  "missing",
+  "invalid",
+  "rotate",
+  "rotation",
+  "error",
+  "failed",
+  "status",
+  "header",
+  "prefix",
+  "format",
+  "length",
+  "scope",
+  "budget",
+  "usage",
+  "count",
+  "limit",
+  "check",
+  "verify",
+  "update",
+  "revoke",
+  "clear",
+  "empty",
+  "bearer",
+  "basic",
+  "oauth",
+]);
+
 function isBenignCodeSecretExpression(prefix: string, rawValue: string): boolean {
   // Quoted values (e.g. token="...") are always scrubbed as potential literal secrets.
   if (/["']$/.test(prefix)) return false;
@@ -65,7 +120,15 @@ function isBenignCodeSecretExpression(prefix: string, rawValue: string): boolean
   // are code expressions rather than literal secrets.
   if (/^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_:-]*\})$/.test(rawValue)) return true;
   if (/^[A-Za-z_][A-Za-z0-9_.]*(?:\(|\[)/.test(rawValue)) return true;
-  if (/^(?:undefined|null|none|true|false)$/i.test(rawValue)) return true;
+  const lower = rawValue.replace(/[?)>,]+$/, "").toLowerCase();
+  if (BENIGN_SECRET_TYPE_OR_PROSE_WORDS.has(lower)) return true;
+  // Dotted member access like `cfg.apiKey` / `opts.token` or typed generic `Promise<string>`
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_.]*$/.test(rawValue)) return true;
+  // Plain camelCase / snake_case code identifier without digits or high-entropy symbols
+  // (e.g. `const secret = mySecret`, `token = refreshToken`)
+  if (/^[a-z][a-zA-Z_]{4,28}$/.test(rawValue) && (/[A-Z]/.test(rawValue) || rawValue.includes("_"))) {
+    return true;
+  }
   return false;
 }
 
@@ -119,15 +182,7 @@ export async function checkForAppUpdate(options: {
   fetchImpl?: typeof fetch;
 } = {}): Promise<AppUpdateCheckResult> {
   const currentVersion = (options.currentVersion || KEYLINE_APP_VERSION).trim();
-  const feedUrl = (options.feedUrl || process.env.KEYLINE_UPDATE_FEED_URL || "").trim();
-  if (!feedUrl) {
-    return {
-      currentVersion,
-      updateAvailable: false,
-      status: "unconfigured",
-      message: `当前版本 v${currentVersion}。未配置更新源地址（可在下方填入 GitHub Releases 或 latest.json 更新清单 URL）。`,
-    };
-  }
+  const feedUrl = options.feedUrl?.trim() || process.env.KEYLINE_UPDATE_FEED_URL?.trim() || OFFICIAL_UPDATE_FEED_URL;
   if (!/^https?:\/\/\S+$/i.test(feedUrl)) {
     return {
       currentVersion,
@@ -157,28 +212,33 @@ export async function checkForAppUpdate(options: {
       };
     }
     const payload = (await resp.json()) as Record<string, unknown>;
-    // Support both Tauri `latest.json` (`{ version, notes, pub_date, platforms }`) and GitHub Releases API (`{ tag_name, body, published_at, html_url }`)
-    const rawVersion = typeof payload.version === "string"
-      ? payload.version
-      : typeof payload.tag_name === "string"
-        ? payload.tag_name
-        : "";
-    const latestVersion = rawVersion.trim().replace(/^v/i, "");
-    if (!latestVersion) {
+    const officialFeed = feedUrl === OFFICIAL_UPDATE_FEED_URL;
+    // The official site reads the desktop release mirror version. Custom feeds
+    // continue to use the Tauri manifest or GitHub Releases API format.
+    const publicSite = payload.publicSite && typeof payload.publicSite === "object" ? payload.publicSite : {};
+    const officialVersion = "releaseVersion" in publicSite ? publicSite.releaseVersion : undefined;
+    const customVersion = typeof payload.version === "string" ? payload.version : payload.tag_name;
+    const rawVersion = officialFeed ? officialVersion : customVersion;
+    const latestVersion = typeof rawVersion === "string" ? rawVersion.trim().replace(/^v/i, "") : "";
+    if (!latestVersion || (officialFeed && (payload.ok !== true || !/^\d+\.\d+\.\d+$/.test(latestVersion)))) {
       return {
         currentVersion,
         updateAvailable: false,
         feedUrl,
         status: "error",
-        message: "更新清单缺少有效的版本号字段（version / tag_name）。",
+        message: "更新清单缺少有效的版本号。",
       };
     }
 
     const pKey = platformKey(options.platform ?? process.platform, options.arch ?? process.arch);
     const platforms = payload.platforms as Record<string, { url?: string }> | undefined;
-    let downloadUrl = platforms?.[pKey]?.url
-      || (typeof payload.html_url === "string" ? payload.html_url : undefined)
-      || (typeof payload.url === "string" ? payload.url : undefined);
+    const mirrorAvailable = "downloadMirror" in publicSite && publicSite.downloadMirror === "oss";
+    const installer = mirrorAvailable ? OFFICIAL_INSTALLERS[pKey] : undefined;
+    let downloadUrl = officialFeed
+      ? (installer ? `${OFFICIAL_UPDATE_ORIGIN}/downloads/latest/${installer}` : `${OFFICIAL_UPDATE_ORIGIN}/#download`)
+      : platforms?.[pKey]?.url
+        || (typeof payload.html_url === "string" ? payload.html_url : undefined)
+        || (typeof payload.url === "string" ? payload.url : undefined);
     if (downloadUrl && !/^https?:\/\/\S+$/i.test(downloadUrl)) {
       downloadUrl = undefined;
     }
@@ -274,10 +334,6 @@ export function exportDiagnosticBundle(
   const sandboxSettings = normalizeOsSandboxSettings(
     store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
   );
-  const budgetSettings = normalizeBudgetRoutingPolicy(
-    store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-  );
-
   const counts = {
     organizations: orgs.length,
     projects: projects.length,
@@ -312,11 +368,6 @@ export function exportDiagnosticBundle(
     counts,
     security: {
       osSandbox: sandboxSettings,
-      budgetGuardrails: {
-        dailyBudgetUsd: budgetSettings.dailyBudgetUsd ?? null,
-        tieredRoutingEnabled: budgetSettings.tieredRoutingEnabled,
-        onExceedAction: budgetSettings.onExceedAction,
-      },
     },
     connectors,
   };
@@ -332,7 +383,7 @@ export function exportDiagnosticBundle(
     "  2. audit-recent.json — 最近 200 条经脱敏处理的安全审计事件",
     "  3. recent-runs.json — 最近 50 条运行记录的状态与脱敏错误摘要",
     "",
-    "本压缩包不包含任何 API Key、Token、钥匙串密钥、聊天正文、记忆正文或本地工作区源码。",
+    `本压缩包不包含任何 API Key、Token、${process.platform === "darwin" ? "钥匙串" : "系统凭据"}密钥、聊天正文、记忆正文或本地工作区源码。`,
   ].join("\n");
 
   const entries: ZipWriteEntry[] = [

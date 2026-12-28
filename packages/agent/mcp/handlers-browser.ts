@@ -130,7 +130,15 @@ async function approveBrowserInput(
   args: Record<string, unknown>,
   tabId?: string,
 ) {
-  const mode = grant.agent.executionSafetyMode;
+  const liveTaskSafety = grant.taskId
+    ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
+      ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
+        ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
+        : undefined))
+    : undefined;
+  const mode = grant.agent.executionSafetyMode === "readonly"
+    ? "readonly"
+    : (liveTaskSafety ?? grant.agent.executionSafetyMode);
   if (mode === "full_auto") return { tabId };
   const browser = ctx.callbacks.browser;
   if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");
@@ -143,13 +151,20 @@ async function approveBrowserInput(
   if (!target) throw new Error("页签不存在或无权操作，请通过 browser_tabs 确认当前任务可操作的页签。");
   if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
   const expectedRevision = browser.actionRevision(target.tabId);
-  const host = URL.canParse(target.url) ? new URL(target.url).host : "";
+  const parsedUrl = URL.canParse(target.url) ? new URL(target.url) : undefined;
+  const host = parsedUrl ? parsedUrl.host : "";
+  const safePageUrl = parsedUrl ? `${parsedUrl.origin}${parsedUrl.pathname}` : undefined;
   const ref = typeof args.ref === "string" && /^e\d+$/.test(args.ref) ? args.ref : undefined;
   const page = lastPage.get(grant);
   const label = ref && page?.tabId === target.tabId && page.revision === expectedRevision
     ? page.labels.get(ref) : undefined;
-  const labelText = label && !(typeof args.text === "string" && args.text && label.includes(args.text))
-    ? `「${label}」` : "";
+  const safeElementLabel = label && !(typeof args.text === "string" && args.text && label.includes(args.text))
+    ? boundText(label.replace(/[\s\p{Cf}\p{Cc}]+/gu, " ").trim(), 120)
+    : undefined;
+  const labelText = safeElementLabel ? `「${safeElementLabel}」` : "";
+  const safePageTitle = target.title?.trim()
+    ? boundText(target.title.replace(/[\s\p{Cf}\p{Cc}]+/gu, " ").trim(), 120)
+    : undefined;
   const action = name === "browser_click" ? `点击${labelText || "网页元素"}`
     : `向${labelText || "网页输入框"}输入内容${args.submit === true ? "并提交" : ""}`;
   const decision = await ctx.callbacks.requestApproval({
@@ -157,7 +172,16 @@ async function approveBrowserInput(
     actionKind: "external_send",
     title: `允许伙伴在 ${host || "当前网页"} ${action}？`,
     summary: `此次操作${ref ? `将作用于元素 ${ref}，` : ""}可能向网站发送数据或更改网页内容。`,
-    detail: { toolName: name, tabId: target.tabId, networkHost: host, ref, submit: args.submit === true },
+    detail: {
+      toolName: name,
+      tabId: target.tabId,
+      networkHost: host,
+      ref,
+      submit: args.submit === true,
+      ...(safeElementLabel ? { elementLabel: safeElementLabel } : {}),
+      ...(safePageTitle ? { pageTitle: safePageTitle } : {}),
+      ...(safePageUrl ? { pageUrl: safePageUrl } : {}),
+    },
   });
   if (decision !== "approved") throw new Error("用户拒绝了此次浏览器操作。");
   return { tabId: target.tabId, expectedUrl: target.url, expectedRevision };
@@ -237,6 +261,19 @@ function verificationArgs(args: Record<string, unknown>) {
   return { verifyText: args.verifyText.trim() };
 }
 
+function isolatedBrowserSidebarLink(
+  browser: NonNullable<McpToolContext["callbacks"]["browser"]>,
+  tabId: string,
+  explicitProfileId?: string,
+): { sidebarLink: string } | Record<string, never> {
+  const profileId = explicitProfileId?.trim()
+    || browser.getStatus().tabs.find((tab) => tab.tabId === tabId)?.profileId?.trim();
+  if (profileId && profileId !== "default") {
+    return { sidebarLink: "keyline://browser/tab/" + tabId };
+  }
+  return {};
+}
+
 export async function handleBrowserMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -258,7 +295,7 @@ export async function handleBrowserMcpTool(
               (args.linkId !== undefined && typeof args.linkId !== "string") ||
               tabId || profileId || args.reveal !== true) throw new Error("请使用原回执和 reveal:true 展示网页");
           const opened = await ctx.callbacks.openCapabilityPage(grant, args.receiptId, args.linkId, url, args.previewOnly === true);
-          return {...opened,sidebarLink:"keyline://browser/tab/"+opened.tabId};
+          return { ...opened, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, opened.tabId) };
         }
         if (profileId && /^[^a-z0-9-]*kl-site-/i.test(profileId)) throw new Error("请通过插件回执打开此账号网页");
         const opened = await ctx.callbacks.browser.open({
@@ -276,7 +313,9 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
-        return args.reveal === true ? { ...opened, sidebarLink: "keyline://browser/tab/" + opened.tabId } : opened;
+        return args.reveal === true
+          ? { ...opened, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, opened.tabId, profileId) }
+          : opened;
       }
 
       case "browser_list_tabs": {
@@ -309,7 +348,9 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
-        return args.reveal === true ? { ...switched, sidebarLink: "keyline://browser/tab/" + tabId } : switched;
+        return args.reveal === true
+          ? { ...switched, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, tabId) }
+          : switched;
       }
 
       case "browser_snapshot": {

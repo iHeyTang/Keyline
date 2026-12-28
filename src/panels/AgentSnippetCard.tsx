@@ -3,6 +3,9 @@ import { onboardingPlatform, qrPresentation } from "../plugins/connector-model";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
+import { browserLinkHref } from "./browser-links";
+import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
+import type { SharedInlineToolSnapshot } from "../shared/share-view";
 import type {
   AgentProfile,
   Artifact,
@@ -11,6 +14,7 @@ import type {
   MatterSummary,
   MatterWorkingLedger,
   PartnerCreationAction,
+  PartnerCreationState,
   QuickAction,
   RuntimeProviderRecord,
   ToolRegistryRecord,
@@ -75,6 +79,19 @@ export interface KeylineMarkdownWorkspaceState {
   tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
   onOpenToolInSidebar?: (request: InlineToolSidebarRequest) => void;
+  /** Optional resolver mapping a browser tab link in the current conversation to its real URL. */
+  resolveBrowserLinkUrl?: (href: string) => string | undefined;
+  /** True when rendering inside a cloud-hosted read-only shared view snapshot (`share.html`). */
+  readOnlySnapshot?: boolean;
+  /** Frozen inline tool snapshots keyed by deterministic embedKey inside a shared conversation. */
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
+  /** Desktop hook: share a live inline tool mini-window snapshot from chat. */
+  onShareInlineTool?: (request: {
+    toolId: string;
+    toolSlug?: string;
+    toolTitle: string;
+    surface: A2UISurfaceState;
+  }) => void;
 }
 
 const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceState>({
@@ -91,11 +108,26 @@ export function KeylineMarkdownWorkspaceProvider({
   tools,
   busyByAgent,
   onOpenToolInSidebar,
+  resolveBrowserLinkUrl,
+  readOnlySnapshot,
+  sharedInlineTools,
+  onShareInlineTool,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar }),
-    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar],
+    () => ({
+      agents,
+      matters,
+      partnerCreation,
+      tools,
+      busyByAgent,
+      onOpenToolInSidebar,
+      resolveBrowserLinkUrl,
+      readOnlySnapshot,
+      sharedInlineTools,
+      onShareInlineTool,
+    }),
+    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar, resolveBrowserLinkUrl, readOnlySnapshot, sharedInlineTools, onShareInlineTool],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>
@@ -345,7 +377,7 @@ function PartnerCardView({
   const { agents, busyByAgent } = useKeylineMarkdownWorkspace();
   const resolved = resolveAgentRef(agents, card);
   const displayName = resolved?.name || card.name || card.slug || card.agentId || tr("伙伴", "Partner");
-  const displayRole = card.role || resolved?.roleTitle || (resolved ? `@${resolved.slug}` : undefined);
+  const displayRole = card.role || (resolved ? `@${resolved.slug}` : undefined);
   const displaySummary = card.summary || resolved?.description;
   const targetRef = resolved?.id || card.agentId || card.slug || card.name;
   const isBusy = resolved ? (busyByAgent?.[resolved.id] ?? 0) > 0 : false;
@@ -461,8 +493,9 @@ function PartnerCreationCardView({ card }: { card: PartnerCreationSnippetCard })
   const matter = matters.find((item) => item.task.id === card.taskId);
   // Older chat pages can refer to tasks outside the current matter list.
   const task = matter?.task ?? partnerCreation?.referenceTasks?.find((item) => item.id === card.taskId);
-  if (!task?.partnerCreation) return null;
-  if (task.partnerCreation.replyRunId && card.runId !== task.partnerCreation.replyRunId) {
+  const creation = (task as (BackgroundTask & { partnerCreation?: PartnerCreationState }) | undefined)?.partnerCreation;
+  if (!task || !creation) return null;
+  if (creation.replyRunId && card.runId !== creation.replyRunId) {
     return <span className="agent-snippet-done-note">{tr("伙伴名片已更新", "Partner card updated")}</span>;
   }
   // A reference copied into another task or a chat is only a link back to the original.
@@ -491,7 +524,6 @@ function TaskCardView({
   const { tr } = useI18n();
   const { matters, agents } = useKeylineMarkdownWorkspace();
   const matter = matters.find((m) => m.task.id === card.taskId);
-  const owner = matter ? agents.find((a) => a.id === matter.ownerAgentId) : undefined;
   const title = matter?.task.title || card.title || tr("查看关联任务", "View Related Task");
   const summary = card.summary || matter?.bossSummary;
   const phaseMeta = matter ? getPhaseMeta(matter.matterPhase, tr) : null;
@@ -511,7 +543,6 @@ function TaskCardView({
         title={title}
         titleAttr={title}
         badge={phaseMeta ? <StreamCardPill tone={phaseMeta.tone}>{phaseMeta.label}</StreamCardPill> : undefined}
-        subtitle={owner ? tr("负责人：{name}", "Owner: {name}", { name: owner.name }) : undefined}
       />
 
       {summary && (
@@ -565,6 +596,7 @@ function ActionCardView({
             <StreamCardAction
               key={`${action.href}-${idx}`}
               tone={action.tone === "primary" ? "primary" : "secondary"}
+              data-browser-link-href={browserLinkHref(action.href)}
               onClick={() => onOpenLink(action.href)}
             >
               <span>{action.label}</span>
@@ -1222,6 +1254,7 @@ export function ConnectorQrCardView({
         {phase !== "success" && fallbackConsoleUrl && (
           <StreamCardAction
             tone="primary"
+            data-browser-link-href={browserLinkHref(fallbackConsoleUrl)}
             onClick={() => onOpenLink(fallbackConsoleUrl)}
           >
             <span>{authorization?.adminLink() ?? tr("前往后台开通权限", "Open Admin Console")}</span>
@@ -1231,6 +1264,7 @@ export function ConnectorQrCardView({
         {phase !== "success" && meta.showOpenBrowser && verificationUri && (
           <StreamCardAction
             tone="secondary"
+            data-browser-link-href={browserLinkHref(verificationUri)}
             onClick={() => onOpenLink(verificationUri)}
           >
             <span>{tr("在浏览器中打开", "Open in Browser")}</span>
@@ -1557,6 +1591,7 @@ function TriageCardView({
                     type="button"
                     className="agent-rich-link-pill"
                     title={item.href}
+                    data-browser-link-href={browserLinkHref(item.href)}
                     onClick={() => onOpenLink(item.href!)}
                   >
                     <span>{item.linkLabel || tr("查看", "View")}</span>
@@ -1756,6 +1791,7 @@ function TableCardView({
                             type="button"
                             className="agent-rich-link-pill"
                             title={cell.href}
+                            data-browser-link-href={browserLinkHref(cell.href)}
                             onClick={() => onOpenLink(cell.href!)}
                           >
                             <span>{cell.text || tr("查看", "View")}</span>

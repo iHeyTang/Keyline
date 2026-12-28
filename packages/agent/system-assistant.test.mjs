@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_BUDGET_ROUTING_POLICY } from "./budget-router.ts";
 import {
   DEFAULT_SYSTEM_ASSISTANT_SETTINGS,
   mergeSystemAssistantSettingsPatch,
@@ -139,22 +138,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
   assert.equal(configuredDefaultModel.agent?.runtimeOverride, undefined);
   assert.equal(configuredDefaultModel.summary.model, "gemini-2.5-flash");
 
-  // 3. Unavailable configured provider falls back to economy policy provider
-  const economyFallback = resolveSystemAssistantRuntime({
-    settings: { providerId: "codex", model: "gpt-5-mini", autoGenerateTitle: true, autoCurateOverview: true, autoCurateProjectWiki: true },
-    providers: [claude, gemini, codex],
-    agents: [agent],
-    budgetPolicy: {
-      ...DEFAULT_BUDGET_ROUTING_POLICY,
-      tieredRoutingEnabled: true,
-      economyProviderId: "gemini-cli",
-    },
-  });
-  assert.equal(economyFallback.summary.source, "economy_policy");
-  assert.equal(economyFallback.provider?.id, "gemini-cli");
-  assert.equal(economyFallback.model, "gemini-2.5-flash");
-
-  // 4. Auto mode falls back to active agent provider, then first available
+  // 3. Auto mode falls back to active agent provider, then first available
   const activeAgentFallback = resolveSystemAssistantRuntime({
     settings: { autoGenerateTitle: true, autoCurateOverview: true, autoCurateProjectWiki: true },
     providers: [gemini, claude],
@@ -163,7 +147,7 @@ test("resolveSystemAssistantRuntime follows priority chain and isolates syntheti
   assert.equal(activeAgentFallback.summary.source, "active_agent");
   assert.equal(activeAgentFallback.provider?.id, "claude-code");
 
-  // 5. No available providers returns none
+  // 4. No available providers returns none
   const none = resolveSystemAssistantRuntime({
     settings: { autoGenerateTitle: true, autoCurateOverview: true, autoCurateProjectWiki: true },
     providers: [codex],

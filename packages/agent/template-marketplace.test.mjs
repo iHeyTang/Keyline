@@ -106,21 +106,21 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
     targetAgentId: partner.id,
   });
 
-  // 1. Selecting only the partner should auto-discover all 4 linked dependencies
+  // 1. Selecting the partner auto-discovers linked skill & tool capabilities (playbooks/schedules are independent in v32)
   const preflight = buildPackDraftPreflight(store, { agentIds: [partner.id] });
   assert.ok(preflight.linkedSuggestions.skillIds.includes(skill.id));
   assert.ok(preflight.linkedSuggestions.toolIds.includes(tool.id));
-  assert.ok(preflight.linkedSuggestions.playbookIds.includes(playbook.id));
-  assert.ok(preflight.linkedSuggestions.scheduleIds.includes(schedule.id));
   assert.ok(preflight.sanitization.redactedCount >= 2);
 
-  // 2. Export full bundle including linked dependencies
+  // 2. Export full bundle including linked dependencies plus playbook & schedule
   const exported = exportKpackArchive(store, {
     title: "发布守护全套方案",
     summary: "包含伙伴、指令、小工具、技能与定时草稿",
     category: "ops",
     tags: ["release", "ops"],
     agentIds: [partner.id],
+    playbookIds: [playbook.id],
+    scheduleIds: [schedule.id],
     includeLinkedDependencies: true,
   });
 
@@ -142,7 +142,7 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
 
   // 3. Install into a completely clean second workspace with Remix overrides
   const { store: storeB } = openFixtureStore(t, "kl-market-target-");
-  seedTestTeam(storeB.workspace);
+  const orgB = storeB.workspace.upsertOrganization({ name: "接收工作区", activate: true });
 
   const preview = inspectKpackArchive(storeB, exported.archiveBase64);
   assert.equal(preview.checksumVerified, true);
@@ -150,6 +150,7 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(preview.toolPreviews["hello-calc"].permissions.includes("fs:write"));
 
   const installed = await installKpackArchive(storeB, exported.archiveBase64, {
+    orgId: orgB.id,
     source: "cloud",
     sourceSlug: "release-guard-suite",
     sourceAuthorName: "alice",
@@ -173,20 +174,22 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(importedPartner.extensionIds.includes(installed.created.tools[0].id));
   assert.equal(
     importedPartner.executionSafetyMode,
-    "approve_high_risk",
-    "Imported full_auto partner must be safely capped to approve_high_risk",
+    "auto_approve",
+    "Imported full_auto partner must be safely capped to auto_approve",
   );
 
   const importedPlaybook = storeB.workspace
     .listQuickActions()
     .find((p) => p.id === installed.created.playbooks[0].id);
-  assert.equal(importedPlaybook?.agentId, importedPartner.id);
+  assert.ok(importedPlaybook);
+  assert.equal(importedPlaybook.agentId, undefined);
 
   const importedSchedule = storeB.background
     .schedules()
     .find((s) => s.id === installed.created.automations[0].id);
-  assert.equal(importedSchedule?.targetAgentId, importedPartner.id);
-  assert.equal(importedSchedule?.enabled, false, "Imported automation drafts must always start disabled");
+  assert.ok(importedSchedule);
+  assert.equal(importedSchedule.targetAgentId, undefined);
+  assert.equal(importedSchedule.enabled, false, "Imported automation drafts must always start disabled");
   assert.equal(importedSchedule.text, "检查 {{本机路径}} 是否有未合入分支");
   assert.deepEqual(importedSchedule.setupRequired, ["shortcut"]);
   assert.match(importedPlaybook.promptTemplate, /核对 {{本机路径}}/);
@@ -315,7 +318,7 @@ test("Standalone schedules bring dependencies by package key without exporting l
     targetAgentId: partner.id, startsAt: Date.now() + 3600_000, cadence: "daily", timeZone: "Asia/Shanghai",
   });
   const preflight = buildPackDraftPreflight(sender, selection);
-  assert.deepEqual(preflight.linkedSuggestions.agentIds, [partner.id]);
+  assert.deepEqual(preflight.linkedSuggestions.agentIds, []);
   assert.deepEqual(preflight.linkedSuggestions.playbookIds, [shortcut.id]);
   assert.deepEqual(preflight.linkedSuggestions.toolIds, [tool.id]);
   assert.equal(preflight.suggestedTitle, schedule.title);
@@ -357,20 +360,19 @@ test("Standalone schedules bring dependencies by package key without exporting l
   assert.equal(copyMeta.slug, copy.slug);
   assert.equal(copyMeta.id, copy.id);
   const third = await installKpackArchive(receiver, pack.archiveBase64);
-  for (const [kind, key] of [["tools", "title"], ["playbooks", "title"], ["automations", "title"], ["partners", "name"]]) {
+  for (const [kind, key] of [["tools", "title"], ["playbooks", "title"], ["automations", "title"]]) {
     assert.equal(new Set([prior, result, third].map(r => r.created[kind][0][key])).size, 3);
   }
   assert.equal(receiver.background.schedule(third.created.automations[0].id).toolId, third.created.tools[0].id);
   const ledgerBeforeSkip = listInstalledTemplates(receiver);
   const skippedAll = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "skip" });
-  assert.equal(skippedAll.skipped.length, 4);
+  assert.equal(skippedAll.skipped.length, 3);
   assert.deepEqual(listInstalledTemplates(receiver), ledgerBeforeSkip);
   const omittedTool = await installKpackArchive(receiver, pack.archiveBase64, { selectedToolSlugs: [] });
   const partialRule = receiver.background.schedule(omittedTool.created.automations[0].id);
   assert.equal(partialRule.toolId, undefined);
   assert.ok(partialRule.setupRequired.includes("tool"));
   assert.equal(imported.playbookId, result.created.playbooks[0].id);
-  assert.equal(imported.targetAgentId, result.created.partners[0].id);
   assert.equal(imported.toolGateMode, "on_change");
   assert.equal(imported.onlyNotifyOnChange, true);
   assert.equal(imported.enabled, false);
@@ -394,7 +396,7 @@ test("Standalone schedules bring dependencies by package key without exporting l
   assert.equal(unbound.toolId, undefined);
   assert.equal(unbound.playbookId, undefined);
   assert.equal(unbound.targetAgentId, undefined);
-  for (const field of ["tool", "agent", "shortcut"]) assert.ok(unbound.setupRequired.includes(field));
+  for (const field of ["tool", "shortcut"]) assert.ok(unbound.setupRequired.includes(field));
   assert.throws(() => receiver.runScheduleNow(unbound.id), /配置/);
 
   const { store: fresh } = openFixtureStore(t);
@@ -477,7 +479,7 @@ test("A remixed schedule uses the recipient's data on its first run, then skips 
     id: "rt:fake", kind: "cli_process", name: "Fake", preset: "codex", command: process.execPath,
     args: [], available: true, enabled: true, config: { model: "fake" },
   });
-  const agent = second.handle("agent_upsert", { name: "本地伙伴", description: "核对", runtimeProviderId: provider.id });
+  second.handle("agent_upsert", { id: "agent:general", slug: "general", name: "本地伙伴", description: "核对", runtimeProviderId: provider.id });
   const prompts = [];
   second.startExternalRun = (request, _agent, _provider, taskId, options) => {
     prompts.push(request.text);
@@ -485,7 +487,7 @@ test("A remixed schedule uses the recipient's data on its first run, then skips 
     second.handleAutomationTaskFinished(taskId, "completed", "已核对", options.scheduleOutput);
   };
   const configured = second.handle("schedule_update", {
-    ...draft, scheduleId: draft.id, setupRequired: [], targetAgentId: agent.id,
+    ...draft, scheduleId: draft.id, setupRequired: [],
     toolInputJson: JSON.stringify({ rows: [240, 120, 40] }), variableValues: { 门店: "乙店" },
   });
   assert.equal(configured.enabled, false);
@@ -821,7 +823,7 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
 
 test("Marketplace negotiates the same compatible artifact on every public route and guards legacy servers", async () => {
   const calls = [];
-  let connectorProvider;
+  let maxPluginSchema;
   let compatibilityVersion;
   let stale = false;
   const cloud = {
@@ -836,7 +838,7 @@ test("Marketplace negotiates the same compatible artifact on every public route 
     const u = new URL(url);
     calls.push([u, "GET"]);
     if (u.pathname.endsWith("/download")) return new Response("sample");
-    return Response.json({ok: true, compatibilityVersion, connectorProvider, items: [], template: {
+    return Response.json({ok: true, compatibilityVersion, maxPluginSchema, items: [], template: {
       slug: "sample", ...(stale ? {packSha256: "0".repeat(64)} : {}),
     }});
   });
@@ -847,8 +849,8 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   assert.equal(calls.length, 5);
   assert.equal(calls[3][0].searchParams.get("track"), "0");
   for (const [url] of calls) {
-    assert.equal(url.searchParams.get("pluginSchema"), "3");
-    assert.equal(url.searchParams.get("connectorProvider"), "1");
+    assert.equal(url.searchParams.get("pluginSchema"), "4");
+    assert.equal(url.searchParams.has("connectorProvider"), false);
     assert.equal(url.searchParams.get("startOnEnable"), "1");
     assert.equal(url.searchParams.get("os"), {darwin:"macos",win32:"windows"}[process.platform] || "linux");
   }
@@ -861,10 +863,10 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   compatibilityVersion = 1;
   await publish({pluginSchema:3});
   assert.equal(calls.filter(([,m])=>m==="POST").length,2);
-  await assert.rejects(publish({pluginSchema:3,connectorProvider:1}), /升级市场服务/);
+  await assert.rejects(publish({pluginSchema:4}), /升级市场服务/);
   assert.equal(calls.filter(([,m]) => m==="POST").length, 2);
-  connectorProvider = 1;
-  await publish({pluginSchema:3,connectorProvider:1});
+  maxPluginSchema = 4;
+  await publish({pluginSchema:4});
   assert.equal(calls.filter(([,m]) => m==="POST").length, 3);
   stale = true;
   await assert.rejects(client.downloadTemplateArchive("sample"), /版本不一致/);

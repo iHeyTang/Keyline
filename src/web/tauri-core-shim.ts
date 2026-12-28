@@ -22,7 +22,7 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType || "application/octet-stream" });
 }
 
-async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> {
+async function prepareWebAttachments(rawAttachments: unknown, targetDeviceId?: string): Promise<unknown> {
   if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return rawAttachments;
   const out: Array<Record<string, unknown>> = [];
   for (const item of rawAttachments.slice(0, 6)) {
@@ -41,7 +41,7 @@ async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> 
           : "application/octet-stream";
       if (rec.base64.length > 88_000) {
         const blob = base64ToBlob(rec.base64, mimeType);
-        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType));
+        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType, targetDeviceId));
       } else {
         out.push({ name, mimeType, base64: rec.base64 });
       }
@@ -131,6 +131,33 @@ export async function invoke<T = unknown>(
     } as T;
   }
 
+  if (cmd === "host_runtime_info") {
+    return {
+      hostVersion: "web",
+      hostApiVersion: 0,
+      hostCapabilities: [],
+      embeddedVersion: "web",
+      activeUiVersion: "web",
+      activeUiSource: "embedded",
+      activeUiTrial: false,
+      pendingUiVersion: null,
+      activeRuntimeVersion: "web",
+      activeRuntimeSource: "embedded",
+      activeRuntimeTrial: false,
+      pendingRuntimeVersion: null,
+      channel: "stable",
+      otaEnabled: false,
+      platform: "web",
+      arch: "web",
+      bundleId: "web",
+      lastAppliedSequence: 0,
+    } as T;
+  }
+
+  if (cmd === "ota_mark_ui_healthy" || cmd === "ota_report_ui_boot_failure") {
+    return false as T;
+  }
+
   if (cmd === "agent_workspace_rpc") {
     const method = typeof payload.method === "string" ? payload.method : "";
     const rpcArgs = payload.args && typeof payload.args === "object"
@@ -182,11 +209,9 @@ export async function invoke<T = unknown>(
       const res = await fetch(`/v1/spaces/invites/${code}/preview`);
       return (await res.json()) as T;
     }
-    if (method === "team_files" || method.startsWith("team_file_") ||
-        method.startsWith("personal_file") || method.startsWith("personal_resource")) {
+    if (method.startsWith("personal_resource")) {
       const { session, meta } = cloudBridge.getSnapshot();
-      const capability = method === "team_files" || method === "team_file_download" ? "team_relay.v1" : "personal_sharing.v1";
-      if (!meta?.capabilities?.includes(capability)) {
+      if (!meta?.capabilities?.includes("personal_sharing.v1")) {
         if (method === "personal_resources") return { unsupported: true, items: [] } as T;
         throw new Error(tr("请先升级云端服务后再分享。", "Update the cloud service before sharing."));
       }
@@ -194,11 +219,60 @@ export async function invoke<T = unknown>(
         if (!session || session.user.id !== cloudBridge.getSnapshot().session?.user.id) {
           throw new Error(tr("请重新登录。", "Sign in again."));
         }
-        return cloudBridge.authedJson(path, {method: init?.method, body: JSON.stringify(init?.body)});
-      }, () => {
-        if (!(rpcArgs.file instanceof Blob)) throw new Error(tr("请选择文件。", "Choose a file."));
-        return rpcArgs.file;
+        return cloudBridge.authedJson(path, { method: init?.method, body: JSON.stringify(init?.body) });
       }) as T;
+    }
+    if (method === "share_view_list_mine") {
+      const qs = new URLSearchParams();
+      if (typeof rpcArgs.kind === "string" && rpcArgs.kind) qs.set("kind", rpcArgs.kind);
+      if (typeof rpcArgs.sourceKey === "string" && rpcArgs.sourceKey) qs.set("sourceKey", rpcArgs.sourceKey);
+      if (rpcArgs.includeExpired === true) qs.set("includeExpired", "1");
+      if (typeof rpcArgs.limit === "number") qs.set("limit", String(rpcArgs.limit));
+      const res = await cloudBridge.authedJson<{ ok?: boolean; items?: unknown[]; total?: number; quota?: unknown }>(
+        `/v1/shares/mine${qs.toString() ? `?${qs.toString()}` : ""}`,
+      );
+      return { signedIn: true, items: res.items ?? [], total: res.total ?? 0, quota: res.quota } as T;
+    }
+    if (method === "share_view_update" && typeof rpcArgs.shareId === "string") {
+      const { shareId, ...body } = rpcArgs;
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(shareId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    }
+    if (method === "share_view_rotate_token" && typeof rpcArgs.shareId === "string") {
+      const { shareId, ...body } = rpcArgs;
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(shareId)}/rotate-token`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    }
+    if (method === "share_view_delete" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(rpcArgs.shareId)}`, {
+        method: "DELETE",
+      });
+    }
+    if (method === "space_share_views_list" && typeof rpcArgs.spaceId === "string") {
+      const qs = new URLSearchParams();
+      if (typeof rpcArgs.kind === "string" && rpcArgs.kind) qs.set("kind", rpcArgs.kind);
+      if (typeof rpcArgs.q === "string" && rpcArgs.q.trim()) qs.set("q", rpcArgs.q.trim());
+      if (rpcArgs.pinnedOnly === true) qs.set("pinned", "1");
+      if (typeof rpcArgs.limit === "number") qs.set("limit", String(rpcArgs.limit));
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares${qs.toString() ? `?${qs.toString()}` : ""}`,
+      );
+    }
+    if (method === "space_share_view_pin" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares/${encodeURIComponent(rpcArgs.shareId)}`,
+        { method: "PATCH", body: JSON.stringify({ spacePinned: rpcArgs.spacePinned === true }) },
+      );
+    }
+    if (method === "space_share_view_revoke" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares/${encodeURIComponent(rpcArgs.shareId)}`,
+        { method: "DELETE" },
+      );
     }
     if (typeof rpcArgs.spaceId === "string") {
       const teamUrl = "/v1/spaces/" + encodeURIComponent(rpcArgs.spaceId);
@@ -275,7 +349,8 @@ export async function invoke<T = unknown>(
 
     if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {
       const assertCurrent = cloudBridge.captureWorkstation();
-      rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments);
+      const targetId = typeof rpcArgs.targetDeviceId === "string" ? rpcArgs.targetDeviceId : undefined;
+      rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments, targetId);
       assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>(method, rpcArgs);
@@ -287,7 +362,8 @@ export async function invoke<T = unknown>(
       : { ...payload };
     if (req.attachments) {
       const assertCurrent = cloudBridge.captureWorkstation();
-      req.attachments = await prepareWebAttachments(req.attachments);
+      const targetId = typeof req.targetDeviceId === "string" ? req.targetDeviceId : undefined;
+      req.attachments = await prepareWebAttachments(req.attachments, targetId);
       assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>("send", req);
@@ -372,6 +448,7 @@ export async function invoke<T = unknown>(
     cmd === "agent_open_terminal_dir"
     || cmd === "agent_open_org_dir"
     || cmd === "agent_workspace_reveal"
+    || cmd === "agent_workspace_trash"
     || cmd === "agent_workspace_open_file"
     || cmd === "agent_pick_directory"
     || cmd === "agent_sync_pick_folder"
@@ -466,7 +543,6 @@ export async function invoke<T = unknown>(
   if (
     cmd === "desktop_pet_settings"
     || cmd === "launcher_shortcut_settings"
-    || cmd === "clipboard_shortcut_settings"
     || cmd === "screenshot_shortcut_settings"
     || cmd === "ptt_shortcut_settings"
   ) {

@@ -57,6 +57,7 @@ function commandEnv(home: string, temp: string): NodeJS.ProcessEnv {
     CI: "true",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ATTR_NOSYSTEM: "1",
     GIT_NO_LAZY_FETCH: "1",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_OPTIONAL_LOCKS: "0",
@@ -133,7 +134,88 @@ function runSandbox(
   });
 }
 
-type GitReader = (args: string[], input?: string) => Promise<Buffer>;
+type GitReader = (args: string[], input?: string, env?: NodeJS.ProcessEnv) => Promise<Buffer>;
+const gitText = async (git: GitReader, ...args: string[]) => decoder.decode(await git(args)).trim();
+
+function verifyInputs(testCommand: string, guard: () => void, signal: AbortSignal) {
+  check(testCommand.trim() && testCommand.length <= 500 && !/[\r\n\0]/.test(testCommand), "未配置有效的固定定向回归命令。");
+  check(isMacOsSandboxAvailable(), "当前系统缺少定向回归沙箱，需人工核对。");
+  guard();
+  signal.throwIfAborted();
+}
+
+async function withVerificationGit<T>(
+  workspace: DeliveryWorkspace,
+  checkedOutHead: string,
+  signal: AbortSignal,
+  use: (git: GitReader, repositoryGit: GitReader, scratch: string, assertCheckout: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const executable = gitPaths.find(existsSync);
+  check(executable, "缺少受信 Git 执行文件，需人工核对。");
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "keyline-maintenance-")));
+  try {
+    const scratchGit = join(scratch, "git");
+    const gitAt = async (cwd: string, args: string[], input?: string, extraEnv?: NodeJS.ProcessEnv) => {
+      try {
+        return await new Promise<Buffer>((accept, reject) => {
+          const child = execFile(executable, [
+            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args,
+          ], {
+            cwd, env: { ...commandEnv(scratch, scratch), ...extraEnv }, encoding: "buffer",
+            timeout: args.includes("fetch") ? 60_000 : 20_000, maxBuffer: maxSnapshotBytes, signal,
+          }, (error, stdout) => error ? reject(error) : accept(stdout));
+          child.stdin?.on("error", reject);
+          child.stdin?.end(input);
+        });
+      } catch {
+        signal.throwIfAborted();
+        throw new Error("定向回归的 Git 核验失败（" + args[0] + "），需人工核对。");
+      }
+    };
+    const repositoryGit: GitReader = (args, input) => gitAt(workspace.directory, args, input);
+    const parsePath = (...args: string[]) => gitText(repositoryGit, "rev-parse", "--path-format=absolute", ...args);
+    const [initialCommon, objectFormat] = await Promise.all([parsePath("--git-common-dir"), parsePath("--show-object-format")]);
+    const common = await realpath(initialCommon);
+    check(objectFormat === "sha1" || objectFormat === "sha256", "无法核对仓库的 Git 对象格式。");
+    const objects = await realpath(join(common, "objects"));
+
+    // Read and write immutable objects through a private Git directory with no
+    // repository config, templates, attributes, transport rewrites or hooks.
+    await gitAt(scratch, ["init", "--bare", "--template=", "--object-format=" + objectFormat, scratchGit]);
+    await mkdir(join(scratchGit, "info"), { recursive: true, mode: 0o700 });
+    await writeFile(join(scratchGit, "info", "attributes"), "* !merge !filter !diff\n", { flag: "wx", mode: 0o600 });
+    const git: GitReader = (args, input, env) => gitAt(scratchGit, args, input, { ...env, GIT_OBJECT_DIRECTORY: objects });
+    const branchRef = "refs/heads/" + workspace.branch;
+    await git(["check-ref-format", branchRef]);
+    await git(["update-ref", "--no-deref", "HEAD", checkedOutHead]);
+    const assertCheckout = async () => {
+      const [root, head, branch, candidateCommon, sourceCommon, index] = await Promise.all([
+        parsePath("--show-toplevel"),
+        gitText(repositoryGit, "rev-parse", "HEAD"),
+        gitText(repositoryGit, "branch", "--show-current"),
+        parsePath("--git-common-dir"),
+        gitAt(workspace.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        parsePath("--git-path", "index"),
+      ]);
+      check(
+        root === workspace.directory && root === resolve(root) && root === await realpath(root) &&
+          head === checkedOutHead && branch === workspace.branch &&
+          await realpath(candidateCommon) === common && await realpath(decoder.decode(sourceCommon).trim()) === common,
+        "修复分支、候选提交或工作区发生变化，需人工核对。",
+      );
+      // Use the real index with private config. In particular, checking for
+      // dirty files must not run clean filters from the worktree's config.
+      const status = await gitAt(scratchGit, [
+        "--work-tree=" + root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all",
+      ], undefined, { GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: index });
+      check(!decoder.decode(status).trim(), "修复分支、候选提交或工作区发生变化，需人工核对。");
+    };
+    await assertCheckout();
+    return await use(git, repositoryGit, scratch, assertCheckout);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
 
 async function exportTree(git: GitReader, sha: string, source: string) {
   const listing = decoder.decode(await git(["ls-tree", "-rz", "--full-tree", sha])).split("\0").filter(Boolean);
@@ -187,91 +269,145 @@ export async function verifyIssueMaintenance(
   signal: AbortSignal,
 ): Promise<string[]> {
   check(shaPattern.test(baseSha) && shaPattern.test(headSha) && baseSha !== headSha, "定向回归需要确切且不同的基线和候选提交。");
-  check(testCommand.trim() && testCommand.length <= 500 && !/[\r\n\0]/.test(testCommand), "未配置有效的固定定向回归命令。");
-  check(isMacOsSandboxAvailable(), "当前系统缺少定向回归沙箱，需人工核对。");
-  guard();
-  signal.throwIfAborted();
-  const executable = gitPaths.find(existsSync);
-  check(executable, "缺少受信 Git 执行文件，需人工核对。");
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), "keyline-maintenance-")));
-  try {
-    const scratchGit = join(scratch, "git");
-    await mkdir(scratchGit, { mode: 0o700 });
-    const gitAt = async (cwd: string, args: string[], input?: string) => {
-      try {
-        return await new Promise<Buffer>((accept, reject) => {
-          const child = execFile(executable, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], {
-            cwd, env: commandEnv(scratchGit, scratchGit), encoding: "buffer",
-            timeout: 20_000, maxBuffer: maxSnapshotBytes, signal,
-          }, (error, stdout) => error ? reject(error) : accept(stdout));
-          child.stdin?.on("error", reject);
-          child.stdin?.end(input);
-        });
-      } catch {
-        throw new Error("定向回归的 Git 核验失败（" + args[0] + "），需人工核对。");
-      }
-    };
-    const git: GitReader = (args, input) => gitAt(workspace.directory, args, input);
-    const gitText = async (...args: string[]) => decoder.decode(await git(args)).trim();
-    const assertCheckout = async () => {
-      const [root, clean, head, branch, common, sourceCommon] = await Promise.all([
-        gitText("rev-parse", "--show-toplevel"),
-        gitText("status", "--porcelain", "--untracked-files=all"),
-        gitText("rev-parse", "HEAD"),
-        gitText("branch", "--show-current"),
-        gitText("rev-parse", "--path-format=absolute", "--git-common-dir"),
-        gitAt(workspace.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      ]);
-      check(
-        root === workspace.directory && root === resolve(root) && root === await realpath(root) &&
-          clean === "" && head === headSha && branch === workspace.branch &&
-          await realpath(common) === await realpath(decoder.decode(sourceCommon).trim()),
-        "修复分支、候选提交或工作区发生变化，需人工核对。",
-      );
-    };
-    await assertCheckout();
-    check(await gitText("rev-parse", "--verify", baseSha + "^{commit}") === baseSha, "无法核对定向回归基线。");
-    await git(["merge-base", "--is-ancestor", baseSha, headSha]);
-    const range = baseSha + ".." + headSha;
-    check(!(await gitText("rev-list", "--merges", range)), "包含合并提交的修复需要人工核对。");
-    diffPaths(await git(["log", "--raw", "--format=", "--no-renames", "-z", range]));
-    const changed = diffPaths(await git(["diff", "--raw", "--no-renames", "-z", baseSha, headSha]));
+  verifyInputs(testCommand, guard, signal);
+  return withVerificationGit(workspace, headSha, signal, async (git, _, scratch, assertCheckout) => {
+    await verifyOriginalHistory(git, baseSha, headSha);
+    const changed = await changedDocuments(git, baseSha, headSha);
     check(changed.length, "修复没有定向回归可验证的改动。");
-
-    for (const [kind, sha, expectedCode] of [["基线", baseSha, 1], ["候选", headSha, 0]] as const) {
-      guard();
-      signal.throwIfAborted();
-      const run = await mkdtemp(join(scratch, "run-"));
-      const source = join(run, "source");
-      const home = join(run, "home");
-      const temp = join(run, "tmp");
-      await Promise.all([source, home, temp].map((dir) => mkdir(dir, { mode: 0o700 })));
-      await exportTree(git, sha, source);
-      guard();
-      const profile = buildMacOsSeatbeltProfile({
-        safetyMode: "readonly",
-        allowedWriteDirs: [home, temp],
-        allowedReadDataPaths: [
-          source, home, temp, "/bin", "/usr/bin", "/usr/lib", "/usr/share", "/System/Library", "/dev/null", "/dev/urandom",
-        ],
-        allowedExecutables: testPaths,
-        networkPolicy: "deny",
-      }) + "(deny mach-lookup)\n(deny ipc-posix-shm*)\n(deny ipc-posix-sem*)\n(deny signal)\n";
-      const { code, stdout, stderr } = await runSandbox(profile, source, commandEnv(home, temp), testCommand, signal);
-      const [ready, ...output] = stdout.split("\n");
-      check(ready === sandboxReady, "定向回归沙箱未成功启动，需人工核对。");
-      const redMarkers = output.filter((line) => line === regressionFailed).length;
-      check(
-        code === expectedCode && !stderr.trim() && redMarkers === expectedCode,
-        kind + "未得到预期定向回归结果（退出状态 " + (code ?? "中断") + "），需人工核对。",
-      );
-    }
+    await runRegression(git, scratch, baseSha, headSha, testCommand, guard, signal);
+    await assertCheckout();
     guard();
     signal.throwIfAborted();
+    return changed;
+  });
+}
+
+async function verifyOriginalHistory(git: GitReader, baseSha: string, headSha: string) {
+  check(await gitText(git, "rev-parse", "--verify", baseSha + "^{commit}") === baseSha, "无法核对定向回归基线。");
+  await git(["merge-base", "--is-ancestor", baseSha, headSha]);
+  const range = baseSha + ".." + headSha;
+  check(!(await gitText(git, "rev-list", "--merges", range)), "包含合并提交的修复需要人工核对。");
+  diffPaths(await git(["log", "--raw", "--format=", "--no-renames", "-z", range]));
+}
+
+async function changedDocuments(git: GitReader, baseSha: string, headSha: string) {
+  return diffPaths(await git(["diff", "--raw", "--no-renames", "-z", baseSha, headSha]));
+}
+
+async function runRegression(
+  git: GitReader, scratch: string, baseSha: string, headSha: string,
+  testCommand: string, guard: () => void, signal: AbortSignal,
+) {
+  for (const [kind, sha, expectedCode] of [["基线", baseSha, 1], ["候选", headSha, 0]] as const) {
+    guard();
+    signal.throwIfAborted();
+    const run = await mkdtemp(join(scratch, "run-"));
+    const source = join(run, "source");
+    const home = join(run, "home");
+    const temp = join(run, "tmp");
+    await Promise.all([source, home, temp].map((dir) => mkdir(dir, { mode: 0o700 })));
+    await exportTree(git, sha, source);
+    guard();
+    const profile = buildMacOsSeatbeltProfile({
+      safetyMode: "readonly",
+      allowedWriteDirs: [home, temp],
+      allowedReadDataPaths: [
+        source, home, temp, "/bin", "/usr/bin", "/usr/lib", "/usr/share", "/System/Library", "/dev/null", "/dev/urandom",
+      ],
+      allowedExecutables: testPaths,
+      networkPolicy: "deny",
+    }) + "(deny mach-lookup)\n(deny ipc-posix-shm*)\n(deny ipc-posix-sem*)\n(deny signal)\n";
+    const { code, stdout, stderr } = await runSandbox(profile, source, commandEnv(home, temp), testCommand, signal);
+    const [ready, ...output] = stdout.split("\n");
+    check(ready === sandboxReady, "定向回归沙箱未成功启动，需人工核对。");
+    const redMarkers = output.filter((line) => line === regressionFailed).length;
+    check(
+      code === expectedCode && !stderr.trim() && redMarkers === expectedCode,
+      kind + "未得到预期定向回归结果（退出状态 " + (code ?? "中断") + "），需人工核对。",
+    );
+  }
+}
+
+export async function prepareIssueMaintenanceRebaseline(
+  workspace: DeliveryWorkspace,
+  publicRepository: string,
+  oldBaseSha: string,
+  oldHeadSha: string,
+  newBaseSha: string,
+  expectedFiles: string[],
+  testCommand: string,
+  guard: () => void,
+  signal: AbortSignal,
+  checkedOutHeadSha = oldHeadSha,
+): Promise<string> {
+  const baseRef = "refs/heads/" + workspace.baseBranch;
+  check(
+    [oldBaseSha, oldHeadSha, newBaseSha, checkedOutHeadSha].every((sha) => shaPattern.test(sha)) &&
+      newBaseSha !== oldBaseSha && oldHeadSha !== oldBaseSha,
+    "更新基线需要确切且不同的公开基线和已验证修复提交。",
+  );
+  const scope = new Set(expectedFiles);
+  check(scope.size && scope.size === expectedFiles.length && expectedFiles.every(isIssueMaintenanceDocumentPath),
+    "无法核对原修复的 Markdown 文件范围。");
+  const assertScope = async (git: GitReader, base: string, head: string) => {
+    const files = await changedDocuments(git, base, head);
+    check(files.length === scope.size && files.every((file) => scope.has(file)),
+      "候选提交的改动范围与原修复不一致，需人工核对。");
+  };
+  const retainedRef = (sha: string) => "refs/keyline/issue-maintenance/" + workspace.branch + "/" + sha;
+  verifyInputs(testCommand, guard, signal);
+  return withVerificationGit(workspace, checkedOutHeadSha, signal, async (git, repositoryGit, scratch, assertCheckout) => {
+    await git(["check-ref-format", baseRef]);
+    if (checkedOutHeadSha === oldHeadSha) {
+      await verifyOriginalHistory(git, oldBaseSha, oldHeadSha);
+    } else {
+      check(await gitText(repositoryGit, "for-each-ref", "--format=%(objectname)", retainedRef(oldHeadSha)) === oldHeadSha,
+        "找不到上一次通过验证的候选提交，需人工核对。");
+      const [, firstParent, previousBase, ...otherParents] = (await gitText(git, "rev-list", "--parents", "-n", "1", oldHeadSha)).split(" ");
+      check(firstParent && previousBase === oldBaseSha && !otherParents.length,
+        "上一次候选提交与原基线不一致，需人工核对。");
+      await git(["merge-base", "--is-ancestor", checkedOutHeadSha, firstParent]);
+    }
+    await assertScope(git, oldBaseSha, oldHeadSha);
+
+    if (decoder.decode(await git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], newBaseSha + "\n")).trim()
+      !== newBaseSha + " commit") {
+      guard();
+      const fetchedBase = "refs/keyline/public-base";
+      await git([
+        "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
+        "fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
+        "--no-update-shallow", "--negotiation-tip=" + oldBaseSha, publicRepository, baseRef + ":" + fetchedBase,
+      ]);
+      check(await gitText(git, "rev-parse", "--verify", fetchedBase + "^{commit}") === newBaseSha,
+        "公开目标分支在获取期间再次变化，需重新核对基线。");
+    }
+    await git(["merge-base", "--is-ancestor", oldBaseSha, newBaseSha]);
+    guard();
+    const tree = await gitText(git, "merge-tree", "--write-tree", "--no-messages", oldHeadSha, newBaseSha).catch(() => {
+      signal.throwIfAborted();
+      throw new Error("修复无法干净合并到最新公开基线，需人工核对。");
+    });
+    check(shaPattern.test(tree), "无法确认更新基线后的合并树。");
+    await assertScope(git, newBaseSha, tree);
+    const timestamp = await gitText(git, "show", "-s", "--format=%ct", newBaseSha);
+    check(/^\d+$/.test(timestamp), "无法核对公开基线的提交时间。");
+    const date = "@" + timestamp + " +0000";
+    const head = decoder.decode(await git([
+      "-c", "user.name=Keyline Issue Maintenance", "-c", "user.email=keyline-maintenance@users.noreply.github.com",
+      "commit-tree", tree, "-p", oldHeadSha, "-p", newBaseSha,
+      "-m", "Merge public " + workspace.baseBranch + " into the verified Issue fix",
+    ], undefined, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })).trim();
+    check(shaPattern.test(head), "无法确认更新基线后的候选提交。");
+    await runRegression(git, scratch, newBaseSha, head, testCommand, guard, signal);
     await assertCheckout();
     guard();
-    return changed;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+    signal.throwIfAborted();
+    // Keep the exact verified commit reachable after a restart or local GC.
+    // The branch verification and private ref update are one ref transaction.
+    await repositoryGit(["update-ref", "--stdin"],
+      "verify refs/heads/" + workspace.branch + " " + checkedOutHeadSha + "\n" +
+      "update " + retainedRef(head) + " " + head + "\n");
+    return head;
+  });
 }

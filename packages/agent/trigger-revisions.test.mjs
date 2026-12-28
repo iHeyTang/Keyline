@@ -27,12 +27,11 @@ function fixture(t) {
   const orgId = ws.upsertOrganization({name:"门店",activate:true}).id;
   const projectId = ws.upsertProject({orgId,name:"经营"}).id;
   const agent = ws.upsertAgent({orgId,name:"销售伙伴"});
-  const other = ws.upsertAgent({orgId,name:"财务伙伴"});
   const channel = ws.ensureAgentDirectChannel(agent, Date.now());
   const rpc = (method, args) => engine.handle(method, {orgId, ...args});
   const createWatcher = (extra={}) => rpc("watcher_create", {
     title:"订单文件",folderPath,projectId,promptTemplate:"提取订单号",extensions:["pdf", "csv"],
-    targetAgentId:agent.id,channelId:channel.id,...extra,
+    channelId:channel.id,...extra,
   });
   const createFlow = (extra={}) => rpc("signal_flow_upsert", {flow:{
     title:"订单跟进",projectId,source:{kind:"webhook",pathSlug:"order-updates"},
@@ -56,7 +55,7 @@ function fixture(t) {
   const finish = task => db.updateMatterMeta(task.id, {
     status:"completed",matterPhase:"completed",disposition:"needs_action",finishedAt:Date.now(),bossSummary:"已完成",
   },Date.now());
-  return {store,db,engine,orgId,projectId,other,folderPath,rpc,createWatcher,createFlow,read,review,apply,restore,direct,tasks,finish};
+  return {store,db,engine,orgId,projectId,folderPath,rpc,createWatcher,createFlow,read,review,apply,restore,direct,tasks,finish};
 }
 
 test("a real folder run opens the original rule, previews without dispatch, and restores without replay", t => {
@@ -242,7 +241,7 @@ test("foreign workspaces, mismatched origins and unknown partners cannot change 
   assert.equal(direct(ref,"以后只处理 PDF"),null);
   assert.throws(()=>apply(ref,base,{enabled:false}));
   ws.setActiveOrganizationId(orgId);
-  assert.throws(()=>apply(ref,read(ref),{targetAgentId:otherAgent.id}),/伙伴/);
+  assert.throws(()=>apply(ref,read(ref),{targetAgentId:otherAgent.id}),/不支持|伙伴/);
   assert.equal(db.watcher(rule.id).enabled,true);
   assert.equal(read(ref).history.length,0);
   assert.equal(store.signalFlows.getFlow(flow.id).orgId,orgId);

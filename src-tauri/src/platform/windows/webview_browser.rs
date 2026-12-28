@@ -3,9 +3,9 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicIsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -13,14 +13,16 @@ use crossbeam_channel::{bounded, RecvTimeoutError};
 use serde_json::{json, Value};
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Manager, Url, WebviewUrl,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
-    DocumentTitleChangedEventHandler, HistoryChangedEventHandler,
+    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        ICoreWebView2, ICoreWebView2_15, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     },
     SourceChangedEventHandler, WebMessageReceivedEventHandler,
 };
@@ -33,13 +35,20 @@ use windows_sys::Win32::{
         SWP_SHOWWINDOW,
     },
 };
-use windows_webview::Win32::{
-    System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
-    UI::Shell::SHCreateMemStream,
+use windows_webview::{
+    core::Interface,
+    Win32::{
+        System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
+        UI::Shell::SHCreateMemStream,
+    },
 };
 
 use crate::browser::viewport::Viewport;
+use crate::browser::WinBrowserAccelerator;
 use crate::platform::{browser_tab_window_label, sanitize_browser_profile_id};
+
+const MAX_FAVICON_STREAM_BYTES: u64 = 512 * 1024;
+const MAX_PREVIEW_STREAM_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 struct WinTabRecord {
@@ -56,6 +65,7 @@ pub(crate) fn dispatch_press_hit(point: POINT) -> bool {
 }
 
 static WIN_TABS: OnceLock<Mutex<HashMap<String, WinTabRecord>>> = OnceLock::new();
+static TAB_DESTROYED: Condvar = Condvar::new();
 
 fn tabs_map() -> &'static Mutex<HashMap<String, WinTabRecord>> {
     WIN_TABS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -83,23 +93,19 @@ fn attach_owner_to_workspace(app: &AppHandle, child: &tauri::WebviewWindow) {
     }
 }
 
-// The callback is bound to this WebView2 instance. Page messages never
-// supply a tab ID or invoke a workspace command.
-fn observe_preview(win: &tauri::WebviewWindow, tab_id: String) {
+// Only accept the marker installed for this WebView2 instance. The page
+// cannot choose another tab or dispatch a workspace command.
+fn observe_interaction(win: &tauri::WebviewWindow, tab_id: String, marker: String) {
     let _ = win.with_webview(move |view| unsafe {
         let Ok(webview) = view.controller().CoreWebView2() else {
             return;
         };
-        let kept = std::cell::Cell::new(false);
+        let expected = json!({ "keylineKeepTab": marker }).to_string();
         let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            if kept.get() {
-                return Ok(());
-            }
             let Some(args) = args else { return Ok(()) };
             let mut raw = Default::default();
             args.WebMessageAsJson(&mut raw)?;
-            if take_pwstr(raw) == r#"{"keylineKeepTab":true}"# {
-                kept.set(true);
+            if take_pwstr(raw) == expected {
                 crate::browser::emit_native_event(
                     json!({"type": "user_interact", "tabId": tab_id}).to_string(),
                 );
@@ -141,7 +147,65 @@ fn emit_tab_meta(core: &ICoreWebView2, tab_id: &str, loading: bool) {
     }
 }
 
-fn observe_navigation(win: &tauri::WebviewWindow, tab_id: String, loading: Arc<AtomicBool>) {
+fn capture_tab_favicon(
+    core: &ICoreWebView2,
+    app: AppHandle,
+    last_favicon: Arc<Mutex<Option<(String, String)>>>,
+) {
+    unsafe {
+        let mut source = Default::default();
+        if core.Source(&mut source).is_err() {
+            return;
+        }
+        let page_url = take_pwstr(source);
+        if !(page_url.starts_with("http://") || page_url.starts_with("https://")) {
+            return;
+        }
+        let Ok(core15) = core.cast::<ICoreWebView2_15>() else {
+            return;
+        };
+        let mut uri_raw = Default::default();
+        let favicon_uri = core15
+            .FaviconUri(&mut uri_raw)
+            .ok()
+            .map(|_| take_pwstr(uri_raw))
+            .unwrap_or_default();
+        if favicon_uri.trim().is_empty() {
+            return;
+        }
+        let key = (page_url.clone(), favicon_uri);
+        {
+            let mut guard = last_favicon.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref() == Some(&key) {
+                return;
+            }
+            *guard = Some(key);
+        }
+        let handler = GetFaviconCompletedHandler::create(Box::new(move |status, stream| {
+            if status.is_ok() {
+                if let Some(stream) = stream {
+                    if let Ok(png_bytes) = read_png_stream(&stream, MAX_FAVICON_STREAM_BYTES) {
+                        crate::browser_favicons::ingest_native_favicon_png(
+                            &app,
+                            page_url.clone(),
+                            png_bytes,
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let _ = core15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+    }
+}
+
+fn observe_navigation(
+    win: &tauri::WebviewWindow,
+    app: AppHandle,
+    tab_id: String,
+    loading: Arc<AtomicBool>,
+    last_favicon: Arc<Mutex<Option<(String, String)>>>,
+) {
     let _ = win.with_webview(move |view| unsafe {
         let Ok(core) = view.controller().CoreWebView2() else {
             return;
@@ -149,35 +213,81 @@ fn observe_navigation(win: &tauri::WebviewWindow, tab_id: String, loading: Arc<A
         let mut token = 0;
         let shortcut_tab = tab_id.clone();
         let _ = view.controller().add_AcceleratorKeyPressed(
-            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                    GetKeyState, VK_CONTROL, VK_L, VK_MENU, VK_SHIFT, VK_T, VK_W,
+                    GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
                 };
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = Default::default();
                 args.KeyEventKind(&mut kind)?;
-                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                    || GetKeyState(VK_CONTROL.into()) >= 0
-                    || GetKeyState(VK_SHIFT.into()) < 0
-                    || GetKeyState(VK_MENU.into()) < 0
-                {
+                if !matches!(
+                    kind,
+                    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                ) {
                     return Ok(());
                 }
+                let ctrl = GetKeyState(VK_CONTROL.into()) < 0;
+                let shift = GetKeyState(VK_SHIFT.into()) < 0;
+                let alt = GetKeyState(VK_MENU.into()) < 0;
                 let mut vk = 0;
                 args.VirtualKey(&mut vk)?;
-                let key = match vk as u16 {
-                    VK_L => "l",
-                    VK_T => "t",
-                    VK_W => "w",
-                    _ => return Ok(()),
+                let Some(action) =
+                    crate::browser::classify_windows_browser_accelerator(vk as u16, ctrl, shift, alt)
+                else {
+                    return Ok(());
                 };
                 args.SetHandled(true)?;
-                crate::browser::emit_native_event(
-                    json!({
-                        "type": "shortcut", "tabId": shortcut_tab, "key": key,
-                    })
-                    .to_string(),
-                );
+                match action {
+                    WinBrowserAccelerator::ForwardToHost(key) => {
+                        crate::browser::emit_native_event(
+                            json!({
+                                "type": "shortcut", "tabId": shortcut_tab, "key": key,
+                            })
+                            .to_string(),
+                        );
+                    }
+                    WinBrowserAccelerator::Reload => {
+                        if let Some(ctrl_view) = sender {
+                            if let Ok(core) = ctrl_view.CoreWebView2() {
+                                let _ = core.Reload();
+                            }
+                        }
+                        crate::browser::emit_native_event(
+                            json!({"type": "user_edit", "tabId": shortcut_tab}).to_string(),
+                        );
+                    }
+                    WinBrowserAccelerator::Back => {
+                        if let Some(ctrl_view) = sender {
+                            if let Ok(core) = ctrl_view.CoreWebView2() {
+                                let mut can_back = Default::default();
+                                if core.CanGoBack(&mut can_back).is_ok() && can_back.as_bool() {
+                                    let _ = core.GoBack();
+                                    crate::browser::emit_native_event(
+                                        json!({"type": "user_edit", "tabId": shortcut_tab})
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    WinBrowserAccelerator::Forward => {
+                        if let Some(ctrl_view) = sender {
+                            if let Ok(core) = ctrl_view.CoreWebView2() {
+                                let mut can_forward = Default::default();
+                                if core.CanGoForward(&mut can_forward).is_ok()
+                                    && can_forward.as_bool()
+                                {
+                                    let _ = core.GoForward();
+                                    crate::browser::emit_native_event(
+                                        json!({"type": "user_edit", "tabId": shortcut_tab})
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(())
             })),
             &mut token,
@@ -202,6 +312,23 @@ fn observe_navigation(win: &tauri::WebviewWindow, tab_id: String, loading: Arc<A
             &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| update(sender))),
             &mut token,
         );
+        if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+            let app_for_favicon = app.clone();
+            let last_for_favicon = Arc::clone(&last_favicon);
+            let _ = core15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(sender) = sender {
+                        capture_tab_favicon(
+                            &sender,
+                            app_for_favicon.clone(),
+                            Arc::clone(&last_for_favicon),
+                        );
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
     });
 }
 
@@ -231,15 +358,21 @@ pub(crate) fn tab_create(
 
     let tab_id_owned = tab_id.to_owned();
     let app_clone = app.clone();
-    let label_clone = label.clone();
 
     let (tx, rx) = bounded::<Result<(), String>>(1);
+    let deadline = Instant::now() + Duration::from_secs(8);
     app.run_on_main_thread(move || {
+        if Instant::now() >= deadline {
+            return;
+        }
         let tab_for_load = tab_id_owned.clone();
         let tab_for_popup = tab_id_owned.clone();
         let loading = Arc::new(AtomicBool::new(true));
         let load_state = loading.clone();
-        let mut builder = WebviewWindowBuilder::new(&app_clone, &label_clone, WebviewUrl::External(url))
+        let last_favicon = Arc::new(Mutex::new(None::<(String, String)>));
+        let last_favicon_for_load = Arc::clone(&last_favicon);
+        let app_for_load = app_clone.clone();
+        let mut builder = crate::platform::webview_window(&app_clone, &label, WebviewUrl::External(url))
             .title("Keyline Browser Tab")
             .decorations(false)
             .shadow(false)
@@ -260,33 +393,47 @@ pub(crate) fn tab_create(
                 let is_loading = matches!(payload.event(), PageLoadEvent::Started);
                 load_state.store(is_loading, Ordering::Relaxed);
                 let tab = tab_for_load.clone();
+                let app_for_page = app_for_load.clone();
+                let last_for_page = Arc::clone(&last_favicon_for_load);
                 let _ = win.with_webview(move |view| unsafe {
                     if let Ok(core) = view.controller().CoreWebView2() {
                         emit_tab_meta(&core, &tab, is_loading);
+                        if !is_loading {
+                            capture_tab_favicon(&core, app_for_page, last_for_page);
+                        }
                     }
                 });
             });
 
-        if preview {
-            // Notify once. Keep a local flag as a fallback if a click and a
-            // replacement race while the host is processing the message.
-            builder = builder.initialization_script(r#"
+        // Keep the preview flag for reuse races. Ordinary tabs must also
+        // report fresh gestures after the user hands control back. A scripted
+        // click can fire trusted input/change events on form controls.
+        let marker = uuid::Uuid::new_v4().to_string();
+        builder = builder.initialization_script(r#"
                 (() => {
+                    const preview = __PREVIEW__;
+                    const post = window.chrome.webview.postMessage.bind(window.chrome.webview);
                     let used = false;
-                    Object.defineProperty(window, "__keylinePreviewUsed", { get: () => used });
+                    let lastWheel = -Infinity;
+                    if (preview) Object.defineProperty(window, "__keylinePreviewUsed", { get: () => used });
                     const keep = event => {
-                        if (used || !event.isTrusted) return;
+                        if ((preview && used) || !event.isTrusted) return;
                         if (event.type === "keydown" && ["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
+                        if (event.type === "wheel") {
+                            if (event.timeStamp - lastWheel < 300) return;
+                            lastWheel = event.timeStamp;
+                        }
                         used = true;
-                        window.chrome.webview.postMessage({ keylineKeepTab: true });
+                        post({ keylineKeepTab: "__MARKER__" });
                     };
-                    for (const type of ["pointerdown", "wheel", "keydown", "beforeinput", "input",
-                                        "change", "compositionstart", "drop"]) {
+                    const types = ["pointerdown", "wheel", "keydown", "compositionstart", "drop"];
+                    if (preview) types.push("beforeinput", "input", "change");
+                    for (const type of types) {
                         window.addEventListener(type, keep, { capture: true, passive: true });
                     }
                 })();
-            "#);
-        }
+            "#.replace("__PREVIEW__", if preview { "true" } else { "false" })
+              .replace("__MARKER__", &marker));
         if is_ephemeral {
             builder = builder.incognito(true);
         } else if let Some(dir) = data_dir {
@@ -296,21 +443,35 @@ pub(crate) fn tab_create(
         let outcome = builder
             .build()
             .map(|win| {
-                observe_navigation(&win, tab_id_owned.clone(), loading);
-                if preview {
-                    observe_preview(&win, tab_id_owned.clone());
-                }
+                observe_navigation(
+                    &win,
+                    app_clone.clone(),
+                    tab_id_owned.clone(),
+                    loading,
+                    last_favicon,
+                );
+                observe_interaction(&win, tab_id_owned.clone(), marker);
                 attach_owner_to_workspace(&app_clone, &win);
-                if let Ok(mut map) = tabs_map().lock() {
-                    map.insert(
-                        tab_id_owned.clone(),
-                        WinTabRecord {
-                            tab_id: tab_id_owned,
-                            window_label: label_clone,
-                        },
-                    );
-                }
+                let hwnd = win.hwnd().ok().map(|handle| handle.0 as isize);
+                let destroyed_tab = tab_id_owned.clone();
+                win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(hwnd) = hwnd {
+                            let _ = VISIBLE_HWND.compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed);
+                        }
+                        tabs_map().lock().unwrap_or_else(|e| e.into_inner()).remove(&destroyed_tab);
+                        TAB_DESTROYED.notify_all();
+                    }
+                });
+                tabs_map().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    tab_id_owned.clone(),
+                    WinTabRecord {
+                        tab_id: tab_id_owned,
+                        window_label: label,
+                    },
+                );
                 refresh_viewport(&app_clone);
+                win
             })
             .map_err(|err| {
                 if crate::i18n::is_en() {
@@ -319,7 +480,17 @@ pub(crate) fn tab_create(
                     format!("创建 Windows WebView2 页签失败：{err}")
                 }
             });
-        let _ = tx.try_send(outcome);
+        // A slow WebView2 build can finish after the host worker timed out
+        // and already tried to close the then-missing tab.
+        match outcome {
+            Ok(win) if tx.try_send(Ok(())).is_err() => {
+                let _ = win.close();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ = tx.try_send(Err(err));
+            }
+        }
     })
     .map_err(|err| {
         if crate::i18n::is_en() {
@@ -329,7 +500,7 @@ pub(crate) fn tab_create(
         }
     })?;
 
-    rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
+    rx.recv_deadline(deadline).map_err(|_| {
         crate::i18n::tr(
             "创建 Windows WebView2 页签超时。",
             "Timed out creating Windows WebView2 tab.",
@@ -402,40 +573,40 @@ pub(crate) fn tab_navigate(
     Ok(())
 }
 
-pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) {
-    let record = tabs_map()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(tab_id));
-    let label = record
-        .map(|r| r.window_label)
-        .unwrap_or_else(|| browser_tab_window_label(tab_id));
-    if let Some(win) = app.get_webview_window(&label) {
-        if let Ok(hwnd) = win.hwnd() {
-            let _ = VISIBLE_HWND.compare_exchange(
-                hwnd.0 as isize,
-                0,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-        }
-        let _ = win.close();
-    }
-}
-
-pub(crate) fn tab_close_all(app: &AppHandle) {
-    VISIBLE_HWND.store(0, Ordering::Relaxed);
-    VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()).take();
+// Called on the browser host worker. close() only queues a cancellable
+// request. Wait off the UI thread and keep failed tabs available for retry.
+pub(crate) fn close_tabs(app: &AppHandle, tab_id: Option<&str>) -> Result<(), String> {
     let records: Vec<WinTabRecord> = tabs_map()
         .lock()
-        .ok()
-        .map(|mut map| map.drain().map(|(_, v)| v).collect())
-        .unwrap_or_default();
-    for rec in records {
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|rec| tab_id.is_none_or(|id| id == rec.tab_id))
+        .cloned()
+        .collect();
+    for rec in &records {
         if let Some(win) = app.get_webview_window(&rec.window_label) {
-            let _ = win.close();
+            win.close().map_err(|err| err.to_string())?;
         }
     }
+    let pending = |tabs: &HashMap<String, WinTabRecord>| {
+        records.iter().any(|rec| tabs.contains_key(&rec.tab_id))
+    };
+    let tabs = tabs_map().lock().unwrap_or_else(|e| e.into_inner());
+    let (tabs, _) = TAB_DESTROYED
+        .wait_timeout_while(tabs, Duration::from_secs(5), |tabs| pending(tabs))
+        .unwrap_or_else(|e| e.into_inner());
+    if pending(&tabs) {
+        return Err(crate::i18n::tr(
+            "等待原生浏览器关闭页签超时，请重试。",
+            "Timed out closing native browser tabs. Please try again.",
+        )
+        .to_owned());
+    }
+    drop(tabs);
+    if tab_id.is_none() {
+        VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+    Ok(())
 }
 
 pub(crate) fn tab_eval(
@@ -526,12 +697,11 @@ pub(crate) fn dispatch_hit(app: &AppHandle, x: f64, y: f64) -> Option<(String, f
     })
 }
 
-// Read on WebView2's UI thread, then transfer only the bytes to the browser host worker.
-fn read_preview(stream: &IStream) -> Result<Vec<u8>, String> {
+// Read a PNG COM IStream on WebView2's UI thread before handing owned bytes to worker threads.
+fn read_png_stream(stream: &IStream, max_bytes: u64) -> Result<Vec<u8>, String> {
     let mut len = 0;
     unsafe { stream.Seek(0, STREAM_SEEK_END, Some(&mut len)) }.map_err(|e| e.to_string())?;
-    // Base64 + RPC framing must fit in the 48 MiB transport limit.
-    if !(8..=32 * 1024 * 1024).contains(&len) {
+    if !(8..=max_bytes).contains(&len) {
         return Err(crate::i18n::tr(
             "网页截图为空或过大。",
             "Page capture is empty or too large.",
@@ -553,6 +723,11 @@ fn read_preview(stream: &IStream) -> Result<Vec<u8>, String> {
         return Err(crate::i18n::tr("网页截图数据无效。", "Invalid page capture.").into());
     }
     Ok(bytes)
+}
+
+fn read_preview(stream: &IStream) -> Result<Vec<u8>, String> {
+    // Base64 + RPC framing must fit in the 48 MiB transport limit.
+    read_png_stream(stream, MAX_PREVIEW_STREAM_BYTES)
 }
 
 pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, String> {

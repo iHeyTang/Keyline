@@ -1,4 +1,3 @@
-import { connectorHooks } from "./connectors/provider-runtime.ts";
 import {
   errorMessage,
   type StagedActionBatchResult,
@@ -59,12 +58,10 @@ function asRecord(v: unknown): Record<string, unknown> {
 }
 
 export class StagedActionExecutor {
-  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly deps: StagedActionExecutorDeps;
 
   constructor(deps: StagedActionExecutorDeps) {
     this.deps = deps;
-    this.setProviderHooks = connectorHooks(deps);
   }
 
   async executeSingle(
@@ -209,8 +206,8 @@ export class StagedActionExecutor {
     action: StagedActionRecord,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const extension = dispatchBundledAction(action, params, this.deps, {asRecord, asString, computeSignalFingerprint});
-    if (extension) return extension;
+    const extension = await dispatchBundledAction(action, params);
+    if (extension && typeof extension === "object") return extension as Record<string, unknown>;
     switch (action.actionType) {
       case "workspace_apply": {
         const matterId = asString(params.matterId) || action.matterId || "";

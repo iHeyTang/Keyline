@@ -252,10 +252,10 @@ test("full v2 ZIP backup preserves memories, wiki, multi-file micro-tools + data
     const dstToolData = join(resolveToolDataDir(dstDir, "multi-file-tool"), "state.json");
     assert.equal(JSON.parse(readFileSync(dstToolData, "utf8")).lastRun, 12345);
 
-    // Verify memories were remapped to restored agent ID
+    // Verify memories were restored and legacy agent:* memories converged into global scope (v32)
     const dstMems = dstStore.memory.list();
     assert.ok(dstMems.some((m) => m.scope === "global" && m.key === "code_style"));
-    assert.ok(dstMems.some((m) => m.scope === `agent:${dstAgent.id}` && m.key === "preferred_test_runner"));
+    assert.ok(dstMems.some((m) => m.scope === "global" && m.key === "preferred_test_runner"));
   } finally {
     srcStore.close();
     dstStore.close();

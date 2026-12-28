@@ -1,13 +1,21 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { formatCloudRegionLabel, formatCloudWsStatusLabel } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
+import {
+  MobileChiefCommandSheet,
+  MobileLegacyChatsSheet,
+  MobilePartnerProfileSheet,
+} from "./MobilePartnerProfileSheet.tsx";
+import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import { ChevronRightIcon, MobileBottomSheet, MobileNavBar, MobileUserAvatar } from "./MobilePrimitives.tsx";
+import { buildMobilePartnerRows, isMobileChannelUnread } from "./mobile-helpers.ts";
 import { personalFilesPage, type MobileMePage } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 import "./mobile-preferences.css";
 
 const accountGlyphs = {
+  partners: "M10 3.2 11.4 7.1 15.3 8.5 11.4 9.9 10 13.8 8.6 9.9 4.7 8.5 8.6 7.1 10 3.2ZM15.2 12.6l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7Z",
   usage: "M3.5 16.2h13m-10.5-3.4V9.5m4 3.3V5m4 7.8v-5",
   shared: "M2.8 7.1a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.7h6.2a1.5 1.5 0 0 1 1.5 1.5v5.6a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5Z",
   teams: "M7.8 9.1a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Zm-4.5 6.2v-.9a2.9 2.9 0 0 1 2.9-2.9h3.2a2.9 2.9 0 0 1 2.9 2.9v.9m.5-10.4a2.2 2.2 0 0 1 0 4.1m1.5 2.6a2.9 2.9 0 0 1 2.4 2.9v.8",
@@ -47,19 +55,73 @@ export function MobileMeTab({
   teamCount,
   installGuide,
   onOpenPage,
+  onOpenNewTask,
+  onOpenChat,
 }: {
   store: MobileWorkspaceStore;
   teamCount: number;
   installGuide: MobilePwaInstallGuideState;
   onOpenPage: (page: MobileMePage) => void;
+  onOpenNewTask?: (projectId?: string, ownerAgentId?: string) => void;
+  onOpenChat?: (target: MobileChatTarget) => void;
 }) {
   const { tr } = useI18n();
   const [logoutSheetOpen, setLogoutSheetOpen] = useState(false);
+  const [chiefSheetOpen, setChiefSheetOpen] = useState(false);
+  const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
+  const [legacySheetOpen, setLegacySheetOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const session = store.bridge.session;
   const wsStatus = store.bridge.wsStatus;
   const displayName = session?.user.displayName || session?.user.email;
   const files = personalFilesPage(store.bridge.meta?.capabilities);
+
+  const {
+    chiefPartner,
+    specialists,
+    partners,
+    legacyLocalChannels,
+  } = useMemo(
+    () =>
+      buildMobilePartnerRows({
+        agents: store.agents ?? [],
+        channels: store.channels ?? [],
+        approvals: store.pendingApprovals ?? [],
+        liveRuns: store.liveRuns ?? [],
+        activeAsyncCommands: store.activeAsyncCommands ?? [],
+        activeRunCountsByAgent: store.activeRunCountsByAgent,
+        matters: store.matters ?? [],
+        secretaryAgentId: store.secretaryAgentId,
+        providers: store.providers,
+        legacyMigratableChannelIds: store.legacyMigratableChannelIds,
+      }),
+    [
+      store.agents,
+      store.channels,
+      store.pendingApprovals,
+      store.liveRuns,
+      store.activeAsyncCommands,
+      store.activeRunCountsByAgent,
+      store.matters,
+      store.secretaryAgentId,
+      store.providers,
+      store.legacyMigratableChannelIds,
+    ],
+  );
+
+  const selectedPartner = useMemo(() => {
+    if (!selectedPartnerId) return null;
+    if (chiefPartner?.agent.id === selectedPartnerId) return chiefPartner;
+    return specialists.find((row) => row.agent.id === selectedPartnerId)
+      ?? partners.find((row) => row.agent.id === selectedPartnerId)
+      ?? null;
+  }, [selectedPartnerId, chiefPartner, specialists, partners]);
+
+  const legacyHasUnread = useMemo(
+    () => legacyLocalChannels.some((ch) => isMobileChannelUnread(ch)),
+    [legacyLocalChannels],
+  );
+  const showPartnersEntry = Boolean((store.hasAnyWorkstation || store.bridge.workstation) && chiefPartner);
 
   const handleConfirmLogout = async () => {
     setBusyAction(true);
@@ -95,6 +157,25 @@ export function MobileMeTab({
         <section className="m-preference-section" aria-labelledby="m-account-workspace">
           <h2 id="m-account-workspace" className="m-preference-heading">{tr("工作区与服务", "Workspace & Services")}</h2>
           <div className="m-list-group">
+            {showPartnersEntry && chiefPartner && (
+              <AccountEntry
+                icon="partners"
+                value={(
+                  <span className="m-me-partners-value">
+                    {legacyHasUnread && (
+                      <span
+                        className="m-unread-dot"
+                        aria-label={tr("有未读历史私聊", "Unread legacy chat")}
+                      />
+                    )}
+                    <span>{chiefPartner.agent.name}</span>
+                  </span>
+                )}
+                onClick={() => setChiefSheetOpen(true)}
+              >
+                {tr("数字伙伴", "Partner")}
+              </AccountEntry>
+            )}
             <AccountEntry icon="usage" onClick={() => onOpenPage({ kind: "services" })}>
               {tr("权益与用量", "Benefits & Usage")}
             </AccountEntry>
@@ -179,6 +260,34 @@ export function MobileMeTab({
         </button>
       </MobileBottomSheet>
 
+      <MobileChiefCommandSheet
+        open={chiefSheetOpen}
+        chief={chiefPartner}
+        specialists={specialists}
+        legacyLocalChannels={legacyLocalChannels}
+        store={store}
+        onClose={() => setChiefSheetOpen(false)}
+        onStartTask={(agentId) => onOpenNewTask?.(undefined, agentId)}
+        onSelectSpecialist={(agentId) => setSelectedPartnerId(agentId)}
+        onOpenLegacyChats={() => setLegacySheetOpen(true)}
+        onOpenChat={onOpenChat}
+      />
+
+      <MobilePartnerProfileSheet
+        partner={selectedPartner}
+        store={store}
+        onClose={() => setSelectedPartnerId(null)}
+        onStartTask={(agentId) => onOpenNewTask?.(undefined, agentId)}
+        onOpenChat={onOpenChat}
+      />
+
+      <MobileLegacyChatsSheet
+        open={legacySheetOpen}
+        channels={legacyLocalChannels}
+        store={store}
+        onClose={() => setLegacySheetOpen(false)}
+        onOpenChat={onOpenChat}
+      />
     </>
   );
 }

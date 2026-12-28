@@ -10,7 +10,7 @@ import { findToolForTrigger } from "./tool-triggers.ts";
 export interface ArtifactToolHandoff {
   toolId: string;
   label: string;
-  mode: "json" | "diff" | "qr-decode";
+  mode: "json" | "diff";
 }
 
 export async function openPinnedToolWindow(options: {
@@ -68,15 +68,7 @@ export function findArtifactToolHandoff(
     };
   }
   if (mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) {
-    const matched = findToolForTrigger(installedTools, "qr_decode");
-    if (installedTools && !matched) return null;
-    return {
-      toolId: matched?.id ?? "tool:qr-code",
-      get label() {
-        return tr("识别二维码", "Scan QR Code");
-      },
-      mode: "qr-decode",
-    };
+    return null;
   }
   if (
     mime.startsWith("text/")
@@ -109,20 +101,6 @@ export async function openArtifactInTool(
   handoff: ArtifactToolHandoff,
 ): Promise<void> {
   const bytes = await readAgentArtifactBytes(artifact);
-  if (handoff.mode === "qr-decode") {
-    const sliced = bytes.slice(0, 12 * 1024 * 1024);
-    await openPinnedToolWindow({
-      toolId: handoff.toolId,
-      title: handoff.label,
-      initialInput: {
-        mode: "decode",
-        imageBase64: bytesToBase64(sliced),
-        imageMime: artifact.mimeType || "image/png",
-        imageName: artifact.name,
-      },
-    });
-    return;
-  }
   const text = new TextDecoder("utf-8", { fatal: false })
     .decode(bytes.slice(0, 512 * 1024))
     .slice(0, 160_000);

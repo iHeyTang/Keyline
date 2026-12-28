@@ -32,13 +32,12 @@ export interface KeylineWorkspaceBackupV1 {
   organizations: Pick<Organization, "id" | "name" | "workspaceDir">[];
   projects: Pick<
     TaskProject,
-    "id" | "orgId" | "name" | "description" | "color" | "defaultAgentId" | "instructions" | "referencePaths"
+    "id" | "orgId" | "name" | "description" | "icon" | "color" | "contextScopeMode" | "linkedProjectIds" | "linkedChannelIds" | "runtimeProviderId" | "instructions" | "referencePaths"
   >[];
   agents: {
     id: string;
     orgId?: string;
     name: string;
-    roleTitle?: string;
     systemPrompt: string;
     runtimeProviderId?: string;
     fallbackRuntimeProviderIds?: string[];
@@ -47,20 +46,19 @@ export interface KeylineWorkspaceBackupV1 {
     workspacePolicy?: AgentProfile["workspacePolicy"];
     executionSafetyMode?: AgentProfile["executionSafetyMode"];
     skillIds?: string[];
-    isSecretary?: boolean;
   }[];
   playbooks: Pick<
     QuickAction,
-    "id" | "title" | "description" | "kind" | "slashSlug" | "defaultMode" | "agentId" | "promptTemplate" | "autoSend" | "showInLauncher" | "showInContext" | "acceptsInput" | "pinned"
+    "id" | "title" | "description" | "kind" | "slashSlug" | "defaultMode" | "promptTemplate" | "autoSend" | "showInLauncher" | "showInContext" | "acceptsInput" | "pinned"
   >[];
   schedules: Pick<
     TaskSchedule,
-    "id" | "orgId" | "projectId" | "title" | "text" | "startsAt" | "timeZone" | "cadence" | "targetAgentId" | "playbookId" | "toolId" | "toolInputJson" | "toolGateMode" | "onlyNotifyOnChange" | "enabled"
+    "id" | "orgId" | "projectId" | "title" | "text" | "startsAt" | "timeZone" | "cadence" | "playbookId" | "toolId" | "toolInputJson" | "toolGateMode" | "onlyNotifyOnChange" | "enabled"
     | "setupRequired" | "useSavedPrompt" | "variableValues"
   >[];
   watchers: Pick<
     FolderWatcher,
-    "id" | "orgId" | "projectId" | "title" | "folderPath" | "extensions" | "recursive" | "globPattern" | "promptTemplate" | "playbookId" | "toolId" | "toolGateMode" | "targetAgentId" | "enabled"
+    "id" | "orgId" | "projectId" | "title" | "folderPath" | "extensions" | "recursive" | "globPattern" | "promptTemplate" | "playbookId" | "toolId" | "toolGateMode" | "enabled"
   >[];
   microTools: BackupMicroToolEntry[];
 }
@@ -155,8 +153,12 @@ export function exportWorkspaceBackup(store: AgentStore): {
     orgId: p.orgId,
     name: p.name,
     description: p.description,
+    icon: p.icon,
     color: p.color,
-    ...(p.defaultAgentId ? { defaultAgentId: p.defaultAgentId } : {}),
+    contextScopeMode: p.contextScopeMode,
+    ...(p.linkedProjectIds?.length ? { linkedProjectIds: [...p.linkedProjectIds] } : {}),
+    ...(p.linkedChannelIds?.length ? { linkedChannelIds: [...p.linkedChannelIds] } : {}),
+    ...(p.runtimeProviderId ? { runtimeProviderId: p.runtimeProviderId } : {}),
     ...(p.instructions ? { instructions: p.instructions } : {}),
     ...(p.referencePaths?.length ? { referencePaths: [...p.referencePaths] } : {}),
   }));
@@ -184,7 +186,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
       id: a.id,
       ...(a.orgId ? { orgId: a.orgId } : {}),
       name: a.name,
-      ...(a.roleTitle ? { roleTitle: a.roleTitle } : {}),
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
       ...(typeof cleanOverride?.model === "string" && cleanOverride.model.trim() ? { runtimeModel: cleanOverride.model.trim() } : {}),
@@ -192,7 +193,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
       ...(a.workspacePolicy ? { workspacePolicy: a.workspacePolicy } : {}),
       ...(a.executionSafetyMode ? { executionSafetyMode: a.executionSafetyMode } : {}),
       ...(a.skillIds?.length ? { skillIds: [...a.skillIds] } : {}),
-      ...(a.isSecretary ? { isSecretary: true } : {}),
     };
   });
 
@@ -205,7 +205,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
       kind: q.kind,
       ...(q.slashSlug ? { slashSlug: q.slashSlug } : {}),
       ...(q.defaultMode ? { defaultMode: q.defaultMode } : {}),
-      ...(q.agentId ? { agentId: q.agentId } : {}),
       ...(q.promptTemplate ? { promptTemplate: q.promptTemplate } : {}),
       autoSend: q.autoSend,
       showInLauncher: q.showInLauncher,
@@ -223,7 +222,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
     startsAt: s.startsAt,
     timeZone: s.timeZone,
     cadence: s.cadence,
-    ...(s.targetAgentId ? { targetAgentId: s.targetAgentId } : {}),
     ...(s.playbookId ? { playbookId: s.playbookId } : {}),
     ...(s.toolId ? { toolId: s.toolId } : {}),
     ...(s.toolInputJson ? { toolInputJson: s.toolInputJson } : {}),
@@ -248,7 +246,6 @@ export function exportWorkspaceBackup(store: AgentStore): {
     ...(w.playbookId ? { playbookId: w.playbookId } : {}),
     ...(w.toolId ? { toolId: w.toolId } : {}),
     ...(w.toolGateMode ? { toolGateMode: w.toolGateMode } : {}),
-    ...(w.targetAgentId ? { targetAgentId: w.targetAgentId } : {}),
     enabled: w.enabled,
   }));
 
@@ -377,12 +374,16 @@ export function restoreWorkspaceBackup(
 
   const mapOrgId = (oldOrgId?: string) => (oldOrgId ? (orgIdMap.get(oldOrgId) ?? activeOrgId) : activeOrgId);
 
-  // 2. Agents (match by id or name within org; create missing)
+  // 2. Agents (single-partner per org: fold legacy multi-partner backups onto the org's single primary partner)
   const allTargetOrgs = store.workspace.listOrganizations();
   const existingAgents: AgentProfile[] = [];
   for (const o of allTargetOrgs) existingAgents.push(...store.workspace.listAgents(true, o.id));
   const existingProviders = store.workspace.listProviders();
   const agentIdMap = new Map<string, string>();
+  const primaryByOrg = new Map<string, AgentProfile>();
+  for (const a of existingAgents) {
+    if (a.orgId && !primaryByOrg.has(a.orgId)) primaryByOrg.set(a.orgId, a);
+  }
   for (const agent of backup.agents ?? []) {
     if (syncOptions && !agent.orgId && agent.id === DEFAULT_AGENT_ID) {
       agentIdMap.set(agent.id, DEFAULT_AGENT_ID);
@@ -390,9 +391,23 @@ export function restoreWorkspaceBackup(
       continue;
     }
     const targetOrg = mapOrgId(agent.orgId);
-    const match = existingAgents.find((a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)));
-    if (match) {
-      agentIdMap.set(agent.id, match.id);
+    const existingPrimary = targetOrg ? primaryByOrg.get(targetOrg) : existingAgents.find((a) => a.id === agent.id);
+    if (existingPrimary) {
+      agentIdMap.set(agent.id, existingPrimary.id);
+      // Merge any extra skills from retired specialists onto the single primary partner
+      if (agent.skillIds?.length) {
+        const mergedSkills = [...new Set([...(existingPrimary.skillIds ?? []), ...agent.skillIds])];
+        if (mergedSkills.length > (existingPrimary.skillIds?.length ?? 0)) {
+          const updatedPartner = store.workspace.upsertAgent({
+            id: existingPrimary.id,
+            orgId: existingPrimary.orgId,
+            name: existingPrimary.name,
+            systemPrompt: existingPrimary.systemPrompt,
+            skillIds: mergedSkills,
+          });
+          if (targetOrg) primaryByOrg.set(targetOrg, updatedPartner);
+        }
+      }
       skipped += 1;
       continue;
     }
@@ -403,7 +418,6 @@ export function restoreWorkspaceBackup(
       const created = store.workspace.upsertAgent({
         ...(targetOrg ? { orgId: targetOrg } : {}),
         name: agent.name,
-        ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
         systemPrompt: agent.systemPrompt,
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
         ...(agent.runtimeModel ? { runtimeOverride: { model: agent.runtimeModel } } : {}),
@@ -413,6 +427,7 @@ export function restoreWorkspaceBackup(
         ...(agent.skillIds?.length ? { skillIds: agent.skillIds } : {}),
       });
       agentIdMap.set(agent.id, created.id);
+      if (targetOrg) primaryByOrg.set(targetOrg, created);
       restored.agents += 1;
     } catch {
       skipped += 1;
@@ -438,8 +453,11 @@ export function restoreWorkspaceBackup(
         ...(targetOrg ? { orgId: targetOrg } : {}),
         name: proj.name,
         description: proj.description,
+        icon: proj.icon,
         color: proj.color,
-        ...(mapAgentId(proj.defaultAgentId) ? { defaultAgentId: mapAgentId(proj.defaultAgentId) } : {}),
+        contextScopeMode: proj.contextScopeMode,
+        ...(proj.linkedProjectIds?.length ? { linkedProjectIds: proj.linkedProjectIds } : {}),
+        ...(proj.linkedChannelIds?.length ? { linkedChannelIds: proj.linkedChannelIds } : {}),
         ...(proj.instructions ? { instructions: proj.instructions } : {}),
         ...(proj.referencePaths?.length ? { referencePaths: proj.referencePaths } : {}),
       });
@@ -469,7 +487,6 @@ export function restoreWorkspaceBackup(
         kind: pb.kind,
         slashSlug: pb.slashSlug,
         defaultMode: pb.defaultMode,
-        agentId: mapAgentId(pb.agentId),
         promptTemplate: pb.promptTemplate,
         autoSend: pb.autoSend,
         showInLauncher: pb.showInLauncher,
@@ -529,7 +546,6 @@ export function restoreWorkspaceBackup(
         startsAt: Math.max(sched.startsAt, Date.now() + 3600_000),
         timeZone: sched.timeZone,
         cadence: sched.cadence,
-        ...(mapAgentId(sched.targetAgentId) ? { targetAgentId: mapAgentId(sched.targetAgentId) } : {}),
         ...(sched.playbookId && playbookIdMap.get(sched.playbookId) ? { playbookId: playbookIdMap.get(sched.playbookId) } : {}),
         ...(sched.toolInputJson ? { toolInputJson: sched.toolInputJson } : {}),
         ...(sched.toolGateMode ? { toolGateMode: sched.toolGateMode } : {}),
@@ -566,7 +582,6 @@ export function restoreWorkspaceBackup(
         promptTemplate: watcher.promptTemplate,
         ...(watcher.playbookId && playbookIdMap.get(watcher.playbookId) ? { playbookId: playbookIdMap.get(watcher.playbookId) } : {}),
         ...(watcher.toolGateMode ? { toolGateMode: watcher.toolGateMode } : {}),
-        ...(mapAgentId(watcher.targetAgentId) ? { targetAgentId: mapAgentId(watcher.targetAgentId) } : {}),
       }, Date.now());
       if (syncOptions?.disableIncomingAutomations || !watcher.enabled) {
         store.background.setWatcherEnabled(created.id, false, Date.now());

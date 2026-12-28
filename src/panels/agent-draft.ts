@@ -1,6 +1,17 @@
 import type { MessageReference } from "../../packages/agent/protocol.ts";
 import type { BrowserReference } from "../../packages/agent/browser/references.ts";
 import type { ComposerContextRefInput, SlashCommandId } from "../../packages/agent/composer-commands.ts";
+import {
+  extractNormalizedSelectionText,
+  MAX_DRAFT_QUOTES,
+} from "../shared/conversation-selection-quote.ts";
+
+export interface AgentDraftQuote {
+  id: string;
+  text: string;
+  sourceLabel?: string;
+  includeSourceInPrompt?: boolean;
+}
 
 export interface AgentDraftAttachment {
   id: string;
@@ -38,6 +49,31 @@ export function addBrowserReference(draft: AgentDraft, ref: BrowserReference): A
   return { ...draft, requestId: crypto.randomUUID(), contextRefs: [...refs, ref] };
 }
 
+export function addAgentDraftQuote(
+  draft: AgentDraft,
+  quote: { text: string; sourceLabel?: string; includeSourceInPrompt?: boolean },
+): AgentDraft {
+  const cleanText = extractNormalizedSelectionText(quote.text);
+  if (!cleanText) return draft;
+  const existing = draft.quotes ?? [];
+  if (existing.some((item) => item.text === cleanText)) return draft;
+  const sourceLabel = quote.sourceLabel?.trim() || undefined;
+  const nextQuote: AgentDraftQuote = {
+    id: crypto.randomUUID(),
+    text: cleanText,
+    ...(sourceLabel ? { sourceLabel } : {}),
+    ...(quote.includeSourceInPrompt ? { includeSourceInPrompt: true } : {}),
+  };
+  const nextQuotes = existing.length >= MAX_DRAFT_QUOTES
+    ? [...existing.slice(existing.length - MAX_DRAFT_QUOTES + 1), nextQuote]
+    : [...existing, nextQuote];
+  return {
+    ...draft,
+    requestId: crypto.randomUUID(),
+    quotes: nextQuotes,
+  };
+}
+
 export interface AgentDraft {
   requestId: string;
   text: string;
@@ -47,6 +83,7 @@ export interface AgentDraft {
   command?: AgentDraftCommand;
   skills?: AgentDraftSkillRef[];
   contextRefs?: AgentDraftContextRef[];
+  quotes?: AgentDraftQuote[];
 }
 
 export function emptyAgentDraft(): AgentDraft {

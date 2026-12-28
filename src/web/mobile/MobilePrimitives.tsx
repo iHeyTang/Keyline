@@ -23,18 +23,34 @@ import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  getCodeLanguageLabel,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "../../../packages/agent/code-syntax.ts";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
+import { agentInternalLink } from "../../panels/agent-links.ts";
 import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fence.ts";
 import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
+import { splitMarkdownDisclosures } from "../../panels/markdown-disclosure.ts";
+import { MobileCardWorkspace } from "./mobile-card-context.ts";
+import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
+import { getClipboardFiles } from "../../shared/clipboard-files.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
+import { classifyRuntimeAnomaly } from "../../shared/runtime-recovery.ts";
 import {
   getThemeRuntimeSnapshot,
   setMetaThemeColorOverride,
   subscribeThemeRuntime,
 } from "../../shared/theme-runtime.ts";
+import type { ConnectorPlatform } from "../../../packages/agent/protocol.ts";
+import { provider } from "../../plugins/provider-ui.ts";
+import type { ExternalOriginScopeKind } from "../../shared/external-message-origin.ts";
 import type { BridgeWsStatus } from "../cloud-bridge.ts";
 import {
   computeMobileSheetStatusBarColor,
@@ -92,6 +108,50 @@ export function PartnersTabIcon({ active }: { active?: boolean }) {
       <circle cx="5.9" cy="17.3" r="2.35" />
       <circle cx="18.1" cy="17.3" r="2.35" />
       <path d="M12 9v3.2m0 0H7.4a1.5 1.5 0 0 0-1.5 1.5V15m6.1-2.8h4.6a1.5 1.5 0 0 1 1.5 1.5V15" />
+    </svg>
+  );
+}
+
+export function InboxTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M4.6 5.2A2.4 2.4 0 0 1 7 2.8h10a2.4 2.4 0 0 1 2.4 2.4v13.6a2.4 2.4 0 0 1-2.4 2.4H7a2.4 2.4 0 0 1-2.4-2.4V5.2Z"
+          fill="currentColor"
+        />
+        <path
+          d="M4.6 13.6h4.2l1.4 2.1h3.6l1.4-2.1h4.2"
+          stroke="var(--m-canvas)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="3.5" width="16" height="17" rx="3" />
+      <path d="M4 13.5h4.4l1.5 2.2h4.2l1.5-2.2H20" />
+    </svg>
+  );
+}
+
+export function DevicesTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="12.6" rx="2.8" fill="currentColor" />
+        <path d="M8.5 19.6h7" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+        <path d="M12 16.4v3.2" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.4" y="4.4" width="17.2" height="11.8" rx="2.4" />
+      <path d="M8.5 19.6h7M12 16.2v3.4" />
     </svg>
   );
 }
@@ -257,6 +317,132 @@ export function ChevronDownIcon() {
   );
 }
 
+export function VerifyShieldIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 2.6 4.2 5.1v4.4c0 3.7 2.5 6.8 5.8 7.9 3.3-1.1 5.8-4.2 5.8-7.9V5.1L10 2.6Z" />
+      <path d="m7.4 10.1 1.8 1.8 3.6-3.7" />
+    </svg>
+  );
+}
+
+export function ExternalMessagesIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.4A2.4 2.4 0 0 1 5.9 3h8.2a2.4 2.4 0 0 1 2.4 2.4v6.2a2.4 2.4 0 0 1-2.4 2.4H8.6l-3.7 2.8v-2.8H5.9a2.4 2.4 0 0 1-2.4-2.4V5.4Z" />
+      <path d="M7.2 7.6h5.6M7.2 10.4h3.6" />
+    </svg>
+  );
+}
+
+export function ExternalPlatformIcon({
+  platformKey,
+  scopeKind,
+  platformLabel,
+  size = 28,
+  iconUrl,
+}: {
+  platformKey: ConnectorPlatform | "external";
+  scopeKind: ExternalOriginScopeKind;
+  platformLabel?: string;
+  size?: number;
+  iconUrl?: string;
+}) {
+  const registeredLogo = platformKey !== "external" ? provider(platformKey)?.iconDataUrl : undefined;
+  const logoSrc = iconUrl || registeredLogo;
+  if (logoSrc) {
+    return (
+      <img
+        src={logoSrc}
+        alt=""
+        width={size}
+        height={size}
+        className="m-ext-platform-logo"
+        draggable={false}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  const normalizedKey = String(platformKey || "external")
+    .replace(/^ext:/, "")
+    .replace(/^keyline-(?:connector-|provider-)?/, "")
+    .toLowerCase();
+  const iconSize = Math.max(13, Math.round(size * 0.56));
+
+  let inner: ReactNode;
+  if (normalizedKey === "feishu" || normalizedKey === "lark") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path d="M4.2 3.4 15.8 7.8c.5.2.5.9 0 1.1l-4.2 1.7 3.8 5.2c.3.4 0 1-.5.9l-5.9-1.2-3.2 1.9c-.4.2-1-.1-.9-.6l.7-4.8-2.2-7.8c-.1-.5.3-.9.8-.8Z" />
+      </svg>
+    );
+  } else if (normalizedKey === "wechat") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8.4 4.2c-3.1 0-5.4 2-5.4 4.5 0 1.3.7 2.5 1.8 3.3l-.5 1.9 2-.9c.7.2 1.4.3 2.1.3 3.1 0 5.4-2 5.4-4.6 0-2.5-2.3-4.5-5.4-4.5Z" />
+        <path d="M13.5 9.1c2.1.3 3.6 1.7 3.6 3.5 0 1-.5 1.9-1.4 2.6l.4 1.5-1.6-.7c-.6.2-1.2.2-1.8.2-1.8 0-3.3-.8-4.1-2" />
+      </svg>
+    );
+  } else if (normalizedKey === "wecom") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3.8" width="14" height="10.4" rx="3" />
+        <path d="m7.2 14.2-2.6 2.4v-2.4" />
+        <path d="M6.8 9h6.4M10 6.6v4.8" />
+      </svg>
+    );
+  } else if (normalizedKey === "dingtalk") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path d="M15.4 4.6c-2.6.2-6.1-.8-9.2-1.8-.6-.2-1.1.4-.9 1 .6 1.7 1.8 3.2 3.3 4.1-1.1.2-2.2.1-3.2-.1-.5-.1-.9.4-.7.9.8 1.9 2.7 3.2 4.9 3.4l-1.5 4.2c-.2.5.4.9.8.6l6.7-5.6c.4-.3.2-1-.3-1h-2.1l2.8-4.6c.3-.5-.1-1.1-.6-1.1Z" />
+      </svg>
+    );
+  } else if (platformKey !== "external" && (platformLabel || normalizedKey)) {
+    const glyph = (platformLabel || normalizedKey).trim().slice(0, 1).toUpperCase();
+    inner = <span className="m-ext-platform-glyph">{glyph}</span>;
+  } else if (scopeKind === "group") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="6" cy="5.5" r="2.2" />
+        <path d="M2.2 13c.4-2.1 1.9-3.3 3.8-3.3s3.4 1.2 3.8 3.3" />
+        <circle cx="11.2" cy="6.2" r="1.7" />
+        <path d="M10.8 10c1.4.2 2.5 1.1 2.9 2.7" />
+      </svg>
+    );
+  } else if (scopeKind === "forum") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6.2 2.8 4.8 13.2M11.2 2.8 9.8 13.2M3 6.2h10.2M2.4 10h10.2" />
+      </svg>
+    );
+  } else if (scopeKind === "relay") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.5 8h9.5M8.8 4.8 12 8l-3.2 3.2" />
+      </svg>
+    );
+  } else {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 4.2a1.7 1.7 0 0 1 1.7-1.7h6.6A1.7 1.7 0 0 1 13 4.2v4.9a1.7 1.7 0 0 1-1.7 1.7H7.2L4.2 13.3v-2.5H4.7A1.7 1.7 0 0 1 3 9.1V4.2Z" />
+      </svg>
+    );
+  }
+
+  return (
+    <span
+      className="m-ext-platform-icon"
+      data-platform={normalizedKey}
+      data-scope={scopeKind}
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      {inner}
+    </span>
+  );
+}
+
 /* ============================================================================
    Navigation Bar & Bottom Tab Bar (100% Solid Opaque Keyline Surfaces)
    ============================================================================ */
@@ -287,90 +473,86 @@ export function MobileNavBar({
 export function MobileTabBar({
   activeTab,
   onSelectTab,
+  onCreateTask,
+  canCreateTask = true,
   tasksBadge,
-  partnersLive,
-  partnersApprovalBadge,
-  approvalsBadge,
+  tasksUrgent = false,
   meAlertDot,
 }: {
   activeTab: MobileRootTab;
   onSelectTab: (tab: MobileRootTab) => void;
+  onCreateTask?: () => void;
+  canCreateTask?: boolean;
   tasksBadge: number;
-  partnersLive: boolean;
-  partnersApprovalBadge: number;
-  approvalsBadge: number;
+  tasksUrgent?: boolean;
   meAlertDot: boolean;
 }) {
   const { tr } = useI18n();
-  const items: Array<{
+  const renderTab = (item: {
     id: MobileRootTab;
     label: string;
     icon: (active: boolean) => ReactNode;
     badge?: number;
     badgeTone?: "danger" | "warn" | "ink";
     dot?: "live" | "warn";
-  }> = [
-    {
-      id: "tasks",
-      label: tr("任务", "Tasks"),
-      icon: (a) => <TasksTabIcon active={a} />,
-      badge: tasksBadge > 0 ? tasksBadge : undefined,
-      badgeTone: "warn",
-    },
-    {
-      id: "partners",
-      label: tr("伙伴", "Partners"),
-      icon: (a) => <PartnersTabIcon active={a} />,
-      badge: partnersApprovalBadge > 0 ? partnersApprovalBadge : undefined,
-      badgeTone: "warn",
-      dot: partnersApprovalBadge === 0 && partnersLive ? "live" : undefined,
-    },
-    {
-      id: "approvals",
-      label: tr("审批", "Approvals"),
-      icon: (a) => <ApprovalsTabIcon active={a} />,
-      badge: approvalsBadge > 0 ? approvalsBadge : undefined,
-      badgeTone: "danger",
-    },
-    {
-      id: "me",
-      label: tr("我的", "Me"),
-      icon: (a) => <MeTabIcon active={a} />,
-      dot: meAlertDot ? "warn" : undefined,
-    },
-  ];
+  }) => {
+    const active = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`m-tab-btn${active ? " is-active" : ""}`}
+        aria-current={active ? "page" : undefined}
+        onClick={() => onSelectTab(item.id)}
+      >
+        <span className="m-tab-icon-wrap">
+          {item.icon(active)}
+          {item.badge !== undefined && (
+            <span
+              className={`m-tab-badge${
+                item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
+              }`}
+            >
+              {item.badge > 99 ? "99+" : item.badge}
+            </span>
+          )}
+          {item.badge === undefined && item.dot && (
+            <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : item.dot === "live" ? " is-live" : ""}`} />
+          )}
+        </span>
+        <span className="m-tab-label">{item.label}</span>
+      </button>
+    );
+  };
 
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
-      {items.map((item) => {
-        const active = activeTab === item.id;
-        return (
+      <div className="m-tabbar-dock">
+        <div className="m-tabbar-pill">
+          {renderTab({
+            id: "tasks",
+            label: tr("任务", "Tasks"),
+            icon: (a) => <TasksTabIcon active={a} />,
+            badge: tasksBadge > 0 ? tasksBadge : undefined,
+            badgeTone: tasksUrgent ? "danger" : "warn",
+          })}
           <button
-            key={item.id}
             type="button"
-            className={`m-tab-btn${active ? " is-active" : ""}`}
-            aria-current={active ? "page" : undefined}
-            onClick={() => onSelectTab(item.id)}
+            className="m-tab-create-btn"
+            aria-label={tr("新建任务", "New task")}
+            disabled={!canCreateTask || !onCreateTask}
+            onClick={() => onCreateTask?.()}
           >
-            <span className="m-tab-icon-wrap">
-              {item.icon(active)}
-              {item.badge !== undefined && (
-                <span
-                  className={`m-tab-badge${
-                    item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
-                  }`}
-                >
-                  {item.badge > 99 ? "99+" : item.badge}
-                </span>
-              )}
-              {item.badge === undefined && item.dot && (
-                <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : ""}`} />
-              )}
-            </span>
-            <span className="m-tab-label">{item.label}</span>
+            <PlusIcon />
           </button>
-        );
-      })}
+          {renderTab({
+            id: "me",
+            label: tr("我的", "Me"),
+            icon: (a) => <MeTabIcon active={a} />,
+            dot: meAlertDot ? "warn" : undefined,
+          })}
+        </div>
+      </div>
     </nav>
   );
 }
@@ -426,6 +608,7 @@ export function MobileConnectionBanner({
    ============================================================================ */
 
 const MOBILE_SHEET_THEME_TOKEN = Symbol("keyline-mobile-sheet-scrim");
+const mobileSheetStack: symbol[] = [];
 let activeMobileSheetCount = 0;
 let unsubscribeSheetTheme: (() => void) | null = null;
 
@@ -471,6 +654,7 @@ function acquireMobileSheetStatusBarScrim(): () => void {
 export function MobileBottomSheet({
   open,
   title,
+  subtitle,
   tall,
   panelClassName,
   onClose,
@@ -479,6 +663,7 @@ export function MobileBottomSheet({
 }: {
   open: boolean;
   title?: string;
+  subtitle?: ReactNode;
   tall?: boolean;
   panelClassName?: string;
   onClose: () => void;
@@ -488,23 +673,38 @@ export function MobileBottomSheet({
   const { tr } = useI18n();
   const [dragY, setDragY] = useState(0);
   const startYRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     setDragY(0);
+    const sheetToken = Symbol("keyline-mobile-sheet");
+    mobileSheetStack.push(sheetToken);
     const releaseScrim = acquireMobileSheetStatusBarScrim();
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape" && mobileSheetStack[mobileSheetStack.length - 1] === sheetToken) {
+        ev.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      const idx = mobileSheetStack.lastIndexOf(sheetToken);
+      if (idx >= 0) mobileSheetStack.splice(idx, 1);
       releaseScrim();
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const handleTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
     startYRef.current = ev.touches[0]?.clientY ?? null;
+  };
+
+  const handleHeadTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest?.(".m-sheet-close")) return;
+    handleTouchStart(ev);
   };
 
   const handleTouchMove = (ev: TouchEvent<HTMLDivElement>) => {
@@ -538,9 +738,17 @@ export function MobileBottomSheet({
         >
           <span className="m-sheet-handle" />
         </div>
-        {title && (
-          <div className="m-sheet-head">
-            <h2 className="m-sheet-title">{title}</h2>
+        {(title || subtitle) && (
+          <div
+            className="m-sheet-head"
+            onTouchStart={handleHeadTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div className="m-sheet-head-copy">
+              {title && <h2 className="m-sheet-title">{title}</h2>}
+              {subtitle && <div className="m-sheet-subtitle">{subtitle}</div>}
+            </div>
             <button
               type="button"
               className="m-sheet-close"
@@ -554,6 +762,11 @@ export function MobileBottomSheet({
         <div className="m-sheet-body">{children}</div>
         {footer && <div className="m-sheet-footer">{footer}</div>}
       </div>
+      <div
+        className="m-sheet-skirt"
+        aria-hidden="true"
+        style={dragY > 0 ? { transform: `translate3d(0, ${dragY}px, 0)`, transition: "none" } : undefined}
+      />
     </div>,
     document.body,
   );
@@ -567,13 +780,42 @@ const MOBILE_REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remark
   [remarkGfm, { singleTilde: false }],
 ];
 
-function MobileCodeCard({ language, code }: { language: string; code: string }) {
+function MobileCodeCard({ language, code, streaming = false }: { language?: string; code: string; streaming?: boolean }) {
   const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
 
+  const explicitLang = normalizeCodeLanguage(language);
+  const inferredLang = useMemo(
+    () => (explicitLang === "plain" && !streaming ? detectUnfencedCodeBlock(code)?.language : undefined),
+    [explicitLang, streaming, code],
+  );
+  const effectiveRawLang = explicitLang !== "plain" ? language : inferredLang;
+  const normalizedLang = normalizeCodeLanguage(effectiveRawLang);
+  const langLabel = getCodeLanguageLabel(effectiveRawLang) || language || "code";
+
+  const formattedCode = useMemo(
+    () => (!streaming ? formatCode(code, effectiveRawLang) : null),
+    [streaming, code, effectiveRawLang],
+  );
+  const defaultFormatted = useMemo(
+    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(code, effectiveRawLang)),
+    [streaming, formattedCode, code, effectiveRawLang],
+  );
+  const [formattedMode, setFormattedMode] = useState(defaultFormatted);
+
+  useEffect(() => {
+    setFormattedMode(defaultFormatted);
+  }, [defaultFormatted, code, language]);
+
+  const displayCode = formattedMode && formattedCode ? formattedCode : code;
+  const highlighted = useMemo(
+    () => (normalizedLang !== "plain" ? renderHighlightedCode(displayCode, normalizedLang) : displayCode),
+    [displayCode, normalizedLang],
+  );
+
   const handleCopy = () => {
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => {
+      void navigator.clipboard.writeText(displayCode).then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
       }).catch(() => {});
@@ -581,22 +823,79 @@ function MobileCodeCard({ language, code }: { language: string; code: string }) 
   };
 
   return (
-    <div className="m-md-code-card">
+    <div
+      className="m-md-code-card"
+      data-language={normalizedLang !== "plain" ? normalizedLang : undefined}
+    >
       <div className="m-md-code-head">
-        <span>{language || "code"}</span>
-        <button type="button" className="m-md-code-copy" onClick={handleCopy}>
-          {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
-        </button>
+        <span>{langLabel}</span>
+        <div className="m-md-code-actions">
+          {!streaming && formattedCode && (
+            <button
+              type="button"
+              className="m-md-code-format"
+              onClick={() => setFormattedMode((prev) => !prev)}
+            >
+              {formattedMode ? tr("原文", "Raw") : tr("格式化", "Format")}
+            </button>
+          )}
+          <button type="button" className="m-md-code-copy" onClick={handleCopy}>
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+          </button>
+        </div>
       </div>
       <pre>
-        <code>{code}</code>
+        <code className={normalizedLang !== "plain" ? `language-${normalizedLang}` : undefined}>
+          {highlighted}
+        </code>
       </pre>
     </div>
   );
 }
 
 const MobileRichBlock = lazy(() => import("./MobileRichBlock.tsx"));
-const MobileMarkdownContext = createContext<{ lines?: string[]; superseded: boolean }>({ superseded: true });
+const NOOP_MOBILE_OPEN_LINK = () => {};
+const MobileMarkdownContext = createContext<{
+  lines?: string[];
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
+}>({
+  superseded: true,
+  onOpenLink: NOOP_MOBILE_OPEN_LINK,
+});
+
+function mobileMarkdownUrlTransform(url: string, key: string): string | undefined {
+  if (key !== "href") return undefined;
+  if (agentInternalLink(url)) return url;
+  return sanitizeExternalHref(url) ?? undefined;
+}
+
+const MobileMarkdownAnchor: Components["a"] = ({ node: _node, href, children, ...rest }) => {
+  const { onOpenLink } = useContext(MobileMarkdownContext);
+  if (!href) return <span>{children}</span>;
+  if (agentInternalLink(href)) {
+    return (
+      <a
+        {...rest}
+        href={href}
+        className="m-md-internal-link"
+        onClick={(ev) => {
+          ev.preventDefault();
+          onOpenLink(href);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
+  const safeHref = sanitizeExternalHref(href);
+  if (!safeHref) return <span>{children}</span>;
+  return (
+    <a {...rest} href={safeHref} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+};
 
 const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const { lines, superseded } = useContext(MobileMarkdownContext);
@@ -605,67 +904,187 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const classes = code.properties.className;
   const language = Array.isArray(classes) ? String(classes[0] ?? "").replace(/^language-/, "") : "";
   const source = code.children.map(part => part.type === "text" ? part.value : "").join("").replace(/\n$/, "");
-  const fallback = <MobileCodeCard language={language} code={source} />;
+  const line = node?.position?.start.line;
+  const unclosed = isUnclosedFence(lines, line, node?.position?.end.line);
+  const fallback = <MobileCodeCard language={language} code={source} streaming={unclosed} />;
   const kind = richFenceKind(language);
   if (!kind) return fallback;
 
   const pending = (
     <p role="status">{pendingInlineBlockLabel(kind === "mermaid" || kind === "vega-lite" ? "visual" : kind, source)}</p>
   );
-  const line = node?.position?.start.line;
-  if (isUnclosedFence(lines, line, node?.position?.end.line)) return pending;
+  if (unclosed && kind !== "a2ui") return pending;
   return (
-    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={fallback}>
+    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={unclosed ? pending : fallback}>
       <Suspense fallback={pending}>
-        <MobileRichBlock kind={kind} source={source} line={line} superseded={superseded} fallback={fallback} />
+        <MobileRichBlock
+          kind={kind}
+          source={source}
+          line={line}
+          unclosed={unclosed}
+          superseded={superseded}
+          fallback={unclosed ? pending : fallback}
+        />
       </Suspense>
     </A2UIErrorBoundary>
   );
 };
 
 const MOBILE_MD_COMPONENTS: Components = {
-  a: ({ href, children, ...rest }) => {
-    const safeHref = href ? sanitizeExternalHref(href) : null;
-    if (!safeHref) return <span>{children}</span>;
-    return (
-      <a {...rest} href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    );
-  },
+  a: MobileMarkdownAnchor,
   pre: MobileMarkdownPre,
-  table: ({ children, ...props }) => (
+  table: ({ node: _node, children, ...props }) => (
     <div className="m-md-table-wrap">
       <table {...props}>{children}</table>
     </div>
   ),
 };
 
-export const MobileMarkdown = memo(function MobileMarkdown({
+const MobileMarkdownChunk = memo(function MobileMarkdownChunk({
   text,
-  streaming = false,
-  superseded = false,
+  streaming,
+  superseded,
+  onOpenLink,
 }: {
   text: string;
-  streaming?: boolean;
-  superseded?: boolean;
+  streaming: boolean;
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
 }) {
-  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
-  const cleaned = useMemo(() => streaming ? remend(stripped) : stripped, [stripped, streaming]);
+  const cleaned = useMemo(
+    () => (streaming ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text),
+    [text, streaming],
+  );
   const context = useMemo(() => ({
-    lines: streaming ? stripped.split("\n") : undefined,
+    lines: streaming ? text.split("\n") : undefined,
     superseded: superseded || streaming,
-  }), [stripped, streaming, superseded]);
+    onOpenLink,
+  }), [text, streaming, superseded, onOpenLink]);
 
   if (!cleaned.trim()) return null;
 
   return (
+    <MobileMarkdownContext.Provider value={context}>
+      <Markdown
+        skipHtml
+        remarkPlugins={MOBILE_REMARK_PLUGINS}
+        urlTransform={mobileMarkdownUrlTransform}
+        components={MOBILE_MD_COMPONENTS}
+      >
+        {cleaned}
+      </Markdown>
+    </MobileMarkdownContext.Provider>
+  );
+});
+
+const MobileMarkdownDisclosure = memo(function MobileMarkdownDisclosure({
+  summary,
+  body,
+  defaultOpen,
+  unclosed,
+  streaming,
+  superseded,
+  onOpenLink,
+}: {
+  summary: string;
+  body: string;
+  defaultOpen: boolean;
+  unclosed: boolean;
+  streaming: boolean;
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const isExpanded = open || (unclosed && streaming);
+  const detectedCode = useMemo(
+    () => (!(streaming && unclosed) ? detectUnfencedCodeBlock(body, summary) : null),
+    [streaming, unclosed, body, summary],
+  );
+
+  return (
+    <div className="m-md-disclosure" data-open={isExpanded ? "true" : undefined}>
+      <button
+        type="button"
+        className="m-md-disclosure-trigger"
+        aria-expanded={isExpanded}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="m-md-disclosure-chevron" aria-hidden="true">›</span>
+        <span className="m-md-disclosure-title">{summary}</span>
+      </button>
+      {isExpanded && body && (
+        <div className="m-md-disclosure-body">
+          {detectedCode ? (
+            <MobileCodeCard language={detectedCode.language} code={detectedCode.code} />
+          ) : (
+            <MobileMarkdown
+              text={body}
+              streaming={streaming && unclosed}
+              superseded={superseded}
+              onOpenLink={onOpenLink}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const MobileMarkdown = memo(function MobileMarkdown({
+  text,
+  streaming = false,
+  superseded = false,
+  onOpenLink,
+}: {
+  text: string;
+  streaming?: boolean;
+  superseded?: boolean;
+  onOpenLink?: (href: string) => void;
+}) {
+  const workspace = useContext(MobileCardWorkspace);
+  const resolvedOpenLink = onOpenLink ?? workspace.onOpenLink;
+  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
+  const disclosureSegments = useMemo(() => splitMarkdownDisclosures(stripped), [stripped]);
+
+  if (!stripped.trim()) return null;
+
+  return (
     <div className="m-md">
-      <MobileMarkdownContext.Provider value={context}>
-        <Markdown remarkPlugins={MOBILE_REMARK_PLUGINS} components={MOBILE_MD_COMPONENTS}>
-          {cleaned}
-        </Markdown>
-      </MobileMarkdownContext.Provider>
+      {disclosureSegments ? (
+        disclosureSegments.map((seg, index) => {
+          const isLast = index === disclosureSegments.length - 1;
+          if (seg.kind === "disclosure") {
+            return (
+              <MobileMarkdownDisclosure
+                key={`disc-${index}-${seg.summary}`}
+                summary={seg.summary}
+                body={seg.body}
+                defaultOpen={seg.defaultOpen}
+                unclosed={seg.unclosed}
+                streaming={streaming && isLast}
+                superseded={superseded}
+                onOpenLink={resolvedOpenLink}
+              />
+            );
+          }
+          return (
+            <MobileMarkdownChunk
+              key={`md-${index}`}
+              text={seg.text}
+              streaming={streaming && isLast}
+              superseded={superseded}
+              onOpenLink={resolvedOpenLink}
+            />
+          );
+        })
+      ) : (
+        <MobileMarkdownChunk
+          text={stripped}
+          streaming={streaming}
+          superseded={superseded}
+          onOpenLink={resolvedOpenLink}
+        />
+      )}
     </div>
   );
 });
@@ -676,7 +1095,7 @@ export const MobileMarkdown = memo(function MobileMarkdown({
 
 export interface MobileUploadedAttachment {
   localFile?: Blob;
-  cloudAttachmentId: string;
+  stagedAttachmentId: string;
   name: string;
   mimeType: string;
   sizeBytes?: number;
@@ -689,6 +1108,7 @@ export function MobileComposer({
   disabled,
   running,
   hintText,
+  topAccessory,
   onSend,
   onStop,
   onUploadFiles,
@@ -699,9 +1119,10 @@ export function MobileComposer({
   disabled?: boolean;
   running?: boolean;
   hintText?: string;
+  topAccessory?: ReactNode;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
   onStop?: () => void;
-  onUploadFiles: (files: FileList) => Promise<MobileUploadedAttachment[]>;
+  onUploadFiles: (files: FileList | File[]) => Promise<MobileUploadedAttachment[]>;
 }) {
   const { tr } = useI18n();
   const showNotice = useNotice();
@@ -779,18 +1200,19 @@ export function MobileComposer({
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
+      {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
 
       {attachments.length > 0 && (
         <div className="m-composer-files">
           {attachments.map((att) => (
-            <span key={att.cloudAttachmentId} className="m-composer-att-chip">
+            <span key={att.stagedAttachmentId} className="m-composer-att-chip">
               <span>📎 {att.name}</span>
               <button
                 type="button"
                 className="m-composer-att-remove"
                 aria-label={tr("移除 {name}", "Remove {name}", { name: att.name })}
-                onClick={() => setAttachments((prev) => prev.filter((a) => a.cloudAttachmentId !== att.cloudAttachmentId))}
+                onClick={() => setAttachments((prev) => prev.filter((a) => a.stagedAttachmentId !== att.stagedAttachmentId))}
               >
                 ×
               </button>
@@ -826,6 +1248,25 @@ export function MobileComposer({
             value={text}
             disabled={disabled}
             onChange={(e) => edit({ text: e.target.value })}
+            onPaste={(e) => {
+              if (disabled || uploading) return;
+              const pastedFiles = getClipboardFiles(e.clipboardData);
+              if (!pastedFiles.length) return;
+              e.preventDefault();
+              setUploading(true);
+              void onUploadFiles(pastedFiles)
+                .then((uploaded) => {
+                  if (uploaded.length > 0) {
+                    setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
+                  }
+                })
+                .catch((err) => {
+                  showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
+                })
+                .finally(() => {
+                  setUploading(false);
+                });
+            }}
           />
         </div>
 
@@ -851,5 +1292,145 @@ export function MobileComposer({
         )}
       </div>
     </form>
+  );
+}
+
+/* ============================================================================
+   Shared Mobile Run Recovery / Terminal Status Card
+   ============================================================================ */
+
+export function MobileRecoveryCard({
+  status,
+  error,
+  busy = false,
+  canRetry = false,
+  onRetry,
+  availableProviders = [],
+  currentProviderId,
+  onRetryWithProvider,
+}: {
+  status: "failed" | "interrupted" | "stopped";
+  error?: string | null;
+  busy?: boolean;
+  canRetry?: boolean;
+  onRetry?: () => Promise<void> | void;
+  availableProviders?: ReadonlyArray<{ id: string; name?: string; available?: boolean }>;
+  currentProviderId?: string;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const [retrying, setRetrying] = useState(false);
+  const [engineSheetOpen, setEngineSheetOpen] = useState(false);
+
+  const handleRetry = () => {
+    if (!onRetry || busy || retrying) return;
+    setRetrying(true);
+    void Promise.resolve(onRetry()).finally(() => setRetrying(false));
+  };
+
+  const alternateProviders = availableProviders.filter(
+    (p) => p.available !== false && p.id && p.id !== currentProviderId,
+  );
+  const canSwitchEngine = Boolean(canRetry && onRetryWithProvider && alternateProviders.length > 0);
+
+  const handleSwitchProvider = (providerId: string) => {
+    if (!onRetryWithProvider || busy || retrying) return;
+    setEngineSheetOpen(false);
+    setRetrying(true);
+    void Promise.resolve(onRetryWithProvider(providerId)).finally(() => setRetrying(false));
+  };
+
+  if (status === "stopped") {
+    return (
+      <div className="m-recovery-card is-muted" role="status">
+        <div className="m-recovery-head">
+          <span className="m-pill is-muted">{tr("已停止", "Stopped")}</span>
+          <span className="m-recovery-desc">
+            {error?.trim() || tr("已停止本轮回复，可继续补充或重试。", "Stopped this reply. You can add instructions or retry.")}
+          </span>
+        </div>
+        {canRetry && onRetry && (
+          <div className="m-recovery-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={busy || retrying}
+              onClick={handleRetry}
+            >
+              {retrying ? tr("重试中…", "Retrying…") : tr("重试", "Retry")}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const info = classifyRuntimeAnomaly(status, error);
+  return (
+    <section
+      className="m-recovery-card"
+      data-tone={info.severity}
+      aria-label={info.title}
+    >
+      <div className="m-recovery-head">
+        <span className={`m-pill ${info.severity === "error" ? "is-danger" : "is-warn"}`}>
+          {info.pillLabel}
+        </span>
+        <strong className="m-recovery-title">{info.title}</strong>
+      </div>
+      <p className="m-recovery-desc">{info.description}</p>
+      {info.technicalDetail && (
+        <details className="m-recovery-details">
+          <summary>{tr("查看技术详情", "View technical details")}</summary>
+          <pre>{info.technicalDetail}</pre>
+        </details>
+      )}
+      {canRetry && onRetry && (
+        <div className="m-recovery-actions">
+          <button
+            type="button"
+            className="m-btn m-btn-primary m-btn-sm"
+            disabled={busy || retrying}
+            onClick={handleRetry}
+          >
+            {retrying ? tr("恢复中…", "Resuming…") : info.primaryLabel}
+          </button>
+          {canSwitchEngine && (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={busy || retrying}
+              aria-haspopup="dialog"
+              onClick={() => setEngineSheetOpen(true)}
+            >
+              {tr("换引擎重试", "Switch Engine")}
+            </button>
+          )}
+        </div>
+      )}
+      {canSwitchEngine && (
+        <MobileBottomSheet
+          open={engineSheetOpen}
+          title={tr("选择引擎重试", "Retry With Another Engine")}
+          subtitle={tr("保留已有上下文，切到其他可用引擎继续执行", "Keep context and retry on another available engine")}
+          onClose={() => setEngineSheetOpen(false)}
+        >
+          <div className="m-sheet-actions">
+            {alternateProviders.map((prov) => (
+              <button
+                key={prov.id}
+                type="button"
+                className="m-sheet-action-btn"
+                disabled={busy || retrying}
+                onClick={() => handleSwitchProvider(prov.id)}
+              >
+                <span>{prov.name?.trim() || prov.id}</span>
+                <ChevronRightIcon />
+              </button>
+            ))}
+          </div>
+        </MobileBottomSheet>
+      )}
+    </section>
   );
 }

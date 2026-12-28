@@ -15,6 +15,7 @@ import {
   type A2UIResponse,
   type A2UISurfaceState,
   type A2UIUserAction,
+  type ConfirmEffect,
 } from "../../packages/agent/a2ui.ts";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
@@ -38,6 +39,7 @@ export interface ToolPanelHostProps {
   workBinding?: WorkBinding;
   returnScope?: string;
   returnOrgId?: string;
+  placement?: "tool" | "task";
   /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
   presentation?: "panel" | "inline";
   /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
@@ -85,6 +87,7 @@ export function ToolPanelHost({
   workBinding,
   returnScope,
   returnOrgId,
+  placement,
   presentation = "panel",
   onSurfaceChange,
   captureContextRef,
@@ -107,6 +110,8 @@ export function ToolPanelHost({
   const [secretRevealed, setSecretRevealed] = useState(false);
   const [secretSaving, setSecretSaving] = useState(false);
   const [secretError, setSecretError] = useState("");
+  const [confirmPrompt, setConfirmPrompt] = useState<ConfirmEffect | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [pickRequest, setPickRequest] = useState<PickRequest>();
   const [savingWork, setSavingWork] = useState<WorkSaveRequest | null>(null);
@@ -135,8 +140,9 @@ export function ToolPanelHost({
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
   surfaceRef.current = surface;
-  const returnScopeRef = useRef(returnScope);
-  returnScopeRef.current = returnScope;
+  // Changing the sidebar target or transferring the panel must keep its RPC session alive.
+  const returnTargetRef = useRef({ returnScope, placement });
+  returnTargetRef.current = { returnScope, placement };
   const onOpenToolRef = useRef(onOpenTool);
   onOpenToolRef.current = onOpenTool;
   const onOpenLinkRef = useRef(onOpenLink);
@@ -275,6 +281,7 @@ export function ToolPanelHost({
           const qs = params.toString();
           await handleOpenUrl(qs ? `keyline://task/new?${qs}` : "keyline://task/new");
         } else if (eff.type === "send_to_partner") {
+          const target = returnTargetRef.current;
           const attachments = eff.imageBase64
             ? [{
                 id: crypto.randomUUID(),
@@ -286,10 +293,19 @@ export function ToolPanelHost({
           await invoke("agent_workspace_open", {
             target: {
               toolHandoffId: crypto.randomUUID(),
-              ...toolPartnerDraftRoute(returnScopeRef.current, returnOrgId),
+              ...toolPartnerDraftRoute(target.returnScope, returnOrgId, target.placement),
               draftText: eff.text ?? "",
               ...(attachments ? { attachments } : {}),
             },
+          });
+        } else if (eff.type === "confirm") {
+          const afterAction = typeof eff.afterAction === "string" ? eff.afterAction.trim() : "";
+          if (!afterAction) continue;
+          setConfirmBusy(false);
+          setConfirmPrompt({
+            ...eff,
+            afterAction,
+            cancelAction: typeof eff.cancelAction === "string" && eff.cancelAction.trim() ? eff.cancelAction.trim() : undefined,
           });
         } else if (eff.type === "prompt_secret") {
           setSecretValue("");
@@ -484,7 +500,7 @@ export function ToolPanelHost({
     const parsedInput = JSON.parse(inputSignature) as Record<string, unknown>;
     // A mounted tool can acquire a task when Ask succeeds. Update host routing
     // without throwing away the tool's current session and filters.
-    const bootOrigin = toolReturnRoute(returnScopeRef.current);
+    const bootOrigin = toolReturnRoute(returnTargetRef.current.returnScope);
     parsedInput.keylineReturnAvailable = bootOrigin ? true : undefined;
     parsedInput.keylineReturnKind = bootOrigin?.taskId ? "task" : bootOrigin?.channelId ? "channel" : undefined;
     delete parsedInput.keylineHistoryAvailable;
@@ -493,6 +509,8 @@ export function ToolPanelHost({
     setSavingWork(null);
     setPickRequest(undefined);
     setSavedBinding(undefined);
+    setConfirmPrompt(null);
+    setConfirmBusy(false);
 
     const boot = async () => {
       try {
@@ -705,7 +723,7 @@ export function ToolPanelHost({
     }
   }, [handleUserAction, secretPrompt, secretSaving, secretValue, showToast, toolId, toolSecretCopy.savedToastLabel, toolSecretCopy.submitErrorFallback]);
 
-  // Live refresh hook for host-backed tools like Clipboard History
+  // Live refresh hook for host-backed tools
   useEffect(() => {
     if (!controller?.refreshEvent || !isTauri()) return;
     let active = true;
@@ -753,6 +771,7 @@ export function ToolPanelHost({
           captureContextRef={captureContextRef ? pluginContext : undefined}
           returnScope={returnScope}
           returnOrgId={returnOrgId}
+          placement={placement}
           onToast={(text, tone) => showToast(`${title || pluginSlug || tr("小工具", "Tool")} · ${text}`, tone)}
           onOpenTool={(nextToolId, nextInput, pinned) => {
             onOpenToolRef.current?.(nextToolId, nextInput, pinned);
@@ -892,6 +911,110 @@ export function ToolPanelHost({
               <Button type="submit" size="small" variant="filled" disabled={forwarding} autoFocus>
                 {forward.selected.length ? tr("带入结果和 {n} 份原件", "Include result and {n} originals", { n: forward.selected.length })
                   : tr("只带入结果", "Use result only")}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+      {confirmPrompt && (
+        <div
+          className="a2ui-secret-backdrop"
+          data-tool-context-ignore
+          role="dialog"
+          aria-modal="true"
+          aria-label={confirmPrompt.title || tr("确认操作", "Confirm action")}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !confirmBusy) {
+              const pending = confirmPrompt;
+              setConfirmPrompt(null);
+              if (pending.cancelAction && surfaceRef.current) {
+                void handleUserAction({
+                  surfaceId: surfaceRef.current.surfaceId,
+                  actionName: pending.cancelAction,
+                  sourceComponentId: "__host_confirm__",
+                  context: { ...(pending.context ?? {}), confirmed: false },
+                  dataModel: surfaceRef.current.dataModel,
+                });
+              }
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !confirmBusy) {
+              e.preventDefault();
+              e.stopPropagation();
+              const pending = confirmPrompt;
+              setConfirmPrompt(null);
+              if (pending.cancelAction && surfaceRef.current) {
+                void handleUserAction({
+                  surfaceId: surfaceRef.current.surfaceId,
+                  actionName: pending.cancelAction,
+                  sourceComponentId: "__host_confirm__",
+                  context: { ...(pending.context ?? {}), confirmed: false },
+                  dataModel: surfaceRef.current.dataModel,
+                });
+              }
+            }
+          }}
+        >
+          <form
+            className="a2ui-secret-sheet"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (confirmBusy) return;
+              const pending = confirmPrompt;
+              setConfirmBusy(true);
+              try {
+                setConfirmPrompt(null);
+                if (surfaceRef.current) {
+                  await handleUserAction({
+                    surfaceId: surfaceRef.current.surfaceId,
+                    actionName: pending.afterAction,
+                    sourceComponentId: "__host_confirm__",
+                    context: { ...(pending.context ?? {}), confirmed: true },
+                    dataModel: surfaceRef.current.dataModel,
+                  });
+                }
+              } finally {
+                setConfirmBusy(false);
+              }
+            }}
+          >
+            <div className="a2ui-secret-title">{confirmPrompt.title || tr("确认操作", "Confirm action")}</div>
+            {confirmPrompt.message && (
+              <p className="a2ui-secret-desc">{confirmPrompt.message}</p>
+            )}
+            <div className="a2ui-secret-actions">
+              <Button
+                type="button"
+                variant="glass"
+                size="small"
+                disabled={confirmBusy}
+                autoFocus={confirmPrompt.tone === "danger"}
+                onClick={() => {
+                  const pending = confirmPrompt;
+                  setConfirmPrompt(null);
+                  if (pending.cancelAction && surfaceRef.current) {
+                    void handleUserAction({
+                      surfaceId: surfaceRef.current.surfaceId,
+                      actionName: pending.cancelAction,
+                      sourceComponentId: "__host_confirm__",
+                      context: { ...(pending.context ?? {}), confirmed: false },
+                      dataModel: surfaceRef.current.dataModel,
+                    });
+                  }
+                }}
+              >
+                {confirmPrompt.cancelLabel || tr("取消", "Cancel")}
+              </Button>
+              <Button
+                type="submit"
+                variant="filled"
+                size="small"
+                disabled={confirmBusy}
+                autoFocus={confirmPrompt.tone !== "danger"}
+                className={confirmPrompt.tone === "danger" ? "a2ui-btn-danger" : undefined}
+              >
+                {confirmPrompt.confirmLabel || tr("确认", "Confirm")}
               </Button>
             </div>
           </form>

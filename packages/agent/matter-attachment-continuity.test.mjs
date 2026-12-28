@@ -35,9 +35,9 @@ function fixture(t) {
     command: process.execPath, args: [], available: true, enabled: true, config: { model: "fake-1" },
   });
   const org = engine.handle("organization_upsert", { name: "测试团队", mission: "核对说明书" });
-  const [lead, a, b] = ["负责人", "中文编辑", "英文编辑"].map((name, i) => engine.handle("agent_upsert", {
-    id: "agent:attachment-" + i, orgId: org.id, name, description: name, runtimeProviderId: provider.id,
-  }));
+  const lead = engine.handle("agent_upsert", {
+    id: "agent:attachment-0", orgId: org.id, name: "负责人", description: "负责人", runtimeProviderId: provider.id,
+  });
   const create = (text, attachments = []) => engine.handle("matter_create", {
     orgId: org.id, title: "校对说明书", text, ownerAgentId: lead.id, attachments,
   }).task;
@@ -62,43 +62,41 @@ function fixture(t) {
       onMailSent: (...params) => engine.orchestrator.onMailSent(...params),
     },
   }, { agentId: lead.id, taskId: root.id, rootTaskId: root.id, channelId: root.channelId }, name, args);
-  return { engine, store, lead, a, b, create, staged, calls, settle, send };
+  return { engine, store, lead, create, staged, calls, settle, send };
 }
 
-test("Every mentioned partner receives the same originals once, scoped to this turn", async (t) => {
-  const { engine, store, a, b, create, staged, calls, settle } = fixture(t);
-  const root = create("@中文编辑 @英文编辑 校对初稿", [
+test("Single partner receives the same originals once, scoped to each turn", async (t) => {
+  const { engine, store, lead, create, staged, calls, settle } = fixture(t);
+  const root = create("校对初稿", [
     staged("初稿.txt", "初稿内容"),
     { name: "词汇表.txt", mimeType: "text/plain", base64: Buffer.from("词汇").toString("base64") },
   ]);
   await settle();
-  const assertBoth = (ids, files) => {
-    for (const agent of [a, b]) {
-      assert.deepEqual(calls.filter(c => c.agent === agent.id), [{ agent: agent.id, ids, files }]);
-    }
+  const assertTurn = (ids, files) => {
+    assert.deepEqual(calls.filter(c => c.agent === lead.id), [{ agent: lead.id, ids, files }]);
     calls.length = 0;
   };
-  assertBoth(root.attachmentIds, ["初稿内容", "词汇"]);
+  assertTurn(root.attachmentIds, ["初稿内容", "词汇"]);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts").get().n, 2);
 
   engine.handle("matter_instruct", {
-    taskId: root.id, instruction: "@英文编辑 @中文编辑 核对修订版", attachments: [staged("修订版.txt", "修订内容")],
+    taskId: root.id, instruction: "核对修订版", attachments: [staged("修订版.txt", "修订内容")],
   });
   await settle();
   const instructions = store.workspace.listMail({ rootTaskId: root.id }).filter(m => m.kind === "boss_instruction");
   assert.equal(instructions.length, 1);
   assert.equal(instructions[0].artifactIds.length, 1);
-  assertBoth(instructions[0].artifactIds, ["修订内容"]);
+  assertTurn(instructions[0].artifactIds, ["修订内容"]);
   assert.equal(store.getMatterXray(root.id).inputArtifacts.length, 3);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts").get().n, 3);
 
-  engine.handle("matter_instruct", { taskId: root.id, instruction: "@英文编辑 @中文编辑 还有其他问题吗？" });
+  engine.handle("matter_instruct", { taskId: root.id, instruction: "还有其他问题吗？" });
   await settle();
-  assertBoth([], []);
+  assertTurn([], []);
 });
 
 test("A handoff forwards only explicit originals, live outputs and inline user uploads", async (t) => {
-  const { engine, store, lead, a, b, create, staged, send } = fixture(t);
+  const { engine, store, lead, create, staged, send } = fixture(t);
   engine.tickBackground = () => {};
   const root = create("汇总说明书", [staged("原文.txt", "原文"), staged("其他.txt", "其他")]);
   const run = store.begin({
@@ -111,7 +109,9 @@ test("A handoff forwards only explicit originals, live outputs and inline user u
     channelId: root.channelId, rootTaskId: root.id, taskId: root.id, toAgentId: lead.id,
     kind: "boss_instruction", subject: "实时补充", body: "参考补充", artifactIds: [inline.id],
   });
-  const handoff = args => send(root, "team_handoff", { toAgentId: a.id, subject: "核对译文", summary: "请校对", ...args });
+  const handoff = args => send(root, "team_handoff", {
+    toAgentId: lead.id, contextMode: "clean", subject: "核对译文", summary: "请校对", ...args,
+  });
   const ids = [root.attachmentIds[0], output.id, inline.id];
   const result = await handoff({ intent: "review", artifactIds: [...ids, output.id] });
   assert.deepEqual(result.mail.artifactIds, ids);
@@ -120,23 +120,25 @@ test("A handoff forwards only explicit originals, live outputs and inline user u
   assert.deepEqual(xray.inputArtifacts.map(a => a.id), [...root.attachmentIds, inline.id]);
   assert.deepEqual(xray.artifacts.map(a => a.id), [output.id]);
   const mail = await send(root, "team_send_mail", {
-    toAgentId: b.id, kind: "question", subject: "原文", body: "请协助核对", autoWake: true, artifactIds: [output.id],
+    toAgentId: lead.id, kind: "question", subject: "原文", body: "请协助核对", autoWake: true, artifactIds: [output.id],
   });
-  const sub = store.listSubtasksForMatter(root.id, false).find(task => task.assigneeAgentId === b.id);
+  const sub = store.listSubtasksForMatter(root.id, false).find(task => task.id !== result.wokenTaskId);
   assert.deepEqual(sub.attachmentIds, mail.artifactIds);
   assert.deepEqual(store.getMatterXray(root.id).inputArtifacts.map(a => a.id), [...root.attachmentIds, inline.id]);
-  const noFiles = await handoff({ toAgentId: b.id });
+  const noFiles = await handoff({ intent: "review" });
   assert.deepEqual(store.background.task(noFiles.wokenTaskId).attachmentIds ?? [], []);
 });
 
 test("Handoff rejects unrelated or missing files before any task or message is sent", async (t) => {
-  const { engine, store, a, create, staged, send } = fixture(t);
+  const { engine, store, lead, create, staged, send } = fixture(t);
   engine.tickBackground = () => {};
   const root = create("阅读原文", [staged("原文.txt", "原文")]);
   const other = create("其他任务", [staged("其他.txt", "其他")]);
   const org = engine.handle("organization_upsert", { name: "另一个组织", mission: "其他" });
   const foreign = engine.handle("agent_upsert", { orgId: org.id, name: "其他编辑", description: "其他编辑" });
-  const handoff = args => send(root, "team_handoff", { toAgentId: a.id, subject: "核对", summary: "校对", artifactIds: root.attachmentIds, ...args });
+  const handoff = args => send(root, "team_handoff", {
+    toAgentId: lead.id, intent: "review", contextMode: "clean", subject: "核对", summary: "校对", artifactIds: root.attachmentIds, ...args,
+  });
   await assert.rejects(handoff({ artifactIds: [...root.attachmentIds, ...other.attachmentIds] }), /当前任务/);
   await assert.rejects(handoff({ artifactIds: ["missing"] }), /当前任务/);
   await assert.rejects(handoff({ rootTaskId: other.id, taskId: other.id, artifactIds: other.attachmentIds }), /当前任务/);
@@ -144,10 +146,10 @@ test("Handoff rejects unrelated or missing files before any task or message is s
   await assert.rejects(handoff({ toAgentId: foreign.id }), /当前任务/);
   await assert.rejects(handoff({ artifactIds: Array.from({ length: 7 }, (_, i) => String(i)) }), /6 个附件/);
   await assert.rejects(send(root, "team_send_mail", {
-    toAgentId: a.id, kind: "handoff", subject: "发送", body: "请核对", autoWake: true, artifactIds: other.attachmentIds,
+    toAgentId: lead.id, kind: "handoff", subject: "发送", body: "请核对", autoWake: true, artifactIds: other.attachmentIds,
   }), /当前任务/);
   const [foreignFile] = store.saveInputAttachments([staged("跨组织.txt", "跨组织")], org.id);
-  assert.throws(() => create("@中文编辑 @英文编辑 核对", [{ artifactId: foreignFile.id }]), /未找到附件/);
+  assert.throws(() => create("核对", [{ artifactId: foreignFile.id }]), /未找到附件/);
   for (const task of [root, other]) {
     assert.equal(store.listSubtasksForMatter(task.id, false).length, 0);
     assert.equal(store.workspace.listMail({ rootTaskId: task.id }).filter(m => m.kind === "handoff").length, 0);

@@ -15,8 +15,10 @@ import {
   isOAuthSubscriptionSlot,
   isSameVendorOAuthFallbackBlocked,
   isSlotEligibleForAutoPool,
+  matchFailoverRule,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
+  normalizeEngineFailoverPolicy,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
   resolveRuntimeAttempt,
@@ -57,10 +59,10 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     });
     assert.deepEqual(settings.failoverByEngine["preset:agy"].backupModels,
       { "preset:keyline": "cloud-model", "preset:codex": "chosen" });
-    const attempt = (provider, route) => resolveRuntimeAttempt(partner, provider, main, settings, route);
+    const attempt = (provider) => resolveRuntimeAttempt(partner, provider, main, settings);
     assert.deepEqual(attempt(codex).agent.runtimeOverride, { model: "chosen" });
     assert.deepEqual(attempt(cloud).agent.runtimeOverride, { model: "cloud-model" });
-    assert.equal(attempt(codex, "budget-model").model, "budget-model");
+    assert.equal(attempt(codex).model, "chosen");
     assert.equal(attempt(main).agent, partner);
     assert.equal(attempt(main).model, "main-model");
     assert.equal(codex.config.model, "slot-default");
@@ -68,6 +70,154 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     const other = resolveRuntimeAttempt(otherPartner, codex, cloud, settings);
     assert.equal(other.model, "slot-default");
     assert.equal(other.agent.runtimeOverride, undefined);
+  });
+
+  it("normalizes and resolves model-scoped failover rules including same-engine and multi-model backup targets", () => {
+    const agy = makeProvider("rt:agy", "agy", { name: "Antigravity" });
+    const codex = makeProvider("rt:codex", "codex", { name: "Codex" });
+    const codexIsolated = makeProvider("rt:codex:work", "codex", {
+      name: "Codex · Work",
+      config: { authMode: "oauth_isolated", slotLabel: "Work", poolRole: "active" },
+    });
+
+    const settings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:agy": {
+          rules: [
+            {
+              id: "claude-group",
+              sourceModels: ["claude-opus-4-6", "claude-sonnet-4-6", "CLAUDE-OPUS-4-6"],
+              backups: [
+                { engineKey: "preset:agy" }, // invalid: same-engine without model
+                { engineKey: "preset:agy", model: "claude-opus-4-6" }, // invalid: same as source
+                { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+                { engineKey: "preset:codex", model: "gpt-5.4" },
+                { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+                { engineKey: "preset:codex", model: "GPT-5.4" }, // duplicate
+              ],
+              reservePercent: 20,
+              preferredBackup: { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+            },
+            {
+              id: "duplicate-sources-dropped",
+              sourceModels: ["claude-opus-4-6"], // already claimed by rule 1 -> dropped, NOT catch-all
+              backups: [{ engineKey: "preset:codex", model: "o3" }],
+              reservePercent: 0,
+            },
+            {
+              id: "gemini-group",
+              sourceModels: ["gemini-2.5-pro"],
+              backups: [{ engineKey: "preset:agy", model: "gemini-2.5-flash" }],
+              reservePercent: 15,
+            },
+          ],
+        },
+        "preset:codex": {
+          rules: [
+            {
+              id: "same-engine-only",
+              sourceModels: [],
+              backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }],
+              reservePercent: 10,
+            },
+          ],
+        },
+      },
+    });
+
+    const agyPolicy = settings.failoverByEngine["preset:agy"];
+    assert.equal(agyPolicy.rules.length, 2);
+    assert.deepEqual(agyPolicy.rules[0].sourceModels, ["claude-opus-4-6", "claude-sonnet-4-6"]);
+    assert.deepEqual(agyPolicy.rules[0].backups, [
+      { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+      { engineKey: "preset:codex", model: "gpt-5.4" },
+      { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+    ]);
+    assert.deepEqual(agyPolicy.rules[0].preferredBackup, { engineKey: "preset:agy", model: "gemini-2.5-pro" });
+    assert.deepEqual(agyPolicy.rules[1].sourceModels, ["gemini-2.5-pro"]);
+    assert.deepEqual(agyPolicy.rules[1].backups, [{ engineKey: "preset:agy", model: "gemini-2.5-flash" }]);
+
+    // Same-engine-only failover policy must be preserved even when cross-engine backupEngineKeys is empty
+    const codexPolicy = settings.failoverByEngine["preset:codex"];
+    assert.ok(codexPolicy, "same-engine-only failover policy must be kept");
+    assert.deepEqual(codexPolicy.backupEngineKeys, []);
+    assert.equal(codexPolicy.rules.length, 1);
+
+    assert.equal(matchFailoverRule(agyPolicy, "claude-opus-4-6", "preset:agy")?.id, "claude-group");
+    assert.equal(matchFailoverRule(agyPolicy, "GEMINI-2.5-PRO", "preset:agy")?.id, "gemini-group");
+    assert.equal(matchFailoverRule(agyPolicy, "unmatched-model", "preset:agy"), undefined);
+
+    // Same-engine backup preserves non-model partner overrides while switching model; cross-engine isolates overrides
+    const partner = {
+      runtimeProviderId: agy.id,
+      runtimeOverride: { model: "claude-opus-4-6", pinProviderSlot: true, extraArgs: ["--fast"] },
+    };
+    const sameEngineAttempt = resolveRuntimeAttempt(
+      partner,
+      { provider: agy, model: "gemini-2.5-pro", isBackup: true },
+      agy,
+      settings,
+    );
+    assert.deepEqual(sameEngineAttempt.agent.runtimeOverride, {
+      model: "gemini-2.5-pro",
+      pinProviderSlot: true,
+      extraArgs: ["--fast"],
+    });
+    assert.equal(sameEngineAttempt.model, "gemini-2.5-pro");
+    const crossEngineAttempt = resolveRuntimeAttempt(
+      partner,
+      { provider: codex, model: "gpt-5.4-mini", isBackup: true },
+      agy,
+      settings,
+    );
+    assert.deepEqual(crossEngineAttempt.agent.runtimeOverride, { model: "gpt-5.4-mini" });
+
+    // OAuth-isolated slot stays strictly on itself when failing over to another model on the same engine
+    const scheduler = new RuntimePoolScheduler();
+    const isolatedRes = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexIsolated.id,
+      primaryModel: "gpt-5.4",
+      allProviders: [codex, codexIsolated],
+      poolSettings: settings,
+      getHealth: () => ({ providerId: codexIsolated.id, status: "ok" }),
+      advanceCursor: false,
+    });
+    assert.deepEqual(
+      isolatedRes.targets.map((t) => [t.provider.id, t.model, Boolean(t.isBackup)]),
+      [
+        [codexIsolated.id, "gpt-5.4", false],
+        [codexIsolated.id, "gpt-5.4-mini", true],
+      ],
+    );
+
+    // Catch-all rule skips self-identical (sameEngine, sameModel) cleanly, even in manual mode
+    const catchAllManual = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "all",
+            sourceModels: [],
+            backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }, { engineKey: "preset:agy", model: "gemini-2.5-pro" }],
+            reservePercent: 0,
+            preferredBackup: { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+          }],
+        },
+      },
+    });
+    const alreadyOnPreferred = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      primaryModel: "gpt-5.4-mini",
+      allProviders: [codex, agy],
+      poolSettings: catchAllManual,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+      advanceCursor: false,
+    });
+    assert.deepEqual(
+      alreadyOnPreferred.targets.map((t) => [t.provider.id, t.model]),
+      [[codex.id, "gpt-5.4-mini"], [agy.id, "gemini-2.5-pro"]],
+    );
+    assert.equal(alreadyOnPreferred.preflightSwitch, undefined);
+    assert.equal(normalizeEngineFailoverPolicy({ rules: [] }, "preset:agy").rules, undefined);
   });
 
   it("declares official OAuth isolation, API Key presets, and explicit unsupported engines accurately", () => {
@@ -86,12 +236,9 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
       assert.equal(spec.oauthIsolation?.envVar, expectedEnv, `${preset} should use ${expectedEnv}`);
     }
 
-    // Gemini CLI must NOT expose OAuth directory isolation (API Key / Vertex fallback only)
-    const geminiSpec = getRuntimeMultiSlotSpec("gemini");
-    assert.equal(geminiSpec.supported, true, "gemini should still support API key multi-slot");
-    assert.equal(geminiSpec.oauthIsolation, undefined, "gemini must not allow isolated OAuth dirs");
-    assert.ok(geminiSpec.apiKeyPresets?.some((p) => p.apiKeyEnvVar === "GEMINI_API_KEY"));
-    assert.ok(geminiSpec.oauthUnsupportedNote?.includes("Google"));
+    for (const removed of ["gemini", "cursor", "iflow"]) {
+      assert.equal(getRuntimeMultiSlotSpec(removed).supported, false);
+    }
 
     // Codex seeds file-based credential store to avoid macOS Keychain collision across CODEX_HOME dirs
     const codexSpec = getRuntimeMultiSlotSpec("codex");
@@ -104,7 +251,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     assert.ok(opencodeSpec.oauthIsolation?.extraEnvVars?.some((e) => e.envVar === "XDG_DATA_HOME"));
 
     // API-key-only multi-slot engines (no OAuth directory isolation)
-    for (const preset of ["gemini", "cursor", "copilot", "qwen", "droid", "amp"]) {
+    for (const preset of ["copilot", "qwen", "droid", "amp"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, true, `${preset} should support multi-slot via API key/env`);
       assert.equal(spec.oauthIsolation, undefined, `${preset} should not claim fake OAuth isolation`);
@@ -112,7 +259,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     }
 
     // Desktop-coupled / global-singleton engines explicitly marked unsupported
-    for (const preset of ["agy", "dsh", "trae", "doubao", "codebuddy"]) {
+    for (const preset of ["agy", "grok", "dsh", "trae", "doubao", "codebuddy"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, false, `${preset} should be marked unsupported for multi-slot`);
       assert.ok(spec.unsupportedReason, `${preset} should explain why multi-slot is unsupported`);
@@ -485,12 +632,18 @@ describe("AgentEngine multi-slot RPCs & lifecycle integration", () => {
       command: process.execPath, config: { manualCommand: true, model: "selected" },
     });
     const custom = makeProvider("rt:custom", "custom", { command: process.execPath });
+    for (const preset of ["iflow", "cursor", "gemini"]) {
+      const removed = makeProvider("rt:" + preset, preset, { command: process.execPath });
+      store.workspace.upsertProvider(removed);
+      assert.throws(() => engine.handle("runtime_provider_upsert", removed), /下架/);
+    }
     await engine.handle("runtime_provider_upsert", custom);
     await engine.handle("runtime_provider_upsert", primary);
     const [checked] = await engine.handle("runtime_probe", { providerId: primary.id });
     assert.equal(checked.provider.available, true);
     const discover = async () => new Map((await engine.handle("runtime_discover", {})).map(p => [p.id, p]));
     const initial = await discover();
+    for (const preset of ["iflow", "cursor", "gemini"]) assert.equal(initial.has("rt:" + preset), false);
     assert.equal(initial.get(primary.id).command, process.execPath);
     assert.equal(initial.get(primary.id).detectedVersion, process.version);
     assert.deepEqual(initial.get(primary.id).config, primary.config);
@@ -540,7 +693,7 @@ console.log("ok");
     const store = new AgentStore(dir);
     const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
     try {
-      // Seed default primary Codex, Cursor, and Agy providers
+      // Seed default primary Codex, Droid, and Agy providers
       await engine.handle("runtime_provider_upsert", {
         id: "rt:codex",
         name: "Codex CLI",
@@ -551,10 +704,10 @@ console.log("ok");
         available: true,
       });
       await engine.handle("runtime_provider_upsert", {
-        id: "rt:cursor",
-        name: "Cursor Agent CLI",
+        id: "rt:droid",
+        name: "Factory Droid",
         kind: "cli_process",
-        preset: "cursor",
+        preset: "droid",
         command: fakeCli,
         config: {},
         available: true,
@@ -568,16 +721,6 @@ console.log("ok");
         config: {},
         available: true,
       });
-      await engine.handle("runtime_provider_upsert", {
-        id: "rt:gemini",
-        name: "Gemini CLI",
-        kind: "cli_process",
-        preset: "gemini",
-        command: fakeCli,
-        config: {},
-        available: true,
-      });
-
       // 1. Rejects multi-slot on unsupported desktop-bound engine (agy)
       await assert.rejects(
         () => engine.handle("runtime_slot_create", {
@@ -589,65 +732,40 @@ console.log("ok");
         /暂不支持多账号隔离/,
       );
 
-      // 1b. Strict compliance: rejects Gemini OAuth isolation AND blocks GEMINI_CLI_HOME via custom_env, while allowing GEMINI_API_KEY
-      await assert.rejects(
-        () => engine.handle("runtime_slot_create", {
-          preset: "gemini",
-          slotLabel: "二号 Google",
-          authMode: "oauth_isolated",
-        }),
-        /Google/,
-      );
-      await assert.rejects(
-        () => engine.handle("runtime_slot_create", {
-          preset: "gemini",
-          slotLabel: "伪装隔离",
-          authMode: "custom_env",
-          env: { GEMINI_CLI_HOME: "/tmp/fake-gemini-home" },
-        }),
-        /GEMINI_CLI_HOME/,
-      );
-      const geminiApiSlot = await engine.handle("runtime_slot_create", {
-        preset: "gemini",
-        slotLabel: "AI Studio 兜底",
-        authMode: "api_key",
-        poolRole: "fallback_only",
-        env: { GEMINI_API_KEY: "AIzaSy-test-key" },
-      });
-      assert.equal(geminiApiSlot.config.poolRole, "fallback_only");
-      assert.equal(geminiApiSlot.config.env.GEMINI_API_KEY, "AIzaSy-test-key");
-      await assert.rejects(
-        () => engine.handle("runtime_slot_update", {
-          providerId: geminiApiSlot.id,
-          envPatch: { GEMINI_CLI_HOME: "/tmp/sneaky" },
-        }),
-        /GEMINI_CLI_HOME/,
-      );
+      // Removed tools cannot be reintroduced via slots, login or a manual path.
+      for (const preset of ["gemini", "cursor", "iflow"]) {
+        await assert.rejects(() => engine.handle("runtime_slot_create", {
+          preset, slotLabel: "不再提供", authMode: "custom_env", env: { FOO: "bar" },
+        }), /下架/);
+        await assert.rejects(() => engine.handle("runtime_install_start", { preset }), /未找到引擎预设/);
+        await assert.rejects(async () => engine.handle("runtime_login_start", { preset }), /未找到引擎预设/);
+        await assert.rejects(() => engine.handle("runtime_setup_path", { preset, command: fakeCli }), /可执行文件/);
+      }
 
-      // 2. Rejects OAuth directory isolation on Cursor (API Key only)
+      // 2. Rejects OAuth directory isolation on Droid (API Key only)
       await assert.rejects(
         () => engine.handle("runtime_slot_create", {
-          preset: "cursor",
+          preset: "droid",
           slotLabel: "二号",
           authMode: "oauth_isolated",
         }),
-        /CURSOR_API_KEY/,
+        /FACTORY_API_KEY/,
       );
 
-      // 3. Creates Cursor API Key slot & verifies auth status detects API key without interactive login
-      const cursorKeySlot = await engine.handle("runtime_slot_create", {
-        preset: "cursor",
+      // 3. Creates Droid API Key slot & verifies auth status detects API key without interactive login
+      const droidKeySlot = await engine.handle("runtime_slot_create", {
+        preset: "droid",
         slotLabel: "API 备用",
         authMode: "api_key",
         poolRole: "fallback_only",
-        env: { CURSOR_API_KEY: "cur_test_1234567890" },
+        env: { FACTORY_API_KEY: "cur_test_1234567890" },
       });
-      assert.equal(cursorKeySlot.preset, "cursor");
-      assert.equal(cursorKeySlot.config.poolRole, "fallback_only");
-      assert.equal(cursorKeySlot.config.env.CURSOR_API_KEY, "cur_test_1234567890");
+      assert.equal(droidKeySlot.preset, "droid");
+      assert.equal(droidKeySlot.config.poolRole, "fallback_only");
+      assert.equal(droidKeySlot.config.env.FACTORY_API_KEY, "cur_test_1234567890");
       const authList = await engine.handle("runtime_auth_status", { force: true });
-      const cursorSlotAuth = authList.find((a) => a.providerId === cursorKeySlot.id);
-      assert.equal(cursorSlotAuth?.status, "authenticated");
+      const droidSlotAuth = authList.find((a) => a.providerId === droidKeySlot.id);
+      assert.equal(droidSlotAuth?.status, "authenticated");
 
       // 4. Creates Codex isolated OAuth slot (bind-only: rejects fallback_only), verifies CODEX_HOME + config.toml seed + terminal login env
       await assert.rejects(
@@ -945,5 +1063,129 @@ console.log("SLOT_OK:" + tag);
     assert.equal(targeted.length, 1);
     assert.equal(targeted[0].providerId, codexIso.id);
     assert.deepEqual(events, ["probe:rt:codex", "probe:rt:codex:api", "probe:rt:codex:work"]);
+  });
+});
+
+describe("cross-engine override model isolation (independent verify / retry with runtime)", () => {
+  it("never contaminates overrideProviderId target or its health probe with primary engine's model", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const codexPrimary = makeProvider("codex", "codex", { name: "Codex", config: { model: "gpt-5.4" } });
+    const codexSibling = makeProvider("codex:slot2", "codex", { name: "Codex Slot 2" });
+    const claudeOverride = makeProvider("claude-code", "claude", { name: "Claude Code" });
+    const allProviders = [codexPrimary, codexSibling, claudeOverride];
+
+    // 1. Without failover rules (!matchedRule?.backups.length branch)
+    const healthChecks = [];
+    const noFailover = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: claudeOverride.id,
+      allProviders,
+      getHealth: (provider, model) => {
+        healthChecks.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+
+    const claudeTarget = noFailover.targets.find((t) => t.provider.id === claudeOverride.id);
+    assert.ok(claudeTarget, "override provider target must be present");
+    assert.equal(claudeTarget.model, undefined, "Claude override target MUST NOT inherit Codex model 'gpt-5.4'");
+    const codexTarget = noFailover.targets.find((t) => t.provider.id === codexPrimary.id);
+    assert.equal(codexTarget?.model, "gpt-5.4", "bound Codex provider keeps its primary model");
+
+    assert.ok(
+      healthChecks.filter((h) => h.providerId === claudeOverride.id).every((h) => h.model === undefined),
+      "getHealth for cross-engine override MUST NOT receive Codex primaryModel",
+    );
+
+    // Also verify cross-engine health probe when failover rule evaluates Claude backup (no backup model specified)
+    const crossBackupSettings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "codex-to-claude",
+            sourceModels: ["gpt-5.4"],
+            backups: [{ engineKey: "preset:claude" }],
+            reservePercent: 10,
+          }],
+        },
+      },
+    });
+    const crossHealthChecks = [];
+    const crossRes = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      allProviders,
+      poolSettings: crossBackupSettings,
+      getHealth: (provider, model) => {
+        crossHealthChecks.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+    assert.equal(crossRes.targets.find((t) => t.provider.id === claudeOverride.id)?.model, undefined);
+    const claudeCrossChecks = crossHealthChecks.filter((h) => h.providerId === claudeOverride.id);
+    assert.ok(claudeCrossChecks.length > 0);
+    assert.ok(
+      claudeCrossChecks.every((h) => h.model === undefined),
+      "cross-engine backup health check MUST NOT receive Codex primaryModel",
+    );
+
+    // End-to-end resolveRuntimeAttempt must NOT attach { model: "gpt-5.4" } to Claude attempt
+    const codexOwner = {
+      id: "agent:dev",
+      name: "研发",
+      runtimeProviderId: codexPrimary.id,
+      runtimeOverride: { model: "gpt-5.4" },
+    };
+    const attempt = resolveRuntimeAttempt(codexOwner, claudeTarget, codexPrimary, { byPreset: {} });
+    assert.equal(attempt.agent.runtimeProviderId, claudeOverride.id);
+    assert.equal(attempt.agent.runtimeOverride, undefined);
+    assert.equal(attempt.model, undefined);
+
+    // 2. With failover rules active (overrideProviderId failover branch)
+    const failoverSettings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "codex-fb",
+            sourceModels: ["gpt-5.4"],
+            backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }],
+            reservePercent: 10,
+          }],
+        },
+      },
+    });
+    const healthChecks2 = [];
+    const withFailover = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: claudeOverride.id,
+      allProviders,
+      poolSettings: failoverSettings,
+      getHealth: (provider, model) => {
+        healthChecks2.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+    assert.equal(withFailover.targets[0]?.provider.id, claudeOverride.id);
+    assert.equal(withFailover.targets[0]?.model, undefined, "override target in failover branch must NOT inherit 'gpt-5.4'");
+    assert.ok(
+      healthChecks2.filter((h) => h.providerId === claudeOverride.id).every((h) => h.model === undefined),
+      "getHealth for cross-engine override in failover branch must receive undefined model",
+    );
+
+    // 3. Same-engine pooled sibling override STILL preserves primaryModel
+    const sameEngineOverride = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: codexSibling.id,
+      allProviders,
+      advanceCursor: false,
+    });
+    assert.equal(sameEngineOverride.targets[0]?.provider.id, codexSibling.id);
+    assert.equal(sameEngineOverride.targets[0]?.model, "gpt-5.4", "same-engine slot keeps primaryModel");
   });
 });

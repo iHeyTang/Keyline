@@ -15,9 +15,9 @@ import {
 
 const codexEntry = RUNTIME_CATALOG_BY_PRESET.get("codex");
 const claudeEntry = RUNTIME_CATALOG_BY_PRESET.get("claude");
-const geminiEntry = RUNTIME_CATALOG_BY_PRESET.get("gemini");
+const grokEntry = RUNTIME_CATALOG_BY_PRESET.get("grok");
 
-assert.ok(codexEntry && claudeEntry && geminiEntry);
+assert.ok(codexEntry && claudeEntry && grokEntry);
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -182,7 +182,7 @@ test("enqueuing another engine while already updating in background appends to q
   // Enqueue Gemini while Codex is running in background (plus duplicate Codex ignored)
   await mgr.startOrEnqueue([
     { entry: codexEntry },
-    { entry: geminiEntry, action: "install" },
+    { entry: grokEntry, action: "install" },
   ]);
 
   const snap = mgr.getSnapshot();
@@ -191,7 +191,7 @@ test("enqueuing another engine while already updating in background appends to q
   assert.equal(snap.batchIndex, 1);
   assert.equal(snap.batchTotal, 2);
   assert.equal(isPresetRunning(snap, "codex"), true);
-  assert.equal(isPresetQueued(snap, "gemini"), true);
+  assert.equal(isPresetQueued(snap, "grok"), true);
 });
 
 test("batch partial failure preserves failed item for inspection and retryFailed re-runs only failed items", async (t) => {
@@ -261,6 +261,56 @@ test("batch partial failure preserves failed item for inspection and retryFailed
   assert.equal(snap.results.length, 1);
   assert.equal(snap.results[0].entry.preset, "codex");
   assert.equal(snap.results[0].job.status, "succeeded");
+});
+
+test("inline sidecar keeps one running job through registry fallback and can retry a terminal failure", async (t) => {
+  const starts = [];
+  const sidecar = { slug: "example", name: "Example", shortName: "Example", command: "example", manager: "npm", packageName: "example" };
+  const npmFailure = { kind: "network", registryHost: "registry.npmjs.org" };
+  const firstJob = {
+    ...sidecar,
+    jobId: "sidecar-first",
+    installScope: "managed",
+    commandLine: "npm install",
+    logs: [],
+    startedAt: 1000,
+    status: "running",
+  };
+  let currentJob = firstJob;
+  const mgr = createRuntimeInstallManager({
+    pollIntervalMs: 15,
+    notify: () => {},
+    rpc: async (method, args) => {
+      if (method === "plugin_sidecar_install") {
+        starts.push(args);
+        return starts.length === 1 ? firstJob : { ...firstJob, jobId: "sidecar-retry", status: "succeeded" };
+      }
+      if (method === "plugin_sidecar_status") return { job: currentJob };
+      return null;
+    },
+  });
+  t.after(() => mgr.dispose());
+
+  await mgr.startSidecarInstall(sidecar, { inlineHosted: true });
+  const sidecarJob = () => findSidecarJob(mgr.getSnapshot(), sidecar.slug);
+  currentJob = { ...firstJob, logs: ["Trying another registry"] };
+  for (let i = 0; i < 30 && sidecarJob()?.logs.length === 0; i += 1) await wait(15);
+  assert.deepEqual(sidecarJob()?.logs, currentJob.logs);
+  assert.equal(sidecarJob()?.jobId, firstJob.jobId);
+  assert.equal(sidecarJob()?.status, "running");
+  assert.deepEqual(starts, [{ slug: sidecar.slug }]);
+
+  currentJob = { ...currentJob, status: "failed", npmFailure };
+  for (let i = 0; i < 30 && sidecarJob()?.status === "running"; i += 1) await wait(15);
+  assert.equal(sidecarJob()?.status, "failed");
+  assert.deepEqual(sidecarJob()?.npmFailure, npmFailure);
+
+  await mgr.retryFailed();
+  assert.deepEqual(starts, [{ slug: sidecar.slug }, { slug: sidecar.slug }]);
+  assert.equal(mgr.getSnapshot().inlineHosted, true);
+  assert.equal(mgr.getSnapshot().modalOpen, false);
+  assert.equal(sidecarJob()?.jobId, "sidecar-retry");
+  assert.equal(sidecarJob()?.status, "succeeded");
 });
 
 test("closeModal minimizes when running and clears state when finished; hydrateFromBackend re-attaches active sidecar job", async (t) => {

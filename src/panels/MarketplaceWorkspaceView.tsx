@@ -2,8 +2,14 @@ import { PackStartActions, type LaunchPack } from "./PackStartActions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, ConfirmModal, Menu } from "../../packages/ui/index.js";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
+import {
+  extractMinAppVersion,
+  formatMinAppVersionLabel,
+  satisfiesVersionRequirement,
+} from "../../packages/agent/version-compat.ts";
 import type {
   InstalledTemplateRecord,
   KpackCategory,
@@ -89,7 +95,34 @@ function renderMarketplaceIcon(icon: string | undefined, kind: string) {
   return icon || KIND_FALLBACK_ICONS[kind] || "🧩";
 }
 
-function summarizeCountsChips(counts: KpackCounts, tr: ReturnType<typeof useI18n>["tr"]): string[] {
+function resolveCatalogMinAppVersion(item: MarketplaceCatalogItem): string | undefined {
+  const explicit = extractMinAppVersion({ minAppVersion: item.minAppVersion });
+  if (explicit) return explicit;
+  if (item.kind === "plugin") {
+    return (item.compatibility?.pluginSchema ?? 1) >= 4 ? "0.4.3" : "0.4.0";
+  }
+  return undefined;
+}
+
+function summarizeCountsChips(
+  counts: KpackCounts,
+  tr: ReturnType<typeof useI18n>["tr"],
+  kind?: string,
+): string[] {
+  const plugins = counts.plugins ?? 0;
+  const total = counts.partners + counts.playbooks + counts.tools + plugins + counts.skills + counts.automations;
+  if (
+    total === 1 && (
+      (kind === "plugin" && plugins === 1)
+      || (kind === "tool" && counts.tools === 1)
+      || (kind === "partner" && counts.partners === 1)
+      || (kind === "playbook" && counts.playbooks === 1)
+      || (kind === "skill" && counts.skills === 1)
+      || (kind === "automation" && counts.automations === 1)
+    )
+  ) {
+    return [];
+  }
   const chips: string[] = [];
   if (counts.partners > 0) {
     chips.push(tr("{n} 伙伴", counts.partners === 1 ? "{n} Partner" : "{n} Partners", { n: counts.partners }));
@@ -100,9 +133,8 @@ function summarizeCountsChips(counts: KpackCounts, tr: ReturnType<typeof useI18n
   if (counts.tools > 0) {
     chips.push(tr("{n} 小工具", counts.tools === 1 ? "{n} Micro-Tool" : "{n} Micro-Tools", { n: counts.tools }));
   }
-  if ((counts.plugins ?? 0) > 0) {
-    const n = counts.plugins ?? 0;
-    chips.push(tr("{n} 能力插件", n === 1 ? "{n} Plugin" : "{n} Plugins", { n }));
+  if (plugins > 0) {
+    chips.push(tr("{n} 能力插件", plugins === 1 ? "{n} Plugin" : "{n} Plugins", { n: plugins }));
   }
   if (counts.skills > 0) {
     chips.push(tr("{n} 技能", counts.skills === 1 ? "{n} Skill" : "{n} Skills", { n: counts.skills }));
@@ -643,9 +675,14 @@ export function MarketplaceWorkspaceView({
           ) : (
             <div className="kl-market-grid">
               {catalog.map((item) => {
-                const chips = summarizeCountsChips(item.counts, tr);
+                const chips = summarizeCountsChips(item.counts, tr, item.kind);
+                const minAppVersion = resolveCatalogMinAppVersion(item);
+                const minAppIncompatible = Boolean(
+                  minAppVersion && !satisfiesVersionRequirement(KEYLINE_APP_VERSION, minAppVersion),
+                );
                 const { live, localPlugin } = catalogResources(item, installedRecords, index, serverUrl);
                 const resources = localPlugin ? [localPlugin] : live;
+                const isInstalled = resources.length > 0;
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -660,21 +697,28 @@ export function MarketplaceWorkspaceView({
                         <div className="kl-market-card-title-row">
                           <button type="button" className="kl-market-card-title kl-market-source-link"
                             title={item.title} onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>{item.title}</button>
+                          {(isInstalled || item.official) && (
+                            <div className="kl-market-card-status">
+                              {isInstalled ? (
+                                <span className="kl-market-badge" data-tone="official">
+                                  {localPlugin ? tr("已安装", "Installed") : tr("已获取", "Acquired")}
+                                </span>
+                              ) : item.official ? (
+                                <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
+                              ) : null}
+                            </div>
+                          )}
                         </div>
-                        <div className="kl-market-card-meta">
-                          <span className="kl-market-badge" data-tone="accent">
-                            {getKindLabel(item.kind, tr)}
-                          </span>
-                          {item.official && (
-                            <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
+                        <div className="kl-market-card-byline">
+                          <span className="kl-market-byline-author" title={`@${item.authorName}`}>@{item.authorName}</span>
+                          <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                          <span className="kl-market-byline-ver">v{item.version}</span>
+                          {isInstalled && item.official && (
+                            <>
+                              <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                              <span className="kl-market-byline-official">{tr("官方", "Official")}</span>
+                            </>
                           )}
-                          {resources.length > 0 && (
-                            <span className="kl-market-badge" data-tone="official">
-                              {localPlugin ? tr("本机已安装", "Installed locally") : tr("已获取", "Acquired")}
-                            </span>
-                          )}
-                          <span>@{item.authorName}</span>
-                          <span>v{item.version}</span>
                         </div>
                       </div>
                     </div>
@@ -688,9 +732,28 @@ export function MarketplaceWorkspaceView({
                     )}
 
                     <div className="kl-market-chips">
+                      <span className="kl-market-chip" data-kind="true">
+                        {getKindLabel(item.kind, tr)}
+                      </span>
                       {chips.map((c) => (
                         <span key={c} className="kl-market-chip">{c}</span>
                       ))}
+                      {minAppVersion && (
+                        minAppIncompatible ? (
+                          <span
+                            className="kl-market-badge"
+                            data-tone="warn"
+                            title={tr("需要 Keyline ≥ {req}（当前 {cur}）", "Requires Keyline ≥ {req} (current {cur})", {
+                              req: minAppVersion,
+                              cur: KEYLINE_APP_VERSION,
+                            })}
+                          >
+                            {tr("需 Keyline ≥ {v}", "Requires Keyline ≥ {v}", { v: minAppVersion })}
+                          </span>
+                        ) : (
+                          <span className="kl-market-chip is-mono">{formatMinAppVersionLabel(minAppVersion)}</span>
+                        )
+                      )}
                       {(item.security.elevatedToolPermissions.length > 0
                         || item.security.hasPluginDaemon
                         || item.security.hasPluginSidecar
@@ -778,7 +841,9 @@ export function MarketplaceWorkspaceView({
             </div>
           ) : (
             <div className="kl-market-grid">
-              {mineItems.map((item) => (
+              {mineItems.map((item) => {
+                const minAppVersion = resolveCatalogMinAppVersion(item);
+                return (
                 <article key={item.id} className="kl-market-card">
                   <div className="kl-market-card-head">
                     <div
@@ -789,19 +854,35 @@ export function MarketplaceWorkspaceView({
                       {renderMarketplaceIcon(item.icon, item.kind)}
                     </div>
                     <div className="kl-market-card-head-main">
-                      <div className="kl-market-card-title">{item.title}</div>
-                      <div className="kl-market-card-meta">
-                        <span className="kl-market-badge" data-tone={item.visibility === "public" ? "accent" : undefined}>
-                          {item.visibility === "public" ? tr("公开广场", "Public") : tr("仅持链接可见", "Unlisted")}
-                        </span>
-                        {item.moderationStatus === "pending" && (
-                          <span className="kl-market-badge" data-tone="warn">{tr("待审核", "Pending Review")}</span>
+                      <div className="kl-market-card-title-row">
+                        <span className="kl-market-card-title" title={item.title}>{item.title}</span>
+                        <div className="kl-market-card-status">
+                          <span className="kl-market-badge" data-tone={item.visibility === "public" ? "accent" : undefined}>
+                            {item.visibility === "public" ? tr("公开广场", "Public") : tr("仅持链接可见", "Unlisted")}
+                          </span>
+                          {item.moderationStatus === "pending" && (
+                            <span className="kl-market-badge" data-tone="warn">{tr("待审核", "Pending Review")}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="kl-market-card-byline">
+                        <span className="kl-market-byline-ver">v{item.version}</span>
+                        {item.authorName && (
+                          <>
+                            <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                            <span className="kl-market-byline-author">@{item.authorName}</span>
+                          </>
                         )}
-                        <span>v{item.version}</span>
                       </div>
                     </div>
                   </div>
                   <p className="kl-market-card-summary">{item.summary}</p>
+                  <div className="kl-market-chips">
+                    <span className="kl-market-chip" data-kind="true">{getKindLabel(item.kind, tr)}</span>
+                    {minAppVersion && (
+                      <span className="kl-market-chip is-mono">{formatMinAppVersionLabel(minAppVersion)}</span>
+                    )}
+                  </div>
                   <div className="kl-market-card-footer">
                     <div className="kl-market-stats">
                       <span>↓ {item.installCount}</span>
@@ -831,7 +912,8 @@ export function MarketplaceWorkspaceView({
                     </div>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )
         )}
@@ -849,8 +931,15 @@ export function MarketplaceWorkspaceView({
               {installedRecords.map(rec => {
                 const { latest, live, localPlugin } = recordResources(rec, index);
                 const resources = localPlugin ? [localPlugin] : live;
-                const icon = rec.templateKind === "plugin" && latest[0]?.kind === "plugin"
-                  ? index.plugins.get(latest[0].id)?.iconDataUrl : undefined;
+                const installedPlugin = rec.templateKind === "plugin" && latest[0]?.kind === "plugin"
+                  ? index.plugins.get(latest[0].id) : undefined;
+                const icon = installedPlugin?.iconDataUrl;
+                const installedMinAppVersion = installedPlugin
+                  ? extractMinAppVersion({
+                      minAppVersion: installedPlugin.manifest.minAppVersion,
+                      enginesKeyline: installedPlugin.manifest.engines?.keyline,
+                    })
+                  : undefined;
                 const team = rec.originScope === "space";
                 const detached = team && Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
                 const canInspect = isCurrentSource(rec, serverUrl) && !detached && (!team || (cloudSignedIn && rec.originSpaceId));
@@ -868,12 +957,22 @@ export function MarketplaceWorkspaceView({
                       <div className="kl-market-card-head-main">
                         <div className="kl-market-card-title-row">
                           <span className="kl-market-card-title" title={rec.templateTitle}>{rec.templateTitle}</span>
+                          {update && (
+                            <div className="kl-market-card-status">
+                              <span className="kl-market-badge" data-tone="warn">{tr("有新版 v{v}", "Update v{v}", { v: update.latestVersion })}</span>
+                            </div>
+                          )}
                         </div>
-                        <div className="kl-market-card-meta">
-                          <span className="kl-market-badge" data-tone="accent">{getKindLabel(rec.templateKind, tr)}</span>
-                          <span>v{rec.version}</span>
-                          <span>{source}</span>
-                          {rec.authorName && <span>@{rec.authorName}</span>}
+                        <div className="kl-market-card-byline">
+                          {rec.authorName && (
+                            <>
+                              <span className="kl-market-byline-author" title={`@${rec.authorName}`}>@{rec.authorName}</span>
+                              <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span className="kl-market-byline-ver">v{rec.version}</span>
+                          <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                          <span className="kl-market-byline-author">{source}</span>
                         </div>
                       </div>
                     </div>
@@ -887,11 +986,14 @@ export function MarketplaceWorkspaceView({
                       )}
                     </div>
                     <div className="kl-market-chips">
-                      {summarizeCountsChips(recordCounts(rec), tr).map(chip => <span key={chip} className="kl-market-chip">{chip}</span>)}
+                      <span className="kl-market-chip" data-kind="true">{getKindLabel(rec.templateKind, tr)}</span>
+                      {summarizeCountsChips(recordCounts(rec), tr, rec.templateKind).map(chip => <span key={chip} className="kl-market-chip">{chip}</span>)}
+                      {installedMinAppVersion && (
+                        <span className="kl-market-chip is-mono">{formatMinAppVersionLabel(installedMinAppVersion)}</span>
+                      )}
                       {detached && <span className="kl-market-badge">{tr("分享已失效", "Share unavailable")}</span>}
                       {localPlugin && <span className="kl-market-badge">{tr("本机已另行安装", "Installed separately")}</span>}
                       {!localError && !resources.length && <span className="kl-market-badge">{tr("当前工作区未找到", "Not in this workspace")}</span>}
-                      {update && <span className="kl-market-badge" data-tone="warn">{tr("有新版 v{v}", "Update v{v}", { v: update.latestVersion })}</span>}
                     </div>
                     {(canInspect || resources.length > 0) && (
                       <div className="kl-market-card-footer">

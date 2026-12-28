@@ -1,8 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Tooltip } from "../../packages/ui/index.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import type {
   AgentProfile,
   ApprovalRequest,
@@ -23,6 +23,14 @@ import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { reconcileValue } from "../shared/structural-share";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { DraftAttachmentPreview } from "./AgentArtifactPreview";
+import { inferPreviewMimeType } from "./artifact-preview-model";
+import { stageFileViaTauriChunks } from "./workspace-window-helpers";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -36,6 +44,7 @@ import {
   formatApprovalDisplayTitle,
   isRejectApprovalOption,
   requiresFullApprovalDetails,
+  resolveApprovalSideChatParentTaskId,
 } from "../shared/approval-presentation";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
@@ -67,6 +76,7 @@ import "./desktop-pet.css";
 interface GlobalPetBundle {
   organizations?: Organization[];
   activeOrgId: string | null;
+  sideChatChannels?: { id: string; title?: string; parentTaskId?: string }[];
   agents: AgentProfile[];
   matters: MatterSummary[];
   inbox: InboxItem[];
@@ -196,6 +206,7 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
 
 export function DesktopPetWindow() {
   const { tr } = useI18n();
+  const useSvgSurface = (window as Window & { __KEYLINE_PET_USE_SVG__?: true }).__KEYLINE_PET_USE_SVG__;
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: true,
@@ -218,6 +229,8 @@ export function DesktopPetWindow() {
     petOffsetX: 0,
   });
   const prevPetModeRef = useRef<PetWindowMode>("idle");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const lastWinHitRectsSigRef = useRef("");
   const [taskInput, setTaskInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dispatchError, setDispatchError] = useState("");
@@ -344,6 +357,7 @@ export function DesktopPetWindow() {
     try {
       const next = await workspaceRpc<GlobalPetBundle>("channel_workspace_bundle", {
         channelId: "default",
+        hud: true,
       });
       if (!petMountedRef.current) return null;
       setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
@@ -577,7 +591,7 @@ export function DesktopPetWindow() {
       && snapshotSig === lastPetSnapshotSigRef.current;
     lastPetSnapshotSigRef.current = snapshotSig;
     const hasUrgentOrQueued = bubbleQueueRef.current.length > 0 || pendingApprovalsCountRef.current > 0;
-    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta && !hasUrgentOrQueued ? 3_000 : 320);
+    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta && !hasUrgentOrQueued ? 3_500 : 800);
   }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
 
   const showTransientNotice = useCallback((msg: string) => {
@@ -1194,10 +1208,14 @@ export function DesktopPetWindow() {
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
-        const matterTitle = ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined;
+        const sideChatMap = new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c]));
+        const sideChatParentId = resolveApprovalSideChatParentTaskId(ap, sideChatMap);
+        const matterTitle = (ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined)
+          || (sideChatParentId ? mattersById.get(sideChatParentId)?.task.title?.trim() : undefined);
         const payload = buildApprovalNotificationPayload(ap, {
           agentName: agent?.name,
           matterTitle,
+          channelsById: sideChatMap,
         });
         void invoke("desktop_notify", payload).catch(() => {});
       }
@@ -1551,8 +1569,58 @@ export function DesktopPetWindow() {
 
   const popoverVisible = petWindowMode !== "idle" && petLayout.mode === petWindowMode;
 
+  // Report interactive bounding rectangles on Windows so transparent surroundings stay click-through.
+  useEffect(() => {
+    if (!isTauri() || !/^win/i.test(navigator.platform)) return;
+    const root = rootRef.current;
+    if (!root) return;
+
+    const pushHitRects = () => {
+      const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+      const selectors = [
+        ".dp-pet-stage",
+        ".dp-hover-dock",
+        ".dp-popover-slot > *",
+      ];
+      for (const selector of selectors) {
+        root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return;
+          const r = el.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) {
+            rects.push({
+              x: Math.max(0, r.left),
+              y: Math.max(0, r.top),
+              width: r.width,
+              height: r.height,
+            });
+          }
+        });
+      }
+      const sig = rects
+        .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
+        .join("|");
+      if (sig === lastWinHitRectsSigRef.current) return;
+      lastWinHitRectsSigRef.current = sig;
+      void invoke("desktop_pet_set_hit_rects", { rects }).catch(() => {});
+    };
+
+    let rafId = window.requestAnimationFrame(pushHitRects);
+    const schedule = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(pushHitRects);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [bubbleQueue.length, bubbleStackFanned, expanded, petLayout, petSize, petWindowMode, popoverVisible]);
+
   return (
     <div
+      ref={rootRef}
       className="dp-root"
       data-mode={petWindowMode}
       data-align-x={petLayout.alignX}
@@ -2520,6 +2588,83 @@ export function DesktopPetWindow() {
                 setTaskInput(e.target.value);
                 if (dispatchError) setDispatchError("");
               }}
+              onPaste={(e: ClipboardEvent<HTMLInputElement>) => {
+                if (submitting) return;
+                const domFiles = getClipboardFiles(e.clipboardData);
+                const attachDomFiles = (files: File[]) => {
+                  if (files.some((file) => file.size <= 0)) {
+                    setDispatchError(i18nTr("不能添加空文件。", "Cannot add empty files."));
+                    return;
+                  }
+                  const existingCount = droppedFeed?.files.length ?? 0;
+                  if (existingCount + files.length > 6) {
+                    setDispatchError(i18nTr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
+                    return;
+                  }
+                  void Promise.all(files.map(async (file): Promise<DroppedFeedFile> => {
+                    const mime = inferPreviewMimeType({ name: file.name, mimeType: file.type });
+                    const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
+                    const staged = await stageFileViaTauriChunks(file);
+                    return {
+                      contextId: staged.contextId,
+                      id: staged.id,
+                      name: staged.name || file.name || "attachment",
+                      mime,
+                      size: file.size,
+                      isImage,
+                    };
+                  })).then((loaded) => {
+                    setDroppedFeed((prev) => ({
+                      text: prev?.text,
+                      files: [...(prev?.files ?? []), ...loaded].slice(0, 6),
+                    }));
+                    setDispatchError("");
+                    setStatusNotice("");
+                    setExpanded(true);
+                  }).catch(() => {
+                    setDispatchError(i18nTr("无法读取粘贴的文件。", "Unable to read the pasted file."));
+                  });
+                };
+
+                if (!isTauri()) {
+                  if (!domFiles.length) return;
+                  e.preventDefault();
+                  attachDomFiles(domFiles);
+                  return;
+                }
+
+                e.preventDefault();
+                const targetEl = e.currentTarget;
+                const plainText = e.clipboardData.getData("text/plain");
+                const remaining = Math.max(0, 6 - (droppedFeed?.files.length ?? 0));
+                void resolvePastedContent({
+                  isTauri: true,
+                  limit: remaining,
+                  domFiles,
+                  plainText,
+                  readNativeClipboardFiles: (limit) =>
+                    invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+                }).then((outcome) => {
+                  if (outcome.kind === "native_files") {
+                    setDroppedFeed((prev) => ({
+                      text: prev?.text,
+                      files: [...(prev?.files ?? []), ...outcome.files].slice(0, 6),
+                    }));
+                    setDispatchError("");
+                    setStatusNotice("");
+                    setExpanded(true);
+                  } else if (outcome.kind === "error") {
+                    setDispatchError(outcome.message);
+                  } else if (outcome.kind === "dom_files") {
+                    attachDomFiles(outcome.files);
+                  } else if (outcome.kind === "text") {
+                    insertPlainTextIntoEditable(targetEl, outcome.text, (nextText) => {
+                      setTaskInput(nextText);
+                      if (dispatchError) setDispatchError("");
+                    });
+                  }
+                });
+              }}
               onCompositionStart={petIme.onCompositionStart}
               onCompositionEnd={petIme.onCompositionEnd}
               onBlur={petIme.onBlur}
@@ -2578,6 +2723,7 @@ export function DesktopPetWindow() {
             mofliConfig={petMofli}
             size="pet"
             interactive
+            liveSurfaceMode={useSvgSurface ? "none" : undefined}
             windowGaze
             scene={liveScene}
             onPetTap={handlePetTap}

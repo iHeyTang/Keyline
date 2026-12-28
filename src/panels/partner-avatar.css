@@ -9,12 +9,14 @@
   grid-template-columns: 100%;
   grid-template-rows: 100%;
   place-items: center;
-  border-radius: 9px;
-  background: var(--pp-mofli-badge-bg, #f4f4f1);
-  border: 1px solid var(--pp-mofli-badge-border, rgba(20, 20, 19, 0.06));
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
   box-sizing: border-box;
   vertical-align: middle;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pp-mofli-canvas {
@@ -46,33 +48,29 @@
   pointer-events: auto;
 }
 
-/* Compact inline badge sizes */
+/* Compact inline frameless sizes */
 .pp-mofli-avatar[data-size="xs"] {
   width: 22px;
   height: 22px;
-  padding: 1px;
-  border-radius: 6px;
+  padding: 0;
 }
 
 .pp-mofli-avatar[data-size="sm"] {
   width: 28px;
   height: 28px;
-  padding: 1px;
-  border-radius: 8px;
+  padding: 0;
 }
 
 .pp-mofli-avatar[data-size="md"] {
   width: 36px;
   height: 36px;
-  padding: 1px;
-  border-radius: 10px;
+  padding: 0;
 }
 
 .pp-mofli-avatar[data-size="lg"] {
   width: 64px;
   height: 64px;
-  padding: 3px;
-  border-radius: 16px;
+  padding: 0;
 }
 
 /* Open floating stages (Dot chat header, empty chat hero, settings studio stage, desktop pet) */
@@ -136,28 +134,7 @@
   z-index: 1;
 }
 
-/* Subtle live activity glow ring on compact active companion badges */
-.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="thinking"],
-.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="tooling"],
-.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="responding"],
-.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="thinking"],
-.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="tooling"],
-.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="responding"] {
-  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 34%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
-}
-
-.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="waiting"],
-.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="waiting"] {
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 44%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
-}
-
-.pp-mofli-avatar[data-live="true"][data-size="sm"][data-scene="completed"],
-.pp-mofli-avatar[data-live="true"][data-size="md"][data-scene="completed"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 40%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
-}
+/* Live companion animations speak for themselves; no outer box ring needed */
 
 /* Self-contained status indicator dot & fallback monogram so PartnerAvatar never
    depends on desktop desk-shell.css (prevents .pp-conv-dot from entering grid flow). */

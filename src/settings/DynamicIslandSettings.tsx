@@ -2,6 +2,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import type { PluginIslandSnapshotResponse, PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
+import type {
+  RuntimeAuthStateInfo,
+  RuntimeProviderRecord,
+  RuntimeQuotaSnapshot,
+} from "../../packages/agent/protocol.ts";
 import { Button, Switch } from "../../packages/ui/index.js";
 import {
   DYNAMIC_ISLAND_MAX_EXPANDED_WIDTH,
@@ -13,8 +18,10 @@ import {
   defaultDynamicIslandLayout,
   defaultDynamicIslandSettings,
   normalizeDynamicIslandLayout,
+  normalizePinnedQuotaProviderId,
   reconcileIslandLayout,
   reorderIslandWidgets,
+  summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
   type DynamicIslandLayoutConfig,
   type DynamicIslandSettingsRecord,
@@ -23,6 +30,7 @@ import {
 } from "../panels/dynamic-island-model";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
+import { isMacPlatform } from "../shared/platform-copy";
 import { SettingsInfoTip } from "./controls";
 import "./dynamic-island-settings.css";
 
@@ -82,6 +90,9 @@ export function DynamicIslandSettings({
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [pluginSnap, setPluginSnap] = useState<PluginIslandSnapshotResponse>({ widgets: [], alerts: [], updatedAt: 0 });
+  const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
+  const [quotas, setQuotas] = useState<RuntimeQuotaSnapshot[]>([]);
+  const [authStates, setAuthStates] = useState<RuntimeAuthStateInfo[]>([]);
   const showNotice = useNotice();
   const [error, setError] = useState("");
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -101,9 +112,25 @@ export function DynamicIslandSettings({
     } catch { /* ignore */ }
   }, []);
 
+  const loadQuotaEngines = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const [providerList, quotaList, authList] = await Promise.all([
+        invoke<RuntimeProviderRecord[]>("agent_workspace_rpc", { method: "runtime_providers_list", args: {} }),
+        invoke<RuntimeQuotaSnapshot[]>("agent_workspace_rpc", { method: "runtime_quota_status", args: { force: false } }),
+        invoke<RuntimeAuthStateInfo[]>("agent_workspace_rpc", { method: "runtime_auth_status", args: { force: false } }).catch(() => [] as RuntimeAuthStateInfo[]),
+      ]);
+      if (!mountedRef.current) return;
+      if (Array.isArray(providerList)) setProviders(providerList);
+      if (Array.isArray(quotaList)) setQuotas(quotaList);
+      if (Array.isArray(authList)) setAuthStates(authList);
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     void loadPluginWidgets();
+    void loadQuotaEngines();
     if (isTauri()) {
       void invoke<DynamicIslandSettingsRecord>("dynamic_island_settings")
         .then((loaded) => {
@@ -111,6 +138,7 @@ export function DynamicIslandSettings({
           setSettings({
             ...defaultDynamicIslandSettings(),
             ...loaded,
+            pinnedQuotaProviderId: normalizePinnedQuotaProviderId(loaded.pinnedQuotaProviderId),
             layout: normalizeDynamicIslandLayout(loaded.layout),
           });
         })
@@ -133,6 +161,7 @@ export function DynamicIslandSettings({
           setSettings({
             ...defaultDynamicIslandSettings(),
             ...event.payload,
+            pinnedQuotaProviderId: normalizePinnedQuotaProviderId(event.payload.pinnedQuotaProviderId),
             layout: normalizeDynamicIslandLayout(event.payload.layout),
           });
         }),
@@ -151,15 +180,18 @@ export function DynamicIslandSettings({
       mountedRef.current = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [loadPluginWidgets]);
+  }, [loadPluginWidgets, loadQuotaEngines]);
 
   const persist = useCallback(async (next: DynamicIslandSettingsRecord, notice?: string) => {
+    const cleanPinnedId = normalizePinnedQuotaProviderId(next.pinnedQuotaProviderId);
     const normalized: DynamicIslandSettingsRecord = {
       ...next,
       hoverDelayMs: clampIslandHoverDelayMs(next.hoverDelayMs),
       expandedWidth: clampIslandExpandedWidth(next.expandedWidth),
+      ...(cleanPinnedId ? { pinnedQuotaProviderId: cleanPinnedId } : {}),
       layout: normalizeDynamicIslandLayout(next.layout),
     };
+    if (!cleanPinnedId) delete normalized.pinnedQuotaProviderId;
     setError("");
     setSettings(normalized);
     settingsRef.current = normalized;
@@ -172,6 +204,7 @@ export function DynamicIslandSettings({
       setSettings({
         ...defaultDynamicIslandSettings(),
         ...saved,
+        pinnedQuotaProviderId: normalizePinnedQuotaProviderId(saved.pinnedQuotaProviderId),
         layout: normalizeDynamicIslandLayout(saved.layout),
       });
       showNotice(notice ?? tr("已同步到灵动岛", "Synced to Dynamic Island"));
@@ -246,6 +279,21 @@ export function DynamicIslandSettings({
     updateLayout(toggleCompactWingPin(reconciled.config, key, side));
   };
 
+  const quotaEngineChoices = useMemo(
+    () => summarizeRuntimeQuotaRings(
+      providers,
+      quotas,
+      Math.max(12, providers.length),
+      authStates,
+      settings.pinnedQuotaProviderId ? { preferredProviderIds: [settings.pinnedQuotaProviderId] } : {},
+    ),
+    [authStates, providers, quotas, settings.pinnedQuotaProviderId],
+  );
+  const pinnedQuotaId = normalizePinnedQuotaProviderId(settings.pinnedQuotaProviderId) ?? "";
+  const pinnedMissingFromChoices = Boolean(
+    pinnedQuotaId && !quotaEngineChoices.some((item) => item.providerId === pinnedQuotaId),
+  );
+
   const pluginWidgetCount = pluginSnap.widgets?.length ?? 0;
   const visibleItems = reconciled.items.filter((i) => !i.hidden);
   const leftWingItems = visibleItems.filter((i) => i.pinnedSide === "left");
@@ -287,7 +335,9 @@ export function DynamicIslandSettings({
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-visible">{tr("显示灵动岛", "Show Dynamic Island")}</label>
-              <SettingsInfoTip content={tr("贴合顶部刘海（或屏幕顶部居中）常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the macOS notch (or top-center on non-notch displays) for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")} />
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("贴合顶部刘海（或屏幕顶部居中）常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the macOS notch (or top-center on non-notch displays) for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")
+                : tr("贴合屏幕顶部居中常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the top-center of your screen for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")} />
             </div>
             <div className="pp-set-control">
               <Switch
@@ -314,8 +364,10 @@ export function DynamicIslandSettings({
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="dynamic-island-hover">{tr("悬停刘海自动展开", "Expand on notch hover")}</label>
-              <SettingsInfoTip content={tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the notch expands the panel automatically and collapses when leaving. Turn off to expand by click only.")} />
+              <label className="pp-set-label" htmlFor="dynamic-island-hover">{isMacPlatform() ? tr("悬停刘海自动展开", "Expand on notch hover") : tr("悬停灵动岛自动展开", "Expand on hover")}</label>
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the notch expands the panel automatically and collapses when leaving. Turn off to expand by click only.")
+                : tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the Dynamic Island expands the panel automatically and collapses when leaving. Turn off to expand by click only.")} />
             </div>
             <div className="pp-set-control di-set-inline">
               {settings.hoverToExpand && (
@@ -336,7 +388,7 @@ export function DynamicIslandSettings({
               <Switch
                 id="dynamic-island-hover"
                 checked={settings.hoverToExpand}
-                aria-label={tr("悬停刘海自动展开", "Expand on notch hover")}
+                aria-label={isMacPlatform() ? tr("悬停刘海自动展开", "Expand on notch hover") : tr("悬停灵动岛自动展开", "Expand on hover")}
                 onChange={(e) => void persist({ ...settings, hoverToExpand: e.target.checked })}
               />
             </div>
@@ -345,7 +397,9 @@ export function DynamicIslandSettings({
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-follow-display">{tr("多屏时跟随鼠标所在显示器", "Follow cursor display on multi-monitor")}</label>
-              <SettingsInfoTip content={tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")} />
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")
+                : tr("关闭时固定吸附在主显示器顶部居中；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中。", "Pins to the primary display top-center when off. When on, automatically follows your cursor across displays.")} />
             </div>
             <div className="pp-set-control">
               <Switch
@@ -387,6 +441,52 @@ export function DynamicIslandSettings({
                 onChange={(e) => void persist({ ...settings, expandedWidth: Number(e.target.value) })}
               />
               <span className="di-width-readout">{settings.expandedWidth}px</span>
+            </div>
+          </div>
+
+          <div className="pp-set-row">
+            <div className="pp-set-label-wrap">
+              <label className="pp-set-label" htmlFor="dynamic-island-quota-engine">{tr("收起态引擎额度", "Compact pill quota engine")}</label>
+              <SettingsInfoTip content={tr(
+                "默认自动跟随当前运行中或最近活跃的计量引擎（无近期记录时优先展示余量最低的已消耗引擎）；也可固定钉选某一个引擎，或在展开灵动岛后直接点引擎卡片上的图钉切换。",
+                "Automatically tracks the currently running or most recently active metered engine (falling back to the lowest consumed quota). You can also pin a specific engine here or from the expanded island.",
+              )} />
+            </div>
+            <div className="pp-set-control">
+              <select
+                id="dynamic-island-quota-engine"
+                className="pp-select di-quota-select"
+                value={pinnedQuotaId}
+                onChange={(e) => {
+                  const nextId = normalizePinnedQuotaProviderId(e.target.value);
+                  const nextSettings: DynamicIslandSettingsRecord = {
+                    ...settings,
+                    ...(nextId ? { pinnedQuotaProviderId: nextId } : {}),
+                  };
+                  if (!nextId) delete nextSettings.pinnedQuotaProviderId;
+                  const targetName = nextId
+                    ? (quotaEngineChoices.find((c) => c.providerId === nextId)?.shortName ?? nextId)
+                    : undefined;
+                  void persist(
+                    nextSettings,
+                    targetName
+                      ? tr("收起态已钉选「{name}」", "Pinned {name} to compact pill", { name: targetName })
+                      : tr("已恢复自动跟随主力引擎", "Restored auto-follow active engine"),
+                  );
+                }}
+              >
+                <option value="">{tr("自动跟随主力引擎（推荐）", "Auto-follow active engine (Recommended)")}</option>
+                {quotaEngineChoices.map((engine) => (
+                  <option key={engine.providerId} value={engine.providerId}>
+                    {`${engine.shortName} (${engine.valueText})`}
+                  </option>
+                ))}
+                {pinnedMissingFromChoices && (
+                  <option value={pinnedQuotaId}>
+                    {tr("{id}（当前未就绪，已自动回退）", "{id} (unavailable, auto fallback)", { id: pinnedQuotaId })}
+                  </option>
+                )}
+              </select>
             </div>
           </div>
 

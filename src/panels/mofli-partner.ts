@@ -487,8 +487,11 @@ export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROU
 
 export type PartnerIdentityLike = Pick<
   AgentProfile,
-  "id" | "name" | "roleTitle" | "description" | "isSecretary" | "avatar"
->;
+  "id" | "name" | "description" | "avatar"
+> & {
+  roleTitle?: string;
+  isSecretary?: boolean;
+};
 
 export function defaultMofliConfigForPartner(
   agent?: Partial<PartnerIdentityLike> | null,
@@ -961,6 +964,7 @@ function isToolExecutionStep(step: ExecutionStep): boolean {
     || step.kind === "file_change"
     || step.kind === "file_read"
     || step.kind === "image_view"
+    || step.kind === "media_gen"
     || step.kind === "web_search"
     || step.kind === "mcp"
     || step.kind === "tool"

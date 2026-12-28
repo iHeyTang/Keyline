@@ -55,7 +55,7 @@ export function triggerInsight(store:AgentStore, db:DatabaseSync, account:string
   const eligible=(key:string)=>{
     const t=store.background.findTask(key);
     if (!t || t.orgId!==orgId || t.projectId!==rule.projectId || t.taskKind!=="matter" ||
-        t.automationSource?.kind!==kind || t.automationSource.ruleId!==id || t.partnerCreation || t.error ||
+        t.automationSource?.kind!==kind || t.automationSource.ruleId!==id || t.error ||
         t.status!=="completed" || t.matterPhase!=="completed" || !["closed","needs_action"].includes(t.disposition ?? "") ||
         store.hasActiveMatterWork(t.id) || store.workspace.listApprovals({rootTaskId:key,status:"pending",limit:1}).length ||
         store.stagedActions.list({matterId:key,status:["staged","executing","failed"],limit:1}).length) return;

@@ -798,18 +798,28 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
   const shown = await callMcp(grant1, "tools/call", {
     name: "browser_open", arguments: { url: "https://task1.example.com", reveal: true },
   });
-  assert.equal(JSON.parse(shown.content[0].text).sidebarLink, "keyline://browser/tab/" + opened1.tabId);
+  const shownPayload = JSON.parse(shown.content[0].text);
+  assert.equal(shownPayload.url, "https://task1.example.com/");
+  assert.equal(shownPayload.sidebarLink, undefined, "ordinary default-profile pages should use direct URLs instead of internal tab protocol");
   const switched = await callMcp(grant1, "tools/call", {
     name: "browser_tabs", arguments: { action: "switch", tabId: opened1.tabId, reveal: true },
   });
-  assert.equal(JSON.parse(switched.content[0].text).sidebarLink, "keyline://browser/tab/" + opened1.tabId);
-  assert.deepEqual(driver.revealed.map(r => r.tabId), [opened1.tabId, opened1.tabId]);
+  assert.equal(JSON.parse(switched.content[0].text).sidebarLink, undefined);
+  const isolated = JSON.parse((await callMcp(grant1, "tools/call", {
+    name: "browser_open", arguments: { url: "https://work.example.com", profileId: "work", reveal: true },
+  })).content[0].text);
+  assert.equal(isolated.sidebarLink, "keyline://browser/tab/" + isolated.tabId);
+  const switchedIsolated = JSON.parse((await callMcp(grant1, "tools/call", {
+    name: "browser_tabs", arguments: { action: "switch", tabId: isolated.tabId, reveal: true },
+  })).content[0].text);
+  assert.equal(switchedIsolated.sidebarLink, "keyline://browser/tab/" + isolated.tabId);
+  assert.deepEqual(driver.revealed.map(r => r.tabId), [opened1.tabId, opened1.tabId, isolated.tabId, isolated.tabId]);
 
   const tabs1 = JSON.parse((await callMcp(grant1, "tools/call", {
     name: "browser_list_tabs",
     arguments: {},
   })).content[0].text).tabs;
-  assert.equal(tabs1.length, 1);
+  assert.equal(tabs1.length, 2);
   assert.equal(tabs1[0].tabId, opened1.tabId);
 
   // Referencing a human tab grants only the requested read to this conversation.
@@ -1134,9 +1144,22 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
   assert.equal(followupsAfter.some((f) => f.id === continuation.id), true);
   assert.equal(continuation.status, "queued");
   assert.match(continuation.title, /^承接网页接管：/);
-  assert.match(continuation.text, /browser_snapshot/);
-  assert.match(continuation.text, new RegExp(opened.tabId));
+  assert.match(continuation.text, /browser_tabs.*browser_open.*browser_snapshot/s);
+  assert.doesNotMatch(continuation.text, new RegExp(opened.tabId));
+  assert.match(continuation.text, /不要重复提交/);
   assert.match(continuation.text, /已登录并上传兔子图/);
+
+  // Handback happened after the original task finished. The new task can use
+  // the same browser profile, but cannot access its sibling's live tab.
+  const context = {
+    actor: "agent", runId: "continuation-run", agentId: agent.id,
+    taskId: continuation.id, rootTaskId: matter.id, channelId: DEFAULT_CHANNEL_ID,
+  };
+  assert.deepEqual(manager.listTabs(context), []);
+  await assert.rejects(manager.snapshot({ tabId: opened.tabId, context }), /无权操作/);
+  const fresh = await manager.open({ url: opened.url, context });
+  assert.notEqual(fresh.tabId, opened.tabId);
+  assert.equal((await manager.snapshot({ tabId: fresh.tabId, context })).url, opened.url);
 
   const xrayAfter = store.getMatterXray(matter.id);
   assert.equal(xrayAfter.matter.matterPhase, "running");
@@ -1348,4 +1371,51 @@ test("suppressed review times out without unlocking; stale approval cannot survi
   await assert.rejects(manager.click({tabId,context,ref:"e1",expectedUrl:url,expectedRevision}),/审批期间/);
   await assert.rejects(manager.type({tabId,context,ref:"e1",text:"test",expectedUrl:url+"/other"}),/审批期间/);
   assert.equal(driver.calls.some(([name])=>name==="click"||name==="type"),false);
+});
+
+test("closed conversation tabs are remembered for same-conversation reopen while excluding private profiles", async () => {
+  const driver = createFakeEmbeddedDriver();
+  let persisted = [];
+  const manager = new ControlledBrowserManager({
+    driver,
+    onRememberedTabsChange: (records) => { persisted = records; },
+  });
+  const chatScope = { channelId: "ch_alpha", agentId: "ag_1" };
+  const otherScope = { channelId: "ch_beta", agentId: "ag_1" };
+
+  const opened = await manager.open({
+    url: "http://localhost:3000/preview",
+    reveal: true,
+    context: { ...chatScope, runId: "run_1", actor: "agent" },
+  });
+  const incognito = await manager.open({
+    url: "https://private.example.com/secret",
+    profileId: "incognito",
+    newTab: true,
+    context: { ...chatScope, runId: "run_1", actor: "agent" },
+  });
+
+  await manager.closeTab({ tabId: opened.tabId, context: { actor: "human" } });
+  await manager.closeTab({ tabId: incognito.tabId, context: { actor: "human" } });
+
+  const snap = manager.getSnapshot();
+  assert.equal(snap.tabs.length, 0);
+  assert.equal(snap.closedTabs?.length, 1);
+  assert.equal(snap.closedTabs?.[0]?.tabId, opened.tabId);
+  assert.equal(snap.closedTabs?.[0]?.url, "http://localhost:3000/preview");
+
+  assert.equal(manager.lookupScopedTab(opened.tabId, chatScope)?.live, false);
+  assert.equal(manager.lookupScopedTab(opened.tabId, otherScope), null);
+  assert.equal(manager.lookupScopedTab(incognito.tabId, chatScope), null);
+
+  // Restoring from persisted records after restart preserves closed-tab lookup
+  const restarted = new ControlledBrowserManager({
+    driver,
+    initialRememberedTabs: persisted,
+  });
+  const restored = restarted.lookupScopedTab(opened.tabId, chatScope);
+  assert.equal(restored?.live, false);
+  assert.equal(restored?.remembered.url, "http://localhost:3000/preview");
+  assert.equal(restarted.lookupScopedTab(opened.tabId, otherScope), null);
+  assert.equal(restarted.lookupScopedTab(incognito.tabId, chatScope), null);
 });

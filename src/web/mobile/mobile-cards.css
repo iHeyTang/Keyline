@@ -42,7 +42,52 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto;
     height: auto;
+    gap: 10px;
   }
+
+  .m-md .a2ui-root .a2ui-split-handle {
+    display: none;
+  }
+
+  .m-md .a2ui-root .a2ui-grid,
+  .m-md .a2ui-root .a2ui-grid[data-cols]:not([data-cols="auto"]),
+  .m-md .a2ui-root .a2ui-grid[data-cols]:not([data-cols="auto"])[data-has-min="true"] {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--a2ui-grid-min, 148px)), 1fr));
+  }
+
+  .m-md .a2ui-root .a2ui-grid[data-cols="1"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Mobile-native Drawer overlay (escape inline container height clipping) */
+.m-md .a2ui-root .a2ui-drawer-backdrop {
+  position: fixed;
+  inset: var(--m-vv-top, 0px) 0 auto;
+  height: var(--m-vvh, 100dvh);
+  z-index: 210;
+  align-items: flex-end;
+  justify-content: stretch;
+  padding: 0;
+  background: var(--m-sheet-backdrop);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.m-md .a2ui-root .a2ui-drawer-panel {
+  width: 100%;
+  height: auto;
+  max-height: min(86dvh, calc(var(--m-vvh, 100dvh) - env(safe-area-inset-top, 0px) - 24px));
+  border-left: 0;
+  border-top: 0.5px solid var(--m-hairline-strong);
+  border-radius: 18px 18px 0 0;
+  background: var(--m-surface-elevated);
+  padding-bottom: var(--m-safe-bottom);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / 18%);
+}
+
+.m-md .a2ui-root .a2ui-drawer-body {
+  -webkit-overflow-scrolling: touch;
 }
 
 .m-md .a2ui-root :is(.a2ui-markdown, .a2ui-callout, .a2ui-collapsible-title, .a2ui-list-title) {
@@ -89,9 +134,137 @@
 }
 
 /* Use the same input scale as the composer to avoid iOS focus zoom. */
-.m-md .a2ui-root :is(.keyline-input, .a2ui-textarea, .keyline-select, .keyline-capsule-select-measure) {
+.m-md .a2ui-root :is(.keyline-input, .a2ui-textarea, .keyline-select, .keyline-capsule-select-measure, .a2ui-select-trigger) {
   font-size: 16px;
   min-height: 44px;
+  max-width: 100%;
+}
+
+.m-md .a2ui-root .a2ui-select-clear {
+  width: 28px;
+  height: 28px;
+}
+
+.a2ui-select-popover {
+  max-width: min(320px, calc(100vw - 24px));
+}
+
+:root[data-web-mobile-pwa="true"] .a2ui-select-search .keyline-input {
+  font-size: 16px;
+  min-height: 40px;
+  height: 40px;
+}
+
+:root[data-web-mobile-pwa="true"] .a2ui-select-option {
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: var(--m-font-summary);
+}
+
+/* Touch-friendly CheckboxGroup, RadioGroup, and Slider controls */
+.m-md .a2ui-root .a2ui-choice-item {
+  min-height: 44px;
+  padding: 6px 4px;
+  gap: 10px;
+  font-size: var(--m-font-summary);
+}
+
+.m-md .a2ui-root :is(.a2ui-radio, .keyline-checkbox) {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.m-md .a2ui-root .a2ui-radio:checked::before {
+  inline-size: 7px;
+  block-size: 7px;
+}
+
+.m-md .a2ui-root .a2ui-slider-input {
+  min-height: 44px;
+  padding: 10px 0;
+  touch-action: pan-x;
+}
+
+.m-md .a2ui-root .a2ui-slider-input::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+}
+
+.m-md .a2ui-root .a2ui-slider-input::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+}
+
+/* Touch-friendly JsonTree, DiffView, and A2UICodeBlockView */
+.m-md .a2ui-root .a2ui-json-tree {
+  flex: none;
+  min-height: 0;
+  max-height: 360px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-md .a2ui-root .a2ui-json-node-row {
+  min-height: 34px;
+  gap: 6px;
+}
+
+.m-md .a2ui-root .a2ui-json-toggle {
+  width: 28px;
+  height: 28px;
+}
+
+.m-md .a2ui-root .a2ui-json-path-copy {
+  opacity: 0.85;
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+.m-md .a2ui-root .a2ui-diff {
+  flex: none;
+  min-height: 0;
+  max-height: 420px;
+}
+
+.m-md .a2ui-root .a2ui-diff-head {
+  padding: 6px 10px;
+  gap: 6px 8px;
+}
+
+.m-md .a2ui-root .a2ui-diff-mode-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.m-md .a2ui-root .a2ui-diff-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-md .a2ui-root .a2ui-diff-side-table {
+  min-width: 520px;
+}
+
+.m-md .a2ui-root .a2ui-diff-ln {
+  width: 34px;
+}
+
+.m-md .a2ui-root.a2ui-inline-host .a2ui-codeblock-head {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.m-md .a2ui-root.a2ui-inline-host .a2ui-codeblock-head .keyline-button:not([data-icon-only]) {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.m-md .a2ui-root .a2ui-codeblock-pre {
+  -webkit-overflow-scrolling: touch;
   max-width: 100%;
 }
 
@@ -147,6 +320,46 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
 }
 
+.m-md .agent-table-search {
+  width: 100%;
+  height: 40px;
+  min-height: 40px;
+  font-size: 16px;
+}
+
+.m-md .agent-triage-group-select {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 16px;
+}
+
+.m-md .agent-triage-check-wrap {
+  min-width: 34px;
+  min-height: 34px;
+  justify-content: center;
+  padding-top: 0;
+}
+
+.m-md .agent-triage-checkbox {
+  width: 18px;
+  height: 18px;
+}
+
+.m-md :is(.agent-triage-tab, .agent-rich-expand-btn, .agent-rich-link-pill, .agent-triage-synced-pill) {
+  min-height: 34px;
+  padding-inline: 11px;
+  font-size: 13px;
+}
+
+.m-md .agent-rich-table-wrap {
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-md .agent-rich-table td {
+  max-width: min(62vw, 32ch);
+}
+
 /* In card conversations a floating shortcut can intercept a tap on an input
    or action before it gets focus. Give it its own row above the composer. */
 .m-chat-stream-stage:has(.a2ui-root, .agent-snippet-stack) .m-scroll-bottom-btn {
@@ -192,24 +405,31 @@
 .m-md .a2ui-kv-value[data-mobile-status="detail"] > .a2ui-kv-value-group { display: block; }
 .m-md .a2ui-kv-value[data-mobile-status="detail"] > .a2ui-kv-value-separator { display: none; }
 
-/* Action groups use the card width and retain a single filled primary action. */
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] {
+/* Action groups use the card width and center every action cleanly on mobile. */
+.m-md .a2ui-inline-host :is(.a2ui-card-body, .a2ui-col) > [data-action-group] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 0;
 }
 
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] button.keyline-button:not([data-icon-only]) {
+.m-md .a2ui-inline-host [data-action-group] > .a2ui-action-tooltip-anchor {
+  display: flex;
   width: 100%;
-  padding-block: 8px;
+  min-width: 0;
+}
+
+.m-md .a2ui-inline-host [data-action-group] button.keyline-button:not([data-icon-only]) {
+  width: 100%;
+  justify-content: center;
+  padding: 10px 14px;
   overflow-wrap: anywhere;
-  text-align: left;
+  text-align: center;
   white-space: normal;
 }
 
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] button.keyline-button:not([data-variant="filled"]):not([data-icon-only]) {
-  justify-content: flex-start;
+.m-md .a2ui-inline-host [data-action-group] button.keyline-button:not([data-variant="filled"]):not([data-icon-only]) {
+  justify-content: center;
   color: var(--m-text);
   background: transparent;
   border: 0;
@@ -217,15 +437,28 @@
   border-radius: 0;
 }
 
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] button.keyline-button[data-variant="filled"] {
-  margin-bottom: 5px;
+.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group]:first-child > :first-child button.keyline-button:not([data-variant="filled"]):not([data-icon-only]),
+.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group]:first-child > button.keyline-button:first-child:not([data-variant="filled"]):not([data-icon-only]),
+.m-md .a2ui-inline-host [data-action-group] > :is(button.keyline-button[data-variant="filled"], :has(> button.keyline-button[data-variant="filled"])) + * button.keyline-button:not([data-variant="filled"]):not([data-icon-only]),
+.m-md .a2ui-inline-host [data-action-group] > button.keyline-button[data-variant="filled"] + button.keyline-button:not([data-variant="filled"]):not([data-icon-only]) {
+  border-top: 0;
+}
+
+.m-md .a2ui-inline-host [data-action-group] button.keyline-button[data-variant="filled"] {
   justify-content: center;
+  border-radius: 9px;
 }
 
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] button.keyline-button[data-action-kind="send"] > svg {
-  display: none;
+.m-md .a2ui-inline-host [data-action-group] > :not(:last-child) button.keyline-button[data-variant="filled"],
+.m-md .a2ui-inline-host [data-action-group] > button.keyline-button[data-variant="filled"]:not(:last-child) {
+  margin-bottom: 6px;
 }
 
-.m-md .a2ui-inline-host .a2ui-card-body > [data-action-group] button.keyline-button:not([data-variant="filled"]):active:not(:disabled) {
+.m-md .a2ui-inline-host [data-action-group] button.keyline-button > svg.a2ui-btn-glyph {
+  flex: none;
+  opacity: 0.78;
+}
+
+.m-md .a2ui-inline-host [data-action-group] button.keyline-button:not([data-variant="filled"]):active:not(:disabled) {
   background: var(--m-row-press);
 }

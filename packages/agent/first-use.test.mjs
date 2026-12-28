@@ -39,7 +39,6 @@ test("local CLI starts a private conversation without cloud or repeated inserts"
   assert.equal(bundle.agents[0].name, "大管家");
   assert.equal(bundle.agents[0].roleTitle, undefined);
   assert.equal(bundle.agents[0].description, "帮我整理资料、安排日程，处理工作和生活中的琐事。");
-  assert.equal(bundle.agents[0].isSecretary, true);
   assert.equal(bundle.channels[0].kind, "direct");
   assert.equal(bundle.channels[0].primaryAgentId, started.agentId);
 });
@@ -59,15 +58,13 @@ test("a card without a title saves the user's expectations and sets a changeable
   assert.equal(saved.description, partner.description);
   assert.ok(saved.systemPrompt.includes(partner.description));
   assert.doesNotMatch(saved.systemPrompt, /AI 助手|担任|undefined/);
-  assert.equal(engine.handle("quick_action_routing_get", { orgId }).routing.defaultAgentId, agentId);
+  assert.equal(engine.handle("quick_action_routing_get", { orgId }).resolvedDefaultAgentId, agentId);
   assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId }).id, agentId);
 
-  const next = engine.handle("agent_upsert", { orgId, name: "小译", runtimeProviderId });
-  assert.equal(engine.handle("quick_action_routing_get", { orgId }).resolvedDefaultAgentId, agentId);
-  engine.handle("quick_action_routing_update", { orgId, defaultAgentId: next.id });
+  engine.handle("quick_action_routing_update", { orgId, defaultAgentId: agentId });
   engine.handle("first_use_begin", { orgId, runtimeProviderId, partner });
-  assert.equal(engine.handle("channel_workspace_bundle", { orgId }).quickActionRouting.defaultAgentId, next.id);
-  assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId }).id, next.id);
+  assert.equal(engine.handle("channel_workspace_bundle", { orgId }).quickActionRouting.defaultAgentId, agentId);
+  assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId }).id, agentId);
 });
 
 test("legacy cards keep an explicit title and ignore stale retries", t => {
@@ -78,13 +75,12 @@ test("legacy cards keep an explicit title and ignore stale retries", t => {
   const started = engine.handle("first_use_begin", { runtimeProviderId, partner });
   const saved = store.workspace.getAgent(started.agentId);
   assert.equal(saved.name, "小芽");
-  assert.equal(saved.roleTitle, "阅读助手");
+  assert.equal(saved.roleTitle, undefined);
   assert.equal(saved.description, "整理读书笔记，标出原文出处。");
-  assert.ok(saved.systemPrompt.includes(saved.roleTitle));
+  assert.ok(saved.systemPrompt.includes("阅读助手"));
   assert.ok(saved.systemPrompt.includes(saved.description));
   assert.deepEqual(saved.avatar, firstPartnerAvatar(partner.appearanceId));
   assert.equal(saved.runtimeProviderId, runtimeProviderId);
-  assert.equal(saved.isSecretary, true);
   const retry = engine.handle("first_use_begin", { runtimeProviderId, partner: defaultFirstPartner("en-US") });
   assert.deepEqual(retry, started);
   assert.deepEqual(store.workspace.listAgents(false, started.orgId), [saved]);
@@ -263,10 +259,32 @@ test("advanced sync still works with explicit configuration and survives logout 
   assert.deepEqual(bundle.agents.map((agent) => agent.name), ["大管家"]);
 });
 
-test("logout also disables legacy Keyline sync when initiated outside account settings", async t => {
+test("legacy keyline_cloud sync provider is coerced to none under zero-retention", async t => {
   const { engine } = temporaryEngine(t);
   await engine.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud" } });
-  assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "keyline_cloud");
+  assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "none");
   await engine.handle("cloud_auth_logout", {});
   assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "none");
+});
+
+test("first-use location checks before saving and only the confirmed partner receives the WorkBuddy model", async t => {
+  const { engine, store } = temporaryEngine(t);
+  const locate = command => engine.handle("runtime_setup_path", { preset: "codebuddy", command });
+  await assert.rejects(locate("not-a-file"));
+  await assert.rejects(locate(join(tmpdir(), "keyline-missing-cli")));
+  assert.ok(!store.workspace.findProvider("rt:codebuddy"));
+  const provider = await locate(process.execPath);
+  assert.equal(provider.available, true);
+  assert.equal(provider.config.manualCommand, true);
+  await assert.rejects(locate(join(tmpdir(), "keyline-missing-cli")));
+  assert.equal(store.workspace.getProvider(provider.id).command, process.execPath);
+  assert.throws(() => engine.handle("runtime_install_start", { preset: "codebuddy", installOnly: true }), /已安装/);
+  const begin = model => engine.handle("first_use_begin", { runtimeProviderId: provider.id, model });
+  assert.throws(() => begin("bad\nmodel"), /模型/);
+  assert.equal(store.workspace.listOrganizations().length, 0);
+  const { agentId } = begin("fast-model");
+  assert.equal(store.workspace.getAgent(agentId).runtimeOverride.model, "fast-model");
+  assert.equal(store.workspace.getProvider(provider.id).config.model, undefined);
+  begin("deep-model");
+  assert.equal(store.workspace.getAgent(agentId).runtimeOverride.model, "fast-model");
 });

@@ -1,0 +1,1375 @@
+/* Keyline Native-Stream Read-Only Share Viewer (`share.html` & Desktop Pre-Publish Preview)
+   Mirrors Keyline Desktop's exact Paper Canvas conversation grammar:
+   - Pure opaque canvas (#ffffff light / #1c1c1e dark) — zero nested card chrome
+   - Right-aligned solid blue pill user bubbles (.pp-chat-user-bubble)
+   - Airy, completely borderless assistant replies (.pp-assistant-msg) with real Mofli PartnerAvatar
+   - Identical AgentMarkdown & UserMessageText typography across desktop preview & standalone web */
+
+html[data-window="share-viewer"],
+html[data-window="share-viewer"] body,
+html[data-window="share-viewer"] #root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: #ffffff;
+  color: #24262b;
+  font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-window="share-viewer"]:not([data-keyline-appearance="light"]),
+  html[data-window="share-viewer"]:not([data-keyline-appearance="light"]) body,
+  html[data-window="share-viewer"]:not([data-keyline-appearance="light"]) #root {
+    background: #1c1c1e;
+    color: #f2f2f5;
+  }
+}
+
+html[data-window="share-viewer"][data-keyline-appearance="dark"],
+html[data-window="share-viewer"][data-keyline-appearance="dark"] body,
+html[data-window="share-viewer"][data-keyline-appearance="dark"] #root {
+  background: #1c1c1e;
+  color: #f2f2f5;
+}
+
+/* ============================================================================
+   Core Native Paper Tokens (Light default + Standalone Dark + Scoped Preview)
+   ============================================================================ */
+
+.kl-share-shell {
+  --pp-paper-bg: #ffffff;
+  --pp-surface-subtle: #f7f7f8;
+  --pp-surface-control: #f2f2f4;
+  --pp-hairline: rgb(0 0 0 / 6%);
+  --pp-hairline-strong: rgb(0 0 0 / 10%);
+  --pp-row-hover: rgb(0 0 0 / 3.5%);
+  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary, #24262b) 54%, transparent);
+  --pp-mofli-badge-bg: #f4f4f1;
+  --pp-mofli-badge-border: rgba(20, 20, 19, 0.06);
+  --pp-mofli-ink-edge: none;
+
+  --glass-label: var(--keyline-text-primary, #24262b);
+  --glass-secondary: var(--keyline-text-secondary, #686a70);
+  --glass-separator: rgb(0 0 0 / 8%);
+  --system-accent: var(--keyline-accent, #2563eb);
+
+  --agent-answer-fill: #f6f7f9;
+  --agent-code-fill: #f5f6f8;
+  --agent-code-header-bg: #eef0f4;
+  --agent-code-border: rgb(15 23 42 / 9%);
+  --agent-inline-code-fill: rgb(15 23 42 / 6%);
+  --agent-scroll-thumb: color-mix(in srgb, var(--keyline-text-secondary, #686a70) 36%, transparent);
+
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-primary, #24262b);
+  font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+.kl-share-shell[data-preview-mode="true"] {
+  min-height: 100%;
+}
+
+/* Standalone share.html dark mode */
+@media (prefers-color-scheme: dark) {
+  html[data-window="share-viewer"]:not([data-keyline-appearance="light"]) .kl-share-shell {
+    --pp-paper-bg: #1c1c1e;
+    --pp-surface-subtle: #262629;
+    --pp-surface-control: #2e2e32;
+    --pp-hairline: rgb(255 255 255 / 7%);
+    --pp-hairline-strong: rgb(255 255 255 / 12%);
+    --pp-row-hover: rgb(255 255 255 / 5%);
+    --pp-ink-faint: color-mix(in srgb, #f2f2f5 48%, transparent);
+    --pp-mofli-badge-bg: #303033;
+    --pp-mofli-badge-border: rgb(255 255 255 / 10%);
+    --pp-mofli-ink-edge: drop-shadow(0 0 1px rgb(255 255 255 / 55%));
+    --glass-label: #f2f2f5;
+    --glass-secondary: #a4a4ac;
+    --glass-separator: rgb(255 255 255 / 10%);
+    --agent-answer-fill: #26262a;
+    --agent-code-fill: #242529;
+    --agent-code-header-bg: #2c2d33;
+    --agent-code-border: rgb(255 255 255 / 10%);
+    --agent-inline-code-fill: rgb(255 255 255 / 9%);
+  }
+}
+
+html[data-window="share-viewer"][data-keyline-appearance="dark"] .kl-share-shell {
+  --pp-paper-bg: #1c1c1e;
+  --pp-surface-subtle: #262629;
+  --pp-surface-control: #2e2e32;
+  --pp-hairline: rgb(255 255 255 / 7%);
+  --pp-hairline-strong: rgb(255 255 255 / 12%);
+  --pp-row-hover: rgb(255 255 255 / 5%);
+  --pp-ink-faint: color-mix(in srgb, #f2f2f5 48%, transparent);
+  --pp-mofli-badge-bg: #303033;
+  --pp-mofli-badge-border: rgb(255 255 255 / 10%);
+  --pp-mofli-ink-edge: drop-shadow(0 0 1px rgb(255 255 255 / 55%));
+  --glass-label: #f2f2f5;
+  --glass-secondary: #a4a4ac;
+  --glass-separator: rgb(255 255 255 / 10%);
+  --agent-answer-fill: #26262a;
+  --agent-code-fill: #242529;
+  --agent-code-header-bg: #2c2d33;
+  --agent-code-border: rgb(255 255 255 / 10%);
+  --agent-inline-code-fill: rgb(255 255 255 / 9%);
+}
+
+/* Scoped light/dark appearance inside desktop pre-publish preview (does not mutate host app theme) */
+.kl-share-shell[data-preview-appearance="light"] {
+  color-scheme: light;
+  --keyline-text-primary: #24262b;
+  --keyline-text-secondary: #686a70;
+  --keyline-surface-canvas: #ffffff;
+  --keyline-surface-dialog: #ffffff;
+  --keyline-surface-card: #f7f7f8;
+  --keyline-surface-control: rgb(255 255 255 / 72%);
+  --keyline-surface-border: rgb(0 0 0 / 7%);
+  --keyline-state-hover: rgb(40 44 52 / 6%);
+  --keyline-state-selected: rgb(40 44 52 / 8%);
+  --keyline-state-focus: rgb(36 38 43 / 15%);
+  --keyline-accent: var(--desktop-accent, #007aff);
+  --keyline-status-error: #ef4444;
+  --keyline-status-destructive: #ef4444;
+  --keyline-status-success: #22c55e;
+  --keyline-status-warning: #f59e0b;
+  --keyline-status-info: #3b82f6;
+  --keyline-status-purple: #8b5cf6;
+  --keyline-status-error-bg: #fef2f2;
+  --keyline-status-destructive-bg: #fef2f2;
+  --keyline-status-success-bg: #f0fdf4;
+  --keyline-status-warning-bg: #fffbeb;
+  --keyline-status-info-bg: #eff6ff;
+  --keyline-status-purple-bg: #f5f3ff;
+  --keyline-status-error-dot: #ef4444;
+  --keyline-status-success-dot: #22c55e;
+  --keyline-status-warning-dot: #f59e0b;
+  --keyline-status-info-dot: #3b82f6;
+  --keyline-status-purple-dot: #8b5cf6;
+  --keyline-capsule-scheme: light;
+  --keyline-capsule-label: #24262b;
+  --keyline-capsule-tint: rgb(255 255 255 / 60%);
+  --keyline-capsule-glint: rgb(255 255 255 / 55%);
+  --pp-paper-bg: #ffffff;
+  --pp-surface-subtle: #f7f7f8;
+  --pp-surface-control: #f2f2f4;
+  --pp-hairline: rgb(0 0 0 / 6%);
+  --pp-hairline-strong: rgb(0 0 0 / 10%);
+  --pp-row-hover: rgb(0 0 0 / 3.5%);
+  --pp-ink-faint: color-mix(in srgb, #24262b 54%, transparent);
+  --pp-primary-bg: #18191c;
+  --pp-primary-hover: #2d3038;
+  --pp-accent-fg: #ffffff;
+  --pp-mofli-badge-bg: #f4f4f1;
+  --pp-mofli-badge-border: rgba(20, 20, 19, 0.06);
+  --pp-mofli-ink-edge: none;
+  --glass-label: #24262b;
+  --glass-secondary: #686a70;
+  --glass-separator: rgb(0 0 0 / 8%);
+  --agent-answer-fill: #f6f7f9;
+  --agent-code-fill: #f5f6f8;
+  --agent-code-header-bg: #eef0f4;
+  --agent-code-border: rgb(15 23 42 / 9%);
+  --agent-inline-code-fill: rgb(15 23 42 / 6%);
+}
+
+.kl-share-shell[data-preview-appearance="dark"] {
+  color-scheme: dark;
+  --keyline-text-primary: #f2f2f5;
+  --keyline-text-secondary: #a4a4ac;
+  --keyline-surface-canvas: #1c1c1e;
+  --keyline-surface-dialog: #262629;
+  --keyline-surface-card: #262629;
+  --keyline-surface-control: rgb(255 255 255 / 8%);
+  --keyline-surface-border: rgb(255 255 255 / 10%);
+  --keyline-state-hover: rgb(255 255 255 / 8%);
+  --keyline-state-selected: rgb(255 255 255 / 12%);
+  --keyline-state-focus: rgb(242 242 245 / 20%);
+  --keyline-accent: var(--desktop-accent, #64a9ff);
+  --keyline-status-error: #f87171;
+  --keyline-status-destructive: #f87171;
+  --keyline-status-success: #4ade80;
+  --keyline-status-warning: #fbbf24;
+  --keyline-status-info: #60a5fa;
+  --keyline-status-purple: #a78bfa;
+  --keyline-status-error-bg: rgb(239 68 68 / 15%);
+  --keyline-status-destructive-bg: rgb(239 68 68 / 15%);
+  --keyline-status-success-bg: rgb(34 197 94 / 14%);
+  --keyline-status-warning-bg: rgb(245 158 11 / 14%);
+  --keyline-status-info-bg: rgb(59 130 246 / 16%);
+  --keyline-status-purple-bg: rgb(139 92 246 / 16%);
+  --keyline-status-error-dot: #f87171;
+  --keyline-status-success-dot: #4ade80;
+  --keyline-status-warning-dot: #fbbf24;
+  --keyline-status-info-dot: #60a5fa;
+  --keyline-status-purple-dot: #a78bfa;
+  --keyline-capsule-scheme: dark;
+  --keyline-capsule-label: #f2f2f5;
+  --keyline-capsule-tint: rgb(36 37 44 / 72%);
+  --keyline-capsule-glint: rgb(255 255 255 / 10%);
+  --pp-paper-bg: #1c1c1e;
+  --pp-surface-subtle: #262629;
+  --pp-surface-control: #2e2e32;
+  --pp-hairline: rgb(255 255 255 / 7%);
+  --pp-hairline-strong: rgb(255 255 255 / 12%);
+  --pp-row-hover: rgb(255 255 255 / 5%);
+  --pp-ink-faint: color-mix(in srgb, #f2f2f5 48%, transparent);
+  --pp-primary-bg: #f1f2f5;
+  --pp-primary-hover: #ffffff;
+  --pp-accent-fg: #141518;
+  --pp-mofli-badge-bg: #303033;
+  --pp-mofli-badge-border: rgb(255 255 255 / 10%);
+  --pp-mofli-ink-edge: drop-shadow(0 0 1px rgb(255 255 255 / 55%));
+  --glass-label: #f2f2f5;
+  --glass-secondary: #a4a4ac;
+  --glass-separator: rgb(255 255 255 / 10%);
+  --agent-answer-fill: #26262a;
+  --agent-code-fill: #242529;
+  --agent-code-header-bg: #2c2d33;
+  --agent-code-border: rgb(255 255 255 / 10%);
+  --agent-inline-code-fill: rgb(255 255 255 / 9%);
+}
+
+/* Scoped syntax highlighting inside preview dark/light overrides */
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-kw { color: #c4b5fd; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-type { color: #5eead4; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-fn { color: #67e8f9; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-str { color: #7ee2a8; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-num { color: #f6c177; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-comment { color: #94a3b8; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-prop { color: #7cc4fa; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-bool,
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-null { color: #e879f9; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-op { color: #94a3b8; }
+.kl-share-shell[data-preview-appearance="dark"] .kl-tok-tag { color: #fda4af; }
+
+/* ============================================================================
+   Minimalist Native DeskHeader-Style Top Bar
+   ============================================================================ */
+
+.kl-share-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--pp-paper-bg) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--pp-hairline);
+}
+
+.kl-share-header-inner {
+  max-width: 808px;
+  margin: 0 auto;
+  padding: 11px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  box-sizing: border-box;
+}
+
+.kl-share-header-inner[data-kind="tool_surface"] {
+  max-width: 1024px;
+}
+
+.kl-share-header-lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kl-share-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--pp-surface-control);
+  color: var(--keyline-text-primary);
+  font-weight: 680;
+  font-size: 12px;
+  flex-shrink: 0;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.kl-share-brand-mark:hover {
+  background: var(--pp-hairline-strong);
+}
+
+.kl-share-title-block {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kl-share-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-share-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-share-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.kl-share-meta-dot {
+  opacity: 0.65;
+}
+
+.kl-share-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   Main Stream Container (Exact Keyline 760px Centered Reading Column)
+   ============================================================================ */
+
+.kl-share-main {
+  flex: 1;
+  width: 100%;
+  max-width: 808px;
+  margin: 0 auto;
+  padding: 24px 24px 44px;
+  box-sizing: border-box;
+}
+
+.kl-share-main[data-kind="tool_surface"] {
+  max-width: 1024px;
+  padding: 20px 24px 44px;
+}
+
+.kl-share-note {
+  margin: 0 0 22px;
+  padding: 2px 0 2px 12px;
+  border-inline-start: 2px solid var(--pp-hairline-strong);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+/* ============================================================================
+   Native Keyline User Message (Right-Aligned Solid Blue Pill + Quiet Footer)
+   ============================================================================ */
+
+.kl-share-shell .pp-user-msg-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-chat-user-bubble {
+  max-width: min(76%, 540px);
+  min-width: 0;
+  padding: 9px 15px;
+  border-radius: 16px;
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.kl-share-shell .pp-user-bubble-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #ffffff;
+}
+
+.kl-share-shell .pp-user-bubble-markdown {
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #ffffff;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.kl-share-shell .pp-user-bubble-markdown > :first-child { margin-top: 0; }
+.kl-share-shell .pp-user-bubble-markdown > :last-child { margin-bottom: 0; }
+.kl-share-shell .pp-user-bubble-markdown :where(p, ul, ol, pre, blockquote, hr, .pp-user-md-code-block, .pp-user-md-table) {
+  margin-block: 0 8px;
+}
+.kl-share-shell .pp-user-bubble-markdown :is(ul, ol) { padding-inline-start: 1.4em; }
+.kl-share-shell .pp-user-bubble-markdown li + li { margin-block-start: 3px; }
+.kl-share-shell .pp-user-bubble-markdown li::marker { color: rgb(255 255 255 / 78%); }
+.kl-share-shell .pp-user-bubble-markdown strong { font-weight: 650; }
+.kl-share-shell .pp-user-bubble-markdown blockquote {
+  margin-inline: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid rgb(255 255 255 / 48%);
+  color: rgb(255 255 255 / 90%);
+}
+.kl-share-shell .pp-user-bubble-markdown hr {
+  border: 0;
+  border-block-start: 1px solid rgb(255 255 255 / 24%);
+  margin-block: 9px;
+}
+.kl-share-shell .pp-user-md-link {
+  color: #ffffff;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 255 255 / 62%);
+  text-underline-offset: 0.16em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.kl-share-shell .pp-user-md-link:hover { text-decoration-color: #ffffff; }
+.kl-share-shell .pp-user-bubble-markdown :not(pre) > code {
+  padding: 0.1em 0.36em;
+  border-radius: 5px;
+  background: rgb(15 23 42 / 24%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 16%);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.87em;
+  color: #ffffff;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.kl-share-shell .pp-user-md-code-block { position: relative; }
+.kl-share-shell .pp-user-bubble-markdown pre {
+  padding: 9px 11px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: rgb(15 23 42 / 34%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 14%);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #f8fafc;
+  white-space: pre;
+}
+.kl-share-shell .pp-user-md-code-block > pre { margin: 0; }
+.kl-share-shell .pp-user-bubble-markdown pre code { font: inherit; color: inherit; background: transparent; padding: 0; box-shadow: none; }
+.kl-share-shell .pp-user-md-code-actions {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.kl-share-shell .pp-user-md-code-block:hover .pp-user-md-code-actions { opacity: 1; pointer-events: auto; }
+.kl-share-shell .pp-user-md-code-copy {
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgb(255 255 255 / 22%);
+  background: rgb(15 23 42 / 84%);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+.kl-share-shell .pp-user-bubble-directives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.kl-share-shell .pp-user-directive-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 18%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 26%);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #ffffff;
+}
+.kl-share-shell .pp-user-syntax-pill {
+  padding: 0.05em 0.34em;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 18%);
+  font-weight: 520;
+}
+
+.kl-share-shell .pp-user-foot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-inline-end: 2px;
+}
+
+.kl-share-shell .pp-user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ============================================================================
+   Native Keyline Assistant Message (Borderless Airy Paper Stream + Mofli Avatar)
+   ============================================================================ */
+
+.kl-share-shell .pp-assistant-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-assistant-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-assistant-name {
+  flex: none;
+  max-width: calc(100% - 48px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+}
+
+.kl-share-shell .pp-assistant-body {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--keyline-text-primary);
+  min-width: 0;
+}
+
+.kl-share-shell .pp-assistant-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.kl-share-shell .pp-assistant-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: -4px;
+}
+
+.kl-share-shell .pp-msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-msg-rel-time {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-share-shell .pp-msg-action-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  opacity: 0.45;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: opacity 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.kl-share-shell .pp-msg-icon-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.kl-share-shell .pp-assistant-msg:hover .pp-msg-action-btn,
+.kl-share-shell .pp-assistant-actions:focus-within .pp-msg-action-btn,
+.kl-share-shell .pp-user-msg-wrap:hover .pp-msg-action-btn,
+.kl-share-shell .pp-user-actions:focus-within .pp-msg-action-btn {
+  opacity: 1;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-shell .pp-msg-action-btn:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.kl-share-shell .pp-msg-action-btn[data-copied="true"],
+.kl-share-shell .pp-msg-action-btn[data-copied="true"]:hover {
+  opacity: 1;
+  color: var(--keyline-status-success, #22c55e);
+}
+
+/* Quiet Borderless Execution Step Trace (Matches Desktop RunExecutionTrace) */
+.kl-share-shell .pp-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-trace-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.kl-share-shell .pp-trace-trigger:hover,
+.kl-share-shell .pp-trace[data-open="true"] .pp-trace-trigger {
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-shell .pp-trace-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.72;
+  transition: transform 130ms ease, opacity 120ms ease;
+}
+
+.kl-share-shell .pp-trace-chev[data-open="true"] {
+  transform: rotate(90deg);
+  opacity: 1;
+}
+
+.kl-share-shell .pp-trace-rail {
+  margin: 0 0 2px 17px;
+  padding: 2px 0 2px 16px;
+  border-inline-start: 1px solid var(--pp-hairline-strong);
+  max-height: 280px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.kl-share-shell .pp-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kl-share-shell .pp-trace-item {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  column-gap: 7px;
+  align-items: start;
+}
+
+.kl-share-shell .pp-trace-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 18px;
+  color: var(--pp-ink-faint);
+}
+
+.kl-share-shell .pp-trace-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kl-share-shell .pp-trace-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-shell .pp-trace-row-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-share-shell .pp-trace-row-sub {
+  flex: none;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.kl-share-shell .pp-trace-step-detail {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ============================================================================
+   Native Keyline AgentMarkdown Typography (Self-Contained for share.html + Preview)
+   ============================================================================ */
+
+.kl-share-shell .agent-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.kl-share-shell .agent-markdown > :first-child { margin-top: 0; }
+.kl-share-shell .agent-markdown > :last-child { margin-bottom: 0; }
+.kl-share-shell .agent-markdown :where(p, ul, ol, pre, blockquote, hr, .agent-markdown-table, .agent-disclosure) {
+  margin-block: 0 10px;
+}
+.kl-share-shell .agent-markdown :is(ul, ol) { padding-inline-start: 1.45em; }
+.kl-share-shell .agent-markdown li + li { margin-block-start: 3px; }
+.kl-share-shell .agent-markdown li > :is(ul, ol) { margin-block: 2px 0; }
+.kl-share-shell .agent-markdown li::marker { color: var(--glass-secondary); }
+.kl-share-shell .agent-markdown .task-list-item { list-style: none; }
+.kl-share-shell .agent-markdown input[type="checkbox"] { margin-inline: -1.25em 0.38em; accent-color: var(--system-accent); }
+.kl-share-shell .agent-markdown strong { font-weight: 620; }
+.kl-share-shell .agent-markdown :where(h1, h2, h3, h4, h5, h6) {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--keyline-text-primary);
+}
+.kl-share-shell .agent-markdown h1 { font-size: 19px; }
+.kl-share-shell .agent-markdown h2 { font-size: 16.5px; }
+.kl-share-shell .agent-markdown h3 { font-size: 15px; }
+.kl-share-shell .agent-markdown blockquote {
+  color: var(--glass-secondary);
+  border-inline-start: 2px solid color-mix(in srgb, var(--glass-secondary) 34%, transparent);
+  padding-inline-start: 11px;
+  margin-inline: 0;
+}
+.kl-share-shell .agent-markdown blockquote > :last-child { margin-bottom: 0; }
+.kl-share-shell .agent-markdown hr { border: 0; border-block-start: 1px solid var(--pp-hairline-strong); }
+.kl-share-shell .agent-markdown-link {
+  color: var(--keyline-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.kl-share-shell .agent-markdown-link:hover { text-decoration-thickness: 0.12em; }
+.kl-share-shell .agent-markdown :not(pre) > code {
+  padding: 0.12em 0.34em;
+  border-radius: 4px;
+  background: var(--agent-inline-code-fill);
+  font: 0.88em var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.kl-share-shell .agent-markdown pre {
+  margin: 0 0 10px;
+  padding: 11px 13px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--agent-code-border);
+  background: var(--agent-code-fill);
+  font: 12px/1.62 var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  tab-size: 2;
+}
+.kl-share-shell .agent-markdown pre code { font: inherit; }
+.kl-share-shell .agent-code-block {
+  position: relative;
+  margin-bottom: 10px;
+  border: 1px solid var(--agent-code-border);
+  border-radius: 10px;
+  background: var(--agent-code-fill);
+  overflow: hidden;
+}
+.kl-share-shell .agent-markdown .agent-code-block > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 11px 13px;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.kl-share-shell .agent-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--agent-code-border);
+  background: var(--agent-code-header-bg);
+}
+.kl-share-shell .agent-code-lang {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--keyline-text-secondary);
+  line-height: 1;
+}
+.kl-share-shell .agent-code-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kl-share-shell .agent-code-actions {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.kl-share-shell .agent-code-block:hover .agent-code-actions,
+.kl-share-shell .agent-code-block:focus-within .agent-code-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.kl-share-shell .agent-code-action-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--agent-code-border);
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+.kl-share-shell .agent-code-header .agent-code-action-btn {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 7px;
+}
+.kl-share-shell .agent-code-action-btn:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+.kl-share-shell .agent-disclosure {
+  border: 1px solid var(--pp-hairline);
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+  overflow: hidden;
+}
+.kl-share-shell .agent-disclosure-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kl-share-shell .agent-disclosure-trigger:hover { background: var(--pp-row-hover); }
+.kl-share-shell .agent-disclosure-body {
+  padding: 10px 13px 11px;
+  border-top: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+  font-size: 0.94em;
+}
+
+.agent-markdown-link.is-readonly-disabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.9em;
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-secondary);
+  opacity: 0.72;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+.agent-markdown-inline-img {
+  display: block;
+  max-width: min(100%, 640px);
+  max-height: 440px;
+  border-radius: 10px;
+  margin: 10px 0;
+  border: 1px solid var(--pp-hairline);
+}
+
+/* ============================================================================
+   Attachments (Images & File Chips matching Desktop Stream)
+   ============================================================================ */
+
+.kl-share-att-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.kl-share-att-group[data-align="end"] {
+  align-items: flex-end;
+  max-width: min(76%, 540px);
+}
+
+.kl-share-image-gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kl-share-image-gallery[data-align="end"] {
+  justify-content: flex-end;
+}
+
+.kl-share-image-thumb {
+  position: relative;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pp-surface-subtle);
+  padding: 0;
+  cursor: zoom-in;
+  max-width: 280px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.kl-share-image-thumb:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 48%, var(--pp-hairline-strong));
+  box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
+}
+
+.kl-share-image-thumb img {
+  display: block;
+  max-width: 280px;
+  max-height: 200px;
+  min-width: 44px;
+  min-height: 44px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.kl-share-file-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kl-share-file-strip[data-align="end"] {
+  justify-content: flex-end;
+}
+
+.kl-share-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 5px 10px 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.kl-share-file-chip:hover {
+  background: var(--pp-surface-control);
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 42%, var(--pp-hairline-strong));
+}
+
+.kl-share-file-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--keyline-text-secondary);
+  flex-shrink: 0;
+}
+
+.kl-share-file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.kl-share-file-chip-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Tool Surface Stage & Attached Documents View
+   ============================================================================ */
+
+.kl-share-tool-stage {
+  border-radius: 14px;
+  background: var(--pp-paper-bg);
+  border: 1px solid var(--pp-hairline-strong);
+  overflow: hidden;
+}
+
+.kl-share-tool-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-tool-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 560;
+  color: var(--keyline-text-primary);
+}
+
+.kl-share-tool-slug {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--pp-surface-control);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.kl-share-tool-readonly-hint {
+  color: var(--pp-ink-faint);
+}
+
+.kl-share-tool-stage-body {
+  padding: 16px;
+  min-height: 220px;
+}
+
+.kl-share-tool-files {
+  padding: 0 16px 16px;
+}
+
+.kl-share-docs-layout {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.kl-share-docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  position: sticky;
+  top: 72px;
+}
+
+.kl-share-doc-nav-btn {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.kl-share-doc-nav-btn:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
+}
+
+.kl-share-doc-nav-btn[data-active="true"] {
+  background: var(--pp-surface-subtle);
+  color: var(--keyline-text-primary);
+}
+
+.kl-share-doc-nav-title {
+  font-size: 13px;
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-share-doc-nav-meta {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.kl-share-doc-view {
+  padding: 4px 0 8px 20px;
+  border-inline-start: 1px solid var(--pp-hairline);
+  font-size: 13.5px;
+  line-height: 1.7;
+  min-width: 0;
+}
+
+/* ============================================================================
+   States, Lightbox & Quiet Footer
+   ============================================================================ */
+
+.kl-share-state-center {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+}
+
+.kl-share-state-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 16px;
+  padding: 28px 26px;
+  background: var(--pp-paper-bg);
+  border: 1px solid var(--pp-hairline-strong);
+  text-align: center;
+}
+
+.kl-share-state-card h1 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 620;
+}
+
+.kl-share-state-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-state-actions {
+  margin-top: 18px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kl-share-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(10, 12, 18, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.kl-share-lightbox-panel {
+  position: relative;
+  max-width: min(94vw, 1080px);
+  max-height: 90vh;
+  background: var(--pp-paper-bg);
+  color: var(--keyline-text-primary);
+  border-radius: 14px;
+  border: 1px solid var(--pp-hairline-strong);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.kl-share-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--pp-hairline);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kl-share-lightbox-body {
+  padding: 16px;
+  overflow: auto;
+  max-height: calc(90vh - 54px);
+}
+
+.kl-share-lightbox-body img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(84vh - 54px);
+  margin: 0 auto;
+  border-radius: 8px;
+}
+
+.kl-share-lightbox-body pre {
+  margin: 0;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.kl-share-footer {
+  padding: 12px 20px 26px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+/* ============================================================================
+   Responsive Mobile Layout & Scoped 390px Mobile Preview Mirror
+   ============================================================================ */
+
+@media (max-width: 720px) {
+  .kl-share-header-inner {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .kl-share-main {
+    padding: 16px 14px 36px;
+  }
+  .kl-share-shell .pp-chat-user-bubble,
+  .kl-share-att-group[data-align="end"] {
+    max-width: 88%;
+  }
+  .kl-share-docs-layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .kl-share-docs-list {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .kl-share-doc-nav-btn {
+    white-space: nowrap;
+  }
+  .kl-share-doc-view {
+    padding: 12px 0 0;
+    border-inline-start: 0;
+    border-top: 1px solid var(--pp-hairline);
+  }
+  .kl-share-tool-stage-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-header-inner {
+  padding: 10px 14px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-main {
+  padding: 16px 14px 36px;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .pp-chat-user-bubble,
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-att-group[data-align="end"] {
+  max-width: 88%;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-docs-layout {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-docs-list {
+  position: static;
+  flex-direction: row;
+  overflow-x: auto;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-doc-nav-btn {
+  white-space: nowrap;
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-doc-view {
+  padding: 12px 0 0;
+  border-inline-start: 0;
+  border-top: 1px solid var(--pp-hairline);
+}
+.kl-share-shell[data-preview-viewport="mobile"] .kl-share-tool-stage-bar {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}

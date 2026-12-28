@@ -1,3 +1,7 @@
+import { groupRotationReason, type GroupContextAttempt, type GroupContextState } from "./group-context.ts";
+import { buildGroupContextSummary } from "./group-context-summary.ts";
+import type { MatterSessionTurn } from "./group-matter-context.ts";
+import { groupMatterEvidence } from "./group-matter-evidence.ts";
 import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
@@ -27,19 +31,28 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply, normalizeReasoningEffort,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
-  type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type ReasoningEffortLevel,
+  type MailboxMessage, type MatterAutomationOrigin, type MatterEngineSessionSummary, type MatterNavigation, type MatterDisposition, type MatterExecutionPlan, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSessionMode, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
-  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
+  type RunStatus, type RunTrace, type RunTraceDigest, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
-import { mergeUsage } from "./execution-trace.ts";
+import { buildRunTraceDigest, mergeUsage, type TraceDigestToolRow } from "./execution-trace.ts";
+import { extractExecutionPlanFromTool, mergeMatterExecutionPlan } from "./execution-plan.ts";
+import {
+  boundMediaAwareToolPayload,
+  compactMediaToolForPagePreview,
+  isMediaToolName,
+  MEDIA_TOOL_CANDIDATE_SQL_NAMES,
+} from "./media-provenance.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
-import { assertStringArray } from "./workspace-store-mappers.ts";
+import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
+import { readMatterUsage } from "./matter-usage.ts";
 import { isRelayTaskRequestId, usesTemporaryMatterSession } from "./matter-relay.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary, stripProactiveHints } from "./text-sanitize.ts";
@@ -51,6 +64,9 @@ const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
 const ABNORMAL_EXIT_RECOVERY_SETTING_KEY = "abnormal_exit_recovery_v1";
 const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
 const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
+const ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY = "keyline_media_artifact_provenance_v1";
+const MAX_MEDIA_PROVENANCE_ENTRIES = 500;
+const MEDIA_TOOL_SQL_IN = MEDIA_TOOL_CANDIDATE_SQL_NAMES.map((name) => `'${name}'`).join(", ");
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -195,6 +211,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
 const CONVERSATION_PAGE_SIZE = 24;
 const REMOTE_CONVERSATION_PAGE_SIZE = 8;
+const NAVIGATION_PREVIEW_CHARS = 240;
 
 type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channelId" | "senderType" | "senderAgentId" | "mentions" | "externalOrigin"> & {
   attachments: string;
@@ -283,9 +300,28 @@ export interface TaskComparisonRecord {
 
 interface ActivityEvent {
   seq: number;
-  kind: "started" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
+  kind: "started" | "session_mode" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
   createdAt: number;
   payload: string;
+}
+
+function runActivityKinds(deferTrace: boolean) {
+  return deferTrace
+    ? "'started', 'session_mode', 'runtime_failover', 'run_usage'"
+    : "'started', 'session_mode', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
+}
+
+function parseActivitySessionMode(value: unknown): MatterRunSessionMode | undefined {
+  return value === "clean" || value === "resumed" || value === "fresh" ? value : undefined;
+}
+
+function parseActivityReasoningEffort(data: Record<string, unknown>): ReasoningEffortLevel | undefined {
+  const direct = normalizeReasoningEffort(data.reasoningEffort);
+  if (direct) return direct;
+  const legacyRouting = data.routing && typeof data.routing === "object" && !Array.isArray(data.routing)
+    ? data.routing as Record<string, unknown>
+    : undefined;
+  return normalizeReasoningEffort(legacyRouting?.reasoningEffort);
 }
 
 function timeline(events: ActivityEvent[]) {
@@ -293,10 +329,13 @@ function timeline(events: ActivityEvent[]) {
   const toolTiming = new Map<string, Pick<ToolExecution, "order" | "startedAt" | "finishedAt">>();
   let runtimeProviderId: string | undefined;
   let runtimeModel: string | undefined;
+  let reasoningEffort: ReasoningEffortLevel | undefined;
+  let sessionMode: MatterRunSessionMode | undefined;
   let usage: RunUsage | undefined;
   const resetProviderModel = (nextProvider: string | undefined) => {
     if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
       runtimeModel = undefined;
+      reasoningEffort = undefined;
       if (usage?.model) {
         const { model: _staleModel, ...rest } = usage;
         usage = Object.keys(rest).length > 0 ? rest : undefined;
@@ -322,6 +361,21 @@ function timeline(events: ActivityEvent[]) {
       if (typeof data.model === "string" && data.model.trim()) {
         runtimeModel = data.model.trim();
       }
+      const nextEffort = parseActivityReasoningEffort(data);
+      if (nextEffort) {
+        reasoningEffort = nextEffort;
+      }
+      const nextSessionMode = parseActivitySessionMode(data.sessionMode);
+      if (nextSessionMode) {
+        sessionMode = nextSessionMode;
+      }
+      continue;
+    }
+    if (kind === "session_mode") {
+      const nextSessionMode = parseActivitySessionMode(data.sessionMode);
+      if (nextSessionMode) {
+        sessionMode = nextSessionMode;
+      }
       continue;
     }
     if (kind === "runtime_failover") {
@@ -329,6 +383,9 @@ function timeline(events: ActivityEvent[]) {
         ? data.toProviderId.trim()
         : undefined;
       resetProviderModel(nextProvider);
+      if (typeof data.toModel === "string" && data.toModel.trim()) {
+        runtimeModel = data.toModel.trim();
+      }
       continue;
     }
     if (kind === "run_usage") {
@@ -361,7 +418,7 @@ function timeline(events: ActivityEvent[]) {
       toolTiming.set(data.id, timing);
     }
   }
-  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, usage };
+  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, reasoningEffort, sessionMode, usage };
 }
 
 export class AgentStore {
@@ -392,12 +449,19 @@ export class AgentStore {
   private readonly completedMatterRunCache = new Map<string, {
     sig: string;
     tools: ToolExecution[];
+    mediaTools?: ToolExecution[];
     cliLogCount: number;
+    traceCount?: number;
+    traceStepTimes?: number[];
+    traceDigest?: RunTraceDigest;
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
+    sessionMode?: MatterRunSessionMode;
     usage?: RunUsage;
   }>();
+  private readonly matterUsageCache = new Map<string, { sig: string; usage: ReturnType<typeof readMatterUsage> }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
 
@@ -410,14 +474,18 @@ export class AgentStore {
   }
 
   private invalidateRunCache(runId?: string) {
+    this.matterUsageCache.clear();
     if (!runId) {
       this.completedRunCache.clear();
       this.completedMatterRunCache.clear();
       return;
     }
-    this.completedRunCache.delete(`${runId}|0`);
-    this.completedRunCache.delete(`${runId}|1`);
-    this.completedMatterRunCache.delete(runId);
+    this.completedRunCache.delete(`${runId}|0|full`);
+    this.completedRunCache.delete(`${runId}|1|full`);
+    this.completedRunCache.delete(`${runId}|0|page`);
+    this.completedRunCache.delete(`${runId}|1|page`);
+    this.completedMatterRunCache.delete(`${runId}|full`);
+    this.completedMatterRunCache.delete(`${runId}|page`);
   }
 
   constructor(directory: string, options: AgentStoreOptions = {}) {
@@ -448,8 +516,9 @@ export class AgentStore {
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
       PRAGMA temp_store = MEMORY;
-      PRAGMA cache_size = -32000;
-      PRAGMA mmap_size = 134217728;
+      PRAGMA cache_size = -64000;
+      PRAGMA mmap_size = 268435456;
+      PRAGMA wal_autocheckpoint = 2000;
     `);
     try {
       this.migrationReport = runLocalMigrations({
@@ -457,7 +526,7 @@ export class AgentStore {
         dbPath,
         dataDir: directory,
         currentAppVersion: KEYLINE_APP_VERSION,
-        ensureLatestBaseSchema: () => this.ensureLatestBaseSchema(),
+        ensureLatestBaseSchema: (options) => this.ensureLatestBaseSchema(options),
         stores: {
           workspace: this.workspace,
           memory: this.memory,
@@ -485,7 +554,7 @@ export class AgentStore {
     this.cleanupStaleStagedUploads();
   }
 
-  private ensureLatestBaseSchema(): void {
+  private ensureLatestBaseSchema(options?: { preMigration?: boolean }): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
@@ -547,6 +616,7 @@ export class AgentStore {
       CREATE INDEX IF NOT EXISTS runs_foreground_task_idx ON runs(foreground_task_id);
       CREATE INDEX IF NOT EXISTS runs_topic_idx ON runs(topic_id);
       CREATE INDEX IF NOT EXISTS runs_channel_idx ON runs(channel_id, created_at);
+      CREATE INDEX IF NOT EXISTS runs_channel_main_idx ON runs(channel_id, background_only, topic_id, rewound_at);
       CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs(agent_id, status);
       CREATE INDEX IF NOT EXISTS messages_run_idx ON messages(run_id);
       CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, created_at);
@@ -562,7 +632,7 @@ export class AgentStore {
     this.background.initialize();
     this.db.exec(AUTOMATION_DELIVERIES_V20);
     this.db.exec(SCHEDULE_RUN_RESULTS_V22);
-    this.workspace.initialize();
+    this.workspace.initialize({ deferPostV11Indexes: options?.preMigration });
     this.connectors.initialize();
     this.fts.initialize();
     this.audit.initialize();
@@ -668,14 +738,6 @@ export class AgentStore {
   }
 
   private recover(options: AgentStoreOptions = {}) {
-    // The normal task may already be complete when a card's pre-save check is interrupted.
-    // Partner writes and saved receipts commit together, so a remaining "saving" state is retryable.
-    this.db.prepare(`UPDATE background_tasks SET partner_creation_json = json_set(partner_creation_json,
-        '$.phase', 'draft', '$.revision', json_extract(partner_creation_json, '$.revision') + 1,
-        '$.issue', '上次保存因重启中断，请重新核对名片。'), updated_at = ?
-      WHERE partner_creation_json IS NOT NULL AND json_valid(partner_creation_json)
-        AND json_extract(partner_creation_json, '$.replyRunId') IS NOT NULL
-        AND json_extract(partner_creation_json, '$.phase') = 'saving'`).run(Date.now());
     const activePlannedCheckpoint = this.getPendingPlannedRestartCheckpoint();
     const isPlannedRestart = Boolean(activePlannedCheckpoint);
     const protectedBrokerRunIds = new Set<string>(
@@ -784,7 +846,7 @@ export class AgentStore {
             }
           }
         }
-        if (!run.background_task_id && !run.topic_id) this.memory.enqueue(id);
+        // Note: background `scheduleMemoryJobs()` is disabled, so avoid leaking rows into `memory_jobs`.
       });
     }
     const orphanRunningTasks = this.db.prepare(`
@@ -799,21 +861,6 @@ export class AgentStore {
       if (orphan.runId && protectedBrokerRunIds.has(orphan.runId)) continue;
       this.transaction(() => {
         const at = Date.now();
-        // A host-only job has no agent run to resume. Never pass its brief to the recovery scheduler.
-        const orphanTask = this.background.findTask(orphan.id);
-        const state = legacyPartnerCreation(orphanTask?.partnerCreation);
-        if (state) {
-          if (state.phase === "saved" || state.phase === "cancelled") {
-            this.background.savePartnerCreation(orphan.id, state, orphanTask?.finishedAt ?? at);
-            return;
-          }
-          this.background.savePartnerCreation(orphan.id, {
-            ...state, revision: state.revision + 1, phase: state.draft ? "draft" : "failed",
-            issue: "上次操作因重启中断，已保留你的要求。请核对或重新生成。",
-            canUseLocal: !state.draft, finishedAt: at,
-          }, at);
-          return;
-        }
         const message = interruptedMessage;
         const updated = this.db.prepare(`UPDATE background_tasks
           SET status = 'interrupted', error = ?, finished_at = ?, updated_at = ?
@@ -921,6 +968,12 @@ export class AgentStore {
     return `${childTasks.length} 个步骤执行中中断（${names.join("、")}${suffix}）`;
   }
 
+  /** External group messages must re-enter through a validated connector, never an owner send. */
+  isExternalGroupRun(runId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runs r JOIN messages u ON u.id = r.user_id
+      WHERE r.id = ? AND u.external_origin_json ->> 'sourceKind' = 'group'`).get(runId));
+  }
+
   private buildAbnormalExitRecoveryItems(
     recoveredRuns: readonly {
       runId: string;
@@ -999,7 +1052,7 @@ export class AgentStore {
       const { rootTask } = group;
       const org = rootTask.orgId ? this.workspace.findOrganization(rootTask.orgId) : undefined;
       const project = rootTask.projectId ? this.workspace.findProject(rootTask.projectId) : undefined;
-      const ownerAgentId = rootTask.ownerAgentId ?? rootTask.assigneeAgentId;
+      const ownerAgentId = rootTask.assigneeAgentId;
       const agent = ownerAgentId ? this.workspace.findAgent(ownerAgentId) : undefined;
       const safeTitle = CREDENTIAL_IN_MEMORY.test(rootTask.title)
         ? "未命名任务"
@@ -1025,6 +1078,7 @@ export class AgentStore {
     }
 
     for (const chat of directChatGroups.values()) {
+      if (this.isExternalGroupRun(chat.runId)) continue;
       const channel = this.safeFindChannel(chat.channelId);
       if (!channel || channel.archived) continue;
       const agentId = chat.agentId ?? channel.primaryAgentId;
@@ -1146,7 +1200,8 @@ export class AgentStore {
     }
 
     const approvalRows = this.workspace.listApprovals({ limit: 100 })
-      .filter((ap) => ap.runId === runId && (ap.status === "pending" || ap.status === "expired"));
+      .filter((ap) => ap.runId === runId && ap.actionKind !== "budget_override"
+        && (ap.status === "pending" || ap.status === "expired"));
     const expiredApprovals: InterruptedRunResumeBrief["expiredApprovals"] = [];
     for (const ap of approvalRows) {
       let command: string | undefined;
@@ -1354,6 +1409,7 @@ export class AgentStore {
     const resumeBriefByTaskId: Record<string, InterruptedRunResumeBrief> = {};
     const resumeBriefByRunId: Record<string, InterruptedRunResumeBrief> = {};
     for (const r of nonDetachedRunning) {
+      if (!r.backgroundTaskId && this.isExternalGroupRun(r.id)) continue;
       const brief = this.collectInterruptedRunResumeBrief(r.id, "planned_restart");
       if (!brief) continue;
       resumeBriefByRunId[r.id] = brief;
@@ -1484,7 +1540,7 @@ export class AgentStore {
         }
         const org = root.orgId ? this.workspace.findOrganization(root.orgId) : undefined;
         const project = root.projectId ? this.workspace.findProject(root.projectId) : undefined;
-        const ownerAgentId = root.ownerAgentId ?? root.assigneeAgentId;
+        const ownerAgentId = root.assigneeAgentId;
         const agent = ownerAgentId ? this.workspace.findAgent(ownerAgentId) : undefined;
         const safeTitle = CREDENTIAL_IN_MEMORY.test(root.title)
           ? "未命名任务"
@@ -1515,7 +1571,7 @@ export class AgentStore {
         }
         const runRow = this.db.prepare("SELECT rowid, status FROM runs WHERE id = ?")
           .get(runId) as { rowid: number; status: string } | undefined;
-        if (!runRow || runRow.status !== "interrupted") {
+        if (!runRow || runRow.status !== "interrupted" || this.isExternalGroupRun(runId)) {
           mutated = true;
           continue;
         }
@@ -1687,8 +1743,8 @@ export class AgentStore {
         const backgroundTask = backgroundTaskId ? this.background.task(backgroundTaskId) : undefined;
         const channelId = request.channelId ?? backgroundTask?.channelId ?? topic?.channelId ?? DEFAULT_CHANNEL_ID;
         const channel = this.workspace.getChannel(channelId);
-        const agentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
-        const agent = this.workspace.getAgent(agentId);
+        const preferredAgentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId;
+        const agent = this.workspace.resolveAgent(preferredAgentId, channel.orgId ?? backgroundTask?.orgId);
         const provider = this.workspace.findProvider(agent.runtimeProviderId);
         const mentions = Array.isArray(request.mentions)
           ? [...new Set(request.mentions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim()))]
@@ -1714,9 +1770,10 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
           throw new Error("请输入消息或添加附件。");
         }
+        const senderType = request.senderType === "system" ? "system" : "user";
         this.db.prepare(`INSERT INTO messages
           (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json, external_origin_json)
-          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?, ?)`)
+          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(
             userId,
             id,
@@ -1725,6 +1782,7 @@ export class AgentStore {
             at,
             replyTo ?? null,
             channel.id,
+            senderType,
             JSON.stringify(mentions),
             request.externalOrigin ? JSON.stringify(request.externalOrigin) : null,
           );
@@ -1884,14 +1942,14 @@ export class AgentStore {
       const root = this.background.task(input.rootTaskId);
       let nextOwnerId: string | undefined;
       if (input.transferOwnership) {
-        const currentOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+        const currentOwnerId = root.assigneeAgentId;
         if (!input.mail.fromAgentId || input.mail.fromAgentId !== currentOwnerId) {
           throw new Error("仅当前任务负责人可以交接整个任务。");
         }
         if (!input.mail.toAgentId || input.mail.toAgentId === currentOwnerId) {
           throw new Error("请将整个任务交由另一位伙伴接手。");
         }
-        nextOwnerId = this.changeMatterOwner(root, input.mail.toAgentId).ownerAgentId;
+        nextOwnerId = this.changeMatterOwner(root, input.mail.toAgentId).assigneeAgentId;
       }
       let assignedProject: ReturnType<WorkspaceStore["findProject"]>;
       if (input.projectId && !root.projectId) {
@@ -1920,95 +1978,16 @@ export class AgentStore {
     });
   }
 
-  /** Atomically attach an optional local chat turn and create a non-schedulable Matter. */
-  startPartnerCreation(input: {
-    requestId: string; orgId: string; title: string; text: string; channelId?: string; sourceRunId?: string;
-    ownerAgentId?: string;
-  }, state: PartnerCreationState) {
-    if (state.replyRunId) throw new Error("请在原任务的回复中更新名片。");
-    return this.transaction(() => {
-      const existing = this.background.findRequest(input.requestId);
-      if (existing) {
-        if (!legacyPartnerCreation(existing.partnerCreation) || existing.orgId !== input.orgId || existing.text !== input.text ||
-          (input.channelId && existing.channelId !== input.channelId)) throw new Error("发送标识已被其他任务使用。");
-        return { task: existing, created: false };
-      }
-      const owner = input.ownerAgentId ? this.workspace.findAgent(input.ownerAgentId) : undefined;
-      if (input.ownerAgentId && (!owner || owner.archived || owner.orgId !== input.orgId)) {
-        throw new Error("负责人不属于当前组织或已不可用。");
-      }
-      const at = Date.now();
-      let { sourceRunId, channelId } = input;
-      let sourceMessageId: string | undefined;
-      let localReply: { id: string; agentId: string | null } | undefined;
-      if (sourceRunId) {
-        const run = this.taskRun(sourceRunId);
-        if (!run || (channelId && channelId !== this.channelForRun(sourceRunId))) throw new Error("未找到发起对话。");
-        channelId = this.channelForRun(sourceRunId);
-        sourceMessageId = run.userId;
-      }
-      if (channelId) {
-        const channel = this.workspace.getChannel(channelId);
-        if (channel.orgId !== input.orgId || channel.archived) throw new Error("发起对话不属于当前组织。");
-        if (!sourceRunId) {
-          // This is the chat's own local turn. No model, memory job or ordinary agent dispatch.
-          sourceRunId = randomUUID();
-          sourceMessageId = randomUUID();
-          const primary = channel.primaryAgentId ? this.workspace.findAgent(channel.primaryAgentId) : undefined;
-          const agentId = owner?.id ?? (primary && !primary.archived && primary.orgId === input.orgId ? primary.id : null);
-          localReply = { id: randomUUID(), agentId };
-          this.db.prepare(`INSERT INTO runs
-            (id, request_id, user_id, assistant_id, status, created_at, updated_at, channel_id, agent_id, reinject)
-            VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, 0)`)
-            .run(sourceRunId, input.requestId, sourceMessageId, localReply.id, at, at, channelId, agentId);
-        }
-      }
-      const task = this.background.createPartnerCreationTask({
-        ...input, channelId, sourceRunId, sourceMessageId, taskKind: "matter",
-        ownerAgentId: owner?.id, assigneeAgentId: owner?.id, titleSource: "explicit",
-      }, at, state);
-      if (localReply && sourceRunId && channelId && sourceMessageId) {
-        this.db.prepare(`INSERT INTO messages
-          (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
-          VALUES (?, ?, 'user', ?, '[]', ?, ?, 'user', NULL), (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
-          .run(sourceMessageId, sourceRunId, input.text, at, channelId, localReply.id, sourceRunId,
-            partnerCreationReply(task.id), at, channelId, localReply.agentId);
-        this.workspace.touchChannel(channelId, at);
-        this.event(sourceRunId, "submitted", { userId: sourceMessageId, channelId, agentId: localReply.agentId, attachments: [] });
-        this.event(sourceRunId, "completed", {});
-      }
-      return { task, created: true };
-    });
+  startPartnerCreation(_input: Record<string, unknown>, _state: unknown): never {
+    throw new Error("Keyline 已收敛为单一总伙伴，不再支持创建专业助手。请直接配置总伙伴或新建「空间」。");
   }
 
-  /** Attach only to the current run of a real root or followup. Never change the matter's lifecycle. */
-  attachPartnerDraft(rootId: string, state: PartnerCreationState, expectedRevision?: number): boolean {
-    if (!state.replyRunId || state.revision !== (expectedRevision ?? 0) + 1) return false;
-    const write = this.db.prepare(`UPDATE background_tasks SET partner_creation_json = ?, updated_at = ?
-      WHERE id = ? AND task_kind = 'matter'
-        AND EXISTS (SELECT 1 FROM background_tasks turn
-          WHERE turn.run_id = ? AND turn.status IN ('running', 'completed')
-            AND (turn.id = background_tasks.id OR (turn.root_task_id = background_tasks.id AND turn.task_kind = 'followup')))
-        AND ((partner_creation_json IS NULL AND ? IS NULL)
-          OR (json_extract(partner_creation_json, '$.replyRunId') IS NOT NULL
-            AND json_extract(partner_creation_json, '$.revision') = ?
-            AND json_extract(partner_creation_json, '$.phase') NOT IN ('saving', 'saved', 'cancelled')))`)
-      .run(JSON.stringify(state), Date.now(), rootId, state.replyRunId, expectedRevision ?? null, expectedRevision ?? null);
-    return write.changes === 1;
+  attachPartnerDraft(_rootId: string, _state: unknown, _expectedRevision?: number): boolean {
+    return false;
   }
 
-  /** Revision check and write occur under the same SQLite writer lock, even across app windows. */
-  transitionPartnerCreation(
-    taskId: string, revision: number, change: (current: PartnerCreationState) => PartnerCreationState,
-  ): BackgroundTask {
-    return this.transaction(() => {
-      const state = this.background.task(taskId).partnerCreation;
-      if (!state || state.revision !== revision || state.phase === "saved" || state.phase === "cancelled") {
-        throw new Error("伙伴名片已更新，请查看最新版本。");
-      }
-      const next = change(state);
-      return this.background.savePartnerCreation(taskId, { ...next, replyRunId: state.replyRunId, revision: revision + 1 }, Date.now());
-    });
+  transitionPartnerCreation(_taskId: string, _revision: number, _change: unknown): never {
+    throw new Error("Keyline 已收敛为单一总伙伴，不再支持创建专业助手。");
   }
 
   private workTask(taskId: string) {
@@ -2158,10 +2137,6 @@ export class AgentStore {
       const target = this.background.task(taskOrRootId);
       const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
       const root = rootId === target.id ? target : this.background.task(rootId);
-      const legacy = legacyPartnerCreation(root.partnerCreation);
-      if (legacy && legacy.phase !== "saved") {
-        throw new Error("请在伙伴名片中确认或取消创建。");
-      }
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
         disposition,
         ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),
@@ -2173,9 +2148,6 @@ export class AgentStore {
           : {}),
       };
       if (disposition === "waiting") {
-        if (legacy && opts?.waitingMeta?.onWakeAction === "auto_resume" && !this.background.hasPartnerContinuation(rootId)) {
-          throw new Error("请先在任务对话中发送第一条消息，再设置自动续跑。");
-        }
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
         patch.closedAt = null;
       } else if (disposition === "closed") {
@@ -2424,32 +2396,221 @@ export class AgentStore {
     });
   }
 
-  private buildMatterSummary(task: BackgroundTask, preview = true, omitAttempts = false): MatterSummary {
-    const enriched = this.withTaskResults(task, preview, omitAttempts);
-    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
-      ?? (legacyPartnerCreation(enriched.partnerCreation) || this.background.taskRequestId(enriched.id)?.startsWith("saved-work:")
-        ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
-    const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
-      WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
-    const subRow = this.db.prepare(`SELECT
+  private prefetchMatterSummaryBatch(tasks: readonly BackgroundTask[]) {
+    const rootIds = [...new Set(tasks.map((t) => t.id))];
+    const scope = JSON.stringify(rootIds);
+    const pendingDecisionCounts = new Map<string, number>();
+    const subtaskStats = new Map<string, { total: number; activeTotal: number; done: number }>();
+    const activeMatterIds = new Set<string>();
+    const childArtRowsByRoot = new Map<string, { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[]>();
+    const subtasksPreviewByRoot = new Map<string, { id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null }[]>();
+    const childParticipantsByRoot = new Map<string, { assigneeAgentId: string | null }[]>();
+    const mailParticipantsByRoot = new Map<string, { fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number }[]>();
+    const latestDocsByRoot = new Map<string, { id: string; title: string; revision: number; updatedAt: number }[]>();
+    const pendingStagedCounts = new Map<string, number>();
+    const linkedSignalEntities = rootIds.length > 0
+      ? this.signalFlows.findEntitiesByLinkedTargets("matter", rootIds, true)
+      : new Map<string, NonNullable<ReturnType<SignalFlowStore["findEntityByLinkedTarget"]>>>();
+
+    if (rootIds.length === 0) {
+      return {
+        pendingDecisionCounts,
+        subtaskStats,
+        activeMatterIds,
+        childArtRowsByRoot,
+        subtasksPreviewByRoot,
+        childParticipantsByRoot,
+        mailParticipantsByRoot,
+        latestDocsByRoot,
+        pendingStagedCounts,
+        linkedSignalEntities,
+      };
+    }
+
+    const rootSet = new Set(rootIds);
+    const approvalRows = this.db.prepare(`SELECT id, root_task_id AS rootTaskId, task_id AS taskId
+      FROM approval_requests
+      WHERE status = 'pending'
+        AND (root_task_id IN (SELECT value FROM json_each(?)) OR task_id IN (SELECT value FROM json_each(?)))`)
+      .all(scope, scope) as { id: string; rootTaskId: string | null; taskId: string | null }[];
+    const seenApprovalPerRoot = new Map<string, Set<string>>();
+    for (const row of approvalRows) {
+      const targets = new Set<string>();
+      if (row.rootTaskId && rootSet.has(row.rootTaskId)) targets.add(row.rootTaskId);
+      if (row.taskId && rootSet.has(row.taskId)) targets.add(row.taskId);
+      for (const rid of targets) {
+        let seen = seenApprovalPerRoot.get(rid);
+        if (!seen) {
+          seen = new Set();
+          seenApprovalPerRoot.set(rid, seen);
+        }
+        seen.add(row.id);
+      }
+    }
+    for (const [rid, seen] of seenApprovalPerRoot) pendingDecisionCounts.set(rid, seen.size);
+
+    const subRows = this.db.prepare(`SELECT root_task_id AS rootId,
       COUNT(*) AS total,
       SUM(CASE WHEN status != 'stopped' THEN 1 ELSE 0 END) AS activeTotal,
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
       FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as {
-      total: number;
-      activeTotal: number | null;
-      done: number | null;
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND id != root_task_id AND task_kind = 'subtask'
+      GROUP BY root_task_id`).all(scope) as { rootId: string; total: number; activeTotal: number | null; done: number | null }[];
+    for (const row of subRows) {
+      subtaskStats.set(row.rootId, {
+        total: Number(row.total ?? 0),
+        activeTotal: Number(row.activeTotal ?? 0),
+        done: Number(row.done ?? 0),
+      });
+    }
+
+    const activeRows = this.db.prepare(`SELECT DISTINCT CASE WHEN t.id IN (SELECT value FROM json_each(?)) THEN t.id ELSE t.root_task_id END AS rootId
+      FROM background_tasks t
+      WHERE (t.id IN (SELECT value FROM json_each(?)) OR t.root_task_id IN (SELECT value FROM json_each(?)))
+        AND (
+          t.status = 'running'
+          OR (
+            t.status = 'queued'
+            AND NOT EXISTS (
+              SELECT 1 FROM task_dependencies d
+              JOIN background_tasks dep ON dep.id = d.depends_on_task_id
+              WHERE d.task_id = t.id AND dep.status != 'completed'
+            )
+          )
+        )`).all(scope, scope, scope) as { rootId: string | null }[];
+    for (const row of activeRows) {
+      if (row.rootId) activeMatterIds.add(row.rootId);
+    }
+
+    const artRows = this.db.prepare(`SELECT bt.root_task_id AS rootId, a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
+      FROM background_tasks bt
+      JOIN artifacts a ON a.run_id = bt.run_id
+      JOIN runs r ON r.id = a.run_id
+      JOIN messages u ON u.id = r.user_id
+      WHERE bt.root_task_id IN (SELECT value FROM json_each(?)) AND bt.id != bt.root_task_id AND bt.run_id IS NOT NULL`)
+      .all(scope) as { rootId: string; artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[];
+    for (const row of artRows) {
+      const list = childArtRowsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else childArtRowsByRoot.set(row.rootId, [row]);
+    }
+
+    const childRows = this.db.prepare(`SELECT root_task_id AS rootId, id, title, status, task_kind AS taskKind,
+      assignee_agent_id AS assigneeAgentId
+      FROM background_tasks
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND id != root_task_id
+      ORDER BY created_at ASC, rowid ASC`).all(scope) as {
+      rootId: string; id: string; title: string; status: BackgroundTask["status"];
+      taskKind: TaskKind | null; assigneeAgentId: string | null;
+    }[];
+    for (const row of childRows) {
+      const participants = childParticipantsByRoot.get(row.rootId);
+      if (participants) participants.push(row);
+      else childParticipantsByRoot.set(row.rootId, [row]);
+      if (row.taskKind === "subtask" || row.taskKind === "review") {
+        let preview = subtasksPreviewByRoot.get(row.rootId);
+        if (!preview) {
+          preview = [];
+          subtasksPreviewByRoot.set(row.rootId, preview);
+        }
+        if (preview.length < 24) preview.push(row);
+      }
+    }
+
+    const mailRows = this.db.prepare(`SELECT root_task_id AS rootId, from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
+      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
+      CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
+        AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
+          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+        THEN 1 ELSE 0 END AS isUserFollowup
+      FROM agent_mailbox
+      WHERE root_task_id IN (SELECT value FROM json_each(?))`).all(scope) as {
+      rootId: string; fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
+    }[];
+    for (const row of mailRows) {
+      const list = mailParticipantsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else mailParticipantsByRoot.set(row.rootId, [row]);
+    }
+
+    const docRows = this.db.prepare(`SELECT root_task_id AS rootId, id, title, current_revision AS revision, updated_at AS updatedAt
+      FROM matter_documents
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND author_type != 'user'
+      ORDER BY updated_at DESC`).all(scope) as {
+      rootId: string; id: string; title: string; revision: number; updatedAt: number;
+    }[];
+    for (const row of docRows) {
+      const list = latestDocsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else latestDocsByRoot.set(row.rootId, [row]);
+    }
+
+    const stagedRows = this.db.prepare(`SELECT matter_id AS rootId, COUNT(*) AS cnt
+      FROM staged_actions
+      WHERE matter_id IN (SELECT value FROM json_each(?)) AND status IN ('staged', 'failed')
+      GROUP BY matter_id`).all(scope) as { rootId: string; cnt: number }[];
+    for (const row of stagedRows) pendingStagedCounts.set(row.rootId, Number(row.cnt ?? 0));
+
+    return {
+      pendingDecisionCounts,
+      subtaskStats,
+      activeMatterIds,
+      childArtRowsByRoot,
+      subtasksPreviewByRoot,
+      childParticipantsByRoot,
+      mailParticipantsByRoot,
+      latestDocsByRoot,
+      pendingStagedCounts,
+      linkedSignalEntities,
     };
+  }
+
+  private buildMatterSummaries(tasks: readonly BackgroundTask[], preview = true, omitAttempts = false): MatterSummary[] {
+    if (tasks.length === 0) return [];
+    if (tasks.length === 1) return [this.buildMatterSummary(tasks[0]!, preview, omitAttempts)];
+    const batch = this.prefetchMatterSummaryBatch(tasks);
+    return tasks.map((t) => this.buildMatterSummary(t, preview, omitAttempts, batch));
+  }
+
+  private buildMatterSummary(
+    task: BackgroundTask,
+    preview = true,
+    omitAttempts = false,
+    batch?: ReturnType<AgentStore["prefetchMatterSummaryBatch"]>,
+  ): MatterSummary {
+    const enriched = this.withTaskResults(task, preview, omitAttempts);
+    const isSavedWork = this.background.taskRequestId(enriched.id)?.startsWith("saved-work:");
+    const resolvedOwner = enriched.assigneeAgentId
+      ? this.workspace.findResolvedAgent(enriched.assigneeAgentId, enriched.orgId)
+      : (isSavedWork ? undefined : this.workspace.findPrimaryPartner(enriched.orgId));
+    const ownerAgentId = resolvedOwner?.id
+      ?? (isSavedWork ? "" : (enriched.assigneeAgentId ?? this.workspace.findPrimaryPartner()?.id ?? DEFAULT_AGENT_ID));
+    const pendingDecisionCount = batch
+      ? (batch.pendingDecisionCounts.get(task.id) ?? 0)
+      : Number((this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
+          WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number })?.n ?? 0);
+    const subRow = batch
+      ? batch.subtaskStats.get(task.id)
+      : (this.db.prepare(`SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN status != 'stopped' THEN 1 ELSE 0 END) AS activeTotal,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as {
+          total: number;
+          activeTotal: number | null;
+          done: number | null;
+        });
     const subtaskCount = Number(subRow?.total ?? 0);
     const activeSubtaskCount = Number(subRow?.activeTotal ?? 0);
     const completedSubtaskCount = Number(subRow?.done ?? 0);
-    const pendingDecisionCount = Number(pendingRow?.n ?? 0);
     const activeAsyncCommands = this.activeAsyncCommandsResolver?.(task.id) ?? [];
     const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
     const activeWakeupWatches = this.activeWakeupWatchesResolver?.(task.id) ?? [];
     const hasActiveWakeupWatches = activeWakeupWatches.some((w) => w.status === "active");
-    const hasDbLiveWork = this.background.hasActiveMatterWork(task.id);
+    const hasDbLiveWork = batch
+      ? batch.activeMatterIds.has(task.id)
+      : this.background.hasActiveMatterWork(task.id);
     const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasActiveWakeupWatches;
     const rawPhase = enriched.matterPhase;
     const isRawActivePhase = rawPhase === "running"
@@ -2487,14 +2648,16 @@ export class AgentStore {
       artifactIds.add(art.id);
       if (!latestArtifact || art.createdAt >= latestArtifact.createdAt) latestArtifact = art;
     }
-    const childArtRows = this.db.prepare(`SELECT a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
-      FROM artifacts a
-      JOIN runs r ON r.id = a.run_id
-      JOIN messages u ON u.id = r.user_id
-      WHERE a.run_id IN (
-        SELECT run_id FROM background_tasks
-        WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
-      )`).all(task.id, task.id) as { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[];
+    const childArtRows = batch
+      ? (batch.childArtRowsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
+          FROM artifacts a
+          JOIN runs r ON r.id = a.run_id
+          JOIN messages u ON u.id = r.user_id
+          WHERE a.run_id IN (
+            SELECT run_id FROM background_tasks
+            WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
+          )`).all(task.id, task.id) as { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[]);
     if (childArtRows.length > 0) {
       const inputIdsByRun = new Map<string, Set<string>>();
       for (const row of childArtRows) {
@@ -2517,7 +2680,6 @@ export class AgentStore {
       if (matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
       if (matterPhase === "recovering") return "负责人正在排查内部异常并重新调度";
       if (matterPhase === "completed") {
-        if (legacyPartnerCreation(enriched.partnerCreation) && !enriched.runId) return "已创建伙伴";
         const excerpt = extractReadableSummary(enriched.result?.text, 140);
         return excerpt || "已全部完成并整理最终交付";
       }
@@ -2544,12 +2706,14 @@ export class AgentStore {
 
     const cleanBossSummary = extractReadableSummary(enriched.bossSummary, 140);
 
-    const subtasksPreview = (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
-      FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
-      ORDER BY created_at ASC, rowid ASC LIMIT 24`).all(task.id, task.id) as {
-      id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
-    }[]).map((row) => ({
+    const subtasksPreview = (batch
+      ? (batch.subtasksPreviewByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
+          ORDER BY created_at ASC, rowid ASC LIMIT 24`).all(task.id, task.id) as {
+          id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
+        }[])).map((row) => ({
       id: row.id,
       title: row.title,
       status: row.status,
@@ -2557,27 +2721,34 @@ export class AgentStore {
       ...(row.assigneeAgentId ? { assigneeAgentId: row.assigneeAgentId } : {}),
     }));
 
-    const collaboratorSet = new Set<string>(
-      (enriched.collaboratorIds ?? []).filter((id) => Boolean(id) && id !== ownerAgentId),
-    );
-    const childParticipants = this.db.prepare(`SELECT assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
-      FROM background_tasks
-      WHERE root_task_id = ? AND id != ?`).all(task.id, task.id) as {
-      assigneeAgentId: string | null; reviewerAgentId: string | null;
-    }[];
+    const collaboratorSet = new Set<string>();
+    const childParticipants = batch
+      ? (batch.childParticipantsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT assignee_agent_id AS assigneeAgentId
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ?`).all(task.id, task.id) as {
+          assigneeAgentId: string | null;
+        }[]);
     for (const row of childParticipants) {
       if (row.assigneeAgentId && row.assigneeAgentId !== ownerAgentId) collaboratorSet.add(row.assigneeAgentId);
-      if (row.reviewerAgentId && row.reviewerAgentId !== ownerAgentId) collaboratorSet.add(row.reviewerAgentId);
     }
     let turnStartedAt = task.createdAt;
-    const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
-      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt
-      FROM agent_mailbox
-      WHERE root_task_id = ?`).all(task.id) as {
-      fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null;
-    }[];
+    let userIntervened = false;
+    const mailParticipants = batch
+      ? (batch.mailParticipantsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
+          CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
+          CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
+            AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
+              NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+            THEN 1 ELSE 0 END AS isUserFollowup
+          FROM agent_mailbox
+          WHERE root_task_id = ?`).all(task.id) as {
+          fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
+        }[]);
     for (const row of mailParticipants) {
       if (row.instructionAt) turnStartedAt = Math.max(turnStartedAt, row.instructionAt);
+      if (row.isUserFollowup) userIntervened = true;
       if (row.fromAgentId && row.fromAgentId !== ownerAgentId) collaboratorSet.add(row.fromAgentId);
       if (row.toAgentId && row.toAgentId !== ownerAgentId) collaboratorSet.add(row.toAgentId);
     }
@@ -2609,10 +2780,12 @@ export class AgentStore {
     // Only read indexed metadata of the most recent document, never its full contents.
     let latestDeliverable: MatterSummary["latestDeliverable"];
     if (interactionState === "needs_review" && effectiveMatterPhase === "completed") {
-      const doc = this.db.prepare(`SELECT id, title, current_revision AS revision, updated_at AS updatedAt
-        FROM matter_documents WHERE root_task_id = ? AND updated_at >= ? AND author_type != 'user'
-        ORDER BY updated_at DESC LIMIT 1`).get(task.id, turnStartedAt) as
-        { id: string; title: string; revision: number; updatedAt: number } | undefined;
+      const doc = batch
+        ? (batch.latestDocsByRoot.get(task.id) ?? []).find((d) => d.updatedAt >= turnStartedAt)
+        : (this.db.prepare(`SELECT id, title, current_revision AS revision, updated_at AS updatedAt
+            FROM matter_documents WHERE root_task_id = ? AND updated_at >= ? AND author_type != 'user'
+            ORDER BY updated_at DESC LIMIT 1`).get(task.id, turnStartedAt) as
+            { id: string; title: string; revision: number; updatedAt: number } | undefined);
       if (doc && (!latestArtifact || doc.updatedAt > latestArtifact.createdAt)) {
         latestDeliverable = { kind: "document", id: doc.id, title: doc.title, revision: doc.revision };
       } else if (latestArtifact && latestArtifact.createdAt >= turnStartedAt) {
@@ -2620,16 +2793,81 @@ export class AgentStore {
       }
     }
 
-    const pendingStagedActions = this.stagedActions.list({
-      matterId: task.id,
-      status: ["staged", "failed"],
-      limit: 50,
-    });
-    const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
+    const pendingStagedActionCount = batch
+      ? (batch.pendingStagedCounts.get(task.id) ?? 0)
+      : this.stagedActions.list({
+          matterId: task.id,
+          status: ["staged", "failed"],
+          limit: 50,
+        }).length;
+    const linkedSignalEntity = batch
+      ? batch.linkedSignalEntities.get(task.id)
+      : this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
     const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
+    const resolvedTask = linkedSignalEntity?.flowId
+      && (!enriched.automationSource
+        || (enriched.automationSource.kind === "signal_flow" && enriched.automationSource.ruleId !== linkedSignalEntity.flowId))
+      ? { ...enriched, automationSource: { kind: "signal_flow" as const, ruleId: linkedSignalEntity.flowId } }
+      : enriched;
+    const rawAutomationSource = resolvedTask.automationSource
+      ?? (resolvedTask.scheduleId ? { kind: "schedule" as const, ruleId: resolvedTask.scheduleId } : undefined);
+    let automationOrigin: MatterAutomationOrigin | undefined;
+    if (rawAutomationSource && !linkedSignalEntity) {
+      if (rawAutomationSource.kind === "schedule") {
+        const schedRow = this.db.prepare(
+          `SELECT title, cadence, starts_at AS startsAt, enabled FROM task_schedules WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as {
+          title: string; cadence: TaskScheduleCadence; startsAt: number; enabled: number;
+        } | undefined;
+        automationOrigin = {
+          kind: "schedule",
+          ruleId: rawAutomationSource.ruleId,
+          ...(schedRow?.title ? { ruleTitle: schedRow.title } : {}),
+          ...(schedRow ? {
+            scheduleCadence: schedRow.cadence,
+            scheduleStartsAt: schedRow.startsAt,
+            scheduleEnabled: Boolean(schedRow.enabled),
+          } : { ruleDeleted: true }),
+          triggeredAt: enriched.scheduledAt ?? enriched.createdAt,
+        };
+      } else if (rawAutomationSource.kind === "watcher") {
+        const watchRow = this.db.prepare(
+          `SELECT title, folder_path AS folderPath FROM folder_watchers WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as { title: string; folderPath: string } | undefined;
+        automationOrigin = {
+          kind: "watcher",
+          ruleId: rawAutomationSource.ruleId,
+          ...(watchRow?.title ? { ruleTitle: watchRow.title } : {}),
+          ...(watchRow?.folderPath ? { ruleTarget: watchRow.folderPath } : {}),
+          ...(!watchRow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      } else if (rawAutomationSource.kind === "github_watcher") {
+        const ghRow = this.db.prepare(
+          `SELECT title, repo FROM github_watchers WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as { title: string; repo: string } | undefined;
+        automationOrigin = {
+          kind: "github_watcher",
+          ruleId: rawAutomationSource.ruleId,
+          ...(ghRow?.title ? { ruleTitle: ghRow.title } : {}),
+          ...(ghRow?.repo ? { ruleTarget: ghRow.repo } : {}),
+          ...(!ghRow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      } else {
+        const flow = this.signalFlows.getFlow(rawAutomationSource.ruleId);
+        automationOrigin = {
+          kind: "signal_flow",
+          ruleId: rawAutomationSource.ruleId,
+          ...(flow?.title ? { ruleTitle: flow.title } : {}),
+          ...(!flow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      }
+    }
 
     return {
-      task: enriched,
+      task: resolvedTask,
       ownerAgentId,
       collaboratorIds: [...collaboratorSet],
       matterPhase: effectiveMatterPhase,
@@ -2640,6 +2878,7 @@ export class AgentStore {
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
       ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
       ...(enriched.workingLedger ? { workingLedger: enriched.workingLedger } : {}),
+      ...(enriched.executionPlan ? { executionPlan: enriched.executionPlan } : {}),
       progressDone,
       progressTotal,
       bossSummary: cleanBossSummary || fallbackSummary,
@@ -2651,7 +2890,9 @@ export class AgentStore {
       hasActiveTaskWork: hasDbLiveWork,
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
-      ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),
+      ...(pendingStagedActionCount > 0 ? { pendingStagedActionCount } : {}),
+      ...(userIntervened ? { userIntervened: true } : {}),
+      ...(automationOrigin ? { automationOrigin } : {}),
       ...(linkedSignalEntity ? {
         signalOrigin: {
           ...(linkedSignalEntity.flowId ? { flowId: linkedSignalEntity.flowId } : {}),
@@ -2668,7 +2909,7 @@ export class AgentStore {
   }
 
   listMatters(filter: MatterListFilter = {}): MatterSummary[] {
-    return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
+    return this.buildMatterSummaries(this.background.listMatters(filter), true);
   }
 
   listAutomationMatters(filter: {
@@ -2679,7 +2920,7 @@ export class AgentStore {
     limit?: number;
     page?: { after?: AutomationTaskCursor };
   } = {}): MatterSummary[] {
-    return this.background.listAutomationMatters(filter).map((t) => this.buildMatterSummary(t, true));
+    return this.buildMatterSummaries(this.background.listAutomationMatters(filter), true);
   }
 
   setMatterProject(taskOrRootId: string, projectId: string | null): MatterSummary {
@@ -2699,11 +2940,8 @@ export class AgentStore {
   }
 
   private changeMatterOwner(root: BackgroundTask, ownerAgentId: string): BackgroundTask {
-    if (root.taskKind !== "matter") throw new Error("只能更换主任务的负责人。");
-    if (legacyPartnerCreation(root.partnerCreation) && !this.background.hasPartnerContinuation(root.id)) {
-      throw new Error("请先完成伙伴创建并开始对话。");
-    }
-    const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+    if (root.taskKind !== "matter") throw new Error("只能更新主任务的执行伙伴。");
+    const previousOwnerId = root.assigneeAgentId;
     const owner = this.workspace.findAgent(ownerAgentId);
     const orgId = root.orgId ?? this.workspace.getChannel(root.channelId ?? DEFAULT_CHANNEL_ID).orgId;
     if (!owner || owner.archived || owner.orgId !== orgId) {
@@ -2733,7 +2971,7 @@ export class AgentStore {
       const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
       const root = rootId === task.id ? task : this.background.task(rootId);
       const updated = this.changeMatterOwner(root, ownerAgentId);
-      const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+      const previousOwnerId = root.assigneeAgentId;
       if (previousOwnerId !== ownerAgentId) {
         const nextOwner = this.workspace.getAgent(ownerAgentId);
         this.workspace.sendMail({
@@ -2756,6 +2994,30 @@ export class AgentStore {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const updated = this.background.setMatterSafetyMode(rootId, mode);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
+  setMatterReasoningEffort(taskOrRootId: string, effort: ReasoningEffortLevel | null): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const updated = this.background.setMatterReasoningEffort(rootId, effort);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
+  setMatterRuntime(
+    taskOrRootId: string,
+    patch: {
+      runtimeProviderId?: string | null;
+      runtimeModel?: string | null;
+      reasoningEffort?: ReasoningEffortLevel | null;
+      runtimeRoutingMeta?: import("./protocol.ts").RuntimeRoutingMeta | null;
+    },
+  ): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const updated = this.background.setMatterRuntime(rootId, patch);
     if (!updated) throw new Error("找不到这项任务。");
     return this.buildMatterSummary(updated, true);
   }
@@ -2796,6 +3058,155 @@ export class AgentStore {
     return this.background.applyAutoGeneratedMatterTitle(rootId, cleanTitle);
   }
 
+  /** Read the entire turn index without fetching earlier pages, execution prompts or traces. */
+  getMatterNavigation(taskOrRootId: string): MatterNavigation {
+    const target = this.db.prepare(`SELECT CASE WHEN task_kind = 'matter' THEN id ELSE root_task_id END AS rootId
+      FROM background_tasks WHERE id = ?`).get(taskOrRootId);
+    if (typeof target?.rootId !== "string") throw new Error("找不到这项任务。");
+    const rootId = target.rootId;
+    const root = this.background.task(rootId);
+    if (root.taskKind !== "matter") throw new Error("找不到这项任务。");
+
+    // Only the original instruction belongs in a preview. A follow-up's task text
+    // is an execution prompt and can include the entire previous conversation.
+    const rows = this.db.prepare(`SELECT t.id, t.status, t.created_at AS createdAt, t.updated_at AS updatedAt,
+      t.finished_at AS finishedAt, t.attachments, t.error = '已取消排队' AS cancelled,
+      r.id AS runId, r.status AS runStatus, r.created_at AS startedAt, r.updated_at AS runUpdatedAt,
+      r.error AS runError, substr(a.text, 1, ?) AS reply
+      FROM background_tasks t LEFT JOIN runs r ON r.id = t.run_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE t.id = ? OR (t.root_task_id = ? AND (t.task_kind = 'followup' OR substr(t.request_id, 1, 14) = 'boss-instruct:'))
+      ORDER BY t.created_at, t.rowid`).all(NAVIGATION_PREVIEW_CHARS, rootId, rootId) as unknown as Array<{
+        id: string; status: BackgroundTask["status"]; createdAt: number; updatedAt: number;
+        finishedAt: number | null; attachments: string; cancelled: number | null;
+        runId: string | null; runStatus: RunStatus | null; startedAt: number | null; runUpdatedAt: number | null;
+        runError: string | null; reply: string | null;
+      }>;
+    const mailRows = this.db.prepare(`SELECT id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, substr(body, 1, ?) AS body, artifact_ids_json, metadata_json, read_at, hop_count, created_at
+      FROM agent_mailbox WHERE (root_task_id = ? OR task_id = ?) AND kind = 'boss_instruction'
+      ORDER BY created_at, rowid`).all(NAVIGATION_PREVIEW_CHARS, rootId, rootId) as unknown as MailboxRow[];
+    const mailItems = this.matterMailItems(mailRows.map(mailFromRow));
+    for (const item of mailItems.values()) {
+      // Leave classification to the same renderer as a hydrated page. Do not
+      // copy arbitrary action payloads or internal context into the index.
+      const meta: Record<string, unknown> = { createdAt: item.at };
+      for (const key of ["followupTaskId", "deliveryMode", "steeredTaskId", "reviewTaskId", "approvalId",
+        "actionId", "triggerKind", "retryRuntimeProviderId", "retryRuntimeName", "emptyText", "displayAt"]) {
+        const value = item.metadata?.[key];
+        if (typeof value === "string") meta[key] = value.slice(0, 160);
+        else if (typeof value === "boolean" || typeof value === "number") meta[key] = value;
+      }
+      item.metadata = meta;
+      // These system turns carry host wake-up prompts instead of user text.
+      // The trigger and task IDs alone preserve their place in the thread.
+      if (meta.triggerKind === "async_command_completed" || meta.triggerKind === "async_wakeup_triggered") {
+        item.body = "";
+      }
+    }
+
+    const outputRows = this.db.prepare(`SELECT f.run_id AS runId, f.id, f.name, f.mime_type AS mimeType, f.size, f.created_at AS createdAt
+      FROM artifacts f JOIN runs r ON r.id = f.run_id JOIN messages u ON u.id = r.user_id
+      WHERE f.run_id IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = f.id)
+      ORDER BY f.rowid`).all(JSON.stringify(rows.flatMap(row => row.runId ? [row.runId] : []))) as unknown as ArtifactRecord[];
+    const outputs = new Map<string, Artifact[]>();
+    for (const { runId, ...file } of outputRows) {
+      if (!runId) continue;
+      const files = outputs.get(runId) ?? [];
+      files.push(file);
+      outputs.set(runId, files);
+    }
+    const task: BackgroundTask = {
+      id: root.id, title: root.title, text: root.text.slice(0, NAVIGATION_PREVIEW_CHARS),
+      status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
+      ...(root.attachmentIds ? { attachmentIds: root.attachmentIds } : {}),
+      ...(root.finishedAt !== undefined ? { finishedAt: root.finishedAt } : {}),
+      ...(root.result ? { result: root.result } : {}),
+    };
+    const runsByTask: Record<string, MatterRunSummary> = {};
+    const followups: BackgroundTask[] = [];
+    for (const row of rows) {
+      const turn: BackgroundTask = row.id === rootId ? task : {
+        id: row.id, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt, title: "", text: "",
+        attachmentIds: parseJson<string[]>(row.attachments, []),
+        ...(row.finishedAt !== null ? { finishedAt: row.finishedAt } : {}),
+        ...(row.cancelled ? { error: "已取消排队" } : {}),
+      };
+      if (turn !== task) followups.push(turn);
+      if (!row.runId || !row.runStatus || row.startedAt === null || row.runUpdatedAt === null) continue;
+      runsByTask[turn.id] = {
+        runId: row.runId, taskId: turn.id, status: row.runStatus, startedAt: row.startedAt, updatedAt: row.runUpdatedAt,
+        durationMs: Math.max(0, (row.finishedAt ?? row.runUpdatedAt) - row.startedAt), tools: [], cliLogCount: 0,
+      };
+      if (row.finishedAt !== null || (turn !== task && row.status === "running")) {
+        const text = hasFilteredReply(row.runStatus, row.runError) ? "" : row.reply ?? "";
+        const artifacts = outputs.get(row.runId) ?? [];
+        if (text || artifacts.length) turn.result = { text, artifacts };
+      }
+    }
+    const legacy = partnerCreationTimeline(root).map(item => ({ ...item, body: item.body.slice(0, NAVIGATION_PREVIEW_CHARS) }));
+    // projectMatterTurns advances the sort time after every follow-up. This preserves
+    // the SQL cursor order even when many turns share a millisecond or finish out of order.
+    const timeline = this.projectMatterTurns({ task }, followups, runsByTask, [...legacy, ...mailItems.values()], mailItems, { page: {} });
+    // Sorting needs the start/end of every run, but the rail only needs run
+    // presence for queued, cancelled and live items. Completed traces stay on their pages.
+    for (const row of rows) {
+      if (row.status !== "queued" && row.status !== "stopped" && row.status !== "running") delete runsByTask[row.id];
+    }
+    const inputIds = new Set(task.attachmentIds ?? []);
+    for (const item of mailItems.values()) for (const id of item.artifactIds ?? []) inputIds.add(id);
+    const inputArtifacts = this.db.prepare(`SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
+      FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+      .all(JSON.stringify([...inputIds])) as unknown as Artifact[];
+    return { task, timeline, runsByTask, inputArtifacts, artifacts: [...outputs.values()].flat(), pageSize: REMOTE_CONVERSATION_PAGE_SIZE };
+  }
+
+  getMatterUsage(taskId: string, now = Date.now()) {
+    const task = this.background.task(taskId);
+    const rootId = task.rootTaskId ?? task.id;
+    const sigRow = this.db.prepare(`SELECT
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), 0) || ':' || SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END)
+        FROM background_tasks WHERE id = ? OR root_task_id = ?) AS tasksSig,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(resolved_at, created_at)), 0) || ':' || SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
+        FROM approval_requests WHERE root_task_id = ? OR task_id = ?) AS approvalsSig,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), 0)
+        FROM usage_ledger WHERE root_task_id = ?) AS ledgerSig`).get(rootId, rootId, rootId, rootId, rootId) as {
+      tasksSig: string; approvalsSig: string; ledgerSig: string;
+    };
+    const sig = `${sigRow.tasksSig}|${sigRow.approvalsSig}|${sigRow.ledgerSig}`;
+    const hit = this.matterUsageCache.get(rootId);
+    if (hit && hit.sig === sig && !hit.usage.running && !hit.usage.waitingForHuman) {
+      this.matterUsageCache.delete(rootId);
+      this.matterUsageCache.set(rootId, hit);
+      return hit.usage;
+    }
+    const usage = readMatterUsage(this.db, rootId, now, (runIds) => {
+      const result = new Map<string, ReturnType<typeof timeline>>();
+      if (!runIds.length) return result;
+      const rows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?)) AND kind IN (${runActivityKinds(true)})
+        ORDER BY seq`).all(JSON.stringify(runIds)) as unknown as (ActivityEvent & { runId: string })[];
+      const grouped = new Map<string, ActivityEvent[]>();
+      for (const row of rows) {
+        const list = grouped.get(row.runId);
+        if (list) list.push(row);
+        else grouped.set(row.runId, [row]);
+      }
+      for (const [rid, evs] of grouped) result.set(rid, timeline(evs));
+      return result;
+    });
+    if (!usage.running && !usage.waitingForHuman) {
+      this.matterUsageCache.set(rootId, { sig, usage });
+      if (this.matterUsageCache.size > 128) {
+        const oldest = this.matterUsageCache.keys().next().value;
+        if (oldest !== undefined) this.matterUsageCache.delete(oldest);
+      }
+    } else {
+      this.matterUsageCache.delete(rootId);
+    }
+    return usage;
+  }
+
   getMatterXray(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -2815,7 +3226,7 @@ export class AgentStore {
     const subtasks = this.background.listSubtasksForMatter(rootId, false, window)
       .map((subtask) => this.withTaskResults(subtask, false, Boolean(page)));
     const followups = (page?.followups ?? this.background.listFollowupsForMatter(rootId)).map((f) => {
-      const result = f.runId && f.finishedAt !== undefined ? this.taskResult(f.runId) : undefined;
+      const result = f.runId && (f.finishedAt !== undefined || f.status === "running") ? this.taskResult(f.runId) : undefined;
       return result ? { ...f, result } : f;
     });
     const headPage = Boolean(page?.nextCursor && !threadPage?.before);
@@ -2823,10 +3234,11 @@ export class AgentStore {
     const overviewSubtasks = subtasksById
       ? this.background.listMatterSubtaskMetadata(rootId).map((subtask) => subtasksById.get(subtask.id) ?? subtask)
       : subtasks;
-    const allIds = [rootId, ...subtasks.map((s) => s.id)];
-    const edges = this.workspace.listDependenciesForTasks(overviewSubtasks === subtasks
-      ? allIds
-      : [rootId, ...overviewSubtasks.map(({ id }) => id)]);
+    const allIds = [rootId, ...subtasks.map((s) => s.id), ...followups.map((f) => f.id)];
+    const edgeTaskIds = overviewSubtasks === subtasks
+      ? [rootId, ...subtasks.map((s) => s.id)]
+      : [rootId, ...overviewSubtasks.map(({ id }) => id)];
+    const edges = this.workspace.listDependenciesForTasks(edgeTaskIds);
     const approvals = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
     const pending = page && !threadPage.before
       ? this.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 50 })
@@ -2855,33 +3267,41 @@ export class AgentStore {
 
       const cachedMetaByRun = new Map<string, {
         tools: ToolExecution[];
+        mediaTools?: ToolExecution[];
         cliLogCount: number;
+        traceCount?: number;
+        traceStepTimes?: number[];
+        traceDigest?: RunTraceDigest;
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
+        reasoningEffort?: ReasoningEffortLevel;
+        sessionMode?: MatterRunSessionMode;
         usage?: RunUsage;
       }>();
-      const traceCounts = page ? this.readTraceCounts(runIds) : undefined;
+      const cacheVariant = page ? "page" : "full";
       const uncachedRunIds: string[] = [];
       const runningRunIds: string[] = [];
       for (const r of runRows) {
-        if (r.status === "running") runningRunIds.push(r.id);
-        if (page) continue;
         if (r.status === "running") {
+          runningRunIds.push(r.id);
           uncachedRunIds.push(r.id);
           continue;
         }
+        const cacheKey = `${r.id}|${cacheVariant}`;
         const sig = `${r.status}|${r.updatedAt}|${r.error ?? ""}`;
-        const hit = this.completedMatterRunCache.get(r.id);
+        const hit = this.completedMatterRunCache.get(cacheKey);
         if (hit && hit.sig === sig) {
           // Promote to MRU position
-          this.completedMatterRunCache.delete(r.id);
-          this.completedMatterRunCache.set(r.id, hit);
+          this.completedMatterRunCache.delete(cacheKey);
+          this.completedMatterRunCache.set(cacheKey, hit);
           cachedMetaByRun.set(r.id, hit);
         } else {
           uncachedRunIds.push(r.id);
         }
       }
+      const traceSummaries = page && uncachedRunIds.length > 0 ? this.readTraceSummaries(uncachedRunIds) : undefined;
+      const pagedMediaToolsByRun = page && uncachedRunIds.length > 0 ? this.readPagedMediaTools(uncachedRunIds) : undefined;
 
       const activityByRun = new Map<string, ReturnType<typeof timeline>>();
       const toolsByRun = new Map<string, ToolExecution[]>();
@@ -2889,9 +3309,17 @@ export class AgentStore {
 
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
-        const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
-          CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
-          CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
+        const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+          CASE
+            WHEN input IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN input
+            ELSE substr(input, 1, 1601)
+          END AS input,
+          CASE
+            WHEN output IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN output
+            ELSE substr(output, 1, 2001)
+          END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
           .all(uncachedJson) as {
             runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
@@ -2902,7 +3330,7 @@ export class AgentStore {
           created_at AS createdAt, payload
           FROM events
           WHERE run_id IN (SELECT value FROM json_each(?))
-            AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+            AND kind IN (${runActivityKinds(Boolean(page))})
           ORDER BY seq ASC`)
           .all(uncachedJson) as unknown as (ActivityEvent & { runId: string })[];
 
@@ -2924,6 +3352,13 @@ export class AgentStore {
         for (const tr of toolRows) {
           const list = toolsByRun.get(tr.runId) ?? [];
           const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
+          const isMedia = isMediaToolName(tr.name, tr.input ?? undefined);
+          const boundedInput = tr.input ? boundMediaAwareToolPayload(tr.name, tr.input, 1_600) : undefined;
+          const boundedOutput = tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined;
+          const mediaDeferred = Boolean(
+            isMedia
+            && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output)),
+          );
           list.push({
             id: tr.id,
             name: tr.name,
@@ -2931,17 +3366,16 @@ export class AgentStore {
             ...(tr.label ? { label: tr.label } : {}),
             status: tr.status,
             ...(tr.error ? { error: tr.error } : {}),
-            ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-            ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+            ...(boundedInput ? { input: boundedInput } : {}),
+            ...(boundedOutput ? { output: boundedOutput } : {}),
+            ...(mediaDeferred ? { outputDeferred: true as const } : {}),
           });
           toolsByRun.set(tr.runId, list);
         }
-      }
-      const cliCountIds = page ? runIds : uncachedRunIds;
-      if (cliCountIds.length > 0) {
+
         const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
           FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-          .all(JSON.stringify(cliCountIds)) as { runId: string; count: number }[];
+          .all(uncachedJson) as { runId: string; count: number }[];
         for (const row of cliCounts) cliCountByRun.set(row.runId, row.count);
       }
 
@@ -2962,25 +3396,40 @@ export class AgentStore {
 
       const runById = new Map(runRows.map((r) => [r.id, r]));
       for (const r of runRows) {
-        if (page || r.status === "running" || cachedMetaByRun.has(r.id)) continue;
+        if (r.status === "running" || cachedMetaByRun.has(r.id)) continue;
         const runActivity = activityByRun.get(r.id);
         const runUsage = runActivity?.usage;
         const runtimeProviderId = runActivity?.runtimeProviderId;
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
+        const reasoningEffort = runActivity?.reasoningEffort;
+        const sessionMode = runActivity?.sessionMode;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const pagedMedia = pagedMediaToolsByRun?.get(r.id);
+        const traceSummary = traceSummaries?.get(r.id);
+        const tools = toolsByRun.get(r.id) ?? [];
+        const traceDigest = traceSummaries
+          ? traceSummary?.digest
+          : buildRunTraceDigest(tools);
+        const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
-          tools: toolsByRun.get(r.id) ?? [],
+          tools,
+          ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
+          ...(traceSummaries ? { traceCount: traceSummary?.count ?? 0 } : {}),
+          ...(traceSummaries && traceSummary?.stepTimes.length ? { traceStepTimes: traceSummary.stepTimes } : {}),
+          ...(traceDigest ? { traceDigest } : {}),
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(sessionMode ? { sessionMode } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
         };
         cachedMetaByRun.set(r.id, entry);
-        this.completedMatterRunCache.set(r.id, entry);
-        if (this.completedMatterRunCache.size > 400) {
+        this.completedMatterRunCache.set(cacheKey, entry);
+        if (this.completedMatterRunCache.size > 600) {
           const oldest = this.completedMatterRunCache.keys().next().value;
           if (oldest !== undefined) this.completedMatterRunCache.delete(oldest);
         }
@@ -2997,14 +3446,23 @@ export class AgentStore {
         const runUsage = cached ? cached.usage : runActivity?.usage;
         const runtimeProviderId = cached ? cached.runtimeProviderId : runActivity?.runtimeProviderId;
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
+        const reasoningEffort = cached ? cached.reasoningEffort : runActivity?.reasoningEffort;
+        const sessionMode = cached ? cached.sessionMode : runActivity?.sessionMode;
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
+        const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
         const cliLogCount = cached ? cached.cliLogCount : (cliCountByRun.get(r.id) ?? 0);
         // While a run is still running, runs.updated_at is not updated per tool/log;
         // reflect the latest recorded event timestamp so chronological placement tracks live progress.
         const effectiveUpdatedAt = r.status === "running"
           ? Math.max(r.updatedAt, lastEventAtByRun.get(r.id) ?? r.createdAt)
           : r.updatedAt;
+        const traceStepTimes = page
+          ? (cached ? cached.traceStepTimes : traceSummaries?.get(r.id)?.stepTimes)
+          : undefined;
+        const traceDigest = cached
+          ? cached.traceDigest
+          : (page ? traceSummaries?.get(r.id)?.digest : buildRunTraceDigest(tools));
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
@@ -3013,6 +3471,8 @@ export class AgentStore {
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(sessionMode ? { sessionMode } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
           updatedAt: effectiveUpdatedAt,
@@ -3020,32 +3480,18 @@ export class AgentStore {
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
           ...(thinking.length ? { thinking } : {}),
-          ...(traceCounts ? { traceCount: traceCounts.get(r.id) ?? 0 } : {}),
+          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceSummaries?.get(r.id)?.count ?? 0) } : {}),
+          ...(traceStepTimes?.length ? { traceStepTimes } : {}),
+          ...(traceDigest ? { traceDigest } : {}),
           tools,
+          ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
         };
       }
     }
 
-    let matterTimeline: MatterTimelineItem[] = rootTurnIncluded ? partnerCreationTimeline(rootTask) : [];
-    const mailTimelineItemById = new Map<string, MatterTimelineItem>();
-    for (const m of mails) {
-      const item: MatterTimelineItem = {
-        id: `mail:${m.id}`,
-        kind: "mail",
-        at: m.createdAt,
-        ...(m.taskId ? { taskId: m.taskId } : {}),
-        ...(m.fromAgentId ? { fromAgentId: m.fromAgentId } : {}),
-        ...(m.toAgentId ? { toAgentId: m.toAgentId } : {}),
-        subKind: m.kind,
-        title: m.subject,
-        body: m.body,
-        ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
-        ...(m.metadata ? { metadata: m.metadata } : {}),
-      };
-      matterTimeline.push(item);
-      mailTimelineItemById.set(m.id, item);
-    }
+    const mailTimelineItemById = this.matterMailItems(mails);
+    const matterTimeline = [...(rootTurnIncluded ? partnerCreationTimeline(rootTask) : []), ...mailTimelineItemById.values()];
     const reviewsByTask: Record<string, TaskReview[]> = {};
     for (const r of reviews) {
       (reviewsByTask[r.taskId] ??= []).push(r);
@@ -3054,11 +3500,17 @@ export class AgentStore {
         kind: "review",
         at: r.decidedAt ?? r.createdAt,
         taskId: r.taskId,
-        fromAgentId: r.reviewerAgentId,
         subKind: r.verdict,
-        title: `第 ${r.round} 轮质量审校`,
-        body: r.summary || (r.issues.length ? r.issues.join("\n") : "等待审校结果"),
-        metadata: { round: r.round, issues: r.issues, verdict: r.verdict },
+        title: `第 ${r.round} 轮跨引擎复核${r.reviewerLabel ? `（${r.reviewerLabel}）` : ""}`,
+        body: r.summary || (r.issues.length ? r.issues.join("\n") : "等待复核结果"),
+        metadata: {
+          round: r.round,
+          issues: r.issues,
+          verdict: r.verdict,
+          ...(r.reviewerRuntimeProviderId ? { reviewerRuntimeProviderId: r.reviewerRuntimeProviderId } : {}),
+          ...(r.reviewerModel ? { reviewerModel: r.reviewerModel } : {}),
+          ...(r.reviewerLabel ? { reviewerLabel: r.reviewerLabel } : {}),
+        },
       });
     }
     const completedLeadTurnWindows: { startedAt: number; endedAt: number }[] = [];
@@ -3204,17 +3656,30 @@ export class AgentStore {
 
       let matchedReview: TaskReview | undefined;
       if (isReviewTurn) {
-        const roundMatch = /^review:(.+):round:(\d+)$/.exec(reviewRequestId);
-        if (roundMatch) {
-          const parentId = roundMatch[1]!;
-          const roundNum = Number(roundMatch[2]);
-          matchedReview = (reviewsByTask[parentId] ?? []).find(
-            (r) => r.round === roundNum && (!sub.assigneeAgentId || r.reviewerAgentId === sub.assigneeAgentId),
-          );
-        } else if (sub.parentTaskId) {
-          matchedReview = (reviewsByTask[sub.parentTaskId] ?? []).find(
-            (r) => !sub.assigneeAgentId || r.reviewerAgentId === sub.assigneeAgentId,
-          );
+        const allReviews = Object.values(reviewsByTask).flat();
+        if (sub.runId) {
+          matchedReview = allReviews.find((r) => r.reviewRunId === sub.runId);
+        }
+        if (!matchedReview) {
+          const roundMatch = /^review:(.+):round:(\d+)$/.exec(reviewRequestId);
+          if (roundMatch) {
+            const parentId = roundMatch[1]!;
+            const roundNum = Number(roundMatch[2]);
+            matchedReview = (reviewsByTask[parentId] ?? []).find(
+              (r) => r.round === roundNum && (!sub.runtimeProviderId || !r.reviewerRuntimeProviderId || r.reviewerRuntimeProviderId === sub.runtimeProviderId),
+            );
+          } else if (sub.parentTaskId) {
+            const candidates = (reviewsByTask[sub.parentTaskId] ?? []).filter(
+              (r) => !sub.runtimeProviderId || !r.reviewerRuntimeProviderId || r.reviewerRuntimeProviderId === sub.runtimeProviderId,
+            );
+            if (candidates.length === 1) {
+              matchedReview = candidates[0];
+            } else if (candidates.length > 1) {
+              matchedReview = candidates.reduce((best, cur) =>
+                Math.abs(cur.createdAt - sub.createdAt) < Math.abs(best.createdAt - sub.createdAt) ? cur : best,
+              );
+            }
+          }
         }
       }
 
@@ -3282,13 +3747,20 @@ export class AgentStore {
           ? (sub.error || (isReviewTurn ? "复核已完成。" : "步骤已完成并放行下游依赖。"))
           : "");
       const isIndependentReview = isReviewTurn && !matchedReview
-        && usesTemporaryMatterSession(sub.taskKind, reviewRequestId);
+        && usesTemporaryMatterSession(sub.taskKind, reviewRequestId, sub.executionSafetyMode);
       const relayMeta = triggerRelay?.mail.metadata;
       const relayIntent = typeof relayMeta?.relayIntent === "string" ? relayMeta.relayIntent : undefined;
+      const relayContextMode = relayMeta?.contextMode === "clean" || relayMeta?.contextMode === "continue"
+        ? relayMeta.contextMode
+        : undefined;
       const relayHop = typeof relayMeta?.relayHop === "number" ? relayMeta.relayHop : undefined;
       const relayMaxHops = typeof relayMeta?.relayMaxHops === "number" ? relayMeta.relayMaxHops : undefined;
       const relayFromAgentId = typeof relayMeta?.relayFromAgentId === "string" ? relayMeta.relayFromAgentId : undefined;
       const returnToAgentId = typeof relayMeta?.returnToAgentId === "string" ? relayMeta.returnToAgentId : undefined;
+      const relayFromProviderId = typeof relayMeta?.relayFromProviderId === "string" ? relayMeta.relayFromProviderId : undefined;
+      const relayToProviderId = typeof relayMeta?.relayToProviderId === "string" ? relayMeta.relayToProviderId : undefined;
+      const relayToModel = typeof relayMeta?.relayToModel === "string" ? relayMeta.relayToModel : undefined;
+      const returnToProviderId = typeof relayMeta?.returnToProviderId === "string" ? relayMeta.returnToProviderId : undefined;
       const autoReturn = relayMeta?.autoReturn === true;
 
       const subTimelineItem: MatterTimelineItem = {
@@ -3308,15 +3780,19 @@ export class AgentStore {
           displayAt,
           ...(sub.finishedAt !== undefined ? { finishedAt: sub.finishedAt } : {}),
           ...(sub.error ? { error: sub.error } : {}),
-          ...(sub.creatorAgentId ? { creatorAgentId: sub.creatorAgentId } : {}),
           ...(sub.parentTaskId ? { parentTaskId: sub.parentTaskId } : {}),
           ...(sub.executionSafetyMode ? { executionSafetyMode: sub.executionSafetyMode } : {}),
           ...(isIndependentReview ? { independentReview: true } : {}),
           ...(relayIntent ? { relayIntent } : {}),
+          ...(relayContextMode ? { contextMode: relayContextMode } : {}),
           ...(relayHop !== undefined ? { relayHop } : {}),
           ...(relayMaxHops !== undefined ? { relayMaxHops } : {}),
           ...(relayFromAgentId ? { relayFromAgentId } : {}),
           ...(returnToAgentId ? { returnToAgentId } : {}),
+          ...(relayFromProviderId ? { relayFromProviderId } : {}),
+          ...(relayToProviderId ? { relayToProviderId } : {}),
+          ...(relayToModel ? { relayToModel } : {}),
+          ...(returnToProviderId ? { returnToProviderId } : {}),
           ...(autoReturn ? { autoReturn: true } : {}),
           ...(matchedReview ? {
             reviewId: matchedReview.id,
@@ -3390,63 +3866,6 @@ export class AgentStore {
       }
     }
 
-    // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
-    const instructionMails = mails
-      .filter((m) => (
-        m.kind === "boss_instruction"
-        && !m.metadata?.approvalId
-        && !m.metadata?.reviewTaskId
-        && m.metadata?.deliveryMode !== "steer"
-      ))
-      .sort((a, b) => a.createdAt - b.createdAt);
-    const instructionMailByFollowup = new Map<string, (typeof instructionMails)[number]>();
-    const claimedMailIds = new Set<string>();
-    for (const m of instructionMails) {
-      const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
-      if (linkedId) {
-        instructionMailByFollowup.set(linkedId, m);
-        claimedMailIds.add(m.id);
-      }
-    }
-    for (const f of followups) {
-      if (instructionMailByFollowup.has(f.id)) continue;
-      // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
-      let bestMail: (typeof instructionMails)[number] | undefined;
-      for (const m of instructionMails) {
-        if (claimedMailIds.has(m.id)) continue;
-        if (m.createdAt <= f.createdAt + 2_000) {
-          if (!bestMail || Math.abs(f.createdAt - m.createdAt) <= Math.abs(f.createdAt - bestMail.createdAt)) {
-            bestMail = m;
-          }
-        }
-      }
-      if (bestMail) {
-        instructionMailByFollowup.set(f.id, bestMail);
-        claimedMailIds.add(bestMail.id);
-        const item = page && mailTimelineItemById.get(bestMail.id);
-        if (item) item.metadata = { ...item.metadata, followupTaskId: f.id };
-      }
-    }
-    if (page) {
-      const outsidePage = new Set(instructionMails.filter((mail) => !claimedMailIds.has(mail.id)
-        && (mail.createdAt < (page.since ?? 0) || mail.createdAt >= (page.beforeAt ?? Infinity) - 2_000))
-        .map((mail) => `mail:${mail.id}`));
-      matterTimeline = matterTimeline.filter(({ id }) => !outsidePage.has(id));
-    }
-
-    // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
-    // Exclude currently-active child subtasks/reviews and their relay invites so a running lead turn
-    // does not get pushed below the async children it just dispatched.
-    const inTurnEvents = matterTimeline.filter((item) => !(
-      (item.kind === "mail"
-        && item.subKind === "boss_instruction"
-        && !item.metadata?.approvalId
-        && !item.metadata?.reviewTaskId
-        && item.metadata?.deliveryMode !== "steer")
-      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds.has(item.taskId))
-      || activeRelayMailIds.has(item.id)
-    ));
-
     const anchorActiveChildrenAfterLead = (leadTaskId: string, leadSortAt: number): number => {
       let maxAnchoredAt = leadSortAt;
       const activeBranchSortAt = new Map<string, number>([[leadTaskId, leadSortAt]]);
@@ -3480,6 +3899,163 @@ export class AgentStore {
       return maxAnchoredAt;
     };
 
+    const projectedTimeline = this.projectMatterTurns(matter, followups, runsByTask, matterTimeline, mailTimelineItemById, {
+      page, activeSubtaskIds, activeRelayMailIds, latestLifecycleMailAtByTaskId, anchorActiveChildrenAfterLead,
+    });
+    for (const f of followups) {
+      for (const art of f.result?.artifacts ?? []) artifactMap.set(art.id, art);
+      for (const artId of f.attachmentIds ?? []) rememberInputArtifact(artId);
+    }
+    for (const m of mails) {
+      if (m.kind === "boss_instruction") {
+        for (const artId of m.artifactIds) rememberInputArtifact(artId);
+      }
+    }
+    for (const m of mails) {
+      if (m.kind === "boss_instruction") continue;
+      for (const artId of m.artifactIds) {
+        if (m.fromAgentId && inputArtifactMap.has(artId)) continue;
+        if (artifactMap.has(artId)) continue;
+        try {
+          artifactMap.set(artId, this.artifact(artId));
+        } catch { /* ignore dangling artifact reference */ }
+      }
+    }
+
+    const documents = this.workspace.listDocuments({ rootTaskId: rootId, metadataOnly: Boolean(page) });
+    if (page && !threadPage.before) {
+      // Keep older deliverables available from the summary without reading earlier reply bodies.
+      const artifactRows = this.db.prepare(`SELECT a.id, a.name, a.mime_type AS mimeType, a.size, a.created_at AS createdAt
+        FROM artifacts a JOIN runs r ON r.id = a.run_id JOIN messages u ON u.id = r.user_id
+        WHERE a.run_id IN (SELECT run_id FROM background_tasks WHERE id = ? OR root_task_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = a.id)
+        ORDER BY a.created_at ASC, a.rowid ASC`).all(rootId, rootId) as unknown as Artifact[];
+      for (const artifact of artifactRows) {
+        if (!inputArtifactMap.has(artifact.id)) artifactMap.set(artifact.id, artifact);
+      }
+    }
+    const artifacts = [...artifactMap.values()];
+    const sessionAgentId = matter.ownerAgentId ?? rootTask.assigneeAgentId;
+    const engineSessions: MatterEngineSessionSummary[] = sessionAgentId
+      ? this.workspace
+          .listActiveSessionsForScope(rootTask.channelId ?? DEFAULT_CHANNEL_ID, sessionAgentId, rootId)
+          .map((session) => ({
+            runtimeProviderId: session.runtimeProviderId,
+            turnCount: session.contextTurnCount ?? 0,
+            ...(typeof session.contextInputTokens === "number" ? { contextInputTokens: session.contextInputTokens } : {}),
+            ...(typeof session.contextWindowTokens === "number" ? { contextWindowTokens: session.contextWindowTokens } : {}),
+            updatedAt: session.updatedAt,
+          }))
+      : [];
+
+    return {
+      matter,
+      subtasks: overviewSubtasks,
+      edges,
+      timeline: projectedTimeline,
+      decisions,
+      artifacts,
+      inputArtifacts: [...inputArtifactMap.values()],
+      documents,
+      runsByTask,
+      reviewsByTask,
+      ...(engineSessions.length > 0 ? { engineSessions } : {}),
+      ...(page ? { threadPage: {
+        rootTurnIncluded,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      } } : {}),
+      ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
+      ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
+    };
+  }
+
+  private matterMailItems(mails: MailboxMessage[]) {
+    const mailTimelineItemById = new Map<string, MatterTimelineItem>();
+    for (const m of mails) {
+      const item: MatterTimelineItem = {
+        id: `mail:${m.id}`,
+        kind: "mail",
+        at: m.createdAt,
+        ...(m.taskId ? { taskId: m.taskId } : {}),
+        ...(m.fromAgentId ? { fromAgentId: m.fromAgentId } : {}),
+        ...(m.toAgentId ? { toAgentId: m.toAgentId } : {}),
+        subKind: m.kind,
+        title: m.subject,
+        body: m.body,
+        ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
+        ...(m.metadata ? { metadata: m.metadata } : {}),
+      };
+      mailTimelineItemById.set(m.id, item);
+    }
+    return mailTimelineItemById;
+  }
+
+  /** A lightweight navigation index and a hydrated page must link and order the same turns. */
+  private projectMatterTurns(
+    matter: { task: BackgroundTask; ownerAgentId?: string },
+    followups: BackgroundTask[],
+    runsByTask: Record<string, MatterRunSummary>,
+    matterTimeline: MatterTimelineItem[],
+    mailTimelineItemById: Map<string, MatterTimelineItem>,
+    {
+      page, activeSubtaskIds, activeRelayMailIds, latestLifecycleMailAtByTaskId,
+      anchorActiveChildrenAfterLead = (_taskId, at) => at,
+    }: {
+      page?: { since?: number; beforeAt?: number };
+      activeSubtaskIds?: Set<string>;
+      activeRelayMailIds?: Set<string>;
+      latestLifecycleMailAtByTaskId?: Map<string, number>;
+      anchorActiveChildrenAfterLead?: (taskId: string, at: number) => number;
+    },
+  ) {
+    // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
+    const isTrigger = (item: MatterTimelineItem) => item.kind === "mail" && item.subKind === "boss_instruction"
+      && !item.metadata?.approvalId && !item.metadata?.reviewTaskId && item.metadata?.deliveryMode !== "steer";
+    const instructionMails = [...mailTimelineItemById.values()].filter(isTrigger).sort((a, b) => a.at - b.at);
+    const instructionMailByFollowup = new Map<string, MatterTimelineItem>();
+    const claimedMailIds = new Set<string>();
+    for (const m of instructionMails) {
+      const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
+      if (linkedId) {
+        instructionMailByFollowup.set(linkedId, m);
+        claimedMailIds.add(m.id);
+      }
+    }
+    for (const f of followups) {
+      if (claimedMailIds.size === instructionMails.length) break;
+      if (instructionMailByFollowup.has(f.id)) continue;
+      // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
+      let bestMail: MatterTimelineItem | undefined;
+      for (const m of instructionMails) {
+        if (claimedMailIds.has(m.id)) continue;
+        if (m.at <= f.createdAt + 2_000) {
+          if (!bestMail || Math.abs(f.createdAt - m.at) <= Math.abs(f.createdAt - bestMail.at)) {
+            bestMail = m;
+          }
+        }
+      }
+      if (bestMail) {
+        instructionMailByFollowup.set(f.id, bestMail);
+        claimedMailIds.add(bestMail.id);
+        if (page) bestMail.metadata = { ...bestMail.metadata, followupTaskId: f.id };
+      }
+    }
+    if (page) {
+      const outsidePage = new Set(instructionMails.filter((mail) => !claimedMailIds.has(mail.id)
+        && (mail.at < (page.since ?? 0) || mail.at >= (page.beforeAt ?? Infinity) - 2_000))
+        .map((mail) => mail.id));
+      matterTimeline = matterTimeline.filter(({ id }) => !outsidePage.has(id));
+    }
+
+    // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
+    // Exclude currently-active child subtasks/reviews and their relay invites so a running lead turn
+    // does not get pushed below the async children it just dispatched.
+    const inTurnEvents = matterTimeline.filter((item) => !(
+      isTrigger(item)
+      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds?.has(item.taskId))
+      || activeRelayMailIds?.has(item.id)
+    ));
+
     const rootRun = runsByTask[matter.task.id];
     const rootIsActive = matter.task.status === "queued" || matter.task.status === "running";
     const firstFollowupRunStartAt = followups
@@ -3510,36 +4086,21 @@ export class AgentStore {
       const f = followups[i]!;
       const nextF = followups[i + 1];
       const fRun = runsByTask[f.id];
-      const liveResult = f.result ?? (f.status === "running" && f.runId ? this.taskResult(f.runId) : undefined);
-      for (const art of liveResult?.artifacts ?? []) artifactMap.set(art.id, art);
+      const liveResult = f.result;
       const fArts = (liveResult?.artifacts ?? []).map((a) => a.id);
 
       const linkedMail = instructionMailByFollowup.get(f.id);
-      if (f.attachmentIds?.length) {
-        for (const artId of f.attachmentIds) rememberInputArtifact(artId);
-        if (linkedMail) {
-          const linkedMailItem = mailTimelineItemById.get(linkedMail.id);
-          if (linkedMailItem && !(linkedMailItem.artifactIds?.length)) {
-            linkedMailItem.artifactIds = [...f.attachmentIds];
-          }
-        }
+      if (linkedMail && !linkedMail.artifactIds?.length && f.attachmentIds?.length) {
+        linkedMail.artifactIds = [...f.attachmentIds];
       }
       const minFollowupStartAt = prevLeadNeedsStrictAfter ? prevLeadEndAt + 1 : prevLeadEndAt;
-      let linkedMailSortAt = linkedMail?.createdAt;
-      if (linkedMail && linkedMailSortAt !== undefined && linkedMailSortAt < minFollowupStartAt) {
-        const mailItem = mailTimelineItemById.get(linkedMail.id);
-        if (mailItem) {
-          mailItem.at = minFollowupStartAt;
-          mailItem.metadata = {
-            ...(mailItem.metadata ?? {}),
-            displayAt: linkedMail.createdAt,
-          };
-        }
-        linkedMailSortAt = minFollowupStartAt;
+      const rawAnchorAt = Math.max(f.createdAt, linkedMail?.at ?? f.createdAt);
+      if (linkedMail && linkedMail.at < minFollowupStartAt) {
+        linkedMail.metadata = { ...linkedMail.metadata, displayAt: linkedMail.at };
+        linkedMail.at = minFollowupStartAt;
       }
 
-      const anchorAt = Math.max(f.createdAt, linkedMailSortAt ?? f.createdAt, minFollowupStartAt);
-      const rawAnchorAt = Math.max(f.createdAt, linkedMail?.createdAt ?? f.createdAt);
+      const anchorAt = Math.max(rawAnchorAt, minFollowupStartAt);
       const displayAt = f.finishedAt ?? fRun?.updatedAt ?? fRun?.startedAt ?? rawAnchorAt;
 
       const nextRunStartAt = nextF ? runsByTask[nextF.id]?.startedAt : undefined;
@@ -3553,7 +4114,7 @@ export class AgentStore {
         }
       }
 
-      const latestFollowupLifecycleAt = latestLifecycleMailAtByTaskId.get(f.id) ?? 0;
+      const latestFollowupLifecycleAt = latestLifecycleMailAtByTaskId?.get(f.id) ?? 0;
       const naturalEndAt = f.status === "running"
         ? Math.max(anchorAt, fRun?.updatedAt ?? anchorAt, latestInTurnCollabAt, latestFollowupLifecycleAt)
         : Math.max(anchorAt, displayAt, latestFollowupLifecycleAt);
@@ -3594,6 +4155,18 @@ export class AgentStore {
           ...(typeof linkedMail?.metadata?.deliveryMode === "string"
             ? { deliveryMode: linkedMail.metadata.deliveryMode }
             : {}),
+          ...(linkedMail?.metadata?.contextMode === "clean" || linkedMail?.metadata?.contextMode === "continue"
+            ? { contextMode: linkedMail.metadata.contextMode }
+            : {}),
+          ...(typeof linkedMail?.metadata?.relayToProviderId === "string"
+            ? { relayToProviderId: linkedMail.metadata.relayToProviderId }
+            : {}),
+          ...(typeof linkedMail?.metadata?.relayToModel === "string"
+            ? { relayToModel: linkedMail.metadata.relayToModel }
+            : {}),
+          ...(typeof linkedMail?.metadata?.returnToProviderId === "string"
+            ? { returnToProviderId: linkedMail.metadata.returnToProviderId }
+            : {}),
           ...(f.finishedAt !== undefined ? { finishedAt: f.finishedAt } : {}),
           ...(f.error ? { error: f.error } : {}),
         },
@@ -3607,54 +4180,7 @@ export class AgentStore {
     };
     matterTimeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
 
-    for (const m of mails) {
-      if (m.kind === "boss_instruction") {
-        for (const artId of m.artifactIds) rememberInputArtifact(artId);
-      }
-    }
-    for (const m of mails) {
-      if (m.kind === "boss_instruction") continue;
-      for (const artId of m.artifactIds) {
-        if (m.fromAgentId && inputArtifactMap.has(artId)) continue;
-        if (artifactMap.has(artId)) continue;
-        try {
-          artifactMap.set(artId, this.artifact(artId));
-        } catch { /* ignore dangling artifact reference */ }
-      }
-    }
-
-    const documents = this.workspace.listDocuments({ rootTaskId: rootId, metadataOnly: Boolean(page) });
-    if (page && !threadPage.before) {
-      // Keep older deliverables available from the summary without reading earlier reply bodies.
-      const artifactRows = this.db.prepare(`SELECT a.id, a.name, a.mime_type AS mimeType, a.size, a.created_at AS createdAt
-        FROM artifacts a JOIN runs r ON r.id = a.run_id JOIN messages u ON u.id = r.user_id
-        WHERE a.run_id IN (SELECT run_id FROM background_tasks WHERE id = ? OR root_task_id = ?)
-          AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = a.id)
-        ORDER BY a.created_at ASC, a.rowid ASC`).all(rootId, rootId) as unknown as Artifact[];
-      for (const artifact of artifactRows) {
-        if (!inputArtifactMap.has(artifact.id)) artifactMap.set(artifact.id, artifact);
-      }
-    }
-    const artifacts = [...artifactMap.values()];
-
-    return {
-      matter,
-      subtasks: overviewSubtasks,
-      edges,
-      timeline: matterTimeline,
-      decisions,
-      artifacts,
-      inputArtifacts: [...inputArtifactMap.values()],
-      documents,
-      runsByTask,
-      reviewsByTask,
-      ...(page ? { threadPage: {
-        rootTurnIncluded,
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      } } : {}),
-      ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
-      ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
-    };
+    return matterTimeline;
   }
 
   getEffectiveMatterWorkingLedger(taskOrRootId: string): MatterWorkingLedger | undefined {
@@ -3705,6 +4231,46 @@ export class AgentStore {
       touchUpdatedAt: opts?.touchUpdatedAt ?? false,
     });
     return { rootTaskId: rootId, ledger: persisted };
+  }
+
+  getMatterExecutionPlan(taskOrRootId: string): MatterExecutionPlan | undefined {
+    const target = this.background.findTask(taskOrRootId);
+    if (!target) return undefined;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.findTask(rootId);
+    return rootTask?.executionPlan;
+  }
+
+  recordMatterExecutionPlanFromTool(
+    taskOrRootId: string,
+    params: {
+      toolName: string;
+      input?: string;
+      output?: string;
+      taskId?: string;
+      agentId?: string;
+      chainStartTaskId?: string;
+      now?: number;
+    },
+  ): MatterExecutionPlan | undefined {
+    const parsed = extractExecutionPlanFromTool(params.toolName, params.input, params.output);
+    if (!parsed) return undefined;
+    const target = this.background.findTask(taskOrRootId);
+    if (!target) return undefined;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.findTask(rootId);
+    if (!rootTask) return undefined;
+    const merged = mergeMatterExecutionPlan(rootTask.executionPlan, parsed, {
+      taskId: params.taskId ?? target.id,
+      agentId: params.agentId ?? target.assigneeAgentId,
+      chainStartTaskId: params.chainStartTaskId,
+      now: params.now,
+    });
+    this.updateMatterMeta(rootId, {
+      executionPlan: merged,
+      touchUpdatedAt: false,
+    });
+    return merged;
   }
 
   listMatterFollowupsWithResults(rootTaskId: string): BackgroundTask[] {
@@ -4097,10 +4663,13 @@ export class AgentStore {
     const precomputedById = precomputedMatters?.length
       ? new Map(precomputedMatters.map((m) => [m.task.id, m]))
       : undefined;
-    const completedMatters = this.background.listMatters({
+    const completedRaw = this.background.listMatters({
       orgId, phase: "completed", limit: 40,
       ...(!includeResolved ? { scheduleList: "visible" } as const : {}),
-    }).map((task) => precomputedById?.get(task.id) ?? this.buildMatterSummary(task, true));
+    });
+    const missingCompleted = completedRaw.filter((task) => !precomputedById?.has(task.id));
+    const missingSummaries = new Map(this.buildMatterSummaries(missingCompleted, true).map((m) => [m.task.id, m]));
+    const completedMatters = completedRaw.map((task) => precomputedById?.get(task.id) ?? missingSummaries.get(task.id)!);
     for (const matter of completedMatters) {
       const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
@@ -4859,18 +5428,46 @@ export class AgentStore {
       .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
   }
 
+  private loadArtifactMediaProvenanceMap(): Record<string, ArtifactMediaProvenance> {
+    const raw = this.workspace.getWorkspaceSettingJson<unknown>(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw as Record<string, ArtifactMediaProvenance>;
+  }
+
+  recordArtifactMediaProvenance(artifactId: string, provenance: ArtifactMediaProvenance): void {
+    if (!artifactId) return;
+    const map = { ...this.loadArtifactMediaProvenanceMap(), [artifactId]: provenance };
+    const keys = Object.keys(map);
+    if (keys.length > MAX_MEDIA_PROVENANCE_ENTRIES) {
+      for (const stale of keys.slice(0, keys.length - MAX_MEDIA_PROVENANCE_ENTRIES)) {
+        delete map[stale];
+      }
+    }
+    this.workspace.setWorkspaceSettingJson(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY, map);
+  }
+
+  private hydrateArtifact<T extends Artifact>(artifact: T, map?: Record<string, ArtifactMediaProvenance>): T {
+    const provenance = (map ?? this.loadArtifactMediaProvenanceMap())[artifact.id];
+    if (!provenance || provenance.provider !== "keyline") return artifact;
+    return { ...artifact, mediaProvenance: provenance };
+  }
+
   artifact(id: string, orgId?: string | null): Artifact {
     const row = this.db.prepare(`
       SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
       FROM artifacts WHERE id = ? AND (? IS NULL OR org_id IS NULL OR org_id = ?)
     `).get(id, orgId ?? null, orgId ?? null) as Artifact | undefined;
     if (!row) throw new Error("未找到附件。");
-    return row;
+    return this.hydrateArtifact(row);
   }
 
   runArtifacts(runId: string): Artifact[] {
-    return this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
+    const rows = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
       .all(runId) as unknown as ArtifactRecord[];
+    if (rows.length === 0) return rows;
+    const map = this.loadArtifactMediaProvenanceMap();
+    if (Object.keys(map).length === 0) return rows;
+    return rows.map((row) => this.hydrateArtifact(row, map));
   }
 
   getRunToolImageContext(runId: string): {
@@ -4998,9 +5595,8 @@ export class AgentStore {
       if (agentIds.length) {
         for (const tid of toIdList(
           this.db.prepare(`SELECT id FROM background_tasks
-            WHERE assignee_agent_id IN (SELECT value FROM json_each(?))
-               OR owner_agent_id IN (SELECT value FROM json_each(?))`)
-            .all(JSON.stringify(agentIds), JSON.stringify(agentIds)),
+            WHERE assignee_agent_id IN (SELECT value FROM json_each(?))`)
+            .all(JSON.stringify(agentIds)),
         )) taskIdSet.add(tid);
       }
       taskIds = [...taskIdSet];
@@ -5094,7 +5690,6 @@ export class AgentStore {
       deleteByIds("agent_mailbox", "to_agent_id", agentIds);
 
       deleteByIds("task_reviews", "task_id", taskIds);
-      deleteByIds("task_reviews", "reviewer_agent_id", agentIds);
       deleteByIds("task_reviews", "review_run_id", runIds);
 
       deleteByIds("task_dependencies", "task_id", taskIds);
@@ -5160,19 +5755,30 @@ export class AgentStore {
       deleteByIds("task_schedules", "id", scheduleIds);
       this.db.prepare("DELETE FROM folder_watchers WHERE org_id = ?").run(cleanId);
       this.db.prepare("DELETE FROM github_watchers WHERE org_id = ?").run(cleanId);
+      const hasTable = (table: string): boolean => Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (hasTable("signal_flow_rules")) {
+        const flowIds = toIdList(this.db.prepare("SELECT id FROM signal_flow_rules WHERE org_id = ?").all(cleanId));
+        if (flowIds.length > 0) {
+          if (hasTable("signal_flow_runs")) deleteByIds("signal_flow_runs", "flow_id", flowIds);
+          if (hasTable("signal_flow_pending_batches")) deleteByIds("signal_flow_pending_batches", "flow_id", flowIds);
+          if (hasTable("signal_entity_states")) deleteByIds("signal_entity_states", "flow_id", flowIds);
+          deleteByIds("signal_flow_rules", "id", flowIds);
+        }
+      }
+      if (hasTable("web_watchers")) {
+        this.db.prepare("DELETE FROM web_watchers WHERE org_id = ?").run(cleanId);
+      }
       this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 
-      // 6. Channels, members, sessions, quick actions refs, agents, organization
+      // 6. Channels, sessions, quick actions refs, agents, organization
       deleteByIds("channel_sessions", "channel_id", channelIds);
       deleteByIds("channel_sessions", "agent_id", agentIds);
-      deleteByIds("channel_members", "channel_id", channelIds);
-      deleteByIds("channel_members", "agent_id", agentIds);
       nullifyByIds("quick_actions", "channel_id", channelIds);
-      nullifyByIds("quick_actions", "agent_id", agentIds);
       nullifyByIds("channels", "primary_agent_id", agentIds);
       deleteByIds("channels", "id", channelIds);
 
-      nullifyByIds("agents", "reports_to_agent_id", agentIds);
       deleteByIds("agents", "id", agentIds);
 
       this.db.prepare("DELETE FROM organizations WHERE id = ?").run(cleanId);
@@ -5291,9 +5897,35 @@ export class AgentStore {
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
+      const existing = this.db.prepare(
+        "SELECT input, status FROM tool_executions WHERE run_id = ? AND id = ?",
+      ).get(runId, id) as { input?: string | null; status?: string | null } | undefined;
+      let mergedInput = input ?? null;
+      if (mergedInput && existing && isMediaToolName(name, mergedInput)) {
+        if (typeof existing.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, input)
-        VALUES (?, ?, ?, ?, 'running', ?)`).run(runId, id, name, label ?? null, input ?? null);
-      this.event(runId, "tool_started", { id, name, label });
+        VALUES (?, ?, ?, ?, 'running', ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          label = COALESCE(excluded.label, tool_executions.label),
+          input = COALESCE(excluded.input, tool_executions.input)`)
+        .run(runId, id, name, label ?? null, mergedInput);
+      if (!existing) {
+        this.event(runId, "tool_started", { id, name, label });
+      }
     });
   }
 
@@ -5308,6 +5940,26 @@ export class AgentStore {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
+      let mergedInput = opts?.input ?? null;
+      if (mergedInput && isMediaToolName(name, mergedInput)) {
+        const existing = this.db.prepare(
+          "SELECT input FROM tool_executions WHERE run_id = ? AND id = ?",
+        ).get(runId, id) as { input?: string | null } | undefined;
+        if (typeof existing?.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, id) DO UPDATE SET
@@ -5316,30 +5968,421 @@ export class AgentStore {
           label = COALESCE(excluded.label, tool_executions.label),
           input = COALESCE(excluded.input, tool_executions.input),
           output = COALESCE(excluded.output, tool_executions.output)`)
-        .run(runId, id, name, opts?.label ?? null, status, error ?? null, opts?.input ?? null, output ?? null);
+        .run(runId, id, name, opts?.label ?? null, status, error ?? null, mergedInput, output ?? null);
       this.event(runId, "tool_finished", { id, name, status, error });
     });
   }
 
-  webSearchOutput(runId: string, toolCallId: string) {
-    const row = this.db.prepare(`SELECT output FROM tool_executions
-      WHERE run_id = ? AND id = ? AND name IN (?, ?) AND output IS NOT NULL`).get(runId, toolCallId, ...WEB_SEARCH_HISTORY_NAMES);
-    if (typeof row?.output !== "string") throw new Error("找不到这次搜索的结果。");
-    return { output: row.output };
+  toolExecutionDetail(runId: string, toolCallId: string): { input?: string; output: string } {
+    const row = this.db.prepare(`SELECT name, input, output FROM tool_executions
+      WHERE run_id = ? AND id = ?`).get(runId, toolCallId) as { name?: string; input?: string | null; output?: string | null } | undefined;
+    if (!row?.name) throw new Error("找不到这次搜索的结果。");
+    if ((WEB_SEARCH_HISTORY_NAMES as readonly string[]).includes(row.name)) {
+      if (typeof row.output !== "string") throw new Error("找不到这次搜索的结果。");
+      return { output: row.output };
+    }
+    if (isMediaToolName(row.name, row.input ?? undefined)) {
+      return {
+        ...(typeof row.input === "string" ? { input: row.input } : {}),
+        output: typeof row.output === "string" ? row.output : "",
+      };
+    }
+    throw new Error("找不到这次搜索的结果。");
   }
 
-  finish(runId: string, status: Exclude<RunStatus, "running">, error?: string) {
+  webSearchOutput(runId: string, toolCallId: string) {
+    return this.toolExecutionDetail(runId, toolCallId);
+  }
+
+  lookupConversationBrowserTab(
+    tabId: string,
+    scope: { taskId?: string; rootTaskId?: string; channelId?: string; agentId?: string },
+  ): {
+    url: string;
+    title?: string;
+    profileId?: string;
+    receiptId?: string;
+    linkId?: string;
+    taskId?: string;
+    channelId?: string;
+    agentId?: string;
+  } | null {
+    const cleanTabId = tabId.trim();
+    if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(cleanTabId)) return null;
+    const targetTaskId = (scope.rootTaskId || scope.taskId || "").trim();
+    const targetChannelId = scope.channelId?.trim() || "";
+    const targetAgentId = scope.agentId?.trim() || null;
+
+    type CandidateRow = {
+      name: string;
+      input: string | null;
+      output: string | null;
+      taskId: string | null;
+      channelId: string | null;
+      agentId: string | null;
+    };
+    let rows: CandidateRow[] = [];
+    if (targetTaskId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE (
+          r.background_task_id = ?
+          OR r.foreground_task_id = ?
+          OR r.topic_id = ?
+          OR r.background_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+          OR r.foreground_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+        )
+        AND te.output IS NOT NULL
+        AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetTaskId, targetTaskId, targetTaskId, targetTaskId, targetTaskId, cleanTabId) as CandidateRow[];
+    } else if (targetChannelId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE r.channel_id = ?
+          AND r.background_task_id IS NULL
+          AND r.foreground_task_id IS NULL
+          AND r.topic_id IS NULL
+          AND (? IS NULL OR r.agent_id = ? OR r.agent_id IS NULL)
+          AND te.output IS NOT NULL
+          AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetChannelId, targetAgentId, targetAgentId, cleanTabId) as CandidateRow[];
+    } else {
+      return null;
+    }
+
+    const parseSafeHttp = (value: unknown): string | null => {
+      if (typeof value !== "string") return null;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.length > 8_192 || /[\u0000-\u001f\u007f]/u.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+        return null;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+          return null;
+        }
+        return parsed.href.length <= 8_192 ? parsed.href : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const unwrapToolInput = (raw: string | null): Record<string, unknown> | null => {
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const rec = parsed as Record<string, unknown>;
+        if (rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)) {
+          return rec.arguments as Record<string, unknown>;
+        }
+        return rec;
+      } catch {
+        return null;
+      }
+    };
+
+    const parseJsonCandidate = (raw: string): unknown => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+
+    const collectPayloads = (raw: string): Record<string, unknown>[] => {
+      const parsed = parseJsonCandidate(raw);
+      const out: Record<string, unknown>[] = [];
+      const visit = (node: unknown, depth = 0) => {
+        if (depth > 4 || !node) return;
+        if (typeof node === "string") {
+          if (node.includes(cleanTabId)) {
+            const inner = parseJsonCandidate(node);
+            if (inner && typeof inner === "object") visit(inner, depth + 1);
+          }
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) visit(item, depth + 1);
+          return;
+        }
+        if (typeof node === "object") {
+          const rec = node as Record<string, unknown>;
+          out.push(rec);
+          if (typeof rec.text === "string") visit(rec.text, depth + 1);
+          if (rec.content) visit(rec.content, depth + 1);
+          if (rec.result) visit(rec.result, depth + 1);
+        }
+      };
+      visit(parsed);
+      return out;
+    };
+
+    let best: {
+      url: string;
+      title?: string;
+      profileId?: string;
+      receiptId?: string;
+      linkId?: string;
+      taskId?: string;
+      channelId?: string;
+      agentId?: string;
+    } | null = null;
+
+    for (const row of rows) {
+      const lowerName = row.name.toLowerCase();
+      if (!lowerName.includes("browser") && !lowerName.includes("toolset")) continue;
+      const inputArgs = unwrapToolInput(row.input);
+      const inputProfile = typeof inputArgs?.profileId === "string" ? inputArgs.profileId.trim() : undefined;
+      const inputReceiptId = typeof inputArgs?.receiptId === "string" && inputArgs.receiptId.trim() ? inputArgs.receiptId.trim() : undefined;
+      const inputLinkId = typeof inputArgs?.linkId === "string" && inputArgs.linkId.trim() ? inputArgs.linkId.trim() : undefined;
+
+      const payloads = row.output ? collectPayloads(row.output) : [];
+      for (const payload of payloads) {
+        if (payload.tabId === cleanTabId) {
+          if (inputProfile && (inputProfile.toLowerCase() === "incognito" || inputProfile.toLowerCase() === "ephemeral")) {
+            return null;
+          }
+          const url = parseSafeHttp(payload.url);
+          const profileId = inputProfile && inputProfile !== "default" && !/^kl-site-/i.test(inputProfile) ? inputProfile : undefined;
+          if (!best && url) {
+            const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 240) : undefined;
+            best = {
+              url,
+              ...(title ? { title } : {}),
+              ...(profileId ? { profileId } : {}),
+              ...(inputReceiptId ? { receiptId: inputReceiptId } : {}),
+              ...(inputLinkId ? { linkId: inputLinkId } : {}),
+              ...(row.taskId ? { taskId: row.taskId } : {}),
+              ...(row.channelId ? { channelId: row.channelId } : {}),
+              ...(row.agentId ? { agentId: row.agentId } : {}),
+            };
+          } else if (best) {
+            if (!best.profileId && profileId) best.profileId = profileId;
+            if (!best.receiptId && inputReceiptId) {
+              best.receiptId = inputReceiptId;
+              if (inputLinkId) best.linkId = inputLinkId;
+              if (row.taskId) best.taskId = row.taskId;
+              if (row.channelId) best.channelId = row.channelId;
+              if (row.agentId) best.agentId = row.agentId;
+            }
+          }
+        }
+        if (!best && Array.isArray(payload.tabs)) {
+          for (const item of payload.tabs) {
+            if (!item || typeof item !== "object") continue;
+            const tabRec = item as Record<string, unknown>;
+            if (tabRec.tabId !== cleanTabId) continue;
+            const url = parseSafeHttp(tabRec.url);
+            if (url) {
+              const title = typeof tabRec.title === "string" && tabRec.title.trim() ? tabRec.title.trim().slice(0, 240) : undefined;
+              best = {
+                url,
+                ...(title ? { title } : {}),
+                ...(row.taskId ? { taskId: row.taskId } : {}),
+                ...(row.channelId ? { channelId: row.channelId } : {}),
+                ...(row.agentId ? { agentId: row.agentId } : {}),
+              };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Only use this owner's matter binding. Stopped turns can carry restrictions, never a reply. */
+  groupMatterTurns(runId: string, session: ChannelSession): MatterSessionTurn[] {
+    if (!session.taskId) return [];
+    const { taskId, channelId, agentId, externalSessionId } = session;
+    const source = this.db.prepare(`SELECT 1 FROM background_tasks root
+      JOIN runs r ON r.id = root.source_run_id JOIN messages u ON u.id = r.user_id
+      JOIN external_channel_links link ON link.channel_id = r.channel_id AND link.agent_id = r.agent_id
+        AND link.source_kind = 'group' AND link.platform = u.external_origin_json ->> 'platform'
+      WHERE root.id = ? AND root.task_kind = 'matter' AND root.channel_id = ? AND r.channel_id = root.channel_id
+        AND root.assignee_agent_id = ?
+        AND r.background_task_id IS NULL AND r.request_id LIKE 'ext:%'
+        AND ${REINJECTABLE_RUN} AND history_safe(u.text) AND u.external_origin_json ->> 'sourceKind' = 'group'
+        AND coalesce(u.external_origin_json ->> 'externalChatId',link.external_chat_id) = link.external_chat_id`)
+      .get(taskId, channelId, agentId, Date.now());
+    if (!source) return [];
+    const rows = this.db.prepare(`SELECT t.id AS taskId, r.id AS runId, t.task_kind AS kind, t.request_id AS requestId,
+        u.text AS user, CASE WHEN r.status = 'completed' THEN a.text ELSE '' END AS reply,
+        r.status, u.attachments, e.payload ->> 'inputTokens' AS tokens,
+        (${REINJECTABLE_RUN} AND r.status IN ('completed','stopped')
+          AND history_safe(u.text) AND history_safe(a.text) AND l.provider_id = ?
+          AND (e.run_id IS NULL OR (e.payload ->> 'bindingId' = ? AND e.payload ->> 'scope' = ?))
+          AND r.id = t.run_id AND r.workspace_path = ? AND r.agent_id = t.assignee_agent_id) AS safe
+      FROM runs r JOIN background_tasks t ON t.id = r.background_task_id
+      JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      LEFT JOIN usage_ledger l ON l.run_id = r.id
+      LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'group_matter_context'
+      WHERE r.background_task_id IN (SELECT ? UNION SELECT id FROM background_tasks WHERE root_task_id = ?)
+        AND r.channel_id = ? AND r.agent_id = ? AND r.external_session_id = ?
+        AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND t.channel_id = r.channel_id
+      ORDER BY r.rowid DESC LIMIT 16`)
+      .all(Date.now(), session.runtimeProviderId, session.id, taskId, session.cwd, taskId, taskId,
+        channelId, agentId, externalSessionId, runId);
+    // A superseded attempt or revoked turn cuts off all older evidence, even across a retry.
+    const barrier = rows.findIndex(row => !row.safe);
+    return rows.slice(0, barrier < 0 ? rows.length : barrier).reverse().map(row => ({
+      taskId: String(row.taskId), runId: String(row.runId), user: String(row.user), reply: String(row.reply ?? "").trim(),
+      stopped: row.status === "stopped",
+      root: row.status === "completed" && row.taskId === taskId && row.kind === "matter" && row.attachments === "[]",
+      ordinary: row.kind === "followup" && String(row.requestId).startsWith("boss-instruct:" + taskId + ":")
+        && row.attachments === "[]",
+      inputTokens: Number(row.tokens ?? 0),
+    }));
+  }
+
+  groupMatterEvidence(session: ChannelSession, turns: readonly MatterSessionTurn[]) {
+    return groupMatterEvidence(this.db, session, turns);
+  }
+
+  prepareGroupContext(input: {
+    runId: string; channelId: string; agentId: string; providerId: string; cwd: string;
+    scope: string; candidate?: ChannelSession; canResume: boolean; relay: boolean; retry?: boolean;
+    deferRotation: () => boolean;
+  }): { attempt: GroupContextAttempt; summary?: string; loadFallback?: () => string | undefined } {
+    const { runId, channelId, agentId, providerId, cwd, scope, candidate } = input;
+    const attempt: GroupContextAttempt = {
+      scope, providerId, cwd, anchorRunId: runId, turns: 1,
+      ...(input.relay ? { excludeHistory: true } : {}),
+      ...(candidate ? { prior: { id: candidate.id, externalSessionId: candidate.externalSessionId, updatedAt: candidate.updatedAt } } : {}),
+    };
+    if (!candidate || (!input.retry && (!input.canResume || candidate.runtimeProviderId !== providerId))) return { attempt };
+
+    // Inspect the actual last user of the binding before filtering by scope.
+    // A local desktop turn, different principal or different thread starts clean.
+    const boundary = this.contextStart(runId);
+    const last = this.db.prepare(`
+      SELECT e.payload
+      FROM runs r LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.channel_id = ? AND r.agent_id = ? AND r.external_session_id = ?
+        AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND r.background_task_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM events f WHERE f.run_id = r.id AND f.kind = 'group_resume_failed'
+            AND f.payload ->> 'scope' = ? AND f.payload ->> 'bindingId' = ?
+        )
+      ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
+    `).get(channelId, agentId, candidate.externalSessionId, boundary, runId, scope, candidate.id);
+    // An unmarked legacy session cannot prove its connector identity or thread.
+    if (!last?.payload) return { attempt };
+    const previous = unpack<GroupContextState & { bindingId: string }>(String(last.payload));
+    if (previous.scope !== scope || previous.bindingId !== candidate.id) return { attempt };
+    attempt.anchorRunId = previous.anchorRunId;
+    const loadFallback = input.relay ? undefined : () =>
+      this.groupContextSummary(runId, channelId, agentId, candidate.id, scope, previous.anchorRunId);
+    // Capability refresh / failover already starts a fresh session; never resume a failed attempt.
+    if (input.retry) return { attempt, summary: loadFallback?.() };
+    attempt.turns = previous.turns + 1;
+    attempt.resumeSessionId = candidate.externalSessionId;
+    const reason = groupRotationReason(previous);
+    if (!reason || !loadFallback || input.deferRotation()) return { attempt, loadFallback };
+    const summary = loadFallback();
+    if (!summary) return { attempt };
+    attempt.turns = 1;
+    attempt.rotated = reason;
+    attempt.resumeSessionId = undefined;
+    return { attempt, summary };
+  }
+
+  // Rebuild only on rotation or failed resume. Keep the original objective and a bounded tail.
+  private groupContextSummary(runId: string, channelId: string, agentId: string, bindingId: string, scope: string, anchorRunId: string) {
+    if (this.workspace.getActiveSession(channelId, agentId)?.id !== bindingId) return;
+    const eligible = `
+      SELECT r.id, u.text AS user, u.attachments, u.external_origin_json ->> 'senderName' AS sender,
+        CASE WHEN EXISTS (SELECT 1 FROM events sent WHERE sent.run_id = r.id AND sent.kind = 'group_reply_sent')
+          THEN a.text ELSE '' END AS assistant
+      FROM runs r JOIN messages u ON u.id = r.user_id JOIN messages a ON a.id = r.assistant_id
+      JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.channel_id = ? AND r.agent_id = ? AND r.background_task_id IS NULL AND ${MAIN_DISPLAY_RUN}
+        AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND r.status = 'completed' AND ${REINJECTABLE_RUN}
+        AND e.payload ->> 'scope' = ? AND e.payload ->> 'bindingId' = ? AND e.payload ->> 'anchorRunId' = ?
+        AND NOT COALESCE(e.payload ->> 'excludeHistory', 0)
+        AND u.external_origin_json ->> 'sourceKind' = 'group' AND history_safe(u.text) AND history_safe(a.text)`;
+    const params = [channelId, agentId, this.contextStart(runId), runId, Date.now(), scope, bindingId, anchorRunId];
+    const rows = this.db.prepare(eligible + " ORDER BY r.created_at DESC, r.rowid DESC LIMIT 30").all(...params);
+    if (rows.length === 30 && !rows.some(row => row.id === anchorRunId)) {
+      const anchor = this.db.prepare(eligible + " AND r.id = ?").get(...params, anchorRunId);
+      if (anchor) rows.push(anchor);
+    }
+    return buildGroupContextSummary(rows.reverse().map(row => ({
+      user: String(row.user), assistant: String(row.assistant), sender: row.sender ? String(row.sender) : undefined,
+      attachments: unpack<Artifact[]>(String(row.attachments)).map(file => file.name),
+    })));
+  }
+
+  /** Commit the new binding and its counters with the completed run, never on session_bound alone. */
+  private commitGroupContext(runId: string, channelId: string, agentId: string, attempt: GroupContextAttempt) {
+    const { prior, resumeSessionId, externalSessionId = resumeSessionId, cwd, providerId, matterId, ...state } = attempt;
+    if (!externalSessionId?.trim() || Buffer.byteLength(externalSessionId) > 512 || !cwd?.trim()
+      || Buffer.byteLength(cwd) > 2048 || !this.workspace.findProvider(providerId)) return;
+    const current = this.workspace.getActiveSession(channelId, agentId, matterId, providerId);
+    if (current?.id !== prior?.id || current?.externalSessionId !== prior?.externalSessionId
+      || current?.updatedAt !== prior?.updatedAt) return;
+    if (resumeSessionId && externalSessionId !== resumeSessionId) state.turns = 1;
+    const binding = this.workspace.upsertSession({ channelId, agentId, taskId: matterId, runtimeProviderId: providerId, externalSessionId, cwd });
+    this.setRunExternalSession(runId, binding.externalSessionId);
+    this.event(runId, matterId ? "group_matter_context" : "group_context", { ...state, bindingId: binding.id });
+  }
+
+  markGroupReplySent(runId: string, channelId: string, agentId: string, text: string) {
+    if (!text.trim()) return;
+    const row = this.db.prepare(`SELECT a.text FROM runs r JOIN messages a ON a.id = r.assistant_id
+      JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.id = ? AND r.channel_id = ? AND r.agent_id = ? AND r.status = 'completed'
+        AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = r.id AND kind = 'group_reply_sent')`)
+      .get(runId, channelId, agentId);
+    if (row && String(row.text).trim() === text.trim()) this.event(runId, "group_reply_sent");
+  }
+
+  finish(runId: string, status: Exclude<RunStatus, "running">, error?: string, groupContext?: GroupContextAttempt) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const at = Date.now();
       const run = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
-        WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id`).get(status, error ?? null, at, runId);
+        WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id, channel_id, agent_id`).get(status, error ?? null, at, runId);
       if (!run) return;
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
+      if (groupContext?.matterId && run.background_task_id && status === "completed") {
+        const task = this.background.findTask(String(run.background_task_id));
+        if (task?.rootTaskId === groupContext.matterId && task.runId === runId && task.taskKind === "followup") {
+          this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
+        }
+      } else if (groupContext && !groupContext.matterId && !run.background_task_id && !run.topic_id) {
+        if (status === "completed") {
+          this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
+        } else if (groupContext.resumeSessionId && groupContext.prior) {
+          // Skip only failed attempts known to be from this very same group, never failed desktop turns.
+          this.event(runId, "group_resume_failed", { scope: groupContext.scope, bindingId: groupContext.prior.id });
+        }
+      }
       this.event(runId, status, { error });
       this.background.finishRun(runId, status, at, error);
-      if (!run.background_task_id && !run.topic_id) this.memory.enqueue(runId);
+      if (!run.background_task_id && !run.topic_id) {
+        if (run.channel_id && status !== "stopped") {
+          this.workspace.recordChannelReply(String(run.channel_id), at);
+        }
+        // Background `scheduleMemoryJobs()` is disabled; do not enqueue unused `memory_jobs` rows.
+      }
     });
   }
 
@@ -5639,6 +6682,22 @@ export class AgentStore {
     return { record: { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt }, invalidated };
   }
 
+  memoryRestorePrevious(scope: string, key: string, previousValue: string) {
+    return this.transaction(() => {
+      const result = this.memory.rollbackLatestVersion(scope, key, previousValue);
+      const invalidated = result.previous !== undefined && result.status === "updated";
+      const affected = result.previous ?? result.record;
+      if (invalidated && affected) this.invalidateMemory(affected.scope, affected.key, false);
+      const record = result.record;
+      if (!record) throw new Error("未能恢复该记忆的上一版本。");
+      const { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt } = record;
+      return {
+        record: { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt },
+        invalidated,
+      };
+    });
+  }
+
   memoryDelete(scope: string, key: string) {
     return this.changeMemory({ operation: "forget", scope, key, source: "user" }).status === "forgotten";
   }
@@ -5688,7 +6747,7 @@ export class AgentStore {
     // Legacy restart markers may be attached to a turn that now belongs inside its topic.
     // Project those onto the preceding visible turn without changing any stored boundary.
     const list = this.db.prepare(`SELECT ${runFields}, (
-      SELECT MAX(marker.created_at) FROM conversation_restarts marker JOIN runs after ON after.id = marker.after_run_id
+      SELECT MAX(marker.created_at) FROM conversation_restarts marker CROSS JOIN runs after ON after.id = marker.after_run_id
       WHERE after.channel_id = r.channel_id AND after.rowid >= r.rowid AND after.rowid < COALESCE((
         SELECT next.rowid FROM runs next WHERE next.channel_id = r.channel_id AND next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL AND next.rewound_at IS NULL
         ORDER BY next.rowid LIMIT 1
@@ -5736,31 +6795,158 @@ export class AgentStore {
       ? this.db.prepare(`SELECT ${runFields}, NULL AS restartAfter FROM runs r JOIN background_tasks t ON t.id = r.background_task_id
           WHERE r.id = ? AND r.rewound_at IS NULL AND (t.id = ? OR t.root_task_id = ?)`).get(runId, taskId, taskId)
       : this.db.prepare(`SELECT ${runFields}, NULL AS restartAfter FROM runs r
-          WHERE r.id = ? AND r.channel_id = ? AND ${MAIN_DISPLAY_RUN} AND r.background_task_id IS NULL`).get(runId, channelId!)
+          LEFT JOIN background_tasks mt ON mt.id = r.background_task_id
+          WHERE r.id = ? AND r.channel_id = ? AND ${MAIN_DISPLAY_RUN}
+            AND (r.background_task_id IS NULL OR mt.request_id LIKE 'migrated-chat:%')`).get(runId, channelId!)
     ) as RunRow | undefined;
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
+    // Paged RunTrace omits ephemeral live draftText, so omit empty-detail model_request entries
+    // to match readTraceSummaries and avoid exposing empty expandable rows.
+    const visibleThinking = thinking?.filter((step) => Boolean(step.detail?.trim()));
     return {
-      tools: taskId ? tools.map((tool) => ({
-        ...tool,
-        ...(tool.input ? { input: boundText(tool.input, 1_600) } : {}),
-        ...(tool.output ? { output: boundText(tool.output, 2_000) } : {}),
-      })) : tools,
-      ...(thinking?.length ? { thinking } : {}),
+      tools: taskId ? tools.map((tool) => {
+        const isMedia = isMediaToolName(tool.name, tool.input);
+        const boundedInput = tool.input ? boundMediaAwareToolPayload(tool.name, tool.input, 1_600) : undefined;
+        const boundedOutput = tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined;
+        const mediaDeferred = Boolean(
+          isMedia
+          && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output)),
+        );
+        return {
+          ...tool,
+          ...(boundedInput ? { input: boundedInput } : {}),
+          ...(boundedOutput ? { output: boundedOutput } : {}),
+          ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+        };
+      }) : tools,
+      ...(visibleThinking?.length ? { thinking: visibleThinking } : {}),
       ...(cliLogCount ? { cliLogCount } : {}),
     };
   }
 
-  private readTraceCounts(runIds: readonly string[]) {
-    const counts = new Map<string, number>();
-    if (!runIds.length) return counts;
+  private readPagedMediaTools(runIds: readonly string[]): Map<string, ToolExecution[]> {
+    const byRun = new Map<string, ToolExecution[]>();
+    if (!runIds.length) return byRun;
     const scope = JSON.stringify(runIds);
-    const rows = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count FROM tool_executions
-      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview' GROUP BY run_id`)
-      .all(scope) as { runId: string; count: number }[];
-    for (const row of rows) counts.set(row.runId, row.count);
+    const rows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+      FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND name IN (${MEDIA_TOOL_SQL_IN})
+      ORDER BY rowid ASC`).all(scope) as {
+        runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+        error: string | null; input: string | null; output: string | null;
+      }[];
+    if (!rows.length) return byRun;
+    const mediaRunIds = [...new Set(rows.map((r) => r.runId))];
+    const timingEvents = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+      FROM events
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND kind IN ('tool_started', 'tool_finished')
+      ORDER BY seq ASC`).all(JSON.stringify(mediaRunIds)) as unknown as (ActivityEvent & { runId: string })[];
+    const evsByRun = new Map<string, ActivityEvent[]>();
+    for (const ev of timingEvents) {
+      const bucket = evsByRun.get(ev.runId);
+      if (bucket) bucket.push(ev);
+      else evsByRun.set(ev.runId, [ev]);
+    }
+    const timingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+    for (const [rid, evs] of evsByRun) {
+      timingByRun.set(rid, timeline(evs).toolTiming);
+    }
+    for (const row of rows) {
+      if (!isMediaToolName(row.name, row.input ?? undefined)) continue;
+      const timing = timingByRun.get(row.runId)?.get(row.id);
+      const compact = compactMediaToolForPagePreview({
+        id: row.id,
+        name: canonicalToolName(row.name),
+        ...(timing ?? {}),
+        ...(row.label ? { label: row.label } : {}),
+        status: row.status,
+        ...(row.error ? { error: row.error } : {}),
+        ...(row.input ? { input: row.input } : {}),
+        ...(row.output ? { output: row.output } : {}),
+      });
+      const list = byRun.get(row.runId);
+      if (list) list.push(compact);
+      else byRun.set(row.runId, [compact]);
+    }
+    return byRun;
+  }
+
+  private readTraceSummaries(runIds: readonly string[]) {
+    const summaries = new Map<string, { count: number; stepTimes: number[]; digest?: RunTraceDigest }>();
+    if (!runIds.length) return summaries;
+    const ensure = (runId: string) => {
+      let item = summaries.get(runId);
+      if (!item) {
+        item = { count: 0, stepTimes: [] };
+        summaries.set(runId, item);
+      }
+      return item;
+    };
+    const scope = JSON.stringify(runIds);
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+      CASE
+        WHEN input IS NULL THEN NULL
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+          OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__todowrite'
+          OR lower(name) LIKE '%__todo_write' THEN substr(input, 1, 4096)
+        ELSE substr(input, 1, 512)
+      END AS input,
+      CASE
+        WHEN output IS NULL THEN NULL
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+          OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__todowrite'
+          OR lower(name) LIKE '%__todo_write' THEN substr(output, 1, 4096)
+        ELSE substr(output, 1, 256)
+      END AS output
+      FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
+      ORDER BY rowid ASC`)
+      .all(scope) as unknown as (TraceDigestToolRow & { runId: string })[];
+    if (toolRows.length > 0) {
+      const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
+      const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+        FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?))
+          AND kind IN ('tool_started', 'tool_finished')
+        ORDER BY seq ASC`).all(JSON.stringify(runsWithTools)) as unknown as (ActivityEvent & { runId: string })[];
+      const timingEventsByRun = new Map<string, ActivityEvent[]>();
+      for (const ev of timingRows) {
+        const list = timingEventsByRun.get(ev.runId);
+        if (list) list.push(ev);
+        else timingEventsByRun.set(ev.runId, [ev]);
+      }
+      const toolTimingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+      for (const [rid, evs] of timingEventsByRun) {
+        toolTimingByRun.set(rid, timeline(evs).toolTiming);
+      }
+      const digestRowsByRun = new Map<string, TraceDigestToolRow[]>();
+      for (const row of toolRows) {
+        const item = ensure(row.runId);
+        item.count += 1;
+        const digestList = digestRowsByRun.get(row.runId);
+        if (digestList) digestList.push(row);
+        else digestRowsByRun.set(row.runId, [row]);
+        // Still-running tools always stay in the tail segment (matching filterToolsForSegmentWindow),
+        // so omit their timestamps from stepTimes while retaining them in total count.
+        if (row.status === "running") continue;
+        const timing = toolTimingByRun.get(row.runId)?.get(row.id);
+        const ts = timing?.startedAt ?? timing?.finishedAt;
+        if (typeof ts === "number" && Number.isFinite(ts)) {
+          item.stepTimes.push(ts);
+        }
+      }
+      for (const [rid, rows] of digestRowsByRun) {
+        const digest = buildRunTraceDigest(rows);
+        if (digest) ensure(rid).digest = digest;
+      }
+    }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
-    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, e.seq, e.created_at AS createdAt,
+    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, r.status AS runStatus, e.seq, e.created_at AS createdAt,
       CASE WHEN e.kind = 'answer_finished' THEN 'model_finished' ELSE e.kind END AS kind,
       json_object('ordinal', json_extract(e.payload, '$.ordinal'), 'detail', CASE
         WHEN e.kind = 'thinking_finished' AND typeof(json_extract(e.payload, '$.detail')) = 'text'
@@ -5771,31 +6957,48 @@ export class AgentStore {
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE e.run_id IN (SELECT value FROM json_each(?)) AND json_valid(e.payload)
         AND e.kind IN ('model_request', 'model_finished', 'answer_finished', 'thinking_finished')
-      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string })[];
+      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string; runStatus: string })[];
     const byRun = new Map<string, ActivityEvent[]>();
+    const runStatusByRun = new Map<string, string>();
     for (const row of thinkingRows) {
+      runStatusByRun.set(row.runId, row.runStatus);
       const events = byRun.get(row.runId);
       if (events) events.push(row);
       else byRun.set(row.runId, [row]);
     }
     for (const [id, events] of byRun) {
-      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail).length;
-      counts.set(id, (counts.get(id) ?? 0) + visibleThinking);
+      const isRunRunning = runStatusByRun.get(id) === "running";
+      // Count only thinking steps with visible detail (matching paged runTrace and UI visibility),
+      // so bare in-flight model_request events do not advertise empty expandable traces.
+      const visibleThinking = timeline(events).thinking.filter(({ detail }) => Boolean(detail));
+      if (!visibleThinking.length) continue;
+      const item = ensure(id);
+      item.count += visibleThinking.length;
+      for (const th of visibleThinking) {
+        if (isRunRunning && th.finishedAt === undefined) continue;
+        if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
+          item.stepTimes.push(th.startedAt);
+        }
+      }
     }
-    return counts;
+    for (const item of summaries.values()) {
+      item.stepTimes.sort((a, b) => a - b);
+    }
+    return summaries;
   }
 
   private readRuns(rows: RunRow[], hideMovedReplies = false, conversationPage = false) {
     if (rows.length === 0) return { messages: [] as ConversationMessage[], runs: [] as Run[] };
 
     const hideFlag = hideMovedReplies ? "1" : "0";
+    const pageVariant = conversationPage ? "page" : "full";
     const resolvedByIndex = new Array<{ run: Run; messages: ConversationMessage[] } | undefined>(rows.length);
     const uncachedIndices: number[] = [];
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
-      if (!conversationPage && row.status !== "running") {
-        const cacheKey = `${row.id}|${hideFlag}`;
+      if (row.status !== "running") {
+        const cacheKey = `${row.id}|${hideFlag}|${pageVariant}`;
         const sig = `${row.status}|${row.updatedAt}|${row.error ?? ""}|${row.backgroundTaskId ?? ""}|${row.taskId ?? ""}|${row.topicId ?? ""}|${row.restartAfter ?? ""}`;
         const hit = this.completedRunCache.get(cacheKey);
         if (hit && hit.sig === sig) {
@@ -5830,7 +7033,8 @@ export class AgentStore {
         .filter((r) => !(hideMovedReplies && Boolean(r.backgroundTaskId)))
         .map((r) => r.id);
 
-      const traceCounts = conversationPage ? this.readTraceCounts(detailIds) : undefined;
+      const traceSummaries = conversationPage ? this.readTraceSummaries(detailIds) : undefined;
+      const pagedMediaToolsByRun = conversationPage ? this.readPagedMediaTools(detailIds) : undefined;
       const activitiesByRun = new Map<string, ActivityEvent[]>();
       const cliLogCountsByRun = new Map<string, number>();
       const toolsByRun = new Map<string, (ToolExecution & { deferred: number | null })[]>();
@@ -5841,14 +7045,11 @@ export class AgentStore {
         const detailPlaceholders = detailIds.map(() => "?").join(", ");
 
         // Batch 2: activity events
-        const activityKinds = conversationPage
-          ? "'started', 'runtime_failover', 'run_usage'"
-          : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
         const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
           CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
           created_at AS createdAt, payload FROM events
           WHERE run_id IN (${detailPlaceholders})
-            AND kind IN (${activityKinds})
+            AND kind IN (${runActivityKinds(conversationPage)})
           ORDER BY seq`).all(...detailIds) as unknown as (ActivityEvent & { runId: string })[];
         for (const ev of activityRows) {
           const bucket = activitiesByRun.get(ev.runId);
@@ -5953,6 +7154,7 @@ export class AgentStore {
             toolTiming,
             runtimeProviderId,
             runtimeModel,
+            reasoningEffort,
             usage,
           } = timeline(activitiesByRun.get(run.id) ?? []);
           const cliLogCount = cliLogCountsByRun.get(run.id) ?? 0;
@@ -5971,16 +7173,19 @@ export class AgentStore {
             : activity.filter(({ detail }) => detail?.trim() && detail !== error);
           const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));
           const extensions = extensionsByRun.get(run.id) ?? [];
+          const pagedMedia = pagedMediaToolsByRun?.get(run.id);
           builtRun = {
             ...summary,
             ...(filteredReplyId ? { filteredReplyId } : {}),
             ...(runtimeProviderId ? { runtimeProviderId } : {}),
             ...(runtimeModel ? { runtimeModel } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             ...(usage ? { usage } : {}),
             ...(cliLogCount > 0 ? { cliLogCount } : {}),
-            ...(traceCounts ? { traceCount: traceCounts.get(run.id) ?? 0 } : {}),
+            ...(traceSummaries ? { traceCount: traceSummaries.get(run.id)?.count ?? 0 } : {}),
             ...(thinking.length ? { thinking } : {}),
             tools,
+            ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
             artifacts,
             ...(extensions.length ? { extensions } : {}),
           };
@@ -5988,11 +7193,11 @@ export class AgentStore {
 
         resolvedByIndex[idx] = { run: builtRun, messages: runMessages };
 
-        if (!conversationPage && rawRow.status !== "running" && !hasReplyReference) {
-          const cacheKey = `${rawRow.id}|${hideFlag}`;
+        if (rawRow.status !== "running" && !hasReplyReference) {
+          const cacheKey = `${rawRow.id}|${hideFlag}|${pageVariant}`;
           const sig = `${rawRow.status}|${rawRow.updatedAt}|${rawRow.error ?? ""}|${rawRow.backgroundTaskId ?? ""}|${rawRow.taskId ?? ""}|${rawRow.topicId ?? ""}|${rawRow.restartAfter ?? ""}`;
           this.completedRunCache.set(cacheKey, { sig, run: builtRun, messages: runMessages });
-          if (this.completedRunCache.size > 256) {
+          if (this.completedRunCache.size > 384) {
             const oldest = this.completedRunCache.keys().next().value;
             if (oldest !== undefined) this.completedRunCache.delete(oldest);
           }
@@ -6569,12 +7774,12 @@ export class AgentStore {
       SELECT
         id, request_id, title, text, attachments, status, run_id, source_run_id,
         schedule_id, scheduled_at, error, finished_at, created_at, updated_at,
-        mode, source_message_id, channel_id, assignee_agent_id, creator_agent_id,
-        reviewer_agent_id, parent_task_id, workspace_mode, review_round, max_review_rounds,
-        priority, task_kind, root_task_id, owner_agent_id, collaborator_ids_json,
+        mode, source_message_id, channel_id, assignee_agent_id,
+        reviewer_runtime_provider_id, reviewer_model, parent_task_id, workspace_mode, review_round, max_review_rounds,
+        priority, task_kind, root_task_id,
         matter_phase, progress_done, progress_total, boss_summary, org_id, project_id,
-        execution_safety_mode, disposition, last_delivered_at, last_viewed_at, closed_at,
-        waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+        execution_safety_mode, reasoning_effort, disposition, last_delivered_at, last_viewed_at, closed_at,
+        waiting_meta_json, handoff_brief_json, working_ledger_json, execution_plan_json, title_source
       FROM background_tasks
       ORDER BY created_at ASC, id ASC
     `).all() as unknown as SyncThreadTaskRow[];
@@ -6898,13 +8103,13 @@ export class AgentStore {
         INSERT OR IGNORE INTO background_tasks (
           id, request_id, title, text, attachments, status, run_id, source_run_id,
           schedule_id, scheduled_at, error, finished_at, created_at, updated_at,
-          mode, source_message_id, channel_id, assignee_agent_id, creator_agent_id,
-          reviewer_agent_id, parent_task_id, workspace_mode, workspace_path,
+          mode, source_message_id, channel_id, assignee_agent_id,
+          reviewer_runtime_provider_id, reviewer_model, parent_task_id, workspace_mode, workspace_path,
           review_round, max_review_rounds, priority, task_kind, root_task_id,
-          owner_agent_id, collaborator_ids_json, matter_phase, progress_done,
-          progress_total, boss_summary, org_id, project_id, execution_safety_mode,
+          matter_phase, progress_done,
+          progress_total, boss_summary, org_id, project_id, execution_safety_mode, reasoning_effort,
           disposition, last_delivered_at, last_viewed_at, closed_at,
-          waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+          waiting_meta_json, handoff_brief_json, working_ledger_json, execution_plan_json, title_source
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -6917,7 +8122,7 @@ export class AgentStore {
           progress_done = ?, progress_total = ?, boss_summary = ?,
           org_id = COALESCE(?, org_id), project_id = COALESCE(?, project_id),
           disposition = ?, last_delivered_at = ?, closed_at = ?,
-          waiting_meta_json = ?, handoff_brief_json = ?, working_ledger_json = ?,
+          waiting_meta_json = ?, handoff_brief_json = ?, working_ledger_json = ?, execution_plan_json = ?,
           title_source = COALESCE(?, title_source)
         WHERE id = ?
       `);
@@ -6949,9 +8154,9 @@ export class AgentStore {
             t.mode ?? null,
             t.source_message_id ?? null,
             resolveChannel(t.channel_id),
-            resolveAgent(t.assignee_agent_id),
-            resolveAgent(t.creator_agent_id),
-            resolveAgent(t.reviewer_agent_id),
+            resolveAgent(t.assignee_agent_id ?? t.owner_agent_id),
+            t.reviewer_runtime_provider_id ?? null,
+            t.reviewer_model ?? null,
             t.parent_task_id ?? null,
             t.workspace_mode ?? "isolated_dir",
             Number(t.review_round ?? 0) || 0,
@@ -6959,8 +8164,6 @@ export class AgentStore {
             Number(t.priority ?? 0) || 0,
             t.task_kind ?? "matter",
             t.root_task_id ?? null,
-            resolveAgent(t.owner_agent_id),
-            t.collaborator_ids_json ?? "[]",
             t.matter_phase ?? null,
             Number(t.progress_done ?? 0) || 0,
             Number(t.progress_total ?? 0) || 0,
@@ -6968,6 +8171,7 @@ export class AgentStore {
             resolveOrg(t.org_id),
             resolveProject(t.project_id),
             t.execution_safety_mode ?? null,
+            t.reasoning_effort ?? null,
             t.disposition ?? null,
             t.last_delivered_at ?? null,
             t.last_viewed_at ?? null,
@@ -6975,6 +8179,7 @@ export class AgentStore {
             t.waiting_meta_json ?? null,
             t.handoff_brief_json ?? null,
             t.working_ledger_json ?? null,
+            t.execution_plan_json ?? null,
             t.title_source ?? null,
           );
           if (Number(info.changes) > 0) result.importedTasks += 1;
@@ -7003,6 +8208,7 @@ export class AgentStore {
             t.waiting_meta_json ?? null,
             t.handoff_brief_json ?? null,
             t.working_ledger_json ?? null,
+            t.execution_plan_json ?? null,
             t.title_source ?? null,
             t.id,
           );
@@ -7333,6 +8539,689 @@ export class AgentStore {
     }
   }
 
+  /**
+   * Incrementally prunes historical `cli_log` events and truncates oversized old
+   * `tool_executions` payloads while preserving all messages, run timelines,
+   * usage records, and recent debugging history. Never touches running runs.
+   */
+  pruneHistoricalTraces(options: {
+    now?: number;
+    cliLogRetentionDays?: number;
+    keepRecentCliLogRuns?: number;
+    maxCliLogsPerCompletedRun?: number;
+    toolOutputRetentionDays?: number;
+    keepRecentToolOutputRuns?: number;
+    maxTrimmedToolChars?: number;
+    maxRunsPerPass?: number;
+  } = {}): {
+    prunedCliLogEvents: number;
+    trimmedToolExecutions: number;
+    prunedRuns: number;
+    checkpointed: boolean;
+  } {
+    const now = options.now ?? Date.now();
+    const cliLogRetentionMs = Math.max(0, options.cliLogRetentionDays ?? 7) * 86_400_000;
+    const keepRecentCliLogRuns = Math.max(0, Math.floor(options.keepRecentCliLogRuns ?? 200));
+    const maxCliLogsPerCompletedRun = Math.max(50, Math.floor(options.maxCliLogsPerCompletedRun ?? 1_200));
+    const toolOutputRetentionMs = Math.max(0, options.toolOutputRetentionDays ?? 14) * 86_400_000;
+    const keepRecentToolOutputRuns = Math.max(0, Math.floor(options.keepRecentToolOutputRuns ?? 300));
+    const maxTrimmedToolChars = Math.max(512, Math.floor(options.maxTrimmedToolChars ?? 4_096));
+    const maxRunsPerPass = Math.max(1, Math.floor(options.maxRunsPerPass ?? 120));
+
+    let prunedCliLogEvents = 0;
+    let trimmedToolExecutions = 0;
+    const touchedRunIds = new Set<string>();
+
+    const cliCutoff = now - cliLogRetentionMs;
+    const oldCliRuns = this.db.prepare(`
+      WITH recent AS (
+        SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )
+      SELECT r.id FROM runs r
+      WHERE r.status != 'running'
+        AND r.created_at < ?
+        AND r.id NOT IN (SELECT id FROM recent)
+        AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = r.id AND e.kind = 'cli_log')
+      ORDER BY r.created_at ASC
+      LIMIT ?
+    `).all(keepRecentCliLogRuns, cliCutoff, maxRunsPerPass) as { id: string }[];
+
+    if (oldCliRuns.length > 0) {
+      const delStmt = this.db.prepare("DELETE FROM events WHERE run_id = ? AND kind = 'cli_log'");
+      this.transaction(() => {
+        for (const { id } of oldCliRuns) {
+          const res = delStmt.run(id);
+          const changes = Number(res.changes ?? 0);
+          if (changes > 0) {
+            prunedCliLogEvents += changes;
+            touchedRunIds.add(id);
+          }
+        }
+      });
+    }
+
+    // Cap per-run cli_log count on recent completed runs so a single noisy run cannot bloat SQLite.
+    const recentNoisyRuns = this.db.prepare(`
+      SELECT r.id FROM (
+        SELECT id, status FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      ) r
+      WHERE r.status != 'running'
+        AND (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND e.kind = 'cli_log') > ?
+      LIMIT ?
+    `).all(Math.max(keepRecentCliLogRuns, 50), maxCliLogsPerCompletedRun, Math.min(maxRunsPerPass, 40)) as { id: string }[];
+
+    if (recentNoisyRuns.length > 0) {
+      const cutoffSeqStmt = this.db.prepare(`
+        SELECT seq FROM events
+        WHERE run_id = ? AND kind = 'cli_log'
+        ORDER BY seq DESC
+        LIMIT 1 OFFSET ?
+      `);
+      const trimSeqStmt = this.db.prepare(`
+        DELETE FROM events
+        WHERE run_id = ? AND kind = 'cli_log' AND seq < ?
+      `);
+      this.transaction(() => {
+        for (const { id } of recentNoisyRuns) {
+          const boundary = cutoffSeqStmt.get(id, maxCliLogsPerCompletedRun - 1) as { seq?: number } | undefined;
+          if (typeof boundary?.seq === "number") {
+            const res = trimSeqStmt.run(id, boundary.seq);
+            const changes = Number(res.changes ?? 0);
+            if (changes > 0) {
+              prunedCliLogEvents += changes;
+              touchedRunIds.add(id);
+            }
+          }
+        }
+      });
+    }
+
+    const toolCutoff = now - toolOutputRetentionMs;
+    const trimSuffix = "\n…[历史工具输出已自动精简]";
+    const oldToolRuns = this.db.prepare(`
+      WITH recent AS (
+        SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )
+      SELECT r.id FROM runs r
+      WHERE r.status != 'running'
+        AND r.created_at < ?
+        AND r.id NOT IN (SELECT id FROM recent)
+        AND EXISTS (
+          SELECT 1 FROM tool_executions te
+          WHERE te.run_id = r.id
+            AND (length(COALESCE(te.output, '')) > ? OR length(COALESCE(te.input, '')) > ?)
+        )
+      ORDER BY r.created_at ASC
+      LIMIT ?
+    `).all(keepRecentToolOutputRuns, toolCutoff, maxTrimmedToolChars + trimSuffix.length, maxTrimmedToolChars + trimSuffix.length, maxRunsPerPass) as { id: string }[];
+
+    if (oldToolRuns.length > 0) {
+      const trimToolStmt = this.db.prepare(`
+        UPDATE tool_executions
+        SET
+          output = CASE WHEN length(COALESCE(output, '')) > ? THEN substr(output, 1, ?) || ? ELSE output END,
+          input  = CASE WHEN length(COALESCE(input, ''))  > ? THEN substr(input, 1, ?)  || ? ELSE input  END
+        WHERE run_id = ?
+          AND (length(COALESCE(output, '')) > ? OR length(COALESCE(input, '')) > ?)
+      `);
+      const threshold = maxTrimmedToolChars + trimSuffix.length;
+      this.transaction(() => {
+        for (const { id } of oldToolRuns) {
+          const res = trimToolStmt.run(
+            threshold, maxTrimmedToolChars, trimSuffix,
+            threshold, maxTrimmedToolChars, trimSuffix,
+            id, threshold, threshold,
+          );
+          const changes = Number(res.changes ?? 0);
+          if (changes > 0) {
+            trimmedToolExecutions += changes;
+            touchedRunIds.add(id);
+          }
+        }
+      });
+    }
+
+    let checkpointed = false;
+    if (touchedRunIds.size > 0) {
+      for (const rid of touchedRunIds) this.invalidateRunCache(rid);
+      try {
+        this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+        this.db.exec("PRAGMA optimize;");
+        checkpointed = true;
+      } catch {
+        // Best-effort WAL checkpoint
+      }
+    }
+
+    return {
+      prunedCliLogEvents,
+      trimmedToolExecutions,
+      prunedRuns: touchedRunIds.size,
+      checkpointed,
+    };
+  }
+
+  /**
+   * Reclaims database file size with `VACUUM` when idle and freelist exceeds threshold.
+   */
+  compactDatabaseIfNeeded(options: {
+    minReclaimBytes?: number;
+    minFreelistRatio?: number;
+  } = {}): { compacted: boolean; freelistBytes: number } {
+    const running = this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' LIMIT 1").get();
+    if (running) return { compacted: false, freelistBytes: 0 };
+    const pageSize = Number((this.db.prepare("PRAGMA page_size").get() as { page_size?: number } | undefined)?.page_size ?? 4096);
+    const pageCount = Number((this.db.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0);
+    const freelistCount = Number((this.db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0);
+    const freelistBytes = freelistCount * pageSize;
+    const minReclaimBytes = options.minReclaimBytes ?? 50 * 1024 * 1024;
+    const minFreelistRatio = options.minFreelistRatio ?? 0.25;
+    if (pageCount === 0 || freelistBytes < minReclaimBytes || freelistCount / pageCount < minFreelistRatio) {
+      return { compacted: false, freelistBytes };
+    }
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      this.db.exec("VACUUM;");
+      this.db.exec("PRAGMA optimize;");
+      return { compacted: true, freelistBytes };
+    } catch {
+      return { compacted: false, freelistBytes };
+    }
+  }
+
+  /**
+   * Builds a compact plain-text summary of recent completed turns and/or working ledger state
+   * for an external session that is about to undergo soft rotation.
+   */
+  buildSessionRotationSummary(
+    runId: string,
+    agentId: string,
+    channelId: string,
+    externalSessionId: string,
+    rootTaskId?: string,
+  ): string | undefined {
+    const sections: string[] = [];
+    if (rootTaskId) {
+      try {
+        const ledger = this.getEffectiveMatterWorkingLedger(rootTaskId);
+        if (ledger) {
+          const lines: string[] = [];
+          if (ledger.goalSummary?.trim()) lines.push(`目标：${boundText(ledger.goalSummary.trim(), 220)}`);
+          const doneItems = (ledger.items ?? []).filter((c) => c.status === "done").slice(-5).map((c) => c.title);
+          if (doneItems.length > 0) lines.push(`已完成：${doneItems.join("；")}`);
+          const openItems = (ledger.items ?? []).filter((c) => c.status !== "done" && c.status !== "deferred").slice(0, 5).map((c) => c.title);
+          if (openItems.length > 0) lines.push(`待推进：${openItems.join("；")}`);
+          const decisions = (ledger.decisions ?? []).slice(-4).map((d) => (d.detail ? `${d.title}: ${d.detail}` : d.title));
+          if (decisions.length > 0) lines.push(`已拍板决策：${decisions.join("；")}`);
+          if (lines.length > 0) sections.push(`【工作台账摘要】\n${lines.join("\n")}`);
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    try {
+      const rows = this.db.prepare(`
+        SELECT substr(u.text, 1, 320) AS question, substr(a.text, 1, 600) AS answer
+        FROM runs r
+        JOIN messages u ON u.id = r.user_id
+        JOIN messages a ON a.id = r.assistant_id
+        WHERE r.external_session_id = ? AND r.agent_id = ? AND r.channel_id = ?
+          AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+          AND r.status = 'completed' AND ${REINJECTABLE_RUN}
+          AND history_safe(u.text) AND history_safe(a.text)
+        ORDER BY r.rowid DESC LIMIT 4
+      `).all(externalSessionId, agentId, channelId, runId, Date.now()) as Array<{ question: string; answer: string }>;
+      if (rows.length > 0) {
+        const turnLines = rows.reverse().map((r, idx) =>
+          `${idx + 1}. 用户：${boundText(r.question.replace(/\s+/g, " ").trim(), 180)}\n   回复：${boundText(r.answer.replace(/\s+/g, " ").trim(), 320)}`,
+        );
+        sections.push(`【最近 ${turnLines.length} 轮对话要点】\n${turnLines.join("\n")}`);
+      }
+    } catch {
+      // Non-fatal
+    }
+    return sections.length > 0 ? boundText(sections.join("\n\n"), 4_000) : undefined;
+  }
+
+  /** Finds the latest persisted learning receipt in `agent_mailbox` matching `(scope, key)` (and optional `receiptId`). */
+  findLearningReceipt(
+    scope: string,
+    key: string,
+    receiptId?: string,
+  ): { mailId: string; channelId: string; receipt: Record<string, unknown> } | undefined {
+    const rows = this.db.prepare(`
+      SELECT id, channel_id AS channelId, metadata_json AS metadataJson
+      FROM agent_mailbox
+      WHERE metadata_json IS NOT NULL
+        AND json_valid(metadata_json)
+        AND json_extract(metadata_json, '$.learningReceipt.scope') = ?
+        AND json_extract(metadata_json, '$.learningReceipt.key') = ?
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 20
+    `).all(scope, key) as Array<{ id: string; channelId: string; metadataJson: string }>;
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(row.metadataJson) as Record<string, unknown>;
+        const lr = meta?.learningReceipt;
+        if (!lr || typeof lr !== "object" || Array.isArray(lr)) continue;
+        const rec = lr as Record<string, unknown>;
+        if (receiptId && rec.id && rec.id !== receiptId) continue;
+        return { mailId: row.id, channelId: row.channelId, receipt: rec };
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
+  }
+
+  /** Marks matching learning receipt mailbox rows as `undone: true` durably in SQLite. */
+  markLearningReceiptUndone(
+    scope: string,
+    key: string,
+    receiptId?: string,
+  ): Array<{ mailId: string; channelId: string; receipt: Record<string, unknown> }> {
+    const rows = this.db.prepare(`
+      SELECT id, channel_id AS channelId, metadata_json AS metadataJson
+      FROM agent_mailbox
+      WHERE metadata_json IS NOT NULL
+        AND json_valid(metadata_json)
+        AND json_extract(metadata_json, '$.learningReceipt.scope') = ?
+        AND json_extract(metadata_json, '$.learningReceipt.key') = ?
+      ORDER BY created_at DESC, rowid DESC
+    `).all(scope, key) as Array<{ id: string; channelId: string; metadataJson: string }>;
+    const updated: Array<{ mailId: string; channelId: string; receipt: Record<string, unknown> }> = [];
+    const stmt = this.db.prepare("UPDATE agent_mailbox SET metadata_json = ? WHERE id = ?");
+    for (const row of rows) {
+      try {
+        const meta = JSON.parse(row.metadataJson) as Record<string, unknown>;
+        const lr = meta?.learningReceipt;
+        if (!lr || typeof lr !== "object" || Array.isArray(lr)) continue;
+        const rec = lr as Record<string, unknown>;
+        if (receiptId && rec.id && rec.id !== receiptId) continue;
+        const nextReceipt = { ...rec, undone: true };
+        const nextMeta = { ...meta, learningReceipt: nextReceipt };
+        stmt.run(JSON.stringify(nextMeta), row.id);
+        updated.push({ mailId: row.id, channelId: row.channelId, receipt: nextReceipt });
+      } catch {
+        continue;
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * Authoritative list of unarchived local non-external, non-task direct channels that
+   * currently have at least one non-running standalone run (`background_task_id IS NULL`)
+   * and no currently running standalone run.
+   */
+  listUnmigratedLegacyDirectChannelIds(orgId?: string): string[] {
+    const params: string[] = [];
+    const orgClause = orgId ? " AND c.org_id = ?" : "";
+    if (orgId) params.push(orgId);
+    const rows = this.db.prepare(`
+      SELECT DISTINCT c.id
+      FROM channels c
+      WHERE c.kind = 'direct'
+        AND c.archived = 0
+        AND c.parent_task_id IS NULL
+        AND c.id NOT LIKE 'ext:%'
+        AND c.id NOT LIKE 'sidechat:%'
+        AND c.id NOT LIKE 'channel:task:%'
+        AND c.id NOT LIKE 'channel:matter:%'
+        AND EXISTS (
+          SELECT 1 FROM runs r
+          WHERE r.channel_id = c.id
+            AND r.background_task_id IS NULL
+            AND r.status != 'running'
+            AND r.rewound_at IS NULL
+            AND r.background_only = 0
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM runs r2
+          WHERE r2.channel_id = c.id
+            AND r2.background_task_id IS NULL
+            AND r2.status = 'running'
+            AND r2.rewound_at IS NULL
+            AND r2.background_only = 0
+        )${orgClause}
+      ORDER BY c.last_activity_at DESC
+    `).all(...params) as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * Losslessly migrates non-empty legacy local direct partner chats and standalone
+   * topic chats into closed historical Matters (`disposition = 'closed'`, `closed_at` set)
+   * so active task lists stay clean while 100% of past messages, traces, and artifacts
+   * remain searchable and viewable inside the unified `任务` workspace.
+   *
+   * Never touches `ext:*` external IM channels or `sidechat:*` task side chats,
+   * never archives a partner's active canonical direct channel or any channel
+   * referenced by active `background_tasks`, and skips channels with active running runs.
+   * Idempotent via `request_id = 'migrated-chat:' || channel_id` and per-run keys.
+   */
+  migrateLegacyDirectChatsToArchivedMatters(at = Date.now(), orgId?: string): {
+    migratedCount: number;
+    archivedEmptyCount: number;
+    matterIds: string[];
+  } {
+    const cleanOrgId = orgId?.trim() || undefined;
+    const channelParams: string[] = [];
+    const orgClause = cleanOrgId ? " AND org_id = ?" : "";
+    if (cleanOrgId) channelParams.push(cleanOrgId);
+    const channels = this.db.prepare(`SELECT id, org_id AS orgId, title, primary_agent_id AS primaryAgentId,
+      last_activity_at AS lastActivityAt, created_at AS createdAt, updated_at AS updatedAt
+      FROM channels
+      WHERE kind = 'direct'
+        AND archived = 0
+        AND parent_task_id IS NULL
+        AND id NOT LIKE 'ext:%'
+        AND id NOT LIKE 'sidechat:%'
+        AND id NOT LIKE 'channel:task:%'
+        AND id NOT LIKE 'channel:matter:%'${orgClause}`).all(...channelParams) as Array<{
+      id: string;
+      orgId: string | null;
+      title: string;
+      primaryAgentId: string | null;
+      lastActivityAt: number;
+      createdAt: number;
+      updatedAt: number;
+    }>;
+
+    // Never archive core direct channels, any active partner's canonical direct channel,
+    // or any channel currently referenced by active (non-closed / queued / running) tasks.
+    const protectedChannelIds = new Set<string>([DEFAULT_CHANNEL_ID, "channel:secretary"]);
+    const activeAgents = this.db.prepare("SELECT id, org_id AS orgId FROM agents WHERE archived = 0").all() as Array<{
+      id: string;
+      orgId: string | null;
+    }>;
+    const findCanonicalWithOrg = this.db.prepare(`SELECT id FROM channels
+      WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ? AND org_id = ?
+        AND parent_task_id IS NULL
+        AND id NOT LIKE 'ext:%' AND id NOT LIKE 'sidechat:%'
+        AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+      ORDER BY last_activity_at DESC, created_at ASC LIMIT 1`);
+    const findCanonicalNoOrg = this.db.prepare(`SELECT id FROM channels
+      WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ?
+        AND parent_task_id IS NULL
+        AND id NOT LIKE 'ext:%' AND id NOT LIKE 'sidechat:%'
+        AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+      ORDER BY last_activity_at DESC, created_at ASC LIMIT 1`);
+    for (const ag of activeAgents) {
+      const canonical = (ag.orgId
+        ? findCanonicalWithOrg.get(ag.id, ag.orgId)
+        : findCanonicalNoOrg.get(ag.id)) as { id: string } | undefined;
+      if (canonical?.id) protectedChannelIds.add(canonical.id);
+    }
+    const activeTaskChannels = this.db.prepare(`
+      SELECT DISTINCT channel_id AS channelId
+      FROM background_tasks
+      WHERE channel_id IS NOT NULL
+        AND (status IN ('queued', 'running') OR COALESCE(disposition, '') != 'closed')
+    `).all() as Array<{ channelId: string }>;
+    for (const row of activeTaskChannels) {
+      if (row.channelId) protectedChannelIds.add(row.channelId);
+    }
+
+    const matterIds: string[] = [];
+    let migratedCount = 0;
+    let archivedEmptyCount = 0;
+
+    const hasRunningDirectRun = this.db.prepare(`SELECT 1 FROM runs
+      WHERE channel_id = ? AND background_task_id IS NULL AND status = 'running'
+        AND rewound_at IS NULL AND background_only = 0
+      LIMIT 1`);
+    const selectRuns = this.db.prepare(`SELECT id, user_id AS userId, agent_id AS agentId, status, error, created_at AS createdAt, updated_at AS updatedAt
+      FROM runs
+      WHERE channel_id = ? AND background_task_id IS NULL AND status != 'running'
+        AND rewound_at IS NULL AND background_only = 0
+      ORDER BY created_at ASC, rowid ASC`);
+    const selectUserMsgById = this.db.prepare("SELECT text, attachments FROM messages WHERE id = ? LIMIT 1");
+    const selectFirstUserMsg = this.db.prepare(`SELECT text, attachments FROM messages
+      WHERE run_id = ? AND role = 'user'
+      ORDER BY created_at ASC, rowid ASC LIMIT 1`);
+    const parseAttachmentIds = (raw: string | null | undefined): string[] => {
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const ids: string[] = [];
+        for (const entry of parsed) {
+          if (typeof entry === "string" && entry.trim()) {
+            ids.push(entry.trim());
+          } else if (entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string") {
+            const id = (entry as { id: string }).id.trim();
+            if (id) ids.push(id);
+          }
+        }
+        return [...new Set(ids)];
+      } catch {
+        return [];
+      }
+    };
+    const readRunUserInput = (run: { id: string; userId: string | null }): { text: string; attachmentIds: string[] } => {
+      const row = (run.userId
+        ? selectUserMsgById.get(run.userId)
+        : undefined) as { text?: string; attachments?: string } | undefined
+        ?? (selectFirstUserMsg.get(run.id) as { text?: string; attachments?: string } | undefined);
+      return {
+        text: (row?.text ?? "").trim(),
+        attachmentIds: parseAttachmentIds(row?.attachments),
+      };
+    };
+
+    const findMigrated = this.db.prepare("SELECT id FROM background_tasks WHERE request_id = ? LIMIT 1");
+    const findMigratedBossMail = this.db.prepare(`SELECT 1 FROM agent_mailbox
+      WHERE root_task_id = ? AND kind = 'boss_instruction'
+        AND metadata_json IS NOT NULL AND json_valid(metadata_json)
+        AND (json_extract(metadata_json, '$.migratedFromRunId') = ? OR json_extract(metadata_json, '$.followupTaskId') = ?)
+      LIMIT 1`);
+    const insertBossInstructionMail = this.db.prepare(`INSERT INTO agent_mailbox (
+      id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, body, artifact_ids_json, metadata_json, hop_count, created_at
+    ) VALUES (?, ?, ?, ?, NULL, ?, 'boss_instruction', ?, ?, ?, ?, 0, ?)`);
+    const insertMatter = this.db.prepare(`INSERT INTO background_tasks (
+      id, org_id, project_id, request_id, title, title_source, text, attachments, status, error, mode,
+      channel_id, run_id, assignee_agent_id,
+      task_kind, root_task_id, parent_task_id, matter_phase, disposition,
+      last_delivered_at, last_viewed_at, closed_at, progress_done, progress_total,
+      boss_summary, created_at, updated_at, finished_at
+    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, ?, ?, ?, NULL, ?, ?, ?, 'matter', ?, NULL, 'completed', 'closed', ?, ?, ?, 1, 1, ?, ?, ?, ?)`);
+    const insertFollowup = this.db.prepare(`INSERT INTO background_tasks (
+      id, org_id, project_id, request_id, title, title_source, text, attachments, status, error, mode,
+      channel_id, run_id, assignee_agent_id,
+      task_kind, root_task_id, parent_task_id, matter_phase, disposition,
+      created_at, updated_at, finished_at
+    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, ?, ?, ?, NULL, ?, ?, ?, 'followup', ?, ?, NULL, NULL, ?, ?, ?)`);
+    const updateMigratedRootMeta = this.db.prepare(`UPDATE background_tasks
+      SET closed_at = MAX(COALESCE(closed_at, 0), ?),
+          updated_at = MAX(updated_at, ?),
+          last_delivered_at = MAX(COALESCE(last_delivered_at, 0), ?),
+          finished_at = MAX(COALESCE(finished_at, 0), ?),
+          boss_summary = ?
+      WHERE id = ?`);
+    const countMatterTurns = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE id = ? OR (root_task_id = ? AND task_kind = 'followup')`);
+    const linkRun = this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?");
+    const archiveChannel = this.db.prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?");
+    const normalizeTaskStatus = (raw: string): "completed" | "failed" | "stopped" | "interrupted" => (
+      raw === "failed" || raw === "stopped" || raw === "interrupted" ? raw : "completed"
+    );
+
+    const secretaryIdByOrg = new Map<string, string>();
+    const resolveSecretaryId = (chOrgId: string | null): string => {
+      const cacheKey = chOrgId ?? "";
+      const cached = secretaryIdByOrg.get(cacheKey);
+      if (cached) return cached;
+      const resolved = (() => {
+        try {
+          return this.workspace.getSecretaryAgent(chOrgId ?? undefined).id;
+        } catch {
+          try {
+            return this.workspace.getSecretaryAgent().id;
+          } catch {
+            return DEFAULT_AGENT_ID;
+          }
+        }
+      })();
+      secretaryIdByOrg.set(cacheKey, resolved);
+      return resolved;
+    };
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const ch of channels) {
+        if (hasRunningDirectRun.get(ch.id)) {
+          // Skip channels that currently have an active running direct turn.
+          continue;
+        }
+        const runs = selectRuns.all(ch.id) as Array<{
+          id: string;
+          userId: string | null;
+          agentId: string | null;
+          status: string;
+          error: string | null;
+          createdAt: number;
+          updatedAt: number;
+        }>;
+        const isTopic = ch.id.startsWith("channel:topic:") || ch.id.startsWith("channel:sec:");
+        const isProtected = protectedChannelIds.has(ch.id);
+        if (runs.length === 0) {
+          // Keep core and canonical/referenced channels unarchived; archive redundant empty shells cleanly.
+          if (!isProtected) {
+            archiveChannel.run(at, ch.id);
+            archivedEmptyCount += 1;
+          }
+          continue;
+        }
+
+        const reqId = `migrated-chat:${ch.id}`;
+        const existing = findMigrated.get(reqId) as { id: string } | undefined;
+        const firstRun = runs[0]!;
+        const lastRun = runs[runs.length - 1]!;
+        const fallbackSecretaryId = resolveSecretaryId(ch.orgId);
+        const ownerId = ch.primaryAgentId || firstRun.agentId || fallbackSecretaryId;
+        const ownerAgent = this.workspace.findAgent(ownerId);
+        const baseTitle = ch.title?.trim() || ownerAgent?.name || "历史对话";
+        const firstUserInput = readRunUserInput(firstRun);
+        const firstUserText = firstUserInput.text;
+
+        let matterId = existing?.id;
+        let followupStartIdx = 0;
+        if (!matterId) {
+          matterId = randomUUID();
+          const title = isTopic
+            ? boundText(baseTitle, 80)
+            : boundText(baseTitle.includes("历史") ? baseTitle : `${baseTitle} · 历史对话`, 80);
+          const closedAt = Math.max(lastRun.updatedAt || ch.lastActivityAt || at, firstRun.createdAt || at);
+          insertMatter.run(
+            matterId,
+            ch.orgId ?? null,
+            reqId,
+            title,
+            firstUserText || title,
+            JSON.stringify(firstUserInput.attachmentIds),
+            normalizeTaskStatus(firstRun.status),
+            firstRun.error ?? null,
+            ch.id,
+            firstRun.id,
+            ownerId,
+            matterId,
+            closedAt,
+            closedAt,
+            closedAt,
+            `已从「${baseTitle}」无损归档至此（共 ${runs.length} 轮记录），可查阅或基于此发起新任务`,
+            firstRun.createdAt || ch.createdAt || at,
+            closedAt,
+            closedAt,
+          );
+          linkRun.run(matterId, firstRun.id);
+          migratedCount += 1;
+          matterIds.push(matterId);
+          followupStartIdx = 1;
+        }
+
+        let attachedNewFollowups = 0;
+        let latestAttachedAt = 0;
+        for (let idx = followupStartIdx; idx < runs.length; idx += 1) {
+          const run = runs[idx]!;
+          const followReqId = `migrated-chat:${ch.id}:run:${run.id}`;
+          if (findMigrated.get(followReqId)) continue;
+          const runUserInput = readRunUserInput(run);
+          const userText = runUserInput.text || "历史跟进";
+          const followId = randomUUID();
+          const followStatus = normalizeTaskStatus(run.status);
+          const followCreatedAt = run.createdAt || at;
+          const followFinishedAt = run.updatedAt || run.createdAt || at;
+          const targetAgentId = run.agentId || ownerId;
+          insertFollowup.run(
+            followId,
+            ch.orgId ?? null,
+            followReqId,
+            boundText(userText, 64),
+            userText,
+            JSON.stringify(runUserInput.attachmentIds),
+            followStatus,
+            run.error ?? null,
+            ch.id,
+            run.id,
+            targetAgentId,
+            matterId,
+            matterId,
+            followCreatedAt,
+            followFinishedAt,
+            followFinishedAt,
+          );
+          linkRun.run(followId, run.id);
+          if (!findMigratedBossMail.get(matterId, run.id, followId)) {
+            const safeToAgentId = this.workspace.findAgent(targetAgentId)
+              ? targetAgentId
+              : (ownerAgent ? ownerId : null);
+            insertBossInstructionMail.run(
+              randomUUID(),
+              ch.id,
+              matterId,
+              matterId,
+              safeToAgentId,
+              boundText(userText, 64),
+              userText,
+              JSON.stringify(runUserInput.attachmentIds),
+              JSON.stringify({ followupTaskId: followId, migratedFromRunId: run.id }),
+              followCreatedAt,
+            );
+          }
+          attachedNewFollowups += 1;
+          if (followFinishedAt > latestAttachedAt) latestAttachedAt = followFinishedAt;
+        }
+
+        if (existing?.id && attachedNewFollowups > 0) {
+          const totalTurns = Number((countMatterTurns.get(matterId, matterId) as { n?: number } | undefined)?.n ?? 1);
+          const nextClosedAt = Math.max(latestAttachedAt, ch.lastActivityAt || 0, at);
+          updateMigratedRootMeta.run(
+            nextClosedAt,
+            nextClosedAt,
+            nextClosedAt,
+            nextClosedAt,
+            `已从「${baseTitle}」无损归档至此（共 ${totalTurns} 轮记录），可查阅或基于此发起新任务`,
+            matterId,
+          );
+          migratedCount += 1;
+          if (!matterIds.includes(matterId)) matterIds.push(matterId);
+        }
+
+        if (!isProtected) {
+          archiveChannel.run(at, ch.id);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return { migratedCount, archivedEmptyCount, matterIds };
+  }
+
   close() {
     this.db.close();
   }
@@ -7357,8 +9246,11 @@ export interface SyncThreadTaskRow {
   source_message_id: string | null;
   channel_id: string | null;
   assignee_agent_id: string | null;
-  creator_agent_id: string | null;
-  reviewer_agent_id: string | null;
+  reviewer_runtime_provider_id?: string | null;
+  reviewer_model?: string | null;
+  /** Legacy sync compatibility fields from pre-v32 shards */
+  creator_agent_id?: string | null;
+  reviewer_agent_id?: string | null;
   parent_task_id: string | null;
   workspace_mode: string | null;
   review_round: number;
@@ -7366,8 +9258,8 @@ export interface SyncThreadTaskRow {
   priority: number;
   task_kind: string;
   root_task_id: string | null;
-  owner_agent_id: string | null;
-  collaborator_ids_json: string;
+  owner_agent_id?: string | null;
+  collaborator_ids_json?: string;
   matter_phase: string | null;
   progress_done: number;
   progress_total: number;
@@ -7375,6 +9267,7 @@ export interface SyncThreadTaskRow {
   org_id: string | null;
   project_id: string | null;
   execution_safety_mode: string | null;
+  reasoning_effort?: string | null;
   disposition: string | null;
   last_delivered_at: number | null;
   last_viewed_at: number | null;
@@ -7382,6 +9275,7 @@ export interface SyncThreadTaskRow {
   waiting_meta_json: string | null;
   handoff_brief_json: string | null;
   working_ledger_json: string | null;
+  execution_plan_json?: string | null;
   title_source: string | null;
 }
 

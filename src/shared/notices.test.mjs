@@ -29,6 +29,12 @@ test("transient results share one slot and do not hide another source's error", 
   assert.deepEqual(updateNotices(entries, { type: "dismiss", id: failed.id }), [imported]);
 });
 
+test("an update notice stays visible alongside ordinary confirmations", () => {
+  const update = { owner: "updates", id: 3, text: "Keyline v0.5.0 已可下载", tone: "info", persistent: true };
+  assert.equal(isTimedNotice(update), false);
+  assert.deepEqual(show(show([], update), saved), [update, saved]);
+});
+
 test("leaving the audit page removes its action without clearing the workspace error", () => {
   const action = { label: "查看动态策略", onClick() {} };
   const entries = show([failed], { ...saved, action });

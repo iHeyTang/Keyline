@@ -2,7 +2,12 @@ import {
   extractFirstApprovalExternalUrl,
   normalizeApprovalExternalUrl,
 } from "../../packages/agent/approval-links.ts";
-import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
+import {
+  CUSTOM_DECISION_OPTION_ID,
+  isCustomDecisionOptionId,
+  isRepositoryMaintenanceApproval,
+} from "../../packages/agent/protocol.ts";
+export { CUSTOM_DECISION_OPTION_ID, isCustomDecisionOptionId };
 import type {
   AgentProfile,
   ApprovalActionKind,
@@ -306,6 +311,7 @@ export interface ApprovalDetailSummary {
   preferenceKey?: string;
   canRememberPreference: boolean;
   shouldRenderChoiceList: boolean;
+  supportsCustomDecision: boolean;
   secretInput?: ApprovalSecretInputMeta;
   capabilityGrant?: ApprovalCapabilityGrantMeta;
 }
@@ -565,17 +571,28 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       };
     }
   }
-  const canRememberPreference = approval.actionKind !== "secret_input"
+  const isProjectAssignDisambiguation = d.projectAssignDisambiguation === true;
+  const isRecoveryEscalation = d.recoveryEscalation === true
+    || (
+      approval.actionKind === "owner_escalation"
+      && Boolean(d.failedTaskId)
+      && !preferenceKey
+      && Array.isArray(approval.options)
+      && approval.options.some((opt) => opt.id === "retry")
+    );
+  const canRememberPreference = !isProjectAssignDisambiguation
+    && !isRecoveryEscalation
+    && approval.actionKind !== "secret_input"
     && approval.actionKind !== "capability_grant"
     && (
       approval.actionKind === "owner_escalation"
       || Boolean(preferenceKey)
       || hasOptionPreferenceRule
     );
-  const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
-  const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
-    && opts.length >= 2
-    && (hasOptionDescriptions || questionKind === "choice" || Boolean(explicitRecommended));
+  const supportsCustomDecision = approval.actionKind === "owner_escalation"
+    && !isProjectAssignDisambiguation
+    && !isRecoveryEscalation;
+  const shouldRenderChoiceList = approval.actionKind === "owner_escalation";
 
   return {
     ...(engineLabel ? { engineLabel } : {}),
@@ -615,6 +632,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(preferenceKey ? { preferenceKey } : {}),
     canRememberPreference,
     shouldRenderChoiceList,
+    supportsCustomDecision,
     ...(secretInput ? { secretInput } : {}),
     ...(capabilityGrant ? { capabilityGrant } : {}),
   };
@@ -726,6 +744,61 @@ export function resolveApprovalOptions(
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone !== "primary"),
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone === "primary"),
   ];
+}
+
+export function formatResolvedApprovalOptionLabel(
+  approval: Pick<ApprovalRequest, "actionKind" | "chosenOptionId" | "options" | "detail">,
+  platform?: string,
+): string | undefined {
+  const chosenId = approval.chosenOptionId?.trim();
+  if (!chosenId) return undefined;
+  if (isCustomDecisionOptionId(chosenId)) {
+    return tr("自定义拍板指示", "Custom decision instruction");
+  }
+  const chosen = approval.options?.find((opt) => opt.id === chosenId);
+  if (chosen?.label?.trim()) return chosen.label.trim();
+  const secretCopy = approval.actionKind === "secret_input"
+    ? getSecretInputCopy(
+        extractApprovalDetailSummary(approval as ApprovalRequest).secretInput?.targetKind ?? "keychain_generic",
+        platform,
+      )
+    : undefined;
+  if (chosenId === "secret_saved") {
+    return secretCopy?.resolvedLabel ?? tr("已安全保存凭据", "Credentials saved securely");
+  }
+  if (chosenId === "cancel" && approval.actionKind === "secret_input") {
+    return secretCopy?.cancelLabel ?? tr("暂不配置", "Skip for now");
+  }
+  if (chosenId === "accept_project") {
+    return tr("本项目同类放行", "Allowed in project");
+  }
+  if (chosenId === "accept_session") {
+    return tr("本会话同类放行", "Allowed for session");
+  }
+  if (chosenId === "accept_always") {
+    return tr("始终允许", "Always allowed");
+  }
+  if (chosenId === "accept") {
+    return tr("已允许本次", "Allowed once");
+  }
+  if (chosenId === "approve_and_auto_send") {
+    return tr("批准并以后自动发送", "Approve & auto-send in future");
+  }
+  if (chosenId === "approve_send") {
+    return tr("批准发送", "Approve & send");
+  }
+  if (chosenId === "reject") {
+    return approval.actionKind === "external_send"
+      ? tr("取消发送", "Cancel send")
+      : tr("暂不采用", "Declined");
+  }
+  if (chosenId === "cancel") {
+    return tr("已取消", "Cancelled");
+  }
+  if (chosenId === "decline") {
+    return tr("已拒绝", "Denied");
+  }
+  return undefined;
 }
 
 /**
@@ -906,8 +979,36 @@ export function formatApprovalTabLabel(
   return { kindLabel, shortKind, snippet, tabLabel, tooltip };
 }
 
+export function isSideChatChannelId(channelId?: string | null): boolean {
+  return Boolean(channelId && channelId.startsWith("sidechat:"));
+}
+
+export function resolveApprovalSideChatParentTaskId(
+  approval?: Pick<ApprovalRequest, "channelId" | "rootTaskId" | "detail"> | null,
+  channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>,
+): string | undefined {
+  if (!approval || approval.rootTaskId) return undefined;
+  const fromDetail = typeof approval.detail?.sideChatParentTaskId === "string" && approval.detail.sideChatParentTaskId.trim()
+    ? approval.detail.sideChatParentTaskId.trim()
+    : undefined;
+  if (fromDetail) return fromDetail;
+  if (approval.channelId && channelsById) {
+    const ch = channelsById.get(approval.channelId);
+    if (ch?.parentTaskId?.trim()) return ch.parentTaskId.trim();
+  }
+  return undefined;
+}
+
+export function isSideChatApproval(
+  approval?: Pick<ApprovalRequest, "channelId" | "rootTaskId" | "detail"> | null,
+  channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>,
+): boolean {
+  if (!approval || approval.rootTaskId) return false;
+  return isSideChatChannelId(approval.channelId) || Boolean(resolveApprovalSideChatParentTaskId(approval, channelsById));
+}
+
 /**
- * Pending approvals belonging strictly to a direct/external/topic chat conversation.
+ * Pending approvals belonging strictly to a direct/external/topic/sidechat conversation.
  * Excludes task-bound approvals (`rootTaskId`), whose native home is that task's thread.
  */
 export function selectChannelPendingApprovals(
@@ -936,6 +1037,8 @@ export function selectMatterPendingApprovals(
 /**
  * Count chat-level pending approvals grouped by channelId so partner/channel rows
  * in the sidebar can surface an unobtrusive waiting indicator.
+ * Task-attached Side Chat channels (`sidechat:*`) are excluded because they belong
+ * to their parent Task, never to global Partner chats.
  */
 export function countPendingChatApprovalsByChannel(
   approvals: readonly ApprovalRequest[],
@@ -943,17 +1046,19 @@ export function countPendingChatApprovalsByChannel(
   const counts = new Map<string, number>();
   for (const ap of approvals) {
     if (ap.status !== "pending" || ap.rootTaskId || !ap.channelId) continue;
+    if (isSideChatApproval(ap)) continue;
     counts.set(ap.channelId, (counts.get(ap.channelId) ?? 0) + 1);
   }
   return counts;
 }
 
-export type InboxSourceKind = "task" | "external_chat" | "topic_chat" | "partner_chat";
+export type InboxSourceKind = "task" | "side_chat" | "external_chat" | "topic_chat" | "partner_chat";
 
 export type InboxSourceTarget =
   | {
       type: "task";
       rootTaskId: string;
+      sideChatChannelId?: string;
       approvalId?: string;
       documentId?: string;
     }
@@ -1011,6 +1116,42 @@ export function resolveInboxItemSource(
   const channel = channelId ? ctx.channelsById.get(channelId) : undefined;
   const actorAgentId = item.agentId ?? item.approval?.agentId ?? item.document?.authorAgentId ?? channel?.primaryAgentId;
   const agent = actorAgentId ? ctx.agentsById.get(actorAgentId) : undefined;
+
+  const sideChatParentTaskId = channel?.parentTaskId?.trim()
+    || resolveApprovalSideChatParentTaskId(item.approval, ctx.channelsById);
+  const isSideChat = Boolean(sideChatParentTaskId || isSideChatChannelId(channelId) || (channel && isSideChatChannelId(channel.id)));
+  if (isSideChat) {
+    const parentMatter = sideChatParentTaskId ? ctx.mattersById.get(sideChatParentTaskId) : undefined;
+    const matterName = parentMatter?.task.title?.trim();
+    const sideChatTitle = channel?.title?.trim()
+      || (typeof item.approval?.detail?.sideChatChannelTitle === "string"
+        ? item.approval.detail.sideChatChannelTitle.trim()
+        : "");
+    const displayContext = matterName || sideChatTitle || agent?.name || tr("侧边对话", "Side Chat");
+    const fullLabel = matterName
+      ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: matterName })
+      : sideChatTitle
+        ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: sideChatTitle })
+        : agent?.name
+          ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: agent.name })
+          : tr("侧边对话", "Side Chat");
+    return {
+      kind: "side_chat",
+      typeLabel: tr("侧边对话", "Side Chat"),
+      name: displayContext,
+      fullLabel,
+      actionLabel: tr("前往侧边对话", "Open Side Chat"),
+      target: sideChatParentTaskId
+        ? {
+            type: "task",
+            rootTaskId: sideChatParentTaskId,
+            ...(channelId ? { sideChatChannelId: channelId } : {}),
+            ...(approvalId ? { approvalId } : {}),
+            ...(documentId ? { documentId } : {}),
+          }
+        : null,
+    };
+  }
 
   if (channel && isExternalChannel(channel)) {
     const ext = formatExternalChannelBadge(channel, ctx.externalChannelLinksById.get(channel.id));
@@ -1109,6 +1250,9 @@ const INBOX_KIND_PRIORITY: Record<InboxItemKind, number> = {
 
 function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
   if (source.target?.type === "task") {
+    if (source.target.sideChatChannelId) {
+      return `sidechat:${source.target.sideChatChannelId}`;
+    }
     return `task:${source.target.rootTaskId}`;
   }
   if (source.target?.type === "channel") {

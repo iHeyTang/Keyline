@@ -1,8 +1,9 @@
-#[cfg(any(target_os = "macos", test))]
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 #[cfg(target_os = "macos")]
 use std::{
-    path::PathBuf,
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -18,17 +19,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(target_os = "macos")]
 use serde_json::json;
-#[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
-use tauri::AppHandle;
-#[cfg(target_os = "macos")]
-use tauri::{path::BaseDirectory, Manager};
-#[cfg(target_os = "macos")]
+use tauri::{path::BaseDirectory, AppHandle, Manager};
 use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
 const STAGED_UPDATE_FILENAME: &str = "staged-update.json";
-#[cfg(target_os = "macos")]
 const MAX_RETAINED_RUNTIME_VERSIONS: usize = 2;
 
 #[cfg(target_os = "macos")]
@@ -83,7 +79,6 @@ fi
 "#;
 
 #[derive(Clone, Debug)]
-#[cfg(target_os = "macos")]
 pub(crate) struct StagedRuntimePaths {
     pub runtime_hash: String,
     pub node_path: PathBuf,
@@ -113,7 +108,6 @@ pub(crate) struct StagedUpdateManifest {
     pub log_path: Option<String>,
 }
 
-#[cfg(target_os = "macos")]
 fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -130,9 +124,8 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     })
 }
 
-/// Computes the deterministic SHA-256 hash of the bundled Agent runtime JS files.
-/// Must stay byte-for-byte consistent with `computeRuntimeHash` in `scripts/dev-macos.mjs`.
-#[cfg(any(target_os = "macos", test))]
+/// Computes the identity of the bundled Agent runner and its pinned npm distribution.
+/// Must stay byte-for-byte consistent with `computeRuntimeHashForBundle` in `scripts/dev-macos.mjs`.
 pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String, String> {
     let runner_path = runtime_dir.join("agent-runner.mjs");
     let runner_bytes = fs::read(&runner_path).map_err(|e| {
@@ -153,6 +146,17 @@ pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String
     hasher.update(&runner_bytes);
     hasher.update(b"\0mcp-stdio-bridge.mjs\0");
     hasher.update(&bridge_bytes);
+    if runtime_dir.join("npm").is_dir() {
+        for name in ["npm/.keyline-node-release", "npm/package.json"] {
+            let path = runtime_dir.join(name);
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("无法读取内置 npm 版本文件 {}: {e}", path.display()))?;
+            hasher.update(b"\0");
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&bytes);
+        }
+    }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -162,7 +166,6 @@ pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String
     Ok(hex)
 }
 
-#[cfg(unix)]
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     ensure_private_dir(dst)?;
     let entries = fs::read_dir(src).map_err(|e| {
@@ -204,7 +207,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn clone_or_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -231,6 +233,7 @@ fn clone_or_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
             format!("无法复制运行时二进制 {}: {e}", src.display())
         }
     })?;
+    #[cfg(unix)]
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).map_err(|e| {
         if crate::i18n::is_en() {
             format!(
@@ -244,7 +247,6 @@ fn clone_or_copy_executable(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn prune_old_runtime_dirs(runtimes_root: &Path, active_hash: &str) {
     let Ok(entries) = fs::read_dir(runtimes_root) else {
         return;
@@ -278,9 +280,18 @@ fn prune_old_runtime_dirs(runtimes_root: &Path, active_hash: &str) {
     }
 }
 
-#[cfg(unix)]
+#[allow(dead_code)]
 pub(crate) fn stage_runtime_into_dir(
     runtime_src_dir: &Path,
+    node_src: &Path,
+    data_dir: &Path,
+) -> Result<StagedRuntimePaths, String> {
+    stage_runtime_into_dir_with_npm_fallback(runtime_src_dir, None, node_src, data_dir)
+}
+
+pub(crate) fn stage_runtime_into_dir_with_npm_fallback(
+    runtime_src_dir: &Path,
+    npm_fallback_root: Option<&Path>,
     node_src: &Path,
     data_dir: &Path,
 ) -> Result<StagedRuntimePaths, String> {
@@ -301,12 +312,22 @@ pub(crate) fn stage_runtime_into_dir(
     ensure_private_dir(&runtimes_root)?;
     let target_dir = runtimes_root.join(&runtime_hash);
     let ready_marker = target_dir.join(".ready");
-    let target_node = target_dir.join("keyline-node");
+    let node_bin_name = format!("keyline-node{}", std::env::consts::EXE_SUFFIX);
+    let target_node = target_dir.join(&node_bin_name);
     let target_runner = target_dir.join("agent-runner.mjs");
+    let npm_src = if runtime_src_dir.join("npm").is_dir() {
+        Some(runtime_src_dir.join("npm"))
+    } else {
+        npm_fallback_root
+            .map(|r| r.join("npm"))
+            .filter(|p| p.is_dir())
+    };
+    let has_npm = npm_src.is_some();
 
     if ready_marker.is_file()
         && target_node.is_file()
         && target_runner.is_file()
+        && (!has_npm || target_dir.join("npm/bin/npm-cli.js").is_file())
         && fs::read_to_string(&ready_marker).ok().as_deref() == Some(expected_ready.as_str())
     {
         return Ok(StagedRuntimePaths {
@@ -357,9 +378,17 @@ pub(crate) fn stage_runtime_into_dir(
         let skills_src = runtime_src_dir.join("builtin-skills");
         if skills_src.is_dir() {
             copy_dir_recursive(&skills_src, &staging_dir.join("builtin-skills"))?;
+        } else if let Some(fallback_skills) = npm_fallback_root
+            .map(|r| r.join("builtin-skills"))
+            .filter(|p| p.is_dir())
+        {
+            copy_dir_recursive(&fallback_skills, &staging_dir.join("builtin-skills"))?;
+        }
+        if let Some(ref npm_dir) = npm_src {
+            copy_dir_recursive(npm_dir, &staging_dir.join("npm"))?;
         }
 
-        clone_or_copy_executable(node_src, &staging_dir.join("keyline-node"))?;
+        clone_or_copy_executable(node_src, &staging_dir.join(&node_bin_name))?;
         fs::write(staging_dir.join(".ready"), &expected_ready).map_err(|e| {
             if crate::i18n::is_en() {
                 format!("Failed to write runtime ready marker: {e}")
@@ -380,7 +409,11 @@ pub(crate) fn stage_runtime_into_dir(
     }
     if let Err(rename_err) = fs::rename(&staging_dir, &target_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
-        if !(ready_marker.is_file() && target_node.is_file() && target_runner.is_file()) {
+        if !(ready_marker.is_file()
+            && target_node.is_file()
+            && target_runner.is_file()
+            && (!has_npm || target_dir.join("npm/bin/npm-cli.js").is_file()))
+        {
             return Err(if crate::i18n::is_en() {
                 format!("Failed to activate staged runtime directory: {rename_err}")
             } else {
@@ -398,9 +431,8 @@ pub(crate) fn stage_runtime_into_dir(
     })
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedRuntimePaths, String> {
-    let runner_src = app
+    let embedded_runner = app
         .path()
         .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
         .map_err(|_| {
@@ -410,9 +442,16 @@ pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedR
             )
             .to_owned()
         })?;
-    let runtime_src_dir = runner_src.parent().ok_or_else(|| {
+    let embedded_runtime_dir = embedded_runner.parent().ok_or_else(|| {
         crate::i18n::tr("无效的 Agent 运行时目录。", "Invalid Agent runtime directory.").to_owned()
     })?;
+    let ota_runtime_dir = app
+        .try_state::<crate::ota::HotUiAssetState>()
+        .and_then(|ota| ota.resolve_active_runtime_dir());
+    let (runtime_src_dir, npm_fallback): (&Path, Option<&Path>) = match ota_runtime_dir.as_deref() {
+        Some(ota_dir) => (ota_dir, Some(embedded_runtime_dir)),
+        None => (embedded_runtime_dir, None),
+    };
     let node_src = std::env::current_exe()
         .map_err(|_| {
             crate::i18n::tr("无法定位当前可执行文件。", "Could not locate the current executable.")
@@ -420,33 +459,34 @@ pub(crate) fn stage_content_addressed_runtime(app: &AppHandle) -> Result<StagedR
         })?
         .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
 
-    #[cfg(unix)]
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| {
+            crate::i18n::tr(
+                "无法定位应用数据目录。",
+                "Could not locate the application data directory.",
+            )
+            .to_owned()
+        })?
+        .join("agent");
+    ensure_private_dir(&data_dir)?;
+    let data_dir = data_dir.canonicalize().unwrap_or(data_dir);
+    #[cfg(windows)]
+    let data_dir = dunce::simplified(&data_dir).to_path_buf();
+    #[allow(unused_mut)]
+    let mut staged = stage_runtime_into_dir_with_npm_fallback(
+        runtime_src_dir,
+        npm_fallback,
+        &node_src,
+        &data_dir,
+    )?;
+    #[cfg(windows)]
     {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| {
-                crate::i18n::tr(
-                    "无法定位应用数据目录。",
-                    "Could not locate the application data directory.",
-                )
-                .to_owned()
-            })?
-            .join("agent");
-        ensure_private_dir(&data_dir)?;
-        let data_dir = data_dir.canonicalize().unwrap_or(data_dir);
-        stage_runtime_into_dir(runtime_src_dir, &node_src, &data_dir)
+        staged.node_path = dunce::simplified(&staged.node_path).to_path_buf();
+        staged.runner_path = dunce::simplified(&staged.runner_path).to_path_buf();
     }
-
-    #[cfg(not(unix))]
-    {
-        let runtime_hash = compute_runtime_hash_from_dir(runtime_src_dir)?;
-        Ok(StagedRuntimePaths {
-            runtime_hash,
-            node_path: node_src,
-            runner_path: runner_src,
-        })
-    }
+    Ok(staged)
 }
 
 #[cfg(target_os = "macos")]
@@ -587,21 +627,32 @@ fn claim_dev_swap(
         )
         .to_owned()
     };
-    let current: StagedUpdateManifest = fs::read(manifest_path)
+    let current: StagedUpdateManifest = match fs::read(manifest_path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
-        .ok_or_else(stale)?;
+    {
+        Some(v) => v,
+        None => {
+            let _ = lock.unlock();
+            return Err(stale());
+        }
+    };
     if manifest.update_id.is_empty()
         || current.update_id != manifest.update_id
         || current.target_bundle_path != manifest.target_bundle_path
         || current.staged_bundle_path != manifest.staged_bundle_path
         || current.bundle_id != manifest.bundle_id
     {
+        let _ = lock.unlock();
         return Err(stale());
     }
-    let staged_inode = fs::metadata(&current.staged_bundle_path)
-        .map_err(|_| stale())?
-        .ino();
+    let staged_inode = match fs::metadata(&current.staged_bundle_path) {
+        Ok(meta) => meta.ino(),
+        Err(_) => {
+            let _ = lock.unlock();
+            return Err(stale());
+        }
+    };
     Ok(DevSwapGuard {
         lock,
         update_id: current.update_id,
@@ -793,6 +844,16 @@ mod tests {
         fs::write(dir.path().join("mcp-stdio-bridge.mjs"), b"console.log('mcp2');").unwrap();
         let h4 = compute_runtime_hash_from_dir(dir.path()).expect("hash 4");
         assert_ne!(h1, h4);
+
+        fs::create_dir(dir.path().join("npm")).unwrap();
+        fs::write(dir.path().join("npm/package.json"), b"{}").unwrap();
+        let version = dir.path().join("npm/.keyline-node-release");
+        fs::write(&version, b"node-v1").unwrap();
+        let h5 = compute_runtime_hash_from_dir(dir.path()).expect("hash with npm");
+        fs::write(version, b"node-v2").unwrap();
+        let h6 = compute_runtime_hash_from_dir(dir.path()).expect("hash with new npm");
+        assert_ne!(h4, h5);
+        assert_ne!(h5, h6);
     }
 
     #[cfg(unix)]
@@ -809,6 +870,10 @@ mod tests {
         fs::write(src.join("agent-runner.mjs"), b"export const v = 1;").unwrap();
         fs::write(src.join("mcp-stdio-bridge.mjs"), b"export const m = 1;").unwrap();
         fs::write(src.join("builtin-skills/sample/SKILL.md"), b"# skill").unwrap();
+        fs::create_dir_all(src.join("npm/bin")).unwrap();
+        fs::write(src.join("npm/package.json"), b"{}").unwrap();
+        fs::write(src.join("npm/.keyline-node-release"), b"node-v1").unwrap();
+        fs::write(src.join("npm/bin/npm-cli.js"), b"console.log('npm');").unwrap();
         fs::write(&fake_node, b"#!/bin/sh\necho ok\n").unwrap();
         fs::set_permissions(&fake_node, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -820,6 +885,10 @@ mod tests {
         assert_eq!(
             fs::read(first.runner_path.parent().unwrap().join(guide)).unwrap(),
             b"# example"
+        );
+        assert_eq!(
+            fs::read(first.runner_path.parent().unwrap().join("npm/bin/npm-cli.js")).unwrap(),
+            b"console.log('npm');"
         );
 
         // Staging identical runtime reuses existing directory.

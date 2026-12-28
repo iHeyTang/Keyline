@@ -6,11 +6,17 @@ import { providerDisplayLabel } from "./runtime-provider-picker";
 import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import {
   MICRO_TOOL_ELEVATED_PERMISSIONS,
   MICRO_TOOL_PERMISSION_LABELS,
 } from "../../packages/agent/micro-tool-host-api.ts";
 import { KEYLINE_PLUGIN_ELEVATED_PERMISSIONS } from "../../packages/agent/plugins/types.ts";
+import {
+  extractMinAppVersion,
+  formatMinAppVersionLabel,
+  satisfiesVersionRequirement,
+} from "../../packages/agent/version-compat.ts";
 import type {
   InstallKpackResult,
   KpackAutomationDraftEntry,
@@ -660,6 +666,19 @@ export function TemplateRemixModal({
   const sidecarInstallPkg = primaryPluginPreview?.sidecarInstallPackage || primaryPluginEntry?.sidecarInstallPackage;
   const pluginContribs = primaryPluginEntry?.contributesSummary ?? [];
   const pluginOsList = primaryPluginPreview?.os ?? primaryPluginEntry?.os;
+  const requiredMinAppVersion = extractMinAppVersion({
+    minAppVersion:
+      data?.detail?.minAppVersion
+      ?? manifest?.minAppVersion
+      ?? primaryPluginPreview?.minAppVersion
+      ?? primaryPluginEntry?.minAppVersion,
+    enginesKeyline:
+      manifest?.engines?.keyline
+      ?? primaryPluginPreview?.enginesKeyline,
+  }) ?? (kind === "plugin" ? ((data?.detail?.compatibility?.pluginSchema ?? 1) >= 4 ? "0.4.3" : "0.4.0") : undefined);
+  const isAppVersionIncompatible = Boolean(
+    requiredMinAppVersion && !satisfiesVersionRequirement(KEYLINE_APP_VERSION, requiredMinAppVersion),
+  );
   const hasScripts = Boolean(
     manifest?.securitySummary.hasMicroToolScripts || manifest?.securitySummary.hasSkillScripts,
   );
@@ -692,11 +711,12 @@ export function TemplateRemixModal({
     && (p.upgradeImpact || p.addedPermissions?.length || p.changeKey));
   const needsApproval = pluginReviews.some(p =>
     (p.addedPermissions?.length || p.changeKey) && (!p.changeKey || approvedPluginChanges.get(p.slug) !== p.changeKey));
-  const primaryCtaDisabled = installing || Boolean(problem) || Boolean(request && !onContinue)
+  const primaryCtaDisabled = installing || isAppVersionIncompatible || Boolean(problem) || Boolean(request && !onContinue)
     || (!reuse && (needsApproval || installCount === 0 || (isPrimaryCtaMuted && !canManagePlugin)));
 
   const primaryCtaLabel = installing
     ? (reuse ? tr("打开中…", "Opening…") : tr("安装中…", "Installing…"))
+    : isAppVersionIncompatible ? tr("需升级 Keyline", "Upgrade Keyline")
     : request && reuse ? tr("使用本机已有版本", "Use installed version")
     : !totalChecked ? tr("请勾选内容", "Select items")
     : !installCount ? tr("无需安装", "Nothing to install")
@@ -716,7 +736,13 @@ export function TemplateRemixModal({
             : tr("安装并启用", "Install & Enable")
       : tr("安装所选 {count} 项", "Install selected ({count})", { count: installCount });
 
-  const primaryCtaTitle = isCloudStandalonePlugin && primaryPluginVersionState === "local_newer"
+  const primaryCtaTitle = isAppVersionIncompatible && requiredMinAppVersion
+    ? tr(
+        "需要 Keyline ≥ {required}（当前 {current}）",
+        "Requires Keyline ≥ {required} (current {current})",
+        { required: requiredMinAppVersion, current: KEYLINE_APP_VERSION },
+      )
+    : isCloudStandalonePlugin && primaryPluginVersionState === "local_newer"
     ? tr(
         "本地已安装 v{local}，高于市场版本 v{market}",
         "Installed local v{local} is newer than Marketplace v{market}",
@@ -1098,6 +1124,22 @@ export function TemplateRemixModal({
                       </div>
                     </section>
                   ) : null}
+
+                  {isAppVersionIncompatible && requiredMinAppVersion && (
+                    <div className="kl-pd-risk" role="alert">
+                      <div className="kl-pd-risk-title">{tr("当前 Keyline 版本过低", "Keyline Update Required")}</div>
+                      <div>
+                        {tr(
+                          "该内容要求 {required}，当前客户端版本为 {current}。请先升级 Keyline 后再安装。",
+                          "Requires {required}, while this client is {current}. Please update Keyline before installing.",
+                          {
+                            required: formatMinAppVersionLabel(requiredMinAppVersion),
+                            current: KEYLINE_APP_VERSION,
+                          },
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Single Clean Risk Notice Callout (never duplicated) */}
                   {riskNotice && (
@@ -1511,6 +1553,20 @@ export function TemplateRemixModal({
                         <span className="kl-pd-spec-key">{tr("大小", "Size")}</span>
                         <span className="kl-pd-spec-val">{(data.preview.sizeBytes / 1024).toFixed(1)} KB</span>
                       </div>
+                      {requiredMinAppVersion && (
+                        <div className="kl-pd-spec-row">
+                          <span className="kl-pd-spec-key">{tr("最低版本", "Min Keyline")}</span>
+                          <span
+                            className="kl-pd-spec-val"
+                            data-tone={isAppVersionIncompatible ? "warn" : undefined}
+                          >
+                            <code>{formatMinAppVersionLabel(requiredMinAppVersion)}</code>
+                            {isAppVersionIncompatible
+                              ? ` (${tr("当前 {v}", "current {v}", { v: KEYLINE_APP_VERSION })})`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
                       {primaryPluginPreview?.runtimeMode && (
                         <div className="kl-pd-spec-row">
                           <span className="kl-pd-spec-key">{tr("运行模式", "Runtime Mode")}</span>

@@ -4,11 +4,12 @@ import { getIntlLocale, tr } from "./i18n.ts";
 
 export interface ClipboardPreview {
   sequence: number;
-  kind: "text" | "image" | "empty";
+  kind: "text" | "image" | "files" | "empty";
   text?: string;
   imageBase64?: string;
   imageWidth?: number;
   imageHeight?: number;
+  files?: { name: string; mime: string; size: number }[];
 }
 
 export interface ClipboardQuickSuggestion {

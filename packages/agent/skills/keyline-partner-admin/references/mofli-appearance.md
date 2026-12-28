@@ -1,15 +1,15 @@
 # Keyline Mofli 伙伴视觉形象设计手册
 
-调用 `team_upsert_agent` 创建新伙伴，或应用户要求改造既有伙伴外观时，通过 `appearance` 对象指定 Mofli 形象。本手册列出全部真实可用参数，**禁止编造不存在的 ID**。
+调用 `team_upsert_agent` 更新伙伴外观时，通过 `appearance` 对象指定 Mofli 形象。本手册列出全部真实可用参数，**禁止编造不存在的 ID**。
 
 ## 1. 设计原则
 
-1. **拒绝千篇一律黑哑光**：新建伙伴时务必同时指定 `color` 与 `material`，优先选用有辨识度的彩色与触感材质（仅当角色本身明确偏极简冷峻时才选 `encre` / `gris` / `matte`）。
-2. **先看团队配色再定色**：先调用 `team_list_agents` 查看当前组织已有伙伴的 `color` 与 `material`，新伙伴尽量挑选未使用的主色，避免侧边栏与群聊里撞色难辨。
-3. **少而精的职业配饰**：`accessories` 选 **1–3 件**最能体现职业气质的饰品即可（上限 4 件），同一挂载部位互斥（传入同部位多个饰品时仅保留第一个）。
-4. **新建 vs 编辑**：
-   - **新建**：完整设计 `color`、`material`、`skin`、`eyes`、`temperament`、`accessories`。
-   - **编辑既有伙伴**：仅改职责/技能时**不要传 `appearance`**（自动保留原貌）；若用户要求换颜色/换材质/换配饰，仅传 `id` 和需修改的 `appearance` 字段（如 `{ id, appearance: { color: "turquoise", material: "ceramic" } }`），其余字段与原有提示词、目录、技能都会自动保留。
+1. **拒绝千篇一律黑哑光**：设计或定制形象时务必同时指定 `color` 与 `material`，优先选用有辨识度的彩色与触感材质（仅当用户明确偏好极简冷峻时才选 `encre` / `gris` / `matte`）。
+2. **先看当前配色再调整**：先调用 `team_list_agents` 查看当前伙伴已用的 `color`、`material` 与 `accessories`，按用户喜好做清晰迭代。
+3. **少而精的配饰**：`accessories` 选 **1–3 件**最贴合气质的饰品即可（上限 4 件），同一挂载部位互斥（传入同部位多个饰品时仅保留第一个）。
+4. **局部更新原则**：
+   - 仅改职责/技能/引擎时**不要传 `appearance`**（自动保留原貌）；
+   - 若用户要求换颜色/换材质/换配饰，仅传 `id` 和需修改的 `appearance` 字段（如 `{ id, appearance: { color: "turquoise", material: "ceramic" } }`），其余字段与原有提示词、目录、技能都会自动保留。
 
 ---
 

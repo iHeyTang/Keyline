@@ -103,7 +103,7 @@ export class DeliveryLifecycle<J extends DeliveryRecord> {
         root.taskKind === "matter" &&
         root.orgId === grant.orgId &&
         root.projectId === grant.projectId &&
-        root.ownerAgentId === grant.owner &&
+        root.assigneeAgentId === grant.owner &&
         !root.closedAt &&
         root.disposition !== "closed" &&
         root.matterPhase !== "cancelled" &&

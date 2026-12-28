@@ -1,4 +1,9 @@
-use std::io::Cursor;
+use std::{
+    ffi::{c_char, c_int, CStr, CString},
+    io::Cursor,
+    path::PathBuf,
+    slice,
+};
 
 use image::{codecs::tiff::TiffDecoder, DynamicImage, ImageDecoder, Limits};
 use objc2::rc::autoreleasepool;
@@ -9,6 +14,40 @@ use objc2_app_kit::{
 use super::{
     ClipboardImage, ClipboardRead, MAX_IMAGE_PIXELS, MAX_IMAGE_SOURCE_BYTES, MAX_TEXT_BYTES,
 };
+
+extern "C" {
+    fn keyline_clipboard_read_file_paths_json() -> *mut c_char;
+    fn keyline_clipboard_write_file_paths(
+        paths: *const *const c_char,
+        count: c_int,
+        include_image_bitmap: c_int,
+    ) -> c_int;
+    fn keyline_clipboard_read_raw_video(
+        max_bytes: usize,
+        out_len: *mut usize,
+        out_ext: *mut c_char,
+        out_ext_cap: usize,
+    ) -> *mut u8;
+    fn keyline_clipboard_free_string(ptr: *mut c_char);
+    fn keyline_clipboard_free_bytes(ptr: *mut u8);
+    #[cfg(test)]
+    fn keyline_clipboard_test_roundtrip_file_paths(
+        paths: *const *const c_char,
+        count: c_int,
+        include_image_bitmap: c_int,
+        out_has_png: *mut c_int,
+    ) -> *mut c_char;
+    #[cfg(test)]
+    fn keyline_clipboard_test_roundtrip_raw_video(
+        bytes: *const u8,
+        len: usize,
+        uti_cstr: *const c_char,
+        max_bytes: usize,
+        out_len: *mut usize,
+        out_ext: *mut c_char,
+        out_ext_cap: usize,
+    ) -> *mut u8;
+}
 
 const EXCLUDED_TYPES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -128,4 +167,168 @@ pub(super) fn read_plain_text(max_bytes: usize) -> Option<String> {
         }
         Some(text)
     })
+}
+
+fn parse_paths_json(raw: *mut c_char) -> Vec<PathBuf> {
+    if raw.is_null() {
+        return Vec::new();
+    }
+    let json = unsafe { CStr::from_ptr(raw) }.to_str().ok().map(str::to_owned);
+    unsafe { keyline_clipboard_free_string(raw) };
+    let Some(json) = json else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub(super) fn read_file_paths() -> Vec<PathBuf> {
+    let raw = unsafe { keyline_clipboard_read_file_paths_json() };
+    parse_paths_json(raw)
+}
+
+pub(super) fn write_file_paths(paths: &[PathBuf]) -> Result<(), String> {
+    let c_strings: Vec<CString> = paths
+        .iter()
+        .filter_map(|p| p.to_str())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| CString::new(s).ok())
+        .collect();
+    if c_strings.is_empty() {
+        return Err(crate::i18n::tr("文件路径无效。", "Invalid file path.").into());
+    }
+    let ptrs: Vec<*const c_char> = c_strings.iter().map(|s| s.as_ptr()).collect();
+    let count = c_int::try_from(ptrs.len()).unwrap_or(c_int::MAX);
+    let ok = unsafe { keyline_clipboard_write_file_paths(ptrs.as_ptr(), count, 1) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(crate::i18n::tr("无法写入系统剪贴板。", "Could not write files to system clipboard.").into())
+    }
+}
+
+pub(super) fn read_raw_video(max_bytes: usize) -> Option<(Vec<u8>, String)> {
+    let mut len: usize = 0;
+    let mut ext_buf = [0 as c_char; 16];
+    let ptr = unsafe {
+        keyline_clipboard_read_raw_video(max_bytes, &mut len, ext_buf.as_mut_ptr(), ext_buf.len())
+    };
+    if ptr.is_null() || len == 0 {
+        if !ptr.is_null() {
+            unsafe { keyline_clipboard_free_bytes(ptr) };
+        }
+        return None;
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) }.to_vec();
+    unsafe { keyline_clipboard_free_bytes(ptr) };
+    let ext = unsafe { CStr::from_ptr(ext_buf.as_ptr()) }
+        .to_str()
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mp4")
+        .to_owned();
+    Some((bytes, ext))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_pasteboard_roundtrips_video_and_unicode_file_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let video_path = dir.path().join("演示 视频.mp4");
+        let clip_path = dir.path().join("clip.mov");
+        std::fs::write(&video_path, b"fake mp4 payload").unwrap();
+        std::fs::write(&clip_path, b"fake mov payload").unwrap();
+
+        let c_strings: Vec<CString> = [&video_path, &clip_path]
+            .iter()
+            .map(|p| CString::new(p.to_str().unwrap()).unwrap())
+            .collect();
+        let ptrs: Vec<*const c_char> = c_strings.iter().map(|s| s.as_ptr()).collect();
+        let mut has_png: c_int = 0;
+        let raw = unsafe {
+            keyline_clipboard_test_roundtrip_file_paths(
+                ptrs.as_ptr(),
+                ptrs.len() as c_int,
+                1,
+                &mut has_png,
+            )
+        };
+        let resolved = parse_paths_json(raw);
+        assert_eq!(has_png, 0, "video files should not emit PNG bitmap data");
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(
+            std::fs::canonicalize(&resolved[0]).unwrap(),
+            std::fs::canonicalize(&video_path).unwrap()
+        );
+        assert_eq!(
+            std::fs::canonicalize(&resolved[1]).unwrap(),
+            std::fs::canonicalize(&clip_path).unwrap()
+        );
+    }
+
+    #[test]
+    fn isolated_pasteboard_roundtrips_single_png_with_bitmap_and_file_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("frame.png");
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255u8; 16])
+                .unwrap();
+        }
+        std::fs::write(&img_path, &png).unwrap();
+
+        let c_path = CString::new(img_path.to_str().unwrap()).unwrap();
+        let ptrs = [c_path.as_ptr()];
+        let mut has_png: c_int = 0;
+        let raw = unsafe {
+            keyline_clipboard_test_roundtrip_file_paths(ptrs.as_ptr(), 1, 1, &mut has_png)
+        };
+        let resolved = parse_paths_json(raw);
+        assert_eq!(has_png, 1, "single PNG image should also carry PNG bitmap data");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            std::fs::canonicalize(&resolved[0]).unwrap(),
+            std::fs::canonicalize(&img_path).unwrap()
+        );
+    }
+
+    #[test]
+    fn isolated_pasteboard_reads_raw_mpeg4_video_bytes() {
+        let payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+        let uti = CString::new("public.mpeg-4").unwrap();
+        let mut out_len: usize = 0;
+        let mut ext_buf = [0 as c_char; 16];
+        let ptr = unsafe {
+            keyline_clipboard_test_roundtrip_raw_video(
+                payload.as_ptr(),
+                payload.len(),
+                uti.as_ptr(),
+                1024 * 1024,
+                &mut out_len,
+                ext_buf.as_mut_ptr(),
+                ext_buf.len(),
+            )
+        };
+        assert!(!ptr.is_null());
+        let bytes = unsafe { slice::from_raw_parts(ptr, out_len) }.to_vec();
+        unsafe { keyline_clipboard_free_bytes(ptr) };
+        let ext = unsafe { CStr::from_ptr(ext_buf.as_ptr()) }
+            .to_str()
+            .unwrap();
+        assert_eq!(bytes, payload);
+        assert_eq!(ext, "mp4");
+    }
 }

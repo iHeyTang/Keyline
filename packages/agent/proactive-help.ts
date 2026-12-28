@@ -63,16 +63,16 @@ const chat = `SELECT r.id, r.created_at AS at, r.updated_at finished, r.request_
   WHERE r.background_only=0 AND r.rewound_at IS NULL AND r.status='completed'
     AND NOT EXISTS (SELECT 1 FROM external_channel_links l WHERE l.channel_id=c.id)
     AND (r.topic_id IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM conversation_restarts marker JOIN runs anchor ON anchor.id=marker.after_run_id
+      SELECT 1 FROM conversation_restarts marker CROSS JOIN runs anchor ON anchor.id=marker.after_run_id
       WHERE anchor.channel_id=r.channel_id AND anchor.rowid>=r.rowid))
     AND m.sender_type='user' AND m.external_origin_json IS NULL AND r.parent_run_id IS NULL
-    AND (r.foreground_task_id IS NULL OR (t.org_id=c.org_id AND t.partner_creation_json IS NULL
+    AND (r.foreground_task_id IS NULL OR (t.org_id=c.org_id
       AND t.matter_phase IS NOT 'cancelled' AND t.schedule_id IS NULL))
     AND (t.project_id IS NULL OR EXISTS (SELECT 1 FROM task_projects p WHERE p.id=t.project_id AND p.org_id=c.org_id AND p.archived=0))
     AND NOT EXISTS (SELECT 1 FROM approval_requests q WHERE q.run_id=r.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM background_tasks b WHERE b.source_run_id=r.id AND b.mode IS NOT 'foreground')`;
 
-const tasks = `SELECT t.id, t.id AS taskId, coalesce(s.saved_at,t.created_at) AS at, t.request_id requestId, t.owner_agent_id agentId,
+const tasks = `SELECT t.id, t.id AS taskId, coalesce(s.saved_at,t.created_at) AS at, t.request_id requestId, t.assignee_agent_id agentId,
   t.channel_id channelId, t.project_id projectId, s.tool_id toolId,
   coalesce(s.saved_at,t.finished_at,t.updated_at) finished,
   substr(coalesce(nullif(s.question,''),t.text),1,3000) text,
@@ -83,7 +83,7 @@ const tasks = `SELECT t.id, t.id AS taskId, coalesce(s.saved_at,t.created_at) AS
   LEFT JOIN runs r ON r.id=t.run_id
   LEFT JOIN messages a ON a.id=r.assistant_id
   LEFT JOIN work_history_snapshots s ON s.id=(SELECT id FROM work_history_snapshots WHERE task_id=t.id ORDER BY saved_at DESC LIMIT 1)
-  WHERE t.org_id=? AND t.task_kind='matter' AND t.schedule_id IS NULL AND t.partner_creation_json IS NULL
+  WHERE t.org_id=? AND t.task_kind='matter' AND t.schedule_id IS NULL
     AND t.mode IS NOT 'foreground' AND t.status='completed' AND t.matter_phase='completed'
     AND t.disposition IN ('closed','needs_action')
     AND NOT EXISTS (SELECT 1 FROM approval_requests q WHERE (q.root_task_id=t.id OR q.task_id=t.id) AND q.status='pending')
@@ -193,11 +193,10 @@ export class ProactiveHelp {
       description:[t.description,...(t.keywords??[])].join(" ").slice(0,600)});
     for (const c of workspace.listQuickActions()) {
       if (c.kind !== "agent_prompt" || !c.promptTemplate || (c.projectId && c.projectId !== projectId)) continue;
-      if (c.agentId && !agents.some(a => a.id === c.agentId)) continue;
       if (c.channelId && !this.db.prepare("SELECT 1 FROM channels WHERE id=? AND org_id=? AND archived=0")
         .get(c.channelId, orgId)) continue;
       resources.push({kind:"shortcut",id:c.id,title:c.title,description:c.description,projectId:c.projectId,
-        slug:c.slashSlug,agentId:c.agentId,input:c.promptTemplate,editable:!c.isBuiltin});
+        slug:c.slashSlug,input:c.promptTemplate,editable:!c.isBuiltin});
     }
     // Avoid hydrating skill packages or reading documents to identify duplicates.
     for (const row of this.db.prepare("SELECT id,name,description FROM agent_skills WHERE enabled=1").all())

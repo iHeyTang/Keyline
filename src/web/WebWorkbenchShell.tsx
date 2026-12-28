@@ -42,7 +42,8 @@ export function WebWorkbenchShell() {
 
   if (snap.workstationState === "loading") return <WorkspaceLoading />;
   // Local channels, drafts and cached tasks must never follow a change of host.
-  const scope = JSON.stringify([snap.session.user.id, isMobileWeb, snap.workstation?.deviceId]);
+  const hostScope = snap.workstationState === "all" ? "__all__" : snap.workstation?.deviceId;
+  const scope = JSON.stringify([snap.session.user.id, isMobileWeb, hostScope]);
   return (
     <div className="kl-web-shell" data-shell-mode={isMobileWeb ? "mobile-pwa" : "desktop-web"}>
       <WindowErrorBoundary key={scope} windowLabel="agent-workspace">

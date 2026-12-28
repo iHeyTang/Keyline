@@ -15,10 +15,9 @@ function fixture(t, input = {}) {
   const { id: orgId } = ws.upsertOrganization({ name: "南方", activate: true });
   const { id: projectId } = ws.upsertProject({ orgId, name: "门店" });
   const first = ws.upsertAgent({ orgId, name: "运营" });
-  const other = ws.upsertAgent({ orgId, name: "财务" });
   const { id } = store.createSchedule({
     requestId: randomUUID(), orgId, projectId, title: "日报", text: "汇总{{店名}}",
-    targetAgentId: first.id, workflowMode: "team_pipeline", useSavedPrompt: true, variableValues: { 店名: "南门" },
+    workflowMode: "team_pipeline", useSavedPrompt: true, variableValues: { 店名: "南门" },
     cadence: "daily", startsAt: Date.parse("2038-02-05T09:00:00+08:00"), timeZone: "Asia/Shanghai", ...input,
   });
   const manager = {
@@ -38,14 +37,14 @@ function fixture(t, input = {}) {
     recordManualScheduleRevision(store, before, after, "local", manager);
     return after;
   });
-  return { store, ws, orgId, projectId, id, first, other, call, apply, preview, restore, manual,
+  return { store, ws, orgId, projectId, id, first, call, apply, preview, restore, manual,
     restart() { store.close(); store = new AgentStore(dir); return store; } };
 }
 
 test("compare and change the exact schedule in its own timezone, retain its live history and restore across restarts", t => {
-  const {store, id, projectId, first, other, call, apply, preview, restore, restart} = fixture(t);
+  const {store, id, projectId, call, apply, preview, restore, restart} = fixture(t);
   const before = call();
-  const patch = { cadence:"weekdays", time:"08:30", targetAgentId:other.id, text:"只列{{店名}}异常", onlyNotifyOnChange:true };
+  const patch = { cadence:"weekdays", time:"08:30", text:"只列{{店名}}异常", onlyNotifyOnChange:true };
   const trial = preview(before, patch);
   assert.equal(trial.candidate.nextAt, Date.parse("2038-02-05T08:30:00+08:00"));
   assert.equal(trial.resetsBaseline,true);
@@ -60,7 +59,7 @@ test("compare and change the exact schedule in its own timezone, retain its live
   assert.deepEqual(changed.current.variableValues,{店名:"南门"});
   assert.equal(changed.history.length,1);
   assert.equal(changed.history[0].action,"apply");
-  assert.equal(changed.history[0].config.targetAgentId,first.id);
+  assert.equal(changed.history[0].config.text,"汇总{{店名}}");
   assert.throws(()=>apply(before,patch),/刷新/);
   const task = store.runScheduleNow(id);
   const reopened = restart();
@@ -75,7 +74,7 @@ test("compare and change the exact schedule in its own timezone, retain its live
   assert.equal(reverted.history[0].action,"restore");
   assert.deepEqual(reopened.scheduleHistory(id).map(row => row.id),[task.id]);
   assert.equal(reopened.listTaskSchedules(undefined,before.current.orgId).length,1);
-  assert.equal(restore(reverted).current.targetAgentId,other.id);
+  assert.equal(restore(reverted).current.text,"只列{{店名}}异常");
 });
 
 test("ordinary runs are not edits; old results never enter version records or overwrite the newest baseline", t => {
@@ -139,15 +138,14 @@ test("re-anchor weekly in local time and never replay past occurrences", t => {
   assert.equal(old.store.scheduleHistory(old.id).length,0);
 });
 
-test("reject invalid patches, cross-org partners, moved projects, missing variables and untrusted credentials", t => {
+test("reject invalid patches, moved projects, missing variables and untrusted credentials", t => {
   const {store, ws, call, apply, preview, manual} = fixture(t);
   const foreign = ws.upsertOrganization({name:"北方",activate:false});
-  const outside = ws.upsertAgent({name:"财务",orgId:foreign.id});
   const current = call();
   assert.throws(()=>call({orgId:foreign.id}), /工作区/);
   assert.throws(()=>call({projectId:"another"}), /项目/);
   for (const patch of [
-    {targetAgentId:outside.id}, {text:"检查{{地区}}"}, {enabled:"true"}, {toolGateMode:"on_change"},
+    {text:"检查{{地区}}"}, {enabled:"true"}, {toolGateMode:"on_change"},
     {notifyExternalChatId:"new"}, {requireApprovalOnWrite:false}, {timeZone:"UTC"}, {cadence:"weekly",weekday:"1"},
     {text:"请登录，密码是123456"}, {text:"密钥：foo"}, {text:"https://example.invalid?access_token=secret-value"},
   ]) {

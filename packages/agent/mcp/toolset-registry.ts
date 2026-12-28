@@ -1,4 +1,4 @@
-import {observeProviders} from "../connectors/provider-runtime.ts";
+import { observePluginExtensions } from "../plugins/plugin-extensions.ts";
 import type { PartnerCapabilityKey } from "../protocol.ts";
 import {
   bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool, wantsBrowserForUrl,
@@ -20,6 +20,10 @@ export interface McpToolsetMeta {
 }
 
 const baseMetadata: Partial<Record<McpToolsetId,McpToolsetMeta>> = {
+  chat_tools: {
+    id: "chat_tools",
+    summary: "chat history, files, skills, projects, team & tools",
+  },
   browser: {
     id: "browser",
     summary: "embedded web browser (open, snapshot, click, type, screenshot, takeover)",
@@ -85,6 +89,8 @@ const baseOrder: McpToolsetId[] = [
  * Preserves 100% backward compatibility for existing Skills, prompts, automations, and tests.
  */
 const baseAliases: Readonly<Record<string,string>> = {
+  team_handoff: "engine_handoff",
+  team_plan_subtasks: "task_plan_steps",
   secretary_create_matter: "matter_create",
   team_escalate_to_boss: "boss_ask_decision",
   team_retry_subtask: "team_subtask_recover",
@@ -107,7 +113,7 @@ const baseAliases: Readonly<Record<string,string>> = {
 export const MCP_TOOLSET_METADATA = Object.create(null) as Record<McpToolsetId,McpToolsetMeta>;
 export const LEGACY_TO_CANONICAL_TOOL:Record<string,string> = Object.create(null);
 export const MCP_TOOLSET_ORDER:McpToolsetId[]=[];
-observeProviders(()=>{
+observePluginExtensions(()=>{
   for(const table of [MCP_TOOLSET_METADATA,LEGACY_TO_CANONICAL_TOOL]) {
     for(const key of Object.keys(table)) Reflect.deleteProperty(table,key);
   }
@@ -433,6 +439,8 @@ const BROWSER_INTENT_RE =
 
 export interface DetectHotContextInput {
   promptText?: string;
+  /** Only explicit false permits deferral. Unknown or contextual turns stay full. */
+  hasAdditionalContext?: boolean;
   externalPlatform?: string;
   hasActiveBrowserTabs?: boolean;
   hasProject?: boolean;
@@ -450,6 +458,11 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   const prompt = input.promptText ?? "";
   const skillSet = new Set(input.explicitSkillIds ?? []);
   const projectUrls = (input.projectContextUrls ?? []).join(" ");
+  // Match the entire message. Short replies like “好”, “继续” and “OK” can
+  // authorize or resume real work; never use length alone to defer tools.
+  const standaloneGreeting = input.hasAdditionalContext === false && !input.hasActiveBrowserTabs
+    && !input.hasProject && !projectUrls && !skillSet.size && !input.extraUnlockedToolsets?.length
+    && /^(?:你好(?:呀|啊)?|您好|大家好|早(?:上好|安)?|上午好|中午好|下午好|晚上好|嗨|哈[啰喽罗]|在吗|hi|hello|hey|good (?:morning|afternoon|evening))[!！。.?？~～]*$/iu.test(prompt.trim());
 
   const urls = prompt.match(GENERIC_HTTP_URL_RE) ?? [];
   // Legacy document tools and the browser can both be useful for a URL.
@@ -472,6 +485,7 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   }
 
   return {
+    ...(standaloneGreeting ? { standaloneGreeting: true } : {}),
     ...(browser ? { browser: true } : {}),
     ...legacyHints,
     ...(input.hasProject ? { project: true } : {}),

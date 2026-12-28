@@ -118,27 +118,27 @@ function updateMetaThemeColor(
 ): void {
   if (!doc?.head) return;
   const effectiveColor = resolveEffectiveMetaThemeColor(baseColor);
-  let tag = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-keyline-dynamic="true"]');
-  if (!tag) {
-    tag = doc.createElement("meta");
-    tag.name = "theme-color";
-    tag.dataset.keylineDynamic = "true";
-    doc.head.appendChild(tag);
+  const existing = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"][data-keyline-dynamic="true"]');
+  const allThemeTags = Array.from(doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
+  if (
+    existing
+    && allThemeTags.length === 1
+    && !existing.hasAttribute("media")
+    && existing.content === effectiveColor
+  ) {
+    return;
   }
-  // HTML/Safari uses the first matching <meta name="theme-color"> in document order.
-  // Remove static pre-mount media tags so runtime theme & modal backdrop tints always win.
-  const allThemeTags = doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+  // HTML/Safari uses the first matching <meta name="theme-color"> in document order,
+  // and iOS WebKit often ignores in-place .content mutations on standalone PWAs.
+  // Replace the node cleanly so native status-bar scrim updates repaint immediately.
+  const fresh = doc.createElement("meta");
+  fresh.name = "theme-color";
+  fresh.content = effectiveColor;
+  fresh.dataset.keylineDynamic = "true";
   for (const el of allThemeTags) {
-    if (el !== tag) {
-      el.remove();
-    }
+    el.remove();
   }
-  if (tag.hasAttribute("media")) {
-    tag.removeAttribute("media");
-  }
-  if (tag.content !== effectiveColor) {
-    tag.content = effectiveColor;
-  }
+  doc.head.appendChild(fresh);
 }
 
 export function setMetaThemeColorOverride(token: symbol, color: string | null): void {

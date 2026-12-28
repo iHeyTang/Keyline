@@ -34,7 +34,7 @@ const now = Date.now();
 const summary = {
   ok: true, account: { id: "user", email: "sample@example.invalid" }, isAdmin: false,
   ai: { enabled: true, remainingPercent: 94.5, resetsAt: now + 86400000, packRemainingPercent: 36 },
-  cloud: { storageMB: null, usedBytes: 3145728, retentionDays: 6, hubItems: null, usedHubItems: 5 },
+  cloud: { hubItems: null, usedHubItems: 5 },
   teams: [{id:"space", name:"Lab", role:"owner", seats:12, usedSeats:4, hubItems:56, usedHubItems:11}],
   plans: [plan, {...plan, id:"paused", active:false, name:"Paused"}],
   grants: ["active","expired","revoked"].map((status,i) => ({
@@ -99,18 +99,17 @@ test("services only show personal benefits, including when legacy servers send p
 test("summary shows only the combined percent, effective grants and usage", () => {
   const view = page();
   assert.match(view, /94.5%/);
-  assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /AI 额度|AI allowance/);
   assert.match(view, /个人云服务|Personal cloud/);
-  assert.match(view, /远程执行任务需要目标电脑在线|must be online to run tasks/);
-  assert.doesNotMatch(view, /4 \/ 12/);
+  assert.match(view, /服务端不留存个人对话|No personal chats, tasks or attachments are stored/);
+  assert.doesNotMatch(view, /4 \/ 12|3 MiB|附件中转|File transfer/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
   assert.match(view, /Snapshot-active/);
   assert.doesNotMatch(view, /可选套餐|Available plans|Sample description|12\.34/);
   assert.doesNotMatch(view, /987|36%|Snapshot-expired|Snapshot-revoked|Paused|Manage services|管理增值服务|Token|Buy now|立即购买/);
-  const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,storageMB:0}});
+  const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,enabled:false}});
   assert.match(empty, /未开通 AI|AI is disabled/);
-  assert.match(empty, /未开通附件中转|File transfer is disabled/);
+  assert.match(empty, /个人云服务未开通|Personal cloud is inactive/);
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
   assert.doesNotMatch(empty, /团队用量|Team usage/);
 });
@@ -118,31 +117,27 @@ test("summary shows only the combined percent, effective grants and usage", () =
 test("legacy storage, publication and seat grants do not count as personal usage", () => {
   const teams = [{...summary.teams[0], teamStorageMB:256, teamUsedBytes:8388608, teamRetentionDays:11}];
   const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10,teamStorageMB:1024,teamRetentionDays:14}};
-  const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{storageMB:128,retentionDays:9,hubItems:40}};
+  const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{hubItems:40}};
   const view = page({teams, plans:[old, cloud], grants:[{...summary.grants[0],subjectId:"space",plan:old}]});
-  assert.match(view, /共用个人容量|use your storage/);
   assert.match(view, /多个团队只计一次|multiple teams counts once/);
   assert.match(view, /我的共享资源|My Shared Resources/);
   assert.doesNotMatch(view, /<details[^>]* open=""/);
   assert.match(page({}, { resourceRequest: {} }), /<details[^>]* open=""[^>]*data-settings-target="personal-files"/);
-  assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
-  assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days/);
+  assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days|个人中转/);
   assert.doesNotMatch(view, /Legacy|席位|seats|40 项私有发布|40 private publications/);
   assert.match(page({cloud:{...summary.cloud,hubItems:12}}), /5 \/ 12/);
-  const previous = page({teams,cloud:{storageMB:null,usedBytes:3145728,retentionDays:6}});
-  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的共享资源|My Shared Resources/);
-  assert.match(previous, /3 MiB \/ (不限|Unlimited)/);
+  const previous = page({teams,cloud:{enabled:true}});
+  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|我的共享资源|My Shared Resources/);
   assert.doesNotMatch(previous, /4 \/ 12/);
 });
 
-test("mobile shared resources open on their own page with the transfer list visible", () => {
+test("mobile shared resources open on their own page with personal resources visible", () => {
   const view = page({}, { view: "shared-resources" });
   assert.match(view, /kl-personal-library is-page/);
-  assert.match(view, /我的中转文件|My transfer files/);
-  assert.doesNotMatch(view, /<details|Keyline AI 剩余额度|Keyline AI remaining/);
+  assert.doesNotMatch(view, /<details|Keyline AI 剩余额度|Keyline AI remaining|我的中转文件|My transfer files/);
   assert.doesNotMatch(page({}, { view: "usage" }), /kl-personal-library/);
-  const legacy = page({ cloud: { storageMB: null, usedBytes: 0, retentionDays: 6 } }, { view: "shared-resources" });
+  const legacy = page({ cloud: { enabled: true } }, { view: "shared-resources" });
   assert.match(legacy, /当前无法查看共享资源|Shared resources are unavailable/);
 });
 
@@ -153,10 +148,10 @@ test("personal cloud must be active and the seven-day AI period starts at first 
   assert.match(inactive, /仍可接收团队分享|You can still receive team shares/);
   assert.match(inactive, /首次使用后每 7 天重置|Resets every 7 days from first use/);
   assert.match(inactive, /94\.5%/);
-  assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备访问|Access across devices|3 MiB/);
+  assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备在线访问|Live cross-device access|3 MiB/);
   const active = page({ ai: { ...ai, resetsAt: new Date(2030,0,21,16,33).valueOf() }, cloud: { ...summary.cloud, enabled: true } });
   assert.match(active, /下次为 [^<]*21[^<]*:33|Next reset [^<]*21[^<]*:33/);
-  assert.match(active, /多设备访问|Access across devices/);
+  assert.match(active, /多设备在线访问|Live cross-device access/);
   assert.doesNotMatch(active, /每日额度|Daily allowance|个人云服务未开通|Personal cloud is inactive/);
 });
 
@@ -179,11 +174,11 @@ test("older servers cannot expose trial activation in workbench settings", async
 test("each personal bundle shows its active benefits and one expiry, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,
-    limits:{ storageMB:1536, retentionDays:11, packTokens:123456789, hubItems:25 },
+    limits:{ packTokens:123456789, hubItems:25 },
   };
   const snapshot = {
     ...bundle, version:1, active:false, name:"Earlier plan", priceFen:1983,
-    limits:{ storageMB:768, retentionDays:8, dailyTokens:87654321 },
+    limits:{ dailyTokens:87654321, hubItems:12 },
   };
   const grant = { ...summary.grants[0], plan:snapshot, subjectName:"private-account-name" };
   const view = page({plans:[bundle, {...snapshot,name:"Off shelf"}], grants:[grant], teams:[]});
@@ -191,7 +186,7 @@ test("each personal bundle shows its active benefits and one expiry, including a
   assert.doesNotMatch(view, /19\.83|25\.71|Flexible plan|43 天|43 days/);
   assert.equal(view.match(/到期|Expires/g)?.length, 1);
   assert.match(view, /Keyline AI · (每日额度|Daily allowance)/);
-  assert.match(view, /(个人云服务|Personal cloud) · 768 MiB · (附件保留 8 天|Files retained for 8 days)/);
+  assert.match(view, /(个人云服务|Personal cloud) · .*?(12 项私有发布|12 private publications)/);
   assert.doesNotMatch(view, /123456789|87654321|Token|private-account-name|Off shelf|Manage services|管理增值服务/);
   const expired = page({plans:[], grants:[{...grant,expiresAt:now}]});
   assert.doesNotMatch(expired, /Earlier plan|19\.83/);
@@ -217,12 +212,19 @@ test("active cloud gifts show their source and expiry", () => {
 
 test("services link opens only the official public site without client parameters", () => {
   const render = serverUrl => html({ state:"ready", serverUrl, summary });
-  const official = render("https://keyline.iheytang.com/app/?settings=services#private");
-  assert.match(official, /官网服务|Services website/);
-  assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services" target="_blank" rel="noopener noreferrer"/);
-  assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
-  for (const host of [serverUrl, "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com", "bad-url"]) {
-    assert.doesNotMatch(render(host), /官网服务|Services website|keyline\.iheytang\.com/);
+  for (const officialOrigin of ["https://keyline.iheytang.com", "https://keyline.uno"]) {
+    const official = render(`${officialOrigin}/app/?settings=services#private`);
+    assert.match(official, /官网服务|Services website/);
+    assert.ok(official.includes(`href="${officialOrigin}/services" target="_blank" rel="noopener noreferrer"`));
+    assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
+  }
+  for (const host of [
+    serverUrl,
+    "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com",
+    "https://keyline.uno.example.org", "https://keyline.uno:8443", "http://keyline.uno",
+    "bad-url",
+  ]) {
+    assert.doesNotMatch(render(host), /官网服务|Services website|keyline\.iheytang\.com|keyline\.uno/);
   }
 });
 
@@ -266,4 +268,175 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
   for (const [status,state] of [[401,"signedOut"],[404,"unsupported"],[426,"upgrade"],[500,"error"]]) {
     assert.deepEqual(await readEntitlements(identity,true,async () => { throw {status}; }), {state});
   }
+});
+
+test("prepaid pay-as-you-go compute and free remote access render cleanly without exposing model or admin metadata", async () => {
+  for (const query of ["预付费", "余额", "充值", "prepaid", "balance"]) {
+    assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
+  }
+  const prepaidPayload = {
+    ...summary,
+    grants: [],
+    ai: {
+      enabled: true,
+      billingModel: "prepaid_payg",
+      remainingPercent: 100,
+      resetsAt: null,
+      resetPeriodDays: 7,
+      packRemainingPercent: null,
+      prepaid: {
+        balanceTokens: 50_000_000,
+        balanceCny: 50,
+        paidTokens: 40_000_000,
+        paidCny: 40,
+        bonusTokens: 10_000_000,
+        bonusCny: 10,
+        expiringBonusTokens: 10_000_000,
+        nextBonusExpiresAt: now + 86_400_000,
+      },
+      freeAllowance: {
+        enabled: true,
+        limitTokens: 200_000,
+        usedTokens: 50_000,
+        remainingTokens: 150_000,
+        remainingPercent: 75,
+        resetPeriodDays: 7,
+        resetsAt: null,
+      },
+      recentLedger: [{
+        id: "led-1",
+        kind: "topup",
+        deltaTokens: 40_000_000,
+        deltaCny: 40,
+        amountFen: 4000,
+        balanceAfterTokens: 40_000_000,
+        balanceAfterCny: 40,
+        expiresAt: null,
+        createdAt: now - 3600_000,
+        actor: "operator:secret-actor",
+        note: "internal-ops-note",
+        externalOrderId: "ext-999",
+      }],
+      recentUsage: [{
+        id: "req-1",
+        model: "secret-upstream-model-v9",
+        state: "settled",
+        chargedTokens: 12_000,
+        costCny: 0.012,
+        walletTokens: 12_000,
+        walletCny: 0.012,
+        packTokens: 0,
+        freeTokens: 0,
+        createdAt: now - 60_000,
+        finishedAt: now - 58_000,
+      }],
+    },
+    cloud: { enabled: false, freeRemoteAccess: true, hubItems: 0, usedHubItems: 0 },
+  };
+  const read = await readEntitlements(identity, true, async () => prepaidPayload);
+  assert.equal(read.state, "ready");
+  assert.equal(read.summary.cloud.freeRemoteAccess, true);
+  assert.equal(read.summary.ai.prepaid.balanceCny, 50);
+  assert.equal("actor" in read.summary.ai.recentLedger[0], false);
+  assert.equal("note" in read.summary.ai.recentLedger[0], false);
+  assert.equal("model" in read.summary.ai.recentUsage[0], false);
+
+  const official = html({ state: "ready", serverUrl: "https://keyline.iheytang.com", summary: read.summary });
+  assert.match(official, /¥50\.00/);
+  assert.match(official, /¥40\.00/);
+  assert.match(official, /¥10\.00/);
+  assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services#compute"/);
+  assert.match(official, /基础远程协作（免费）|Base remote access \(Free\)/);
+  assert.match(official, /个人云服务未开通|Personal cloud is inactive/);
+  assert.match(official, /近期充值与消耗明细|Recent top-ups &amp; usage/);
+  // Retired recurring 7-day free trial row and retired "算力/Compute" wording must never render on prepaid mode.
+  assert.doesNotMatch(official, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token|算力|Keyline Compute|Prepaid compute|Compute top-up|Compute balance/i);
+
+  // Retired periodic AI allowance rows must never render in prepaid mode, even if an older server sends legacy AI/bundle grants and freeAllowance.enabled=true.
+  const legacyHolderPayload = {
+    ...prepaidPayload,
+    grants: [
+      {
+        id: "legacy-ai-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
+        gift: false, status: "active",
+        plan: { id: "ai-plus", version: 1, kind: "ai", name: "AI 进阶", description: "", priceFen: 1490, durationDays: 30, active: false, limits: {} },
+      },
+      {
+        id: "legacy-bundle-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
+        gift: true, status: "active",
+        plan: { id: "bundle-old", version: 1, kind: "bundle", name: "个人组合", description: "", priceFen: 2290, durationDays: 30, active: false, limits: { hubItems: 50 } },
+      },
+    ],
+  };
+  const legacyRead = await readEntitlements(identity, true, async () => legacyHolderPayload);
+  assert.equal(legacyRead.state, "ready");
+  const legacyHtml = html({ state: "ready", serverUrl: "https://keyline.uno", summary: legacyRead.summary });
+  assert.doesNotMatch(legacyHtml, /历史套餐周期额度|Legacy plan allowance|免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|AI 进阶|个人组合/);
+  assert.match(legacyHtml, /个人云服务|Personal cloud/);
+  assert.match(legacyHtml, /50 项私有发布|50 private publications/);
+
+  const officialUno = html({ state: "ready", serverUrl: "https://keyline.uno", summary: read.summary });
+  assert.match(officialUno, /href="https:\/\/keyline\.uno\/services#compute"/);
+
+  const customHost = html({ state: "ready", serverUrl, summary: read.summary });
+  assert.doesNotMatch(customHost, /keyline\.iheytang\.com|keyline\.uno/);
+
+  // New-user signup bonus only (¥5.00 expiring in 7d, no recurring 7d free allowance)
+  const bonusOnlyPayload = {
+    ...prepaidPayload,
+    ai: {
+      ...prepaidPayload.ai,
+      prepaid: {
+        balanceTokens: 5_000_000,
+        balanceCny: 5,
+        paidTokens: 0,
+        paidCny: 0,
+        bonusTokens: 5_000_000,
+        bonusCny: 5,
+        expiringBonusTokens: 5_000_000,
+        nextBonusExpiresAt: now + 7 * 86_400_000,
+      },
+      freeAllowance: {
+        enabled: false,
+        limitTokens: 0,
+        usedTokens: 0,
+        remainingTokens: 0,
+        remainingPercent: 0,
+        resetPeriodDays: 7,
+        resetsAt: null,
+      },
+      recentLedger: [{
+        id: "led-signup-bonus",
+        kind: "bonus",
+        deltaTokens: 5_000_000,
+        deltaCny: 5,
+        amountFen: 500,
+        balanceAfterTokens: 5_000_000,
+        balanceAfterCny: 5,
+        expiresAt: now + 7 * 86_400_000,
+        createdAt: now - 1000,
+      }],
+    },
+  };
+  const bonusRead = await readEntitlements(identity, true, async () => bonusOnlyPayload);
+  assert.equal(bonusRead.state, "ready");
+  const bonusView = html({ state: "ready", serverUrl: "https://keyline.uno", summary: bonusRead.summary });
+  assert.match(bonusView, /¥5\.00/);
+  assert.match(bonusView, /赠送额度|bonus credit/i);
+  assert.match(bonusView, /过期后自动失效|expires automatically/i);
+  assert.doesNotMatch(bonusView, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days/);
+
+  // Permanent manual bonus only (no expiry date) must NOT claim automatic expiration.
+  const permBonusPayload = {
+    ...bonusOnlyPayload,
+    ai: {
+      ...bonusOnlyPayload.ai,
+      prepaid: { ...bonusOnlyPayload.ai.prepaid, expiringBonusTokens: 0, nextBonusExpiresAt: null },
+    },
+  };
+  const permRead = await readEntitlements(identity, true, async () => permBonusPayload);
+  assert.equal(permRead.state, "ready");
+  const permView = html({ state: "ready", serverUrl: "https://keyline.uno", summary: permRead.summary });
+  assert.match(permView, /永久有效|permanent bonus/i);
+  assert.doesNotMatch(permView, /过期后自动失效|expires automatically/i);
 });

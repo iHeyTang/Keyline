@@ -846,6 +846,49 @@
   max-height: none;
 }
 
+.pp-em-axis-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding-top: 9px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-em-axis-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pp-em-axis-label {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-em-axis-hint,
+.pp-em-axis-muted {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--pp-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-em-axis-select {
+  flex: 0 0 auto;
+}
+
 .pp-em-footer {
   width: 100%;
   display: flex;
@@ -1581,7 +1624,7 @@
 }
 
 .pp-skill-res-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
 }
 
 .pp-skill-update-badge {
@@ -1650,7 +1693,7 @@
   border: 0.5px solid var(--keyline-surface-border);
   background: var(--keyline-surface-control);
   color: var(--pp-ink-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   cursor: pointer;
   user-select: none;
@@ -2665,4 +2708,90 @@
   .pp-partner-platform-logo { grid-area: 1 / 1 / 3 / 2; }
   .pp-partner-platform-state { grid-area: 2 / 2 / 3 / 3; text-align: start; }
   .pp-partner-platform-toggle > .keyline-disclosure-chevron { grid-area: 1 / 3 / 3 / 4; }
+}
+
+/* Integrated "Settings -> My Partner" layout (no triple-sidebar nesting) */
+.pp-settings-partner-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pp-partner-in-settings {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pp-partner-settings-bar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+}
+
+.pp-partner-settings-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pp-partner-settings-bar-id {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pp-partner-settings-bar-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pp-partner-settings-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pp-partner-settings-tab {
+  appearance: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-regular);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-partner-settings-tab:hover {
+  background: var(--pp-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-partner-settings-tab[data-active="true"] {
+  background: var(--pp-selected-bg);
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
 }

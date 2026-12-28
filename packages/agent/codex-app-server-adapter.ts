@@ -2,32 +2,45 @@ import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
   boundText,
   errorMessage,
+  normalizeReasoningEffort,
   type AgentMcpServerConfig,
   type ApprovalActionKind,
   type ApprovalDecisionResult,
   type BrokerAdapterAttachState,
   type BrokerPendingPermissionBinding,
   type ExecutionSafetyMode,
+  type ReasoningEffortLevel,
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, isDisplayableImagePath, normalizeQuotaTimestampMs, summarizeToolCallLabel, unwrapStructuredError } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  extractStructuredMediaErrorMessage,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
   classifyDestructiveCommandRisk,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
+  isFileEditWithinAuthorizedWorkspace,
+  isPublicPublishOrBroadcastShellCommand,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNote,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -43,6 +56,7 @@ import {
 } from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeLaunchRequest,
   RuntimeSteerHandler,
@@ -93,14 +107,11 @@ function readTokenTotals(raw: Record<string, unknown> | undefined): CodexTokenTo
   const num = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
   const inputTokens = num(raw.inputTokens ?? raw.input_tokens);
-  const cachedInputTokens = num(raw.cachedInputTokens ?? raw.cached_input_tokens ?? raw.cacheReadTokens);
-  const cacheWriteTokens = num(raw.cacheWriteInputTokens ?? raw.cache_write_input_tokens ?? raw.cacheWriteTokens);
   const outputTokens = num(raw.outputTokens ?? raw.output_tokens);
   const reasoningTokens = num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens ?? raw.reasoningTokens);
   const out: CodexTokenTotals = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...extractCacheUsage(raw),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
@@ -207,7 +218,11 @@ export function computeCodexTurnUsageDelta(
         } else if (prevCached) {
           state.baseline = { ...prevCached };
         } else {
-          state.baseline = {};
+          // A cold resume with only a lifetime counter cannot tell us the first
+          // request's cost. Count only subsequent, measurable increments.
+          state.baseline = { ...total };
+          state.baselineLocked = true;
+          return undefined;
         }
       } else {
         state.baseline = {};
@@ -237,9 +252,10 @@ export function computeCodexTurnUsageDelta(
 export function composeCodexDeveloperInstructions(
   systemInstructions?: string,
   quickMode?: boolean,
+  safetyMode?: ExecutionSafetyMode,
 ): string {
   const trimmed = systemInstructions?.trim() || "";
-  if (!trimmed || quickMode) return trimmed;
+  if (!trimmed || quickMode || safetyMode === "readonly") return trimmed;
   if (trimmed.includes("【Codex 工具参数补充】")) return trimmed;
   return `${trimmed}\n\n${CODEX_EXECUTION_EFFICIENCY_GUIDANCE}`;
 }
@@ -252,6 +268,8 @@ export interface CodexAppServerLaunchOptions {
   systemInstructions?: string;
   /** Per-turn user prompt sent in `turn/start` (without duplicating systemInstructions). */
   turnPrompt?: string;
+  /** Same per-turn context with the shorter request for an exact thread resume. */
+  resumedTurnPrompt?: string;
   /** Fallback full prompt used only if an older Codex binary rejects `developerInstructions`. */
   fullPrompt: string;
   extraMcpServers: readonly AgentMcpServerConfig[];
@@ -260,18 +278,36 @@ export interface CodexAppServerLaunchOptions {
   safetyMode: ExecutionSafetyMode;
   signalProcessTree: (child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) => void;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
   /** When set, reattaches to a still-running broker-hosted Codex App Server process after a planned restart. */
   reattachState?: BrokerAdapterAttachState;
+}
+
+export function mapReasoningEffortToCodex(
+  effort?: ReasoningEffortLevel,
+): string | undefined {
+  const clean = typeof effort === "string" ? effort.trim().toLowerCase() : "";
+  if (!clean || clean === "auto" || clean === "default") return undefined;
+  return clean === "off" || clean === "none" ? "minimal" : clean;
 }
 
 export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
+  safetyMode?: ExecutionSafetyMode;
   quickMode?: boolean;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  reasoningEffort?: ReasoningEffortLevel;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
 }): string[] {
   const args = [
     "app-server",
@@ -280,8 +316,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     "-c",
     "sandbox_workspace_write.network_access=true",
   ];
-  if (params.quickMode) {
-    args.push("-c", 'model_reasoning_effort="low"');
+  const codexEffort = params.quickMode ? "low" : mapReasoningEffortToCodex(params.reasoningEffort);
+  if (codexEffort) {
+    args.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
   }
   if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
     args.push(
@@ -296,9 +333,22 @@ export function buildCodexAppServerSpawnArgs(params: {
     );
   }
   if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {
-    params.appendCodexMcpServerFlags(args, params.extraMcpServers);
+    params.appendCodexMcpServerFlags(args, params.extraMcpServers, params.safetyMode);
   }
   return args;
+}
+
+/**
+ * Verifies whether a Codex `fileChange` / `applyPatch` approval request stays strictly
+ * inside Keyline's authorized workspace roots and avoids sensitive credential/env files.
+ */
+export function isCodexFileChangeWithinAuthorizedWorkspace(
+  paths: readonly string[],
+  grantRoot: string | undefined,
+  cwd: string,
+  extraWritableDirs: readonly string[] = [],
+): boolean {
+  return isFileEditWithinAuthorizedWorkspace(paths, grantRoot, cwd, extraWritableDirs);
 }
 
 export function mapSafetyModeToCodexAppServerPolicy(
@@ -332,10 +382,13 @@ export function mapSafetyModeToCodexAppServerPolicy(
     };
   }
   if (safetyMode === "auto_approve") {
+    // Keep Codex's native workspace-write OS sandbox, while routing untrusted commands and
+    // file changes to Keyline's unified approval brain (`approvalsReviewer: "user"`) so
+    // adaptive approval learning, project grants, and tightening rules stay authoritative.
     return {
       sandbox: "workspace-write",
-      approvalPolicy: "on-request",
-      approvalsReviewer: "auto_review",
+      approvalPolicy: hasApprovalCallback ? "untrusted" : "never",
+      ...(hasApprovalCallback ? { approvalsReviewer: "user" as const } : {}),
       sandboxPolicy: {
         type: "workspaceWrite",
         writableRoots: stableWritableRoots,
@@ -508,8 +561,10 @@ export function buildCodexMcpElicitationResponse(
   _meta: { persist: "session" | "always" } | null;
 } {
   if (decision.status !== "approved") {
+    // Always respond with "decline" rather than "cancel" so Codex treats the rejection as a
+    // tool-level denial and lets the agent decide how to continue instead of aborting the turn.
     return {
-      action: decision.chosenOptionId === "cancel" ? "cancel" : "decline",
+      action: "decline",
       content: null,
       _meta: null,
     };
@@ -585,7 +640,20 @@ function extractCodexRateLimitEvent(
   };
 }
 
-function extractCodexItemToolInfo(item: Record<string, unknown>): {
+// Exit 1 is a normal empty result for a standalone search. Require agreement
+// with Codex's parsed action and exclude shell composition and redirection.
+function isEmptySearch(command: string, actions: unknown): boolean {
+  if (!Array.isArray(actions) || actions.length !== 1) return false;
+  const action = asRecord(actions[0]);
+  if (action?.type !== "search" || typeof action.query !== "string" || !action.query) return false;
+  const source = unwrapSingleOuterShellInvocation(command);
+  return /^(?:rg|grep)(?:[ \t]+(?:'[^'\r\n]*'|[^\s'"\\;&|()<>$`]+))+$/u.test(source);
+}
+
+export function extractCodexItemToolInfo(
+  item: Record<string, unknown>,
+  priorInputJson?: string,
+): {
   id: string;
   name: string;
   label?: string;
@@ -600,15 +668,18 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
     const command = typeof item.command === "string" ? item.command : "";
     const statusRaw = String(item.status ?? "");
     const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
-    const failed = statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0);
     const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+    const noMatches = exitCode === 1 && !output && (statusRaw === "failed" || statusRaw === "completed")
+      && isEmptySearch(command, item.commandActions);
+    const failed = !noMatches && (statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0));
     return {
       id,
       name: "command_execution",
       label: command ? boundText(command.replace(/\s+/g, " ").trim(), 96) : "执行命令",
       ...(command ? { input: boundText(command, 1_600) } : {}),
-      ...(output ? { output: boundText(output, 2_400) } : {}),
-      ...(failed && !output ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
+      ...(noMatches ? { output: "未找到匹配项（退出码 1）" } : output ? { output: boundText(output, 2_400) } : {}),
+      // Long CLI frames are clipped before the exit code reaches the event log.
+      ...(failed ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -631,19 +702,39 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "mcpToolCall") {
     const server = typeof item.server === "string" ? item.server : "mcp";
     const tool = typeof item.tool === "string" ? item.tool : "tool";
+    const fullName = `mcp__${server}__${tool}`;
     const statusRaw = String(item.status ?? "");
-    const failed = statusRaw === "failed" || Boolean(item.error);
     const errObj = asRecord(item.error);
     const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
     const resultObj = asRecord(item.result);
-    const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
+    const failed = statusRaw === "failed" || Boolean(item.error) || resultObj?.isError === true;
+    const isMedia = isMediaToolName(fullName);
+    const serializeRaw = (value: unknown): string => {
+      if (typeof value === "string") return value;
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return String(value);
+      }
+    };
+    const inText = item.arguments !== undefined
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
+    const outText = resultObj
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(resultObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(resultObj, 2_400))
+      : undefined;
+    const resolvedErrText = errText ?? (failed && outText ? extractStructuredMediaErrorMessage(outText) : undefined);
     return {
       id,
-      name: `mcp__${server}__${tool}`,
+      name: fullName,
       label: `${server}.${tool}`,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       ...(outText ? { output: outText } : {}),
-      ...(errText ? { error: boundText(errText, 800) } : {}),
+      ...(resolvedErrText ? { error: boundText(resolvedErrText, 800) } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -660,11 +751,16 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "dynamicToolCall") {
     const tool = typeof item.tool === "string" ? item.tool : "tool";
     const failed = item.success === false || String(item.status ?? "") === "failed";
+    const inText = item.arguments !== undefined
+      ? (isMediaToolName(tool)
+        ? boundMediaAwareToolPayload(tool, typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
     return {
       id,
       name: tool,
       label: tool,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -677,6 +773,81 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
       label: shortName ? `查看图片 ${boundText(shortName, 72)}` : "查看图片",
       ...(path ? { input: path } : {}),
       status: "completed",
+    };
+  }
+  if (type === "imageGeneration" || type === "image_generation" || type === "image_generation_call") {
+    const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+    const errText = unwrapStructuredError(item.error) || undefined;
+    const failed = statusRaw === "failed"
+      || statusRaw === "declined"
+      || statusRaw === "cancelled"
+      || statusRaw === "canceled"
+      || statusRaw === "error"
+      || Boolean(item.error);
+
+    let priorInput: Record<string, unknown> = {};
+    if (priorInputJson) {
+      try {
+        const parsed = JSON.parse(priorInputJson) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          priorInput = parsed as Record<string, unknown>;
+        }
+      } catch { /* ignore */ }
+    }
+
+    const readNonEmpty = (...candidates: unknown[]): string | undefined => {
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+      }
+      return undefined;
+    };
+
+    const prompt = readNonEmpty(item.prompt);
+    const revisedPrompt = readNonEmpty(item.revisedPrompt, item.revised_prompt);
+    const model = readNonEmpty(item.model);
+    const size = readNonEmpty(item.size);
+    const quality = readNonEmpty(item.quality);
+    const background = readNonEmpty(item.background);
+    const outputFormat = readNonEmpty(item.outputFormat, item.output_format);
+    const rawResult = readNonEmpty(item.result);
+    const resultAsPath = rawResult && rawResult.length <= 512 && !rawResult.startsWith("data:") && isDisplayableImagePath(rawResult)
+      ? rawResult
+      : undefined;
+    const savedPath = readNonEmpty(item.savedPath, item.saved_path, item.path, resultAsPath);
+
+    const inputObj: Record<string, unknown> = {
+      ...priorInput,
+      ...(prompt ? { prompt } : (!priorInput.prompt && revisedPrompt ? { prompt: revisedPrompt } : {})),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(quality ? { quality } : {}),
+      ...(background ? { background } : {}),
+      ...(outputFormat ? { outputFormat } : {}),
+    };
+    const inputPayload = Object.keys(inputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(inputObj), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const outputObj: Record<string, unknown> = {
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(savedPath ? { savedPath, path: savedPath } : {}),
+      ...(statusRaw ? { status: statusRaw } : {}),
+    };
+    const outputPayload = Object.keys(outputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(outputObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const label = summarizeToolCallLabel("image_generation", inputObj);
+    return {
+      id,
+      name: "image_generation",
+      label,
+      ...(inputPayload ? { input: inputPayload } : {}),
+      ...(outputPayload ? { output: outputPayload } : {}),
+      ...(failed ? { error: boundText(errText || "图片生成失败", 800) } : {}),
+      status: failed ? "failed" : "completed",
     };
   }
   if (type === "collabAgentToolCall") {
@@ -736,6 +907,11 @@ export async function runCodexViaAppServer(
   let brokerHandle: BrokerProcessHandle | undefined;
   let replayedEvents: RuntimeBrokerEvent[] = [];
 
+  const effectiveEffort = request.quickMode
+    ? ("low" as const)
+    : normalizeReasoningEffort(request.reasoningEffort ?? cfg.reasoningEffort);
+  const codexEffort = mapReasoningEffortToCodex(effectiveEffort);
+
   if (reattachState) {
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 Codex 进程。", recoverable: true });
@@ -753,7 +929,9 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     try {
@@ -774,7 +952,9 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     child = spawnRuntime(executable, spawnArgs, {
@@ -789,7 +969,7 @@ export async function runCodexViaAppServer(
   const stderrLines = child ? createInterface({ input: child.stderr, crlfDelay: Infinity }) : undefined;
 
   let nextRpcId = reattachState?.nextRpcId ?? 1;
-  const pendingRpc = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  const pendingRpc = new Map<number, { method: string; resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let alive = true;
   let timedOut = false;
   let detachedForRestart = false;
@@ -803,13 +983,20 @@ export async function runCodexViaAppServer(
   let stderrTail = reattachState?.stderrTail ?? "";
   let lastTurnError = "";
   let turnFinished = false;
+  // A current sample and a historical resume snapshot can both precede the
+  // turn/start reply. Match the server-confirmed turn only at completion.
+  const contextByTurn = request.onContextUsage ? new Map<string, RuntimeContextUsage>() : undefined;
   let turnStartedForUsage = Boolean(reattachState);
   const turnUsageState: CodexTurnUsageTrackerState = {
     resumedExistingThread: Boolean(reattachState?.turnUsageState?.resumedExistingThread),
     ...(reattachState?.turnUsageState?.baseline ? { baseline: { ...reattachState.turnUsageState.baseline } } : {}),
+    baselineLocked: reattachState?.turnUsageState?.baselineLocked ?? Boolean(reattachState?.turnUsageState?.baseline),
+    lastOnlyAccumulated: reattachState?.turnUsageState?.fallbackTurnDelta,
   };
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const itemFileChangePaths = new Map<string, string[]>();
+  const itemImageGenInputs = new Map<string, string>();
   const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -841,7 +1028,7 @@ export async function runCodexViaAppServer(
         return;
       }
       const id = nextRpcId++;
-      pendingRpc.set(id, { resolve, reject });
+      pendingRpc.set(id, { method, resolve, reject });
       sendFrame({ jsonrpc: "2.0", id, method, params });
     });
 
@@ -937,6 +1124,27 @@ export async function runCodexViaAppServer(
     return Boolean(activeTurnId && turnId && turnId !== activeTurnId);
   };
 
+  const reportUsage = (payload: Record<string, unknown>, beforeTurnStart: boolean) => {
+    const usage = computeCodexTurnUsageDelta(payload, turnUsageState, {
+      threadId: activeThreadId || request.resumeSessionId,
+      beforeTurnStart,
+    });
+    if (usage) emit({ type: "usage", usage });
+  };
+
+  // The resume snapshot can arrive *after* sending turn/start. Wait for a
+  // server-confirmed turn ID to distinguish it from early current-turn data.
+  const pendingUsage: { turnId: string; payload: Record<string, unknown> }[] = [];
+  const confirmTurn = (turn: Record<string, unknown> | undefined) => {
+    if (typeof turn?.id === "string" && turn.id.trim()) activeTurnId = turn.id.trim();
+    turnStartedForUsage = true;
+    for (const { turnId, payload } of pendingUsage) {
+      if (turnId === activeTurnId) reportUsage(payload, false);
+      else if (!turnUsageState.baselineLocked) reportUsage(payload, true);
+    }
+    pendingUsage.length = 0;
+  };
+
   let timeoutReason: RuntimeTimeoutReason | null = null;
   const pauseableTimeout = new PauseableTimeout(
     request.timeoutMs,
@@ -993,7 +1201,22 @@ export async function runCodexViaAppServer(
 
   const sessionAllowedMcpServers = new Set<string>();
   const alwaysAllowedMcpKeys = new Set<string>();
-  let activeApprovalsReviewer: "user" | "auto_review" | undefined;
+  let activeApprovalsReviewer: "user" | "auto_review" | undefined = reattachState?.approvalsReviewer;
+
+  const steerActiveTurnWithRejectionNote = (params: Record<string, unknown>, note: string | undefined) => {
+    const cleanNote = note?.trim();
+    if (!cleanNote || !activeThreadId || !activeTurnId || turnFinished || !alive || detachedForRestart) return;
+    const paramThreadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    if (paramThreadId && paramThreadId !== activeThreadId) return;
+    void rpc("turn/steer", {
+      threadId: activeThreadId,
+      expectedTurnId: activeTurnId,
+      input: [{
+        type: "text",
+        text: `[Keyline 审批拒绝反馈] 上一步操作已被拒绝，原因/附言：${boundText(cleanNote, 600)}。请勿原样重复被拒绝的操作，结合该反馈自行决定调整方案或向用户说明。`,
+      }],
+    }).catch(() => {});
+  };
 
   const sendCodexApprovalDecision = (
     rpcId: string | number,
@@ -1006,16 +1229,21 @@ export async function runCodexViaAppServer(
     if (method === "item/commandExecution/requestApproval") {
       const command = typeof params.command === "string" ? params.command : "";
       const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
-      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+      const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
       const hasRmCommand = (commandRisk !== undefined && commandRisk.level !== "none")
-        || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
+        || (safetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs: expandedDirs })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
-        codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
-          ? "acceptForSession"
-          : "accept";
+        // Keep Keyline host authoritative for project/global grants (`accept_project` / `accept_always`)
+        // so `require_ask` tightening and project boundaries are never bypassed inside the child CLI.
+        const childSessionAllow = decision.chosenOptionId === "accept_session"
+          && actionKind !== "external_send"
+          && !hasRmCommand;
+        codexDecision = childSessionAllow ? "acceptForSession" : "accept";
       }
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/fileChange/requestApproval") {
@@ -1023,6 +1251,7 @@ export async function runCodexViaAppServer(
         ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
         : "decline";
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/permissions/requestApproval") {
@@ -1046,8 +1275,13 @@ export async function runCodexViaAppServer(
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
       const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
-      const allowSession = isSessionApprovalChoice(decision)
-        && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+      const expandedDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd, authorizedDirs: expandedDirs }) : undefined;
+      const isHighRisk = commandRisk?.level === "high_risk";
+      const allowSession = decision.chosenOptionId === "accept_session"
+        && actionKind !== "external_send"
+        && !isHighRisk
+        && !(safetyMode === "auto_approve" && command && hasUnsafeShellRemovalForAutoApprove(command, { cwd: request.cwd, authorizedDirs: expandedDirs }));
       const reviewDecision = decision.status === "approved"
         ? (allowSession ? "approved_for_session" : "approved")
         : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该操作。" } };
@@ -1155,10 +1389,16 @@ export async function runCodexViaAppServer(
       const submittedCommand = method === "item/commandExecution/requestApproval" && !asRecord(params.networkApprovalContext)
         && typeof params.command === "string" ? params.command
         : method === "execCommandApproval" && Array.isArray(params.command) ? params.command : undefined;
-      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode);
-      if (splitNote) {
-        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${splitNote}` });
-        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note: splitNote });
+      const submittedCwd = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : request.cwd;
+      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode, {
+        cwd: submittedCwd,
+        authorizedDirs: expandAuthorizedDirsForWorktrees(submittedCwd, extraWritableDirs),
+      });
+      const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(submittedCommand);
+      if (splitNote || headlessChromiumGuardNote) {
+        const note = splitNote ?? headlessChromiumGuardNote!;
+        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${note}` });
+        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note });
         return;
       }
       if (method === "item/commandExecution/requestApproval") {
@@ -1167,7 +1407,8 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const netCtx = asRecord(params.networkApprovalContext);
         const networkHost = netCtx && typeof netCtx.host === "string" ? netCtx.host : undefined;
-        const actionKind: ApprovalActionKind = !networkHost && command && isExternalSendShellCommand(command)
+        const actionKind: ApprovalActionKind = !networkHost && command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
           ? "external_send"
           : "destructive_command";
         const inspection = inspectRuntimePermissionRequest({
@@ -1189,6 +1430,12 @@ export async function runCodexViaAppServer(
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
             : inspection.instantSummary);
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
         const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
         const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
         const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
@@ -1207,6 +1454,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
             ...buildInspectionDetailFields(inspection),
           },
         });
@@ -1218,17 +1466,49 @@ export async function runCodexViaAppServer(
       if (method === "item/fileChange/requestApproval") {
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
+        const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
+        const directParamPaths: string[] = [];
+        if (Array.isArray(params.paths)) {
+          for (const p of params.paths) {
+            if (typeof p === "string" && p.trim()) directParamPaths.push(p.trim());
+          }
+        }
+        if (Array.isArray(params.changes)) {
+          for (const c of params.changes) {
+            if (c && typeof c === "object") {
+              const p = String((c as Record<string, unknown>).path ?? "").trim();
+              if (p) directParamPaths.push(p);
+            }
+          }
+        }
+        const directFileChanges = asRecord(params.fileChanges);
+        if (directFileChanges) {
+          for (const k of Object.keys(directFileChanges)) {
+            if (k.trim()) directParamPaths.push(k.trim());
+          }
+        }
+        const cachedPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const itemPaths = [...new Set([...cachedPaths, ...directParamPaths])];
+        const expandedEditDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, expandedEditDirs);
         const title = grantRoot
           ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
-          : "允许 Codex 修改工作区外文件";
+          : (inWorkspaceEdit
+            ? `允许 Codex 修改工作区文件${itemPaths.length > 0 ? `（${boundText(itemPaths[0]!, 48)}）` : ""}`
+            : "允许 Codex 修改工作区外文件");
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title,
-          summary: reason ?? "Codex 请求修改当前隔离工作区之外的文件。",
+          summary: reason ?? (inWorkspaceEdit ? "Codex 请求修改当前工作区内的文件。" : "Codex 请求修改当前隔离工作区之外的文件。"),
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot, paths: [grantRoot] } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
+            ...(itemPaths.length > 0 ? { paths: itemPaths } : (grantRoot ? { paths: [grantRoot] } : {})),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1264,6 +1544,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(writePaths.length > 0 ? { paths: writePaths } : {}),
             ...(wantsNet ? { networkAccess: true } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
             permissions: requested,
           },
         });
@@ -1277,19 +1558,48 @@ export async function runCodexViaAppServer(
         const command = cmdArr.join(" ");
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const actionKind: ApprovalActionKind = command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
+          ? "external_send"
+          : "destructive_command";
+        const inspection = inspectRuntimePermissionRequest({
+          actionKind,
+          engineLabel: "Codex",
+          rawTitle: reason,
+          command: command || undefined,
+          cwd,
+          rawInput: reason ? { reason } : undefined,
+        });
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
+        const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
+        const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
+        const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
         const decision = await askUser({
-          actionKind: "destructive_command",
-          title: command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令",
-          summary: reason ?? "Codex 请求批准执行此命令。",
+          actionKind,
+          title: inspection.suggestedTitle
+            ?? (command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令"),
+          summary: reason ?? inspection.instantSummary ?? "Codex 请求批准执行此命令。",
+          allowSession: Boolean(sessionOpt),
+          allowAlways: Boolean(alwaysOpt),
+          ...(sessionOpt ? { sessionLabel: sessionOpt.label, sessionDescription: sessionOpt.description } : {}),
+          ...(alwaysOpt ? { alwaysLabel: alwaysOpt.label, alwaysDescription: alwaysOpt.description } : {}),
           detail: {
             requestType: "command_execution",
             ...(command ? { command } : {}),
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
+            ...buildInspectionDetailFields(inspection),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
-        sendCodexApprovalDecision(rpcId, method, params, decision);
+        sendCodexApprovalDecision(rpcId, method, params, decision, actionKind);
         return;
       }
 
@@ -1298,6 +1608,10 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
+        const expandedPatchDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, expandedPatchDirs);
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title: grantRoot
@@ -1306,9 +1620,11 @@ export async function runCodexViaAppServer(
           summary: reason ?? "Codex 请求批准写入这些文件变更。",
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
             ...(paths.length > 0 ? { paths } : {}),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1362,7 +1678,7 @@ export async function runCodexViaAppServer(
             ? `允许 MCP 工具 ${boundText(parsed.toolTitle, 64)} 继续操作`
             : `允许 MCP 服务 ${parsed.serverName} 继续操作`;
         const decision = await askUser({
-          actionKind: "system_change",
+          actionKind: parsed.approvalKind === "mcp_tool_call" ? "external_send" : "system_change",
           title,
           summary: parsed.message,
           allowSession: parsed.canPersistApproval,
@@ -1460,6 +1776,9 @@ export async function runCodexViaAppServer(
         const errObj = frame.error as { message?: unknown };
         waiter.reject(new Error(String(errObj.message ?? JSON.stringify(frame.error))));
       } else {
+        // Process the acknowledgment synchronously. Several frames may share
+        // the same stdout chunk, and older servers omit turn/started.
+        if (waiter.method === "turn/start") confirmTurn(asRecord(asRecord(frame.result)?.turn));
         waiter.resolve(frame.result);
       }
       return;
@@ -1507,8 +1826,28 @@ export async function runCodexViaAppServer(
 
     if (method === "item/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        // Record fileChange paths BEFORE filtering sub-agent threads: Codex sub-agents emit
+        // `item/started` on child threadIds and immediately send `item/fileChange/requestApproval`
+        // referencing that `itemId`, so dropping child notifications would blind the approval gate.
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
+          }
+        }
+      }
+      if (isForeignNotification(params)) return;
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
@@ -1529,6 +1868,13 @@ export async function runCodexViaAppServer(
       }
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
+        if ((itemType === "imageGeneration" || itemType === "image_generation" || itemType === "image_generation_call") && itemId && tool.input) {
+          itemImageGenInputs.set(itemId, tool.input);
+          if (itemImageGenInputs.size > 128) {
+            const oldest = itemImageGenInputs.keys().next().value;
+            if (oldest) itemImageGenInputs.delete(oldest);
+          }
+        }
         flushThought();
         promotePreToolNarration();
         if (tool.id) seenToolCallIds.add(tool.id);
@@ -1545,8 +1891,25 @@ export async function runCodexViaAppServer(
 
     if (method === "item/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
+          }
+        }
+      }
+      if (isForeignNotification(params)) return;
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
@@ -1585,7 +1948,9 @@ export async function runCodexViaAppServer(
       if (itemType === "subAgentActivity") {
         return;
       }
-      const tool = extractCodexItemToolInfo(item);
+      const priorImageGenInput = itemId ? itemImageGenInputs.get(itemId) : undefined;
+      if (itemId) itemImageGenInputs.delete(itemId);
+      const tool = extractCodexItemToolInfo(item, priorImageGenInput);
       if (tool) {
         flushThought();
         const isOneShotToolEnd = Boolean(
@@ -1615,14 +1980,27 @@ export async function runCodexViaAppServer(
     }
 
     if (method === "thread/tokenUsage/updated") {
-      if (isForeignThread(params)) return;
+      if (isForeignNotification(params)) return;
       const tokenUsage = asRecord(params.tokenUsage);
-      const usage = computeCodexTurnUsageDelta(tokenUsage, turnUsageState, {
-        threadId: activeThreadId || request.resumeSessionId,
-        beforeTurnStart: !turnStartedForUsage,
-      });
-      if (usage && Object.keys(usage).length > 0) {
-        emit({ type: "usage", usage });
+      if (!tokenUsage) return;
+      const turnId = extractNotificationTurnId(params);
+      if (contextByTurn && !turnFinished && turnId && activeThreadId && extractNotificationThreadId(params) === activeThreadId) {
+        // Compaction can shrink the latest input even as billed totals rise.
+        const last = asRecord(tokenUsage.last);
+        const inputTokens = last?.inputTokens ?? last?.input_tokens;
+        const windowTokens = tokenUsage.modelContextWindow ?? tokenUsage.model_context_window;
+        if (typeof inputTokens === "number" && Number.isSafeInteger(inputTokens) && inputTokens > 0) {
+          contextByTurn.set(turnId, {
+            inputTokens,
+            ...(typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0
+              ? { windowTokens } : {}),
+          });
+        }
+      }
+      if (!turnStartedForUsage && turnUsageState.resumedExistingThread && turnId) {
+        pendingUsage.push({ turnId, payload: tokenUsage });
+      } else {
+        reportUsage(tokenUsage, !turnStartedForUsage);
       }
       return;
     }
@@ -1645,14 +2023,42 @@ export async function runCodexViaAppServer(
       return;
     }
 
+    if (method === "turn/plan/updated") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      if (isForeignNotification(params)) return;
+      const rawPlan = Array.isArray(params.plan)
+        ? params.plan
+        : Array.isArray(params.items)
+          ? params.items
+          : [];
+      if (rawPlan.length > 0) {
+        const explanation = typeof params.explanation === "string" && params.explanation.trim()
+          ? boundText(params.explanation.trim(), 240)
+          : undefined;
+        const turnId = extractNotificationTurnId(params) || activeTurnId || "plan";
+        const payload = JSON.stringify({
+          ...(explanation ? { explanation } : {}),
+          plan: rawPlan.slice(0, 30),
+        });
+        const planToolId = `codex-plan:${turnId}`;
+        seenToolCallIds.add(planToolId);
+        emit({
+          type: "tool_end",
+          id: planToolId,
+          name: "update_plan",
+          label: "更新执行计划",
+          input: payload,
+          status: "completed",
+        });
+      }
+      return;
+    }
+
     if (method === "turn/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isSubAgentTurn(params)) return;
-      const turn = asRecord(params.turn);
-      if (typeof turn?.id === "string" && turn.id.trim()) {
-        activeTurnId = turn.id.trim();
-        publishSteerHandler();
-      }
+      if (isForeignNotification(params)) return;
+      confirmTurn(asRecord(params.turn));
+      publishSteerHandler();
       return;
     }
 
@@ -1733,6 +2139,7 @@ export async function runCodexViaAppServer(
         lastSeq,
         ...(activeThreadId ? { externalSessionId: activeThreadId, activeThreadId } : {}),
         ...(activeTurnId ? { activeTurnId } : {}),
+        ...(activeApprovalsReviewer ? { approvalsReviewer: activeApprovalsReviewer } : {}),
         ...(activeAgentMessageId ? { activeAgentMessageId } : {}),
         ...(activeAgentMessagePhase ? { activeAgentMessagePhase } : {}),
         nextRpcId,
@@ -1745,6 +2152,8 @@ export async function runCodexViaAppServer(
         turnUsageState: {
           resumedExistingThread: turnUsageState.resumedExistingThread,
           ...(turnUsageState.baseline ? { baseline: { ...turnUsageState.baseline } } : {}),
+          baselineLocked: turnUsageState.baselineLocked,
+          ...(turnUsageState.lastOnlyAccumulated ? { fallbackTurnDelta: { ...turnUsageState.lastOnlyAccumulated } } : {}),
         },
       };
     });
@@ -1798,7 +2207,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.4.2" },
+        clientInfo: { name: "keyline", version: "0.5.0" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
@@ -1812,13 +2221,13 @@ export async function runCodexViaAppServer(
       );
       const threadConfig: Record<string, unknown> = {
         "sandbox_workspace_write.network_access": true,
-        ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
+        ...(codexEffort ? { model_reasoning_effort: codexEffort } : {}),
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
-      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
+      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode, safetyMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
-      let useQuickEffort = Boolean(request.quickMode);
+      let useTurnEffort = Boolean(codexEffort);
       const isReviewerRejection = (err: unknown): boolean => {
         const msg = errorMessage(err).toLowerCase();
         return msg.includes("approvalsreviewer")
@@ -1838,15 +2247,15 @@ export async function runCodexViaAppServer(
           && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
       };
       const rpcWithReviewerFallback = async (
-        method: "thread/resume" | "thread/start" | "turn/start",
+        method: "thread/resume" | "thread/fork" | "thread/start" | "turn/start",
         paramsBuilder: (
           reviewer: "user" | "auto_review" | undefined,
           withDevInstructions: boolean,
-          withQuickEffort: boolean,
+          withTurnEffort: boolean,
         ) => Record<string, unknown>,
       ): Promise<Record<string, unknown> | undefined> => {
         try {
-          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
+          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useTurnEffort)));
         } catch (err) {
           if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
             activeApprovalsReviewer = "user";
@@ -1856,8 +2265,8 @@ export async function runCodexViaAppServer(
             useDeveloperInstructions = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
-          if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
-            useQuickEffort = false;
+          if (useTurnEffort && method === "turn/start" && isEffortRejection(err)) {
+            useTurnEffort = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
           throw err;
@@ -1866,6 +2275,7 @@ export async function runCodexViaAppServer(
 
       let threadResult: Record<string, unknown> | undefined;
       let resumedExistingThread = false;
+      let forkedExistingThread = false;
       if (request.resumeSessionId) {
         const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
         if (priorCachedTotal) {
@@ -1890,8 +2300,27 @@ export async function runCodexViaAppServer(
           turnUsageState.baseline = undefined;
         }
       }
+      if (!threadResult && !request.resumeSessionId && request.forkSessionId?.trim()) {
+        try {
+          threadResult = await rpcWithReviewerFallback("thread/fork", (reviewer, withDevInstructions) => ({
+            threadId: request.forkSessionId!.trim(),
+            cwd: request.cwd,
+            ...(modelOverride ? { model: modelOverride } : {}),
+            sandbox: policy.sandbox,
+            approvalPolicy: policy.approvalPolicy,
+            ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+            ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
+            config: threadConfig,
+          }));
+          forkedExistingThread = Boolean(threadResult);
+        } catch {
+          // Fallback cleanly to `thread/start` on older Codex binaries or missing parent threads.
+          threadResult = undefined;
+        }
+      }
       if (!threadResult) {
         turnUsageState.baseline = undefined;
+        turnUsageState.baselineLocked = false;
         threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
@@ -1930,12 +2359,15 @@ export async function runCodexViaAppServer(
       }
 
       // 3. Start turn and wait for turn/completed notification.
-      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
-        ? turnPrompt
+      const turnText = resumedExistingThread && activeThreadId === request.resumeSessionId && options.resumedTurnPrompt
+        ? options.resumedTurnPrompt
+        : turnPrompt;
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread || forkedExistingThread) && turnText
+        ? turnText
         : fullPrompt;
-      const effectiveTurnText = (!resumedExistingThread && request.resumeFallbackContext?.trim())
-        ? `${request.resumeFallbackContext.trim()}\n\n${baseTurnText}`
-        : baseTurnText;
+      const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
+        || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined));
+      const effectiveTurnText = fallback ? `${fallback}\n\n${baseTurnText}` : baseTurnText;
       const turnInputs: Record<string, unknown>[] = [
         { type: "text", text: effectiveTurnText, text_elements: [] },
       ];
@@ -1945,21 +2377,16 @@ export async function runCodexViaAppServer(
         }
       }
 
-      turnStartedForUsage = true;
-      const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withTurnEffort) => ({
         threadId: activeThreadId,
         input: turnInputs,
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
-        ...(withQuickEffort ? { effort: "low" } : {}),
+        ...(withTurnEffort && codexEffort ? { effort: codexEffort } : {}),
         approvalPolicy: policy.approvalPolicy,
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         sandboxPolicy: policy.sandboxPolicy,
       }));
-      const startedTurn = asRecord(turnStartRes?.turn);
-      if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
-        activeTurnId = startedTurn.id.trim();
-      }
       registerBrokerDetach();
       publishSteerHandler();
     }
@@ -1997,6 +2424,10 @@ export async function runCodexViaAppServer(
     }
 
     const finalText = collectedText.trim() || fallbackLastText.trim();
+    const contextUsage = contextByTurn?.get(activeTurnId);
+    if (contextUsage && outcome.status === "completed") {
+      try { request.onContextUsage?.(contextUsage); } catch { /* Optional telemetry. */ }
+    }
     emit({ type: "completed", finalText: finalText || "Codex 已完成执行。" });
   } catch (error) {
     if (detachedForRestart) return;

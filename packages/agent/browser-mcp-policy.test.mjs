@@ -7,6 +7,8 @@ import { ControlledBrowserManager } from "./browser/browser-manager.ts";
 import { formatRemoteApprovalPrompt } from "./connectors/remote-approval.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
+import { RuntimeBrokerClient } from "./runtime-broker-client.ts";
+import { RuntimeBrokerServer } from "./runtime-broker-server.ts";
 import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 
@@ -74,7 +76,7 @@ function fixture(t, decide = () => "approved") {
     channelId: "chat", runId: "run", agent: { ...agent, executionSafetyMode: mode },
     agentId: agent.id, role: "worker", taskDir: dir, cwd: dir, hotContext: { browser: true },
   });
-  return { bridge, browser, driver, calls, approvals, grant };
+  return { bridge, browser, driver, calls, approvals, grant, dir };
 }
 
 async function rpc(endpoint, method, params) {
@@ -327,6 +329,68 @@ test("a delayed approval cannot revive an expired grant or apply to re-indexed e
   }
   assert.equal(calls.includes("click"), false);
 });
+
+for (const viaBroker of [false, true]) {
+  test(`a disconnected ${viaBroker ? "proxied" : "direct"} browser input cannot execute on late approval`, {
+    skip: viaBroker && process.platform === "win32", timeout: 10_000,
+  }, async t => {
+    let decision, requested;
+    const { calls, grant, bridge, dir, driver } = fixture(t, card => {
+      if (card.detail.ref === "e2") return "approved";
+      requested.resolve();
+      return decision.promise;
+    });
+    const ep = await grant("workspace_write");
+    if (viaBroker) {
+      const broker = new RuntimeBrokerServer({ dataDir: dir });
+      const { socketPath } = await broker.start();
+      const client = new RuntimeBrokerClient({ dataDir: dir, socketPath });
+      t.after(async () => { client.disconnectForRestart(); await broker.shutdown(); });
+      assert.equal(await client.connectExistingOnly(), true);
+      ep.url = await client.registerMcpUpstream(ep.url);
+    }
+    const { tabId } = await call(ep, "browser_open", { url });
+    for (const [tool, input, gateway] of [
+      ["browser_click", { tabId, ref: "e1" }, false],
+      ["browser_type", { tabId, ref: "e1", text: "pending" }, true],
+      ["browser_type", { tabId, selector: "#subject", text: "draft", submit: true }, true],
+    ]) {
+      if (input.submit) formDriver(driver, calls);
+      decision = Promise.withResolvers();
+      requested = Promise.withResolvers();
+      const disconnected = Promise.withResolvers();
+      const finished = Promise.withResolvers();
+      const handle = bridge.handleHttp.bind(bridge);
+      t.mock.method(bridge, "handleHttp", async (req, res) => {
+        res.once("close", () => disconnected.resolve());
+        try { await handle(req, res); } finally { finished.resolve(); }
+      }, { times: 1 });
+      const client = new AbortController();
+      const params = gateway
+        ? { name: "keyline_toolset_exec", arguments: { tool, input } }
+        : { name: tool, arguments: input };
+      const pending = fetch(ep.url, {
+        method: "POST", signal: client.signal,
+        headers: { authorization: "Bearer " + ep.token, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }),
+      });
+      await requested.promise;
+      client.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      await disconnected.promise;
+      // A concurrent approval on the same run and grant remains valid.
+      if (tool === "browser_click") {
+        assert.equal((await call(ep, "browser_type", { tabId, ref: "e2", text: "live" })).ok, true);
+      }
+      decision.resolve("approved");
+      await finished.promise;
+      assert.deepEqual(calls, ["open", "type"]);
+    }
+    // A later request using the same live grant still works.
+    assert.equal((await call(ep, "browser_click", { tabId, ref: "e1" })).ok, true);
+    assert.deepEqual(calls, ["open", "type", "click"]);
+  });
+}
 
 test("grant revocation interrupts browser calls waiting on handback before a new token is issued", async t => {
   const { bridge, browser, calls, grant } = fixture(t);

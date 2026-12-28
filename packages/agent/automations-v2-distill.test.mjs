@@ -310,3 +310,157 @@ test("automation_tasks_list pages past the most recent 80 runs and keeps the ori
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildMatterSummary marks userIntervened only for explicit user follow-up instructions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-auto-promote-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const org = await engine.handle("organization_upsert", { name: "个人空间" });
+    const schedule = store.background.createSchedule({
+      orgId: org.id,
+      requestId: "promote-rule",
+      title: "每日简报",
+      text: "汇总昨日重点",
+      cadence: "daily",
+      timeZone: "Asia/Shanghai",
+      startsAt: Date.now() + 3_600_000,
+    }, Date.now());
+    const task = store.runScheduleNow(schedule.id);
+
+    // Untouched automated matter is not promoted
+    const initial = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(initial?.userIntervened, undefined);
+
+    // Automated async wakeups and signal-flow wakeups must NOT promote the matter into the manual working set
+    store.workspace.sendMail({
+      channelId: task.channelId ?? "channel:secretary",
+      rootTaskId: task.id,
+      taskId: task.id,
+      kind: "boss_instruction",
+      subject: "后台命令完成",
+      body: "自动续跑",
+      metadata: { triggerKind: "async_command_completed" },
+    });
+    store.workspace.sendMail({
+      channelId: task.channelId ?? "channel:secretary",
+      rootTaskId: task.id,
+      taskId: task.id,
+      kind: "boss_instruction",
+      subject: "信号续接",
+      body: "连线流自动唤醒",
+      metadata: { triggerKind: "signal_flow_wake" },
+    });
+    const afterWakeup = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterWakeup?.userIntervened, undefined);
+
+    // Explicit user follow-up promotes the automated matter into the primary task rail
+    store.workspace.sendMail({
+      channelId: task.channelId ?? "channel:secretary",
+      rootTaskId: task.id,
+      taskId: task.id,
+      kind: "boss_instruction",
+      subject: "补充指令",
+      body: "把第二项展开成详细清单",
+    });
+    const afterUserFollowup = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterUserFollowup?.userIntervened, true);
+    assert.equal(afterUserFollowup?.automationOrigin?.kind, "schedule");
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleId, schedule.id);
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleTitle, "每日简报");
+    assert.equal(afterUserFollowup?.automationOrigin?.scheduleCadence, "daily");
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleDeleted, undefined);
+
+    // Deleting the schedule marks automationOrigin.ruleDeleted without crashing
+    store.background.deleteSchedule(schedule.id);
+    const afterDelete = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterDelete?.automationOrigin?.kind, "schedule");
+    assert.equal(afterDelete?.automationOrigin?.ruleDeleted, true);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("signal_flow multi-colon rule IDs, signalOrigin normalization, and active wakeup watches stay mapped in listMatters", async () => {
+  assert.deepEqual(
+    deriveAutomationTaskSource(null, "sflow:flow:keyline:issue-confirm:1766400000000:a1b2c3d4"),
+    { kind: "signal_flow", ruleId: "flow:keyline:issue-confirm" },
+  );
+  assert.deepEqual(
+    deriveAutomationTaskSource(null, "sflow:flow:keyline:issue-triage:0123456789abcdef0123456789abcdef0123"),
+    { kind: "signal_flow", ruleId: "flow:keyline:issue-triage" },
+  );
+  assert.deepEqual(
+    deriveAutomationTaskSource(null, "sflow:flow:issue:10"),
+    { kind: "signal_flow", ruleId: "flow:issue" },
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "keyline-sflow-wakeup-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const org = await engine.handle("organization_upsert", { name: "个人空间" });
+    const flow = store.signalFlows.upsertFlow({
+      id: "flow:keyline:issue-confirm",
+      orgId: org.id,
+      title: "Keyline · 新 Issue 公开确认",
+      source: { kind: "webhook" },
+      filter: {},
+      target: { kind: "create_matter" },
+    });
+    const oldMatter = store.createBackgroundTask({
+      orgId: org.id,
+      requestId: "manual-linked-signal-matter",
+      title: "Issue #9 公开确认",
+      text: "确认 Issue #9",
+      taskKind: "matter",
+      matterPhase: "completed",
+      disposition: "needs_action",
+    });
+    store.signalFlows.upsertEntityState({
+      sourceId: flow.id,
+      entityKey: "issue:9",
+      flowId: flow.id,
+      sourceKind: "github_repo",
+      title: "Issue #9",
+      fingerprint: "fp-issue-9",
+      status: "active",
+      linkedTargetKind: "matter",
+      linkedTargetId: oldMatter.id,
+    });
+    // Create a newer completed matter so `limit: 1` would drop `oldMatter` unless its active wakeup watch elevates it.
+    store.createBackgroundTask({
+      orgId: org.id,
+      requestId: "newer-completed-matter",
+      title: "更新的普通已完成任务",
+      text: "已完成",
+      taskKind: "matter",
+      matterPhase: "completed",
+      disposition: "closed",
+    });
+    engine.asyncWakeups.create({
+      kind: "timer",
+      label: "等待作者公开确认",
+      agentId: oldMatter.ownerAgentId ?? "agent:secretary",
+      targetAgentId: oldMatter.ownerAgentId ?? "agent:secretary",
+      channelId: oldMatter.channelId ?? "channel:secretary",
+      taskId: oldMatter.id,
+      rootTaskId: oldMatter.id,
+      wakePrompt: "继续检查 Issue 回复",
+      config: { wakeAt: Date.now() + 60_000 },
+    });
+
+    const topOne = store.listMatters({ orgId: org.id, limit: 1 });
+    assert.equal(topOne.length, 1);
+    assert.equal(topOne[0]?.task.id, oldMatter.id);
+    assert.deepEqual(topOne[0]?.task.automationSource, { kind: "signal_flow", ruleId: "flow:keyline:issue-confirm" });
+    assert.equal(topOne[0]?.signalOrigin?.flowId, "flow:keyline:issue-confirm");
+    assert.equal(topOne[0]?.activeWakeupWatches?.length, 1);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

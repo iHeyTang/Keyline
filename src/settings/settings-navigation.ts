@@ -8,6 +8,7 @@ export interface SettingsLocation {
 export type SettingsEntry = readonly [id: string, zh: string, en: string, aliases?: string];
 const groups = [
   ["基础设置", "Basics", [
+    ["partner", "我的伙伴", "My Partner", "伙伴 形象 性格 记忆 人设 avatar persona memory"],
     ["general", "通用", "General", "常规 偏好 preferences"],
     ["appearance", "外观与主题", "Appearance & Themes"],
     ["shortcuts", "快捷键", "Hotkeys", "快捷方式 全局热键 截屏 shortcuts"],
@@ -15,7 +16,7 @@ const groups = [
   ]],
   ["账号与数据", "Account & Data", [
     ["account", "Keyline 账号", "Keyline Account", "账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 login devices remote access recent activity uploads"],
-    ["services", "权益与用量", "Benefits & Usage", "套餐与用量 Plans & Usage 云服务 Cloud services 增值服务 套餐 权益 开通 AI 额度 个人云服务 云服务与用量 多设备访问 中转 我的共享资源 个人资源 私有发布 附件 文件 Add-on Services plans quota personal cloud access across devices my shared resources private publications file transfer"],
+    ["services", "权益与用量", "Benefits & Usage", "套餐与用量 Plans & Usage 云服务 Cloud services 增值服务 套餐 权益 开通 AI 额度 预付费 按量 余额 充值 个人云服务 云服务与用量 多设备访问 中转 我的共享资源 个人资源 私有发布 附件 文件 Add-on Services plans quota prepaid balance topup personal cloud access across devices my shared resources private publications file transfer"],
     ["backup", "备份与恢复", "Backup & Restore"],
   ]],
   ["引擎与扩展", "Runtimes & Extensions", [
@@ -46,6 +47,16 @@ export function resolveSettingsLocation(location: SettingsLocation): SettingsLoc
 
 // Keep the searchable names and their in-page destinations together. Aliases work in either language.
 const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
+  partner: [
+    ["general", "基本与引擎", "Profile & Runtime", "伙伴 名称 角色 partner profile"],
+    ["appearance", "伙伴形象", "Partner Appearance", "头像 形象 皮肤 mofli avatar"],
+    ["prompt", "人设与指令", "Persona & Instructions", "人设 提示词 性格 persona prompt"],
+    ["workspace", "工作区与记忆", "Workspace & Memory", "记忆库 长期记忆 全局记忆 memory"],
+    ["skills", "伙伴技能", "Partner Skills", "已绑定技能"],
+    ["tools", "扩展与 MCP", "Extensions & MCP", "外部 mcp server"],
+    ["connectors", "外部消息频道", "External Channels", "频道绑定 机器人"],
+    ["permissions", "执行边界与安全", "Execution Safety", "安全档位"],
+  ],
   general: [
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
     ["language", "语言与地区", "Language & Region", "中文 英文 English locale"],

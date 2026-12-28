@@ -1,9 +1,20 @@
-import type {ConnectorPlatformMeta} from "../types.ts";
-import {observeProviders,providers} from "../provider-runtime.ts";
+import type { ConnectorPlatformMeta } from "../types.ts";
+import {
+  isDeclaredLegacyThreadReference,
+  listRegisteredPlatformCatalog,
+  observePluginExtensions,
+} from "../../plugins/plugin-extensions.ts";
 
-// The old name is kept for callers that still use the stable platform IDs.
+// Kept for callers that read the catalog of registered official/legacy platform IDs.
 export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: ConnectorPlatformMeta[] = [];
-observeProviders(()=>BUILTIN_CONNECTOR_PLATFORM_CATALOG.splice(0, Infinity, ...providers.map(p=>p.meta)));
-export function legacyThreadReference(context?: Record<string,unknown>, id?:string) {
-  return providers.some(p=>p.legacyThreadReference?.(context,id));
+observePluginExtensions(() => {
+  BUILTIN_CONNECTOR_PLATFORM_CATALOG.splice(
+    0,
+    Infinity,
+    ...listRegisteredPlatformCatalog().filter((m) => !m.platform.startsWith("ext:")),
+  );
+});
+
+export function legacyThreadReference(context?: Record<string, unknown>, id?: string): boolean {
+  return isDeclaredLegacyThreadReference(context, id);
 }

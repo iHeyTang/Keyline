@@ -1,14 +1,25 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import type { RuntimeAuthStateInfo, RuntimeModelCatalog, RuntimeProviderInput, RuntimeQuotaSnapshot, RuntimeQuotaWindow } from "./protocol.ts";
+import type {
+  KeylineFreeAllowanceSummary,
+  KeylinePrepaidSummary,
+  RuntimeAuthStateInfo,
+  RuntimeModelCatalog,
+  RuntimeProviderInput,
+  RuntimeQuotaSnapshot,
+  RuntimeQuotaWindow,
+} from "./protocol.ts";
 import type { AgentRuntimeAdapter, RuntimeEvent, RuntimeLaunchRequest, RuntimeProbeResult } from "./runtime-adapter.ts";
 import { KEYLINE_AI_MODEL, KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import { clearPiSessions, runPiHarness } from "./pi-harness.ts";
+import { formatCny } from "../../src/shared/ai-allowance.ts";
 
 interface CloudModel {
   id: string;
   displayName: string;
   supportsImages: boolean;
   supportsReasoning: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
 }
 
 interface ModelPreferences {
@@ -20,12 +31,15 @@ interface AiStatus {
   models: CloudModel[];
   usedTokens?: number;
   enabled: boolean;
+  billingModel?: "prepaid_payg";
   model: string;
   limitTokens: number;
   remainingTokens: number;
   usedRequests?: number;
   resetsAt: number | null;
   resetPeriodDays?: number;
+  prepaid?: KeylinePrepaidSummary;
+  freeAllowance?: KeylineFreeAllowanceSummary;
 }
 
 interface Availability {
@@ -65,8 +79,59 @@ function readStatus(value: AiStatus & { limitRequests?: number; remainingRequest
     ids.add(model.id);
   }
   if (!ids.has(value.model)) return;
-  return { ...value, usedRequests, models: models.map(({id, displayName, supportsImages, supportsReasoning}) =>
-    ({id, displayName, supportsImages, supportsReasoning})) };
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+  const rawPrepaid = value.prepaid as unknown as Record<string, unknown> | undefined;
+  const prepaid: KeylinePrepaidSummary | undefined = rawPrepaid && typeof rawPrepaid === "object"
+    && finite(rawPrepaid.balanceTokens) && finite(rawPrepaid.balanceCny)
+    && finite(rawPrepaid.paidTokens) && finite(rawPrepaid.paidCny)
+    && finite(rawPrepaid.bonusTokens) && finite(rawPrepaid.bonusCny)
+    && finite(rawPrepaid.expiringBonusTokens)
+    ? {
+        balanceTokens: Math.max(0, rawPrepaid.balanceTokens),
+        balanceCny: Math.max(0, rawPrepaid.balanceCny),
+        paidTokens: Math.max(0, rawPrepaid.paidTokens),
+        paidCny: Math.max(0, rawPrepaid.paidCny),
+        bonusTokens: Math.max(0, rawPrepaid.bonusTokens),
+        bonusCny: Math.max(0, rawPrepaid.bonusCny),
+        expiringBonusTokens: Math.max(0, rawPrepaid.expiringBonusTokens),
+        nextBonusExpiresAt: finite(rawPrepaid.nextBonusExpiresAt) ? rawPrepaid.nextBonusExpiresAt : null,
+      }
+    : undefined;
+  const rawFree = value.freeAllowance as unknown as Record<string, unknown> | undefined;
+  const freeAllowance: KeylineFreeAllowanceSummary | undefined = rawFree && typeof rawFree === "object"
+    && typeof rawFree.enabled === "boolean"
+    && finite(rawFree.limitTokens) && finite(rawFree.usedTokens)
+    && finite(rawFree.remainingTokens) && finite(rawFree.remainingPercent)
+    && finite(rawFree.resetPeriodDays)
+    ? {
+        enabled: rawFree.enabled,
+        limitTokens: Math.max(0, rawFree.limitTokens),
+        usedTokens: Math.max(0, rawFree.usedTokens),
+        remainingTokens: Math.max(0, rawFree.remainingTokens),
+        remainingPercent: Math.max(0, Math.min(100, rawFree.remainingPercent)),
+        resetPeriodDays: rawFree.resetPeriodDays,
+        resetsAt: finite(rawFree.resetsAt) ? rawFree.resetsAt : null,
+      }
+    : undefined;
+  return {
+    ...value,
+    ...(value.billingModel === "prepaid_payg" ? { billingModel: "prepaid_payg" as const } : {}),
+    prepaid,
+    freeAllowance,
+    usedRequests,
+    models: models.map(({ id, displayName, supportsImages, supportsReasoning, contextWindow, maxTokens }) => ({
+      id,
+      displayName,
+      supportsImages,
+      supportsReasoning,
+      ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow >= 4_096
+        ? { contextWindow: Math.floor(contextWindow) }
+        : {}),
+      ...(typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens >= 256
+        ? { maxTokens: Math.floor(maxTokens) }
+        : {}),
+    })),
+  };
 }
 
 export function keylineProvider(available: boolean, model?: string): RuntimeProviderInput {
@@ -91,13 +156,22 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   private readonly cloud: KeylineCloudService;
   private identity?: string;
   private cached?: { value: Availability; until: number };
+  /**
+   * Last successfully fetched cloud model catalog for the current account.
+   * Retained across post-run quota cache invalidations (`this.cached = undefined`) and
+   * 30s quota TTLs so model capability metadata stays available on subsequent turns.
+   * Cleared only on `reset()` (sign-out or account switch).
+   */
+  private lastCatalogQuota?: { account: string; quota: AiStatus };
   private pending?: Promise<Availability>;
   private generation = 0;
 
   private readonly preferences?: ModelPreferences;
+  private readonly sessionStoreDir?: string;
 
-  constructor(cloud: KeylineCloudService, preferences?: ModelPreferences) {
+  constructor(cloud: KeylineCloudService, preferences?: ModelPreferences, sessionStoreDir?: string) {
     this.preferences = preferences;
+    this.sessionStoreDir = sessionStoreDir;
     this.cloud = cloud;
   }
 
@@ -105,8 +179,9 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     this.generation++;
     this.identity = undefined;
     this.cached = undefined;
+    this.lastCatalogQuota = undefined;
     this.pending = undefined;
-    clearPiSessions();
+    clearPiSessions(this.sessionStoreDir);
   }
 
   accountChanged(): boolean {
@@ -142,10 +217,19 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     if (!force && this.cached && this.cached.until > Date.now()) return this.cached.value;
     if (this.pending) return this.pending;
     const generation = this.generation;
-    this.pending = this.load(this.identity).then((value) => {
+    const requestedAccount = this.identity;
+    this.pending = this.load(requestedAccount).then((value) => {
       if (generation !== this.generation || this.identity !== this.cloud.getAiAccountId()) return signedOut;
+      if (value.quota) {
+        this.lastCatalogQuota = { account: requestedAccount, quota: value.quota };
+      }
       this.cached = { value, until: value.quota
-        ? Math.min(value.quota.resetsAt ?? Infinity, Date.now() + 30_000) : Date.now() + 5_000 };
+        ? Math.min(
+            value.quota.resetsAt ?? Infinity,
+            value.quota.prepaid?.nextBonusExpiresAt ?? Infinity,
+            Date.now() + 30_000,
+          )
+        : Date.now() + 5_000 };
       return value;
     }).finally(() => {
       if (generation === this.generation) this.pending = undefined;
@@ -171,13 +255,36 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     return {
       providerId: KEYLINE_RUNTIME_ID, source: "builtin_catalog", cloudDefault: quota.model,
       preferredModel, configuredDefault,
-      models: quota.models.map(m => ({ ...m, isDefault: m.id === configuredDefault })),
+      models: quota.models.map(m => ({
+        ...m,
+        isDefault: m.id === configuredDefault,
+        supportedReasoningEfforts: m.supportsReasoning && !/^deepseek-/i.test(m.id)
+          ? ["off", "low", "medium", "high"]
+          : [],
+      })),
     };
   }
 
+  private currentQuotaForCatalog(): AiStatus | undefined {
+    const account = this.cloud.getAiAccountId();
+    if (!account) return undefined;
+    if (this.cached?.value.quota && this.identity === account) {
+      return this.cached.value.quota;
+    }
+    if (this.lastCatalogQuota?.account === account) {
+      return this.lastCatalogQuota.quota;
+    }
+    return undefined;
+  }
+
   currentDefault() {
-    const quota = this.cached?.value.quota;
-    return quota && this.identity === this.cloud.getAiAccountId() ? this.catalog(quota).configuredDefault : undefined;
+    const quota = this.currentQuotaForCatalog();
+    return quota ? this.catalog(quota).configuredDefault : undefined;
+  }
+
+  currentCatalog(): RuntimeModelCatalog | undefined {
+    const quota = this.currentQuotaForCatalog();
+    return quota ? this.catalog(quota) : undefined;
   }
 
   async models(refresh = false): Promise<RuntimeModelCatalog> {
@@ -200,10 +307,13 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     const { quota, probe } = await this.state(true);
     return {
       providerId: KEYLINE_RUNTIME_ID, preset: "keyline", checkedAt: Date.now(), source: "Keyline 云端",
-      billingMode: "unknown", coverage: quota ? "live_quota" : "local_only",
+      billingMode: quota?.prepaid ? "api_key" : "unknown",
+      coverage: quota ? "live_quota" : "local_only",
       windows: quota ? [
         quotaWindow(quota),
       ] : [],
+      ...(quota?.prepaid ? { prepaid: quota.prepaid, creditsBalance: formatCny(quota.prepaid.balanceCny) } : {}),
+      ...(quota?.freeAllowance ? { freeAllowance: quota.freeAllowance } : {}),
       ...(quota ? { modelCatalog: this.catalog(quota), todayModelRequests: quota.usedRequests } : { note: probe.message }),
     };
   }
@@ -241,7 +351,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       return res;
     };
     try {
-      await runPiHarness(request, emit, { fetch: send, accountId: account, model });
+      await runPiHarness(request, emit, { fetch: send, accountId: account, model, sessionStoreDir: this.sessionStoreDir });
     } finally {
       this.cached = undefined;
     }

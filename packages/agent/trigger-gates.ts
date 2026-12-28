@@ -6,8 +6,7 @@ import { type TriggerRule, type triggerDecisions } from "./trigger-evidence.ts";
 import { evaluateTwoStageGate } from "./automation-pipeline.ts";
 
 export function gateAuthority(store:AgentStore,rule:FolderWatcher,tool:ToolRegistryRecord) {
-  const agent=rule.targetAgentId ? store.workspace.findAgent(rule.targetAgentId)
-    : store.workspace.findSecretaryAgent(rule.orgId);
+  const agent=store.workspace.findPrimaryPartner(rule.orgId);
   return opaque(tool.id,tool.version,tool.createdAt,tool.inputSchema,tool.permissions,tool.sourceRef,
     agent?.id,agent?.systemPrompt,agent?.runtimeProviderId,agent?.runtimeOverride,agent?.archived,
     rule.playbookId && store.workspace.findQuickActionByActionId(rule.playbookId)?.updatedAt);
@@ -56,7 +55,7 @@ export function gateCandidate(store:AgentStore,rule:TriggerRule,decisions:Return
     const t=request ? store.findBackgroundRequest(request) : undefined;
     const text=(t?.result?.text || "").trim();
     if (!t || t.id!==d.taskId || t.previousAttempts?.length || !text || failed.test(text) || t.status!=="completed" || t.error || t.matterPhase!=="completed" ||
-        t.projectId!==rule.projectId || (rule.targetAgentId && (t.ownerAgentId??t.assigneeAgentId)!==rule.targetAgentId) ||
+        t.projectId!==rule.projectId ||
         store.workspace.listApprovals({rootTaskId:t.id,limit:1}).length ||
         store.stagedActions.list({matterId:t.id,limit:1}).length ||
         store.workspace.listMail({rootTaskId:t.id,limit:24}).some(m=>m.kind==="boss_instruction" && m.metadata?.followupTaskId)) break;

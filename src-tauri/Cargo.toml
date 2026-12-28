@@ -1,6 +1,6 @@
 [package]
 name = "keyline"
-version = "0.4.2"
+version = "0.5.0"
 description = "A keyboard-first desktop application launcher"
 license = "MIT"
 edition = "2021"
@@ -13,14 +13,17 @@ tauri-build = { version = "=2.7.5", features = [] }
 [dependencies]
 base64 = "0.23"
 crossbeam-channel = "0.5"
+flate2 = "1.1"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 png = "0.18"
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "=2.12.6", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-global-shortcut = "=2.4.1"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-clipboard-manager = "=2.5.0"
 serde_json = "1"
+tar = "0.4"
 tempfile = "3"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
@@ -43,6 +46,6 @@ tauri-plugin-single-instance = "=2.5.5"
 webview2-com = "0.39"
 # COM interfaces passed to WebView2 must use its windows-rs version.
 windows-webview = { package = "windows", version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
-image = { version = "=0.25.10", default-features = false, features = ["bmp"] }
-windows = { version = "0.61", features = ["Foundation", "Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell"] }
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "ico"] }
+windows = { version = "0.61", features = ["Foundation", "Data_Xml_Dom", "UI_Notifications", "Win32_System_WinRT", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Shell"] }
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -8,6 +8,7 @@ import {
   getMatterCurrentStateLine,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
+  resolveMatterStatusIconKind,
 } from "../shared/matter-disposition";
 import {
   SidebarChevronRightGlyph,
@@ -54,7 +55,6 @@ export function usePartnerTasksExtension({
   const { tr } = useI18n();
   const [uncontrolledTaskId, setUncontrolledTaskId] = useState<string | null>(null);
   const [inlinePreviewOpen, setInlinePreviewOpen] = useState(() => Boolean(activeTaskId && active));
-  const [taskRoleFilter, setTaskRoleFilter] = useState<"all" | "owner" | "participant">("all");
 
   const selectedTaskId = activeTaskId !== undefined ? activeTaskId : uncontrolledTaskId;
   const setSelectedTaskId = useCallback((nextId: string | null) => {
@@ -73,7 +73,6 @@ export function usePartnerTasksExtension({
     if (prevAgentRef.current !== nextKey) {
       prevAgentRef.current = nextKey;
       setUncontrolledTaskId(null);
-      setTaskRoleFilter("all");
       setInlinePreviewOpen(false);
     }
   }, [agentId]);
@@ -93,26 +92,8 @@ export function usePartnerTasksExtension({
     () => selectAgentMatters(matters, agentId),
     [matters, agentId],
   );
-  const ownerMatterCount = useMemo(
-    () => agentMatters.filter((item) => item.role === "owner").length,
-    [agentMatters],
-  );
-  const participantMatterCount = agentMatters.length - ownerMatterCount;
-  const filteredAgentMatters = useMemo(() => {
-    if (taskRoleFilter === "all") return agentMatters;
-    return agentMatters.filter((item) => item.role === taskRoleFilter);
-  }, [agentMatters, taskRoleFilter]);
-
-  useEffect(() => {
-    if (taskRoleFilter === "owner" && ownerMatterCount === 0) {
-      setTaskRoleFilter("all");
-    } else if (taskRoleFilter === "participant" && participantMatterCount === 0) {
-      setTaskRoleFilter("all");
-    }
-  }, [taskRoleFilter, ownerMatterCount, participantMatterCount]);
 
   const effectiveTaskId = selectedTaskId
-    ?? filteredAgentMatters[0]?.matter.task.id
     ?? agentMatters[0]?.matter.task.id
     ?? null;
 
@@ -135,7 +116,6 @@ export function usePartnerTasksExtension({
     const matter = entry?.matter ?? mattersById.get(taskId);
     if (!matter) return null;
     const state = resolveMatterInteractionState(matter);
-    const owner = agentsById.get(matter.ownerAgentId);
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
     const dispLabel = sidebarStatus.iconKind === "unseen_reply"
@@ -177,15 +157,16 @@ export function usePartnerTasksExtension({
           </div>
           <h4 className="pp-partner-task-preview-title">{matter.task.title}</h4>
           <p className="pp-partner-task-preview-state">{stateLine}</p>
-          <div className="pp-partner-task-preview-meta">
-            <span>{tr("负责人：{name}", "Owner: {name}", { name: owner?.name ?? tr("自动指派", "Auto-assign") })}</span>
-            {matter.progressTotal > 1 && (
-              <span>{tr("子任务：{done}/{total}", "Subtasks: {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}</span>
-            )}
-            {matter.artifactCount > 0 && (
-              <span>{tr("产物：{count} 项", "Artifacts: {count}", { count: matter.artifactCount })}</span>
-            )}
-          </div>
+          {(matter.progressTotal > 1 || matter.artifactCount > 0) && (
+            <div className="pp-partner-task-preview-meta">
+              {matter.progressTotal > 1 && (
+                <span>{tr("子任务：{done}/{total}", "Subtasks: {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}</span>
+              )}
+              {matter.artifactCount > 0 && (
+                <span>{tr("产物：{count} 项", "Artifacts: {count}", { count: matter.artifactCount })}</span>
+              )}
+            </div>
+          )}
           <p className="pp-partner-task-preview-hint">
             {tr("为避免与伙伴直聊混淆，任务的追问、确认与搁置操作统一在「任务」中进行。", 'To keep direct chat with your Partner focused, follow-ups, confirmations, and shelving for Tasks are handled in "Tasks".')}
           </p>
@@ -203,44 +184,16 @@ export function usePartnerTasksExtension({
         </div>
       </div>
     );
-  }, [agentMatters, agentsById, mattersById, onOpenTaskInWorkbench, tr]);
+  }, [agentMatters, mattersById, onOpenTaskInWorkbench, tr]);
 
   const renderTasksListContent = useCallback((isSplitView: boolean) => (
     <>
-      {ownerMatterCount > 0 && participantMatterCount > 0 && (
-        <div className="pp-ws-task-filters" role="group" aria-label={tr("按参与角色筛选任务", "Filter tasks by role")}>
-          <button
-            type="button"
-            className="pp-ws-task-filter-btn"
-            data-active={taskRoleFilter === "all" || undefined}
-            onClick={() => setTaskRoleFilter("all")}
-          >
-            {tr("全部 {count}", "All {count}", { count: agentMatters.length })}
-          </button>
-          <button
-            type="button"
-            className="pp-ws-task-filter-btn"
-            data-active={taskRoleFilter === "owner" || undefined}
-            onClick={() => setTaskRoleFilter("owner")}
-          >
-            {tr("负责 {count}", "Owner {count}", { count: ownerMatterCount })}
-          </button>
-          <button
-            type="button"
-            className="pp-ws-task-filter-btn"
-            data-active={taskRoleFilter === "participant" || undefined}
-            onClick={() => setTaskRoleFilter("participant")}
-          >
-            {tr("参与 {count}", "Participant {count}", { count: participantMatterCount })}
-          </button>
-        </div>
-      )}
       <div className="pp-ws-list-scroll">
-        {filteredAgentMatters.length === 0 ? (
+        {agentMatters.length === 0 ? (
           <div className="pp-ws-empty">
             <div className="pp-ws-empty-title">{tr("暂无参与的任务", "No tasks yet")}</div>
             <p className="pp-ws-empty-desc">
-              {tr("由该伙伴负责或参与协助的后台任务会以只读状态卡汇总在这里，点击可前往「任务」继续处理。", 'Background tasks owned or assisted by this Partner appear here as read-only status cards. Click any task to continue in "Tasks".')}
+              {tr("该伙伴参与的后台任务会以只读状态卡汇总在这里，点击可前往「任务」继续处理。", 'Background tasks this Partner participates in appear here as read-only status cards. Click any task to continue in "Tasks".')}
             </p>
             {onCreateTask && (
               <div className="pp-ws-empty-actions">
@@ -252,11 +205,10 @@ export function usePartnerTasksExtension({
           </div>
         ) : (
           <ul className="pp-ws-file-list pp-ws-task-list" role="list" aria-label={tr("参与的任务列表", "Tasks list")}>
-            {filteredAgentMatters.map(({ matter, role }) => {
+            {agentMatters.map(({ matter }) => {
               const state = resolveMatterInteractionState(matter);
               const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
               const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
-              const owner = agentsById.get(matter.ownerAgentId);
               const isSelected = isSplitView && effectiveTaskId === matter.task.id;
               const stateLine = getMatterCurrentStateLine(matter);
               const metaParts: string[] = [];
@@ -268,9 +220,6 @@ export function usePartnerTasksExtension({
                   done: matter.progressDone,
                   total: matter.progressTotal,
                 }));
-              }
-              if (role === "participant" && owner) {
-                metaParts.push(tr("由 {name} 负责", "Owned by {name}", { name: owner.name }));
               }
               metaParts.push(formatRelativeDay(matter.lastDeliveredAt ?? matter.task.updatedAt));
               return (
@@ -292,9 +241,6 @@ export function usePartnerTasksExtension({
                     <span className="pp-ws-file-copy pp-ws-task-copy">
                       <span className="pp-ws-task-top">
                         <span className="pp-ws-task-title">{matter.task.title}</span>
-                        <span className="pp-ws-role-badge" data-role={role}>
-                          {role === "owner" ? tr("负责人", "Owner") : tr("参与", "Participant")}
-                        </span>
                       </span>
                       <span className="pp-ws-file-meta pp-ws-task-meta">
                         {sidebarStatus.railTag && (
@@ -354,14 +300,9 @@ export function usePartnerTasksExtension({
       </div>
     </>
   ), [
-    ownerMatterCount,
-    participantMatterCount,
-    taskRoleFilter,
-    agentMatters.length,
-    filteredAgentMatters,
+    agentMatters,
     onCreateTask,
     agentId,
-    agentsById,
     effectiveTaskId,
     handleTaskClick,
     onDeleteTask,
@@ -370,8 +311,23 @@ export function usePartnerTasksExtension({
 
   return useMemo<ConversationSidebarExtension>(() => ({
     id: "tasks",
+    icon: "tasks",
+    workbenchSource: selectedItem && (fullscreen || inlinePreviewOpen) ? {
+      kind: "tasks", key: selectedItem.matter.task.id, label: selectedItem.matter.task.title,
+      locator: "taskId: " + selectedItem.matter.task.id,
+    } : undefined,
     label: tr("任务", "Tasks"),
     badge: agentMatters.length,
+    resolveTabLabel: () => (
+      selectedItem && (fullscreen || inlinePreviewOpen)
+        ? selectedItem.matter.task.title
+        : tr("任务", "Tasks")
+    ),
+    renderTabIcon: () => (
+      selectedItem && (fullscreen || inlinePreviewOpen)
+        ? <MatterStatusGlyph kind={resolveMatterStatusIconKind(selectedItem.matter)} />
+        : null
+    ),
     onReselect: () => setInlinePreviewOpen(false),
     onEscape: () => {
       if (!fullscreen && inlinePreviewOpen) {

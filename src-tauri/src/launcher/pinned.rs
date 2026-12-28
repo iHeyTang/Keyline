@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Mutex};
 use serde_json::Value;
 use tauri::{
     async_runtime::{channel, Receiver},
-    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Manager, WebviewUrl, WebviewWindow,
 };
 
 use crate::platform;
@@ -130,7 +130,7 @@ fn build_pinned_tool_window(
     width: f64,
     height: f64,
 ) -> tauri::Result<WebviewWindow> {
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+    let builder = crate::platform::webview_window(app, label, WebviewUrl::default())
         .title(title)
         .inner_size(width, height)
         .min_inner_size(520.0, 380.0)
@@ -298,8 +298,10 @@ pub(super) async fn open_pinned_screenshot(
         launch.get("height").and_then(Value::as_f64),
     );
 
-    // Compute exact logical screen coordinates when pinned directly from the screenshot overlay.
-    let explicit_pos = match (
+    // Compute exact screen coordinates when pinned directly from the screenshot overlay.
+    // On Windows multi-monitor mixed-DPI setups, logical coordinates divided by monitor scale
+    // drift across monitors; preserve exact physical origin + scale instead.
+    let explicit_pos: Option<(f64, f64, Option<f64>)> = match (
         launch.get("x").and_then(Value::as_f64),
         launch.get("y").and_then(Value::as_f64),
     ) {
@@ -307,14 +309,23 @@ pub(super) async fn open_pinned_screenshot(
             if window.label() == super::SCREENSHOT_WINDOW_LABEL {
                 let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
                 if let Ok(origin) = window.outer_position() {
-                    let logical_origin_x = origin.x as f64 / scale;
-                    let logical_origin_y = origin.y as f64 / scale;
-                    Some((logical_origin_x + rel_x, logical_origin_y + rel_y))
+                    #[cfg(target_os = "windows")]
+                    {
+                        let phys_x = origin.x + (rel_x * scale).round() as i32;
+                        let phys_y = origin.y + (rel_y * scale).round() as i32;
+                        Some((phys_x as f64, phys_y as f64, Some(scale)))
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let logical_origin_x = origin.x as f64 / scale;
+                        let logical_origin_y = origin.y as f64 / scale;
+                        Some((logical_origin_x + rel_x, logical_origin_y + rel_y, None))
+                    }
                 } else {
-                    Some((rel_x, rel_y))
+                    Some((rel_x, rel_y, None))
                 }
             } else {
-                Some((rel_x, rel_y))
+                Some((rel_x, rel_y, None))
             }
         }
         _ => None,
@@ -336,22 +347,41 @@ pub(super) async fn open_pinned_screenshot(
             },
         );
 
-    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
+    let mut builder = crate::platform::webview_window(app, &label, WebviewUrl::default())
         .title(crate::i18n::tr("屏幕贴图", "Pinned Screenshot"))
         .inner_size(width, height)
         .min_inner_size(80.0, 60.0)
         .visible(false)
         .focused(false)
         .decorations(false)
+        .shadow(cfg!(target_os = "macos"))
         .transparent(true)
         .resizable(true)
         .accept_first_mouse(cfg!(target_os = "macos"))
         .disable_drag_drop_handler();
-    builder = if let Some((px, py)) = explicit_pos {
-        builder.position(px, py)
-    } else {
-        builder.center()
+    #[cfg(target_os = "windows")]
+    let windows_physical_placement = match explicit_pos {
+        Some((px, py, Some(scale))) => Some((
+            tauri::PhysicalPosition::new(px.round() as i32, py.round() as i32),
+            scale,
+        )),
+        Some((px, py, None)) => {
+            builder = builder.position(px, py);
+            None
+        }
+        None => {
+            builder = builder.center();
+            None
+        }
     };
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder = if let Some((px, py, _)) = explicit_pos {
+            builder.position(px, py)
+        } else {
+            builder.center()
+        };
+    }
 
     let pinned = match builder.build() {
         Ok(pinned) => pinned,
@@ -360,6 +390,15 @@ pub(super) async fn open_pinned_screenshot(
             return Err(friendly(error));
         }
     };
+    #[cfg(target_os = "windows")]
+    if let Some((origin, scale)) = windows_physical_placement {
+        let _ = platform::set_panel_frame(
+            &pinned,
+            origin,
+            tauri::LogicalSize::new(width, height),
+            scale,
+        );
+    }
     if let Err(error) = show_window(&pinned).await {
         destroy(app, &label);
         let _ = pinned.destroy();
@@ -486,15 +525,35 @@ pub(super) fn resize_pinned_screenshot(
             let scale = target.scale_factor().unwrap_or(1.0).max(0.5);
             let prev_pos = target.outer_position().ok();
             let prev_size = target.outer_size().ok();
-            let _ = target.set_size(tauri::LogicalSize::new(next_w, next_h));
-            if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
-                let old_w = size.width as f64 / scale;
-                let old_h = size.height as f64 / scale;
-                let cx = pos.x as f64 / scale + old_w / 2.0;
-                let cy = pos.y as f64 / scale + old_h / 2.0;
-                let nx = (cx - next_w / 2.0).round();
-                let ny = (cy - next_h / 2.0).round();
-                let _ = target.set_position(tauri::LogicalPosition::new(nx, ny));
+            #[cfg(target_os = "windows")]
+            {
+                if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
+                    let next_phys_w = (next_w * scale).round() as i32;
+                    let next_phys_h = (next_h * scale).round() as i32;
+                    let nx = pos.x + (size.width as i32 - next_phys_w) / 2;
+                    let ny = pos.y + (size.height as i32 - next_phys_h) / 2;
+                    let _ = platform::set_panel_frame(
+                        &target,
+                        tauri::PhysicalPosition::new(nx, ny),
+                        tauri::LogicalSize::new(next_w, next_h),
+                        scale,
+                    );
+                } else {
+                    let _ = target.set_size(tauri::LogicalSize::new(next_w, next_h));
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = target.set_size(tauri::LogicalSize::new(next_w, next_h));
+                if let (Some(pos), Some(size)) = (prev_pos, prev_size) {
+                    let old_w = size.width as f64 / scale;
+                    let old_h = size.height as f64 / scale;
+                    let cx = pos.x as f64 / scale + old_w / 2.0;
+                    let cy = pos.y as f64 / scale + old_h / 2.0;
+                    let nx = (cx - next_w / 2.0).round();
+                    let ny = (cy - next_h / 2.0).round();
+                    let _ = target.set_position(tauri::LogicalPosition::new(nx, ny));
+                }
             }
         })
         .map_err(friendly)

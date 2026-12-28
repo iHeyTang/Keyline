@@ -1,7 +1,8 @@
 import { resultNavigation } from "./capability-web.ts";
+import { migrateOfficialConnectorSlug } from "./official-slug-migration.ts";
 import type { PluginPreferences } from "./capability-preferences.ts";
 import { resourceId as canonicalId } from "./resource-id.ts";
-import { McpPreflightError } from "./capability-mcp-plan.ts";
+import { CapabilityPreflightError } from "./capability-mcp-plan.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -103,6 +104,20 @@ export class CapabilityRuntime {
         const data = JSON.parse(readFileSync(this.file, "utf8"));
         check(data?.version === 1 && Array.isArray(data.grants) && Array.isArray(data.receipts), "回执版本不支持");
         this.journal = data;
+        let journalMigrated = false;
+        const mapSlug = (slug: string) => {
+          const next = migrateOfficialConnectorSlug(slug);
+          if (next !== slug) journalMigrated = true;
+          return next;
+        };
+        for (const g of this.journal.grants) g.slug = mapSlug(g.slug);
+        for (const r of this.journal.receipts) r.slug = mapSlug(r.slug);
+        for (const item of this.journal.disabledSkills ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.reauthorize ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.review ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.handoffs ?? []) {
+          if (item.slug) item.slug = mapSlug(item.slug);
+        }
         // Older journals only marked migrated writers. A previous read grant also
         // replaces the old broad connector policy, including after a later revoke.
         const managed = new Set(this.journal.managedWrites ?? []);
@@ -113,6 +128,13 @@ export class CapabilityRuntime {
             r.status = "unknown";
             r.error = "执行期间应用中断。请先在原平台核对，未自动重发。";
           }
+        }
+        if (journalMigrated) {
+          try {
+            const tmp = this.file + "." + randomUUID();
+            writeFileSync(tmp, JSON.stringify(this.journal), { mode: 0o600, flush: true });
+            renameSync(tmp, this.file);
+          } catch { /* Non-fatal; in-memory state is already migrated. */ }
         }
       } catch {
         // Refuse further side effects if we cannot establish whether they already happened.
@@ -590,7 +612,13 @@ export class CapabilityRuntime {
         result.status = "success"; // The status query itself completed. Remote state is retained in data.
         delete result.nextInput;
       } else if (result.status === "running") {
-        check(action.followUp && result.remoteId && result.nextInput, "远程任务缺少查单编号或查询参数");
+        const follow = action.followUp
+          ? binding.plugin.actions.find(a => a.id === action.followUp && a.risk === "read" && a.account === action.account)
+          : undefined;
+        check(follow && result.remoteId && isRecord(result.nextInput), "远程任务缺少查单编号或查询参数");
+        validateRequest(binding, follow, result.nextInput);
+        check(!action.resourceKey || result.nextInput[action.resourceKey] === r.input[action.resourceKey],
+          "远程任务查单目标与原请求不一致");
       }
       r.result = result;
       r.status = result.status ?? "success";
@@ -606,8 +634,8 @@ export class CapabilityRuntime {
       delete r.error;
     } catch (e) {
       if (!refresh) {
-        r.status = r.risk === "read" || e instanceof McpPreflightError ? "failed" : "unknown";
-        if (e instanceof McpPreflightError) delete r.result;
+        r.status = r.risk === "read" || e instanceof CapabilityPreflightError ? "failed" : "unknown";
+        if (e instanceof CapabilityPreflightError) delete r.result;
       }
       r.error = (e instanceof Error ? e.message : "执行异常").slice(0,500);
     } finally {

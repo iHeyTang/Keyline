@@ -1,31 +1,30 @@
 import { canonicalJsonStringify } from "./sync-conflicts.ts";
 import { localRuntimePath } from "./windows-path.ts";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
-import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, boundText, MAX_TEXT_BYTES,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, boundText, MAX_TEXT_BYTES,
   type AutomationRuleKind, type AutomationTaskCursor, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
-  type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
-  type RunStatus, type ScheduleWorkflowMode, type PartnerCreationState,
+  type MatterDisposition, type MatterExecutionPlan, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
+  type ReasoningEffortLevel, type RunStatus, type RuntimeRoutingMeta, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "orgId" | "projectId" | "title" | "titleSource" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
-  "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
-  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" | "disposition" |
+  "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
+  "taskKind" | "rootTaskId" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "maxReviewRounds" | "priority"
 > & {
   /** Only assigned by the authenticated offline job consumer. */
   queuedMatterId?: string;
   requestId: string;
   attachments?: string[];
-  startPartnerContinuation?: boolean;
 };
 
 export type ScheduleInput = TaskScheduleInput;
@@ -38,12 +37,12 @@ interface WorkRun {
 }
 
 type TaskRow = Omit<BackgroundTask,
-  "partnerCreation" | "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
-  "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
-  "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
-  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
+  "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
+  "channelId" | "assigneeAgentId" | "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
+  "taskKind" | "rootTaskId" | "matterPhase" |
+  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" | "executionPlan" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
 > & {
   scheduleListMode?: BackgroundTask["scheduleListMode"] | null;
@@ -59,13 +58,11 @@ type TaskRow = Omit<BackgroundTask,
   sourceRunId: string | null;
   channelId: string | null;
   assigneeAgentId: string | null;
-  creatorAgentId: string | null;
-  reviewerAgentId: string | null;
+  reviewerRuntimeProviderId: string | null;
+  reviewerModel: string | null;
   parentTaskId: string | null;
   taskKind: TaskKind | null;
   rootTaskId: string | null;
-  ownerAgentId: string | null;
-  collaboratorIdsJson: string | null;
   matterPhase: MatterPhase | null;
   disposition: MatterDisposition | null;
   lastDeliveredAt: number | null;
@@ -73,7 +70,7 @@ type TaskRow = Omit<BackgroundTask,
   closedAt: number | null;
   waitingMetaJson: string | null;
   workingLedgerJson: string | null;
-  partnerCreationJson: string | null;
+  executionPlanJson: string | null;
   progressDone: number | null;
   progressTotal: number | null;
   recoveryAttempts: number | null;
@@ -82,7 +79,10 @@ type TaskRow = Omit<BackgroundTask,
   workspaceMode: WorkspacePolicy | null;
   workspacePath: string | null;
   executionSafetyMode: ExecutionSafetyMode | null;
+  reasoningEffort: ReasoningEffortLevel | null;
   runtimeProviderId: string | null;
+  runtimeModel: string | null;
+  runtimeRoutingMetaJson: string | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -95,7 +95,7 @@ type TaskRow = Omit<BackgroundTask,
 
 type ScheduleRow = Omit<TaskSchedule,
   | "setupRequired" | "variableValues" | "useSavedPrompt"
-  | "orgId" | "projectId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
+  | "orgId" | "projectId" | "enabled" | "nextAt" | "channelId" | "workflowMode" | "requireApprovalOnWrite"
   | "playbookId" | "toolId" | "toolInputJson" | "toolGateMode" | "notifyConnectorBindingId" | "notifyExternalChatId" | "onlyNotifyOnChange"
   | "lastResultHash" | "lastToolOutputHash" | "lastSkippedUnchangedAt"
 > & {
@@ -105,7 +105,6 @@ type ScheduleRow = Omit<TaskSchedule,
   enabled: number;
   nextAt: number | null;
   channelId: string | null;
-  targetAgentId: string | null;
   workflowMode: ScheduleWorkflowMode | null;
   requireApprovalOnWrite: number | null;
   playbookId: string | null;
@@ -133,10 +132,11 @@ type WatcherRow = {
   playbookId: string | null;
   toolId: string | null;
   toolGateMode: AutomationToolGateMode | null;
-  targetAgentId: string | null;
   channelId: string | null;
   notifyConnectorBindingId: string | null;
   notifyExternalChatId: string | null;
+  runtimeProviderId: string | null;
+  runtimeOverrideJson: string | null;
   enabled: number;
   triggerCount: number;
   lastTriggeredAt: number | null;
@@ -147,18 +147,18 @@ type WatcherRow = {
 
 const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(background_tasks.request_id, 1, 6) = 'topic:')";
 const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS projectId, title, title_source AS titleSource, text, status, run_id AS runId, source_run_id AS sourceRunId,
-  channel_id AS channelId, assignee_agent_id AS assigneeAgentId, creator_agent_id AS creatorAgentId,
-  reviewer_agent_id AS reviewerAgentId, parent_task_id AS parentTaskId,
-  task_kind AS taskKind, root_task_id AS rootTaskId, owner_agent_id AS ownerAgentId,
-  collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
+  channel_id AS channelId, assignee_agent_id AS assigneeAgentId,
+  reviewer_runtime_provider_id AS reviewerRuntimeProviderId, reviewer_model AS reviewerModel, parent_task_id AS parentTaskId,
+  task_kind AS taskKind, root_task_id AS rootTaskId, matter_phase AS matterPhase,
   disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
   waiting_meta_json AS waitingMetaJson,
-  working_ledger_json AS workingLedgerJson, partner_creation_json AS partnerCreationJson,
+  working_ledger_json AS workingLedgerJson,
+  execution_plan_json AS executionPlanJson,
   progress_done AS progressDone, progress_total AS progressTotal,
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, runtime_provider_id AS runtimeProviderId, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, runtime_routing_meta_json AS runtimeRoutingMetaJson, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -222,7 +222,7 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
       SELECT 1 FROM agent_mailbox mail WHERE mail.root_task_id = occurrence.id
         AND mail.kind = 'boss_instruction' AND mail.from_agent_id IS NULL
         AND COALESCE(json_extract(mail.metadata_json, '$.triggerKind'), '')
-          NOT IN ('async_command_completed', 'async_wakeup_triggered')
+          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
     )
     AND COALESCE((SELECT status FROM automation_deliveries receipt
       WHERE receipt.task_id = occurrence.id ORDER BY receipt.id DESC LIMIT 1), '')
@@ -234,7 +234,7 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
 )`;
 const scheduleColumns = `id, org_id AS orgId, project_id AS projectId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   schedule_config_json AS scheduleConfigJson,
-  channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
+  channel_id AS channelId, workflow_mode AS workflowMode,
   require_approval_on_write AS requireApprovalOnWrite,
   playbook_id AS playbookId, tool_id AS toolId, tool_input_json AS toolInputJson, tool_gate_mode AS toolGateMode,
   notify_connector_binding_id AS notifyConnectorBindingId,
@@ -245,8 +245,9 @@ const scheduleColumns = `id, org_id AS orgId, project_id AS projectId, title, te
 const watcherColumns = `id, org_id AS orgId, project_id AS projectId, title, folder_path AS folderPath,
   extensions_json AS extensionsJson, recursive, glob_pattern AS globPattern,
   prompt_template AS promptTemplate,
-  playbook_id AS playbookId, tool_id AS toolId, tool_gate_mode AS toolGateMode, target_agent_id AS targetAgentId, channel_id AS channelId,
+  playbook_id AS playbookId, tool_id AS toolId, tool_gate_mode AS toolGateMode, channel_id AS channelId,
   notify_connector_binding_id AS notifyConnectorBindingId, notify_external_chat_id AS notifyExternalChatId,
+  runtime_provider_id AS runtimeProviderId, runtime_override_json AS runtimeOverrideJson,
   enabled, trigger_count AS triggerCount, last_triggered_at AS lastTriggeredAt,
   last_file_name AS lastFileName, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -287,7 +288,10 @@ export function deriveAutomationTaskSource(
   if (ghMatch?.[1]) {
     return { kind: "github_watcher", ruleId: ghMatch[1] };
   }
-  const sflowMatch = req.match(/^sflow:(flow:plugin:[a-f0-9]{64}|flow:[^:]+|[^:]+):/);
+  const sflowMatch =
+    req.match(/^sflow:(.+):\d{10,16}:[0-9a-f]{8}$/)
+    ?? req.match(/^sflow:(.+):[0-9a-f]{36}$/)
+    ?? req.match(/^sflow:(flow:plugin:[a-f0-9]{64}|flow:[^:]+|[^:]+):/);
   if (sflowMatch?.[1]) {
     return { kind: "signal_flow", ruleId: sflowMatch[1] };
   }
@@ -297,23 +301,18 @@ export function deriveAutomationTaskSource(
 function taskFromRow({
   scheduleListMode,
   requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
-  channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
-  taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
-  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, partnerCreationJson,
+  channelId, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel, parentTaskId,
+  taskKind, rootTaskId, matterPhase,
+  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, executionPlanJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, executionSafetyMode, runtimeProviderId, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
 }: TaskRow): BackgroundTask {
-  const collaboratorIds = parseStringList(collaboratorIdsJson);
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
-  const partnerCreation = parseJsonObject<PartnerCreationState>(partnerCreationJson);
-  const legacy = legacyPartnerCreation(partnerCreation);
-  // Legacy host placeholders never identify a real participant.
-  if (legacy && (!ownerAgentId || ownerAgentId === "system:partner-creation")) {
-    ownerAgentId = assigneeAgentId ?? (legacy.phase === "saved" ? legacy.savedAgentId ?? null : null);
-  }
+  const executionPlan = parseJsonObject<MatterExecutionPlan>(executionPlanJson);
+  const runtimeRoutingMeta = parseJsonObject<RuntimeRoutingMeta>(runtimeRoutingMetaJson);
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
@@ -328,13 +327,11 @@ function taskFromRow({
     ...(sourceRunId ? { sourceRunId } : {}),
     ...(channelId ? { channelId } : {}),
     ...(assigneeAgentId ? { assigneeAgentId } : {}),
-    ...(creatorAgentId ? { creatorAgentId } : {}),
-    ...(reviewerAgentId ? { reviewerAgentId } : {}),
+    ...(reviewerRuntimeProviderId ? { reviewerRuntimeProviderId } : {}),
+    ...(reviewerModel ? { reviewerModel } : {}),
     ...(parentTaskId ? { parentTaskId } : {}),
     ...(taskKind ? { taskKind } : {}),
     ...(rootTaskId ? { rootTaskId } : {}),
-    ...(ownerAgentId ? { ownerAgentId } : {}),
-    ...(collaboratorIds.length ? { collaboratorIds } : {}),
     ...(matterPhase ? { matterPhase } : {}),
     ...(disposition ? { disposition } : {}),
     ...(lastDeliveredAt !== null ? { lastDeliveredAt } : {}),
@@ -342,8 +339,7 @@ function taskFromRow({
     ...(closedAt !== null ? { closedAt } : {}),
     ...(waitingMeta ? { waitingMeta } : {}),
     ...(workingLedger ? { workingLedger } : {}),
-    ...(partnerCreation ? { partnerCreation } : {}),
-    ...(legacy && !runId ? { result: { text: partnerCreationReply(task.id), artifacts: [] } } : {}),
+    ...(executionPlan ? { executionPlan } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -352,7 +348,10 @@ function taskFromRow({
     ...(workspaceMode ? { workspaceMode } : {}),
     ...(workspacePath ? { workspacePath: localRuntimePath(workspacePath) } : {}),
     ...(executionSafetyMode ? { executionSafetyMode } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(runtimeProviderId ? { runtimeProviderId } : {}),
+    ...(runtimeModel ? { runtimeModel } : {}),
+    ...(runtimeRoutingMeta ? { runtimeRoutingMeta } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -368,7 +367,7 @@ function taskFromRow({
 
 function scheduleFromRow({
   scheduleConfigJson,
-  orgId, projectId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite,
+  orgId, projectId, enabled, nextAt, channelId, workflowMode, requireApprovalOnWrite,
   playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
   lastResultHash, lastToolOutputHash, lastSkippedUnchangedAt, ...schedule
 }: ScheduleRow): TaskSchedule {
@@ -381,7 +380,6 @@ function scheduleFromRow({
     ...(projectId ? { projectId } : {}),
     enabled: Boolean(enabled),
     ...(channelId ? { channelId } : {}),
-    ...(targetAgentId ? { targetAgentId } : {}),
     ...(workflowMode ? { workflowMode } : {}),
     ...(requireApprovalOnWrite !== null ? { requireApprovalOnWrite: Boolean(requireApprovalOnWrite) } : {}),
     ...(playbookId ? { playbookId } : {}),
@@ -412,10 +410,13 @@ function watcherFromRow(row: WatcherRow): FolderWatcher {
     ...(row.playbookId ? { playbookId: row.playbookId } : {}),
     ...(row.toolId ? { toolId: row.toolId } : {}),
     ...(row.toolGateMode ? { toolGateMode: row.toolGateMode } : {}),
-    ...(row.targetAgentId ? { targetAgentId: row.targetAgentId } : {}),
     ...(row.channelId ? { channelId: row.channelId } : {}),
     ...(row.notifyConnectorBindingId ? { notifyConnectorBindingId: row.notifyConnectorBindingId } : {}),
     ...(row.notifyExternalChatId ? { notifyExternalChatId: row.notifyExternalChatId } : {}),
+    ...(row.runtimeProviderId ? { runtimeProviderId: row.runtimeProviderId } : {}),
+    ...(parseJsonObject<Record<string, unknown>>(row.runtimeOverrideJson)
+      ? { runtimeOverride: parseJsonObject<Record<string, unknown>>(row.runtimeOverrideJson) }
+      : {}),
     enabled: Boolean(row.enabled),
     triggerCount: Number(row.triggerCount ?? 0),
     ...(row.lastTriggeredAt !== null ? { lastTriggeredAt: row.lastTriggeredAt } : {}),
@@ -526,7 +527,7 @@ const occurrences = computeScheduleOccurrences;
 
 /** A preview and the eventual write must agree on whether the next result is a new baseline. */
 export function scheduleResetsBaseline(current: TaskSchedule, next: ScheduleInput): boolean {
-  return current.text !== next.text || current.targetAgentId !== next.targetAgentId
+  return current.text !== next.text
     || current.projectId !== (next.projectId ?? undefined) || current.toolId !== next.toolId
     || current.toolInputJson !== next.toolInputJson || current.toolGateMode !== next.toolGateMode
     || current.playbookId !== next.playbookId || !!current.useSavedPrompt !== !!next.useSavedPrompt
@@ -555,7 +556,6 @@ export class BackgroundStore {
         enabled INTEGER NOT NULL,
         next_at INTEGER,
         channel_id TEXT,
-        target_agent_id TEXT,
         workflow_mode TEXT NOT NULL DEFAULT 'single',
         require_approval_on_write INTEGER NOT NULL DEFAULT 1,
         org_id TEXT,
@@ -594,8 +594,8 @@ export class BackgroundStore {
         source_message_id TEXT,
         channel_id TEXT,
         assignee_agent_id TEXT,
-        creator_agent_id TEXT,
-        reviewer_agent_id TEXT,
+        reviewer_runtime_provider_id TEXT,
+        reviewer_model TEXT,
         parent_task_id TEXT,
         workspace_mode TEXT NOT NULL DEFAULT 'isolated_dir',
         workspace_path TEXT,
@@ -604,8 +604,6 @@ export class BackgroundStore {
         priority INTEGER NOT NULL DEFAULT 0,
         task_kind TEXT NOT NULL DEFAULT 'matter',
         root_task_id TEXT,
-        owner_agent_id TEXT,
-        collaborator_ids_json TEXT NOT NULL DEFAULT '[]',
         matter_phase TEXT,
         progress_done INTEGER NOT NULL DEFAULT 0,
         progress_total INTEGER NOT NULL DEFAULT 0,
@@ -615,6 +613,7 @@ export class BackgroundStore {
         org_id TEXT,
         project_id TEXT,
         execution_safety_mode TEXT,
+        reasoning_effort TEXT,
         disposition TEXT,
         last_delivered_at INTEGER,
         last_viewed_at INTEGER,
@@ -622,8 +621,10 @@ export class BackgroundStore {
         waiting_meta_json TEXT,
         handoff_brief_json TEXT,
         working_ledger_json TEXT,
-        partner_creation_json TEXT,
+        execution_plan_json TEXT,
         runtime_provider_id TEXT,
+        runtime_model TEXT,
+        runtime_routing_meta_json TEXT,
         title_source TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS folder_watchers (
@@ -639,10 +640,11 @@ export class BackgroundStore {
         playbook_id TEXT,
         tool_id TEXT,
         tool_gate_mode TEXT,
-        target_agent_id TEXT,
         channel_id TEXT,
         notify_connector_binding_id TEXT,
         notify_external_chat_id TEXT,
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         processed_files_json TEXT NOT NULL DEFAULT '{}',
         trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -664,10 +666,11 @@ export class BackgroundStore {
         poll_interval_sec INTEGER NOT NULL DEFAULT 120,
         reply_mode TEXT NOT NULL DEFAULT 'require_approval',
         prompt_template TEXT NOT NULL DEFAULT '',
-        target_agent_id TEXT,
         channel_id TEXT,
         notify_connector_binding_id TEXT,
         notify_external_chat_id TEXT,
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         seeded INTEGER NOT NULL DEFAULT 0,
         processed_events_json TEXT NOT NULL DEFAULT '{}',
@@ -694,7 +697,6 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS background_tasks_parent_idx ON background_tasks(parent_task_id);
       CREATE INDEX IF NOT EXISTS background_tasks_root_idx ON background_tasks(root_task_id, task_kind, created_at);
       CREATE INDEX IF NOT EXISTS background_tasks_kind_root_idx ON background_tasks(task_kind, root_task_id, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS background_tasks_owner_idx ON background_tasks(owner_agent_id, matter_phase);
       CREATE INDEX IF NOT EXISTS background_tasks_disposition_idx ON background_tasks(org_id, task_kind, disposition, updated_at DESC);
       CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
@@ -728,16 +730,11 @@ export class BackgroundStore {
     return this.insertTask(input, at, DEFAULT_AGENT_ID, schedule);
   }
 
-  createPartnerCreationTask(input: BackgroundTaskInput, at: number, state: PartnerCreationState) {
-    const task = this.insertTask(input, at, null);
-    return this.savePartnerCreation(task.id, state, at);
-  }
-
-  private insertTask(input: BackgroundTaskInput, at: number, defaultOwner: string | null, schedule?: { id: string; at: number }) {
+  private insertTask(input: BackgroundTaskInput, at: number, defaultAssignee: string | null, schedule?: { id: string; at: number }) {
     const {
       orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
-      channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, runtimeProviderId, maxReviewRounds = 3, priority = 0,
+      channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMeta, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = input.queuedMatterId ?? randomUUID();
@@ -746,55 +743,68 @@ export class BackgroundStore {
     let resolvedOrgId: string | null = orgId ?? null;
     let resolvedProjectId: string | null = projectId?.trim() || null;
     let resolvedSafetyMode: ExecutionSafetyMode | null = executionSafetyMode ?? null;
+    let resolvedReasoningEffort: ReasoningEffortLevel | null = reasoningEffort ?? null;
+    let resolvedRuntimeProviderId: string | null = runtimeProviderId?.trim() || null;
+    let resolvedRuntimeModel: string | null = runtimeModel?.trim() || null;
     if (parentTaskId) {
       const parent = this.db.prepare(
-        "SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, execution_safety_mode AS executionSafetyMode, id FROM background_tasks WHERE id = ?",
+        "SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, id FROM background_tasks WHERE id = ?",
       ).get(parentTaskId) as {
         rootTaskId: string | null;
         orgId: string | null;
         projectId: string | null;
         executionSafetyMode: ExecutionSafetyMode | null;
+        reasoningEffort: ReasoningEffortLevel | null;
+        runtimeProviderId: string | null;
+        runtimeModel: string | null;
         id: string;
       } | undefined;
       if (!resolvedRootTaskId) resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
       if (!resolvedOrgId && parent?.orgId) resolvedOrgId = parent.orgId;
       if (!resolvedProjectId && parent?.projectId) resolvedProjectId = parent.projectId;
       if (!resolvedSafetyMode && parent?.executionSafetyMode) resolvedSafetyMode = parent.executionSafetyMode;
+      if (!resolvedReasoningEffort && parent?.reasoningEffort) resolvedReasoningEffort = parent.reasoningEffort;
+      if (!resolvedRuntimeProviderId && parent?.runtimeProviderId) resolvedRuntimeProviderId = parent.runtimeProviderId;
+      if (!resolvedRuntimeModel && !runtimeProviderId && parent?.runtimeModel) resolvedRuntimeModel = parent.runtimeModel;
     }
-    if (!resolvedSafetyMode && resolvedRootTaskId && resolvedRootTaskId !== id) {
+    if ((!resolvedSafetyMode || !resolvedReasoningEffort || !resolvedRuntimeProviderId || (!resolvedRuntimeModel && !runtimeProviderId)) && resolvedRootTaskId && resolvedRootTaskId !== id) {
       const rootRow = this.db.prepare(
-        "SELECT execution_safety_mode AS executionSafetyMode FROM background_tasks WHERE id = ?",
-      ).get(resolvedRootTaskId) as { executionSafetyMode: ExecutionSafetyMode | null } | undefined;
-      if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
+        "SELECT execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel FROM background_tasks WHERE id = ?",
+      ).get(resolvedRootTaskId) as {
+        executionSafetyMode: ExecutionSafetyMode | null;
+        reasoningEffort: ReasoningEffortLevel | null;
+        runtimeProviderId: string | null;
+        runtimeModel: string | null;
+      } | undefined;
+      if (!resolvedSafetyMode && rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
+      if (!resolvedReasoningEffort && rootRow?.reasoningEffort) resolvedReasoningEffort = rootRow.reasoningEffort;
+      if (!resolvedRuntimeProviderId && rootRow?.runtimeProviderId) resolvedRuntimeProviderId = rootRow.runtimeProviderId;
+      if (!resolvedRuntimeModel && !runtimeProviderId && rootRow?.runtimeModel) resolvedRuntimeModel = rootRow.runtimeModel;
     }
-    if (resolvedRootTaskId) {
-      const root = this.db.prepare(`SELECT partner_creation_json AS state, assignee_agent_id AS assignee FROM background_tasks WHERE id = ? AND ${LEGACY_PARTNER_CREATION}`)
-        .get(resolvedRootTaskId) as { state: string; assignee: string | null } | undefined;
-      if (root) {
-        const creation = parseJsonObject<PartnerCreationState>(root.state);
-        // Recovery and automatic wakeups must never initiate the first turn after confirmation.
-        const firstTurn = input.startPartnerContinuation && taskKind === "followup" && parentTaskId === resolvedRootTaskId
-          && assigneeAgentId === (root.assignee ?? creation?.savedAgentId);
-        if (creation?.phase !== "saved" || !creation.savedAgentId || (!firstTurn && !this.hasPartnerContinuation(resolvedRootTaskId))) {
-          throw new Error("创建伙伴由 Keyline 处理，请在伙伴名片中操作。");
-        }
-      }
+    if (!resolvedSafetyMode) {
+      resolvedSafetyMode = DEFAULT_EXECUTION_SAFETY_MODE;
     }
     if (!resolvedOrgId && channelId) {
       const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
       if (ch?.orgId) resolvedOrgId = ch.orgId;
     }
-    if (!resolvedOrgId && (input.ownerAgentId || assigneeAgentId)) {
-      const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(input.ownerAgentId ?? assigneeAgentId!) as { orgId: string | null } | undefined;
+    if (!resolvedOrgId && assigneeAgentId) {
+      const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(assigneeAgentId) as { orgId: string | null } | undefined;
       if (ag?.orgId) resolvedOrgId = ag.orgId;
     }
     if (!resolvedRootTaskId && taskKind === "matter") {
       resolvedRootTaskId = id;
     }
-    const ownerAgentId = taskKind === "matter"
-      ? (input.ownerAgentId ?? assigneeAgentId ?? defaultOwner)
-      : (input.ownerAgentId ?? null);
-    const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
+    let effectiveAssignee = assigneeAgentId ?? null;
+    if (!effectiveAssignee && defaultAssignee !== null) {
+      const orgPrimary = resolvedOrgId
+        ? (this.db.prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1").get(resolvedOrgId) as { id: string } | undefined)?.id
+        : undefined;
+      const anyPrimary = !resolvedOrgId
+        ? (this.db.prepare("SELECT id FROM agents WHERE archived = 0 ORDER BY (id = ?) DESC, created_at ASC LIMIT 1").get(DEFAULT_AGENT_ID) as { id: string } | undefined)?.id
+        : undefined;
+      effectiveAssignee = orgPrimary ?? anyPrimary ?? defaultAssignee;
+    }
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
     const defaultDisposition: MatterDisposition = (
       matterPhase === "completed" || matterPhase === "stopped" || matterPhase === "needs_boss" || matterPhase === "interrupted"
@@ -812,57 +822,28 @@ export class BackgroundStore {
 
     const inserted = this.db.prepare(`INSERT INTO background_tasks
       (id, org_id, project_id, request_id, title, title_source, text, attachments, status, source_run_id, source_message_id,
-       channel_id, assignee_agent_id, creator_agent_id, reviewer_agent_id, parent_task_id,
-       task_kind, root_task_id, owner_agent_id, collaborator_ids_json, matter_phase, disposition,
+       channel_id, assignee_agent_id, reviewer_runtime_provider_id, reviewer_model, parent_task_id,
+       task_kind, root_task_id, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, execution_safety_mode, runtime_provider_id, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, runtime_routing_meta_json, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
-        sourceMessageId ?? null, channelId, assigneeAgentId ?? null, creatorAgentId ?? null,
-        reviewerAgentId ?? null, parentTaskId ?? null,
-        taskKind, resolvedRootTaskId, ownerAgentId, JSON.stringify(collaborators), matterPhase, disposition,
+        sourceMessageId ?? null, channelId, effectiveAssignee ?? null,
+        reviewerRuntimeProviderId?.trim() || null, reviewerModel?.trim() || null, parentTaskId ?? null,
+        taskKind, resolvedRootTaskId, matterPhase, disposition,
         lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
-        workspaceMode, workspacePath ?? null, resolvedSafetyMode, runtimeProviderId?.trim() || null,
+        workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, resolvedRuntimeProviderId, resolvedRuntimeModel,
+        runtimeRoutingMeta ? JSON.stringify(runtimeRoutingMeta) : null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
       this.recomputeMatterProgress(created.rootTaskId, at);
     }
     return created;
-  }
-
-  /** Called inside the transaction that owns the draft revision, including the final agent write. */
-  savePartnerCreation(id: string, state: PartnerCreationState, at: number): BackgroundTask {
-    if (state.replyRunId) {
-      this.db.prepare("UPDATE background_tasks SET partner_creation_json = ?, updated_at = ? WHERE id = ?")
-        .run(JSON.stringify(state), at, id);
-      return this.task(id);
-    }
-    const { phase, draft } = state;
-    const terminal = phase === "saved" || phase === "cancelled";
-    const waiting = phase === "blocked" || phase === "failed" || phase === "draft";
-    const labels: Record<PartnerCreationState["phase"], string> = {
-      analyzing: "正在识别你的要求", checking_engine: "正在核对执行引擎",
-      generating: "正在起名、编写职责和设计形象", checking_draft: "正在核对技能和工作目录",
-      blocked: "执行引擎需要处理", failed: "伙伴设定未生成", saving: "正在保存并核对伙伴",
-      draft: `「${draft?.name}」等待确认创建`, saved: `已创建伙伴「${draft?.name}」`, cancelled: "已取消创建伙伴",
-    };
-    this.db.prepare(`UPDATE background_tasks SET
-      partner_creation_json = ?, owner_agent_id = COALESCE(NULLIF(owner_agent_id, 'system:partner-creation'), assignee_agent_id, ?),
-      status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
-      progress_done = ?, updated_at = ?, last_delivered_at = ?, closed_at = ?, finished_at = ?
-      WHERE id = ?`).run(
-      JSON.stringify(state), phase === "saved" ? state.savedAgentId ?? null : null,
-      phase === "cancelled" ? "stopped" : waiting || terminal ? "completed" : "running",
-      phase === "cancelled" ? "cancelled" : terminal ? "completed" : waiting ? "needs_boss" : "running",
-      terminal ? "closed" : waiting ? "needs_action" : "in_progress", state.issue || labels[phase],
-      Number(phase === "saved"), at, waiting || terminal ? at : null, terminal ? at : null, waiting || terminal ? at : null, id,
-    );
-    return this.task(id);
   }
 
   listAllTasks(limit = 80, orgId?: string): BackgroundTask[] {
@@ -912,16 +893,21 @@ export class BackgroundStore {
         FROM ranked_schedule_runs WHERE ranked_schedule_runs.id = background_tasks.id) AS scheduleListMode` : ""}
       FROM background_tasks
       WHERE ${conditions.join(" AND ")}
-      ORDER BY CASE matter_phase
-        WHEN 'needs_boss' THEN 0
-        WHEN 'interrupted' THEN 1
-        WHEN 'recovering' THEN 2
-        WHEN 'running' THEN 3
-        WHEN 'planning' THEN 4
-        WHEN 'triaged' THEN 5
-        WHEN 'finalizing' THEN 6
-        WHEN 'stopped' THEN 7
-        WHEN 'completed' THEN 8
+      ORDER BY CASE
+        WHEN matter_phase = 'needs_boss' THEN 0
+        WHEN matter_phase = 'interrupted' THEN 1
+        WHEN matter_phase = 'recovering' THEN 2
+        WHEN matter_phase = 'running' THEN 3
+        WHEN EXISTS (
+          SELECT 1 FROM async_wakeup_watches w
+          WHERE w.status = 'active'
+            AND (w.root_task_id = background_tasks.id OR w.task_id = background_tasks.id)
+        ) THEN 3
+        WHEN matter_phase = 'planning' THEN 4
+        WHEN matter_phase = 'triaged' THEN 5
+        WHEN matter_phase = 'finalizing' THEN 6
+        WHEN matter_phase = 'stopped' THEN 7
+        WHEN matter_phase = 'completed' THEN 8
         ELSE 9
       END, updated_at DESC
       LIMIT ?`).all(...scheduleParams, ...params) as unknown as TaskRow[];
@@ -937,14 +923,11 @@ export class BackgroundStore {
     return this.findTask(rootId);
   }
 
-  setMatterOwner(root: BackgroundTask, ownerAgentId: string, at: number): BackgroundTask {
-    const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
-    const collaborators = [...new Set([...(root.collaboratorIds ?? []), previousOwnerId])]
-      .filter((id): id is string => Boolean(id) && id !== ownerAgentId);
+  setMatterOwner(root: BackgroundTask, assigneeAgentId: string, at: number): BackgroundTask {
     this.db.prepare(`UPDATE background_tasks
-      SET owner_agent_id = ?, collaborator_ids_json = ?, updated_at = ?,
+      SET updated_at = ?,
           assignee_agent_id = CASE WHEN status = 'queued' THEN ? ELSE assignee_agent_id END
-      WHERE id = ?`).run(ownerAgentId, JSON.stringify(collaborators), at, ownerAgentId, root.id);
+      WHERE id = ?`).run(at, assigneeAgentId, root.id);
     return this.task(root.id);
   }
 
@@ -954,6 +937,49 @@ export class BackgroundStore {
     const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
     this.db.prepare("UPDATE background_tasks SET execution_safety_mode = ? WHERE id = ? OR root_task_id = ?")
       .run(mode, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
+  setMatterReasoningEffort(rootTaskId: string, effort: ReasoningEffortLevel | null): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    this.db.prepare("UPDATE background_tasks SET reasoning_effort = ? WHERE id = ? OR root_task_id = ?")
+      .run(effort, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
+  setMatterRuntime(
+    rootTaskId: string,
+    patch: {
+      runtimeProviderId?: string | null;
+      runtimeModel?: string | null;
+      reasoningEffort?: ReasoningEffortLevel | null;
+      runtimeRoutingMeta?: RuntimeRoutingMeta | null;
+    },
+  ): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    const root = rootId === existing.id ? existing : this.findTask(rootId);
+    if (!root) return undefined;
+    const nextProviderId = patch.runtimeProviderId !== undefined
+      ? (patch.runtimeProviderId && patch.runtimeProviderId.trim() ? patch.runtimeProviderId.trim() : null)
+      : (root.runtimeProviderId ?? null);
+    const nextModel = patch.runtimeModel !== undefined
+      ? (patch.runtimeModel && patch.runtimeModel.trim() ? patch.runtimeModel.trim() : null)
+      : (root.runtimeModel ?? null);
+    const nextEffort = patch.reasoningEffort !== undefined
+      ? (patch.reasoningEffort ?? null)
+      : (root.reasoningEffort ?? null);
+    const nextMeta = patch.runtimeRoutingMeta !== undefined
+      ? (patch.runtimeRoutingMeta ? JSON.stringify(patch.runtimeRoutingMeta) : null)
+      : (root.runtimeRoutingMeta ? JSON.stringify(root.runtimeRoutingMeta) : null);
+    this.db.prepare(
+      `UPDATE background_tasks
+       SET runtime_provider_id = ?, runtime_model = ?, reasoning_effort = ?, runtime_routing_meta_json = ?
+       WHERE id = ? OR (root_task_id = ? AND status = 'queued')`,
+    ).run(nextProviderId, nextModel, nextEffort, nextMeta, rootId, rootId);
     return this.findTask(rootId);
   }
 
@@ -1095,8 +1121,42 @@ export class BackgroundStore {
       WHERE (id = ? OR root_task_id = ?)
         AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
         AND status = 'running'
-        AND COALESCE(assignee_agent_id, owner_agent_id) = ?
+        AND assignee_agent_id = ?
       LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+  }
+
+  /**
+   * Counts running parallel read-only subtasks for a (Matter, Agent) pair.
+   * Read-only exploration/research subtasks may run concurrently up to a safe cap
+   * instead of serializing behind the strict single-flight write lock.
+   */
+  countRunningReadOnlySubtasks(rootTaskId: string, agentId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE root_task_id = ?
+        AND task_kind = 'subtask'
+        AND status = 'running'
+        AND execution_safety_mode = 'readonly'
+        AND assignee_agent_id = ?`).get(rootTaskId, agentId) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  hasActiveMutatingMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND status = 'running'
+        AND NOT (COALESCE(task_kind, 'matter') = 'subtask' AND COALESCE(execution_safety_mode, '') = 'readonly')
+        AND assignee_agent_id = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+  }
+
+  listRunningWorkspacePaths(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT workspace_path AS wp FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND status = 'running'
+        AND workspace_path IS NOT NULL AND workspace_path != ''
+        AND COALESCE(execution_safety_mode, '') != 'readonly'`).all(rootTaskId, rootTaskId) as { wp: string }[];
+    return rows.map((r) => resolve(r.wp));
   }
 
   listRunningLeadTaskIds(rootTaskId: string): string[] {
@@ -1348,8 +1408,6 @@ export class BackgroundStore {
   updateMatterMeta(
     rootTaskId: string,
     patch: {
-      ownerAgentId?: string;
-      collaboratorIds?: string[];
       matterPhase?: MatterPhase;
       disposition?: MatterDisposition;
       lastDeliveredAt?: number | null;
@@ -1357,6 +1415,7 @@ export class BackgroundStore {
       closedAt?: number | null;
       waitingMeta?: MatterWaitingMeta | null;
       workingLedger?: MatterWorkingLedger | null;
+      executionPlan?: MatterExecutionPlan | null;
       bossSummary?: string | null;
       recoveryAttempts?: number;
       maxRecoveryAttempts?: number;
@@ -1374,16 +1433,6 @@ export class BackgroundStore {
     if (patch.touchUpdatedAt !== false) {
       sets.push("updated_at = ?");
       params.push(at);
-    }
-    if (patch.ownerAgentId !== undefined) {
-      sets.push("owner_agent_id = ?");
-      params.push(patch.ownerAgentId);
-    }
-    if (patch.collaboratorIds !== undefined) {
-      const owner = patch.ownerAgentId ?? existing.ownerAgentId;
-      const clean = [...new Set(patch.collaboratorIds.filter((c) => c && c !== owner))];
-      sets.push("collaborator_ids_json = ?");
-      params.push(JSON.stringify(clean));
     }
     if (patch.matterPhase !== undefined) {
       sets.push("matter_phase = ?");
@@ -1413,6 +1462,10 @@ export class BackgroundStore {
       sets.push("working_ledger_json = ?");
       params.push(patch.workingLedger ? JSON.stringify(patch.workingLedger) : null);
     }
+    if (patch.executionPlan !== undefined) {
+      sets.push("execution_plan_json = ?");
+      params.push(patch.executionPlan ? JSON.stringify(patch.executionPlan) : null);
+    }
     if (patch.bossSummary !== undefined) {
       sets.push("boss_summary = ?");
       params.push(patch.bossSummary);
@@ -1433,8 +1486,7 @@ export class BackgroundStore {
       sets.push("error = ?");
       params.push(patch.error);
     }
-    // The root completion timestamp anchors the original receipt in the conversation.
-    if (patch.finishedAt !== undefined && legacyPartnerCreation(existing.partnerCreation)?.phase !== "saved") {
+    if (patch.finishedAt !== undefined) {
       sets.push("finished_at = ?");
       params.push(patch.finishedAt);
     }
@@ -1457,12 +1509,11 @@ export class BackgroundStore {
   recomputeMatterProgress(rootTaskId: string, at: number): BackgroundTask | undefined {
     const matter = this.findTask(rootTaskId);
     if (!matter || matter.taskKind !== "matter") return matter;
-    const subtasks = this.db.prepare(`SELECT status, assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
+    const subtasks = this.db.prepare(`SELECT status
       FROM background_tasks
       WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`)
-      .all(rootTaskId, rootTaskId) as { status: string; assigneeAgentId: string | null; reviewerAgentId: string | null }[];
+      .all(rootTaskId, rootTaskId) as { status: string }[];
 
-    const collaboratorSet = new Set(matter.collaboratorIds ?? []);
     let progressTotal = 1;
     let progressDone = matter.status === "completed" ? 1 : 0;
 
@@ -1471,21 +1522,16 @@ export class BackgroundStore {
       progressTotal = effectiveSubtasks.length;
       progressDone = effectiveSubtasks.filter((s) => s.status === "completed").length;
     }
-    for (const s of subtasks) {
-      if (s.assigneeAgentId && s.assigneeAgentId !== matter.ownerAgentId) collaboratorSet.add(s.assigneeAgentId);
-      if (s.reviewerAgentId && s.reviewerAgentId !== matter.ownerAgentId) collaboratorSet.add(s.reviewerAgentId);
-    }
 
     this.db.prepare(`UPDATE background_tasks
-      SET progress_done = ?, progress_total = ?, collaborator_ids_json = ?, updated_at = MAX(updated_at, ?)
+      SET progress_done = ?, progress_total = ?, updated_at = MAX(updated_at, ?)
       WHERE id = ?`)
-      .run(progressDone, progressTotal, JSON.stringify([...collaboratorSet]), at, rootTaskId);
+      .run(progressDone, progressTotal, at, rootTaskId);
     return this.findTask(rootTaskId);
   }
 
   reassignTask(id: string, assigneeAgentId: string, feedback: string | undefined, at: number): BackgroundTask {
     const task = this.task(id);
-    if (legacyPartnerCreation(task.partnerCreation)) throw new Error("旧版名片没有可改派的执行记录。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1502,10 +1548,9 @@ export class BackgroundStore {
   }
 
   markSkipped(id: string, note: string, at: number): BackgroundTask {
-    if (legacyPartnerCreation(this.task(id).partnerCreation)) throw new Error("请在伙伴名片中取消任务。");
     this.db.prepare(`UPDATE background_tasks
-      SET status = 'completed', error = ?, finished_at = ?, updated_at = ?
-      WHERE id = ?`).run(note || "已按老板决定跳过该步骤", at, at, id);
+      SET status = 'completed', reviewer_runtime_provider_id = NULL, reviewer_model = NULL, error = ?, finished_at = ?, updated_at = ?
+      WHERE id = ?`).run(note || "已按决定跳过该步骤", at, at, id);
     const updated = this.task(id);
     if (updated.rootTaskId && updated.rootTaskId !== updated.id) {
       this.recomputeMatterProgress(updated.rootTaskId, at);
@@ -1574,10 +1619,8 @@ export class BackgroundStore {
 
   linkedTaskIdsForSourceRuns(runIds: string[]) {
     return this.db.prepare(`SELECT id FROM background_tasks
-      WHERE source_run_id IN (SELECT value FROM json_each(?)) AND (
-        ${LEGACY_PARTNER_CREATION} OR
-        (mode = 'foreground' AND EXISTS (SELECT 1 FROM runs WHERE topic_id = background_tasks.id))
-      )`)
+      WHERE source_run_id IN (SELECT value FROM json_each(?))
+        AND mode = 'foreground' AND EXISTS (SELECT 1 FROM runs WHERE topic_id = background_tasks.id)`)
       .all(JSON.stringify(runIds)).map(({ id }) => String(id));
   }
 
@@ -1589,7 +1632,7 @@ export class BackgroundStore {
 
   nextTask() {
     const row = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION} ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
+      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
     if (!row) return undefined;
     const { attachments, ...task } = row;
     return { task: taskFromRow(task), attachments: JSON.parse(attachments) as string[] };
@@ -1597,7 +1640,7 @@ export class BackgroundStore {
 
   queuedTasks(limit = 32) {
     const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION} ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
       .all(limit) as unknown as (TaskRow & { attachments: string })[];
     return rows.map(({ attachments, ...task }) => ({
       task: taskFromRow(task),
@@ -1607,7 +1650,6 @@ export class BackgroundStore {
 
   requeueWithFeedback(id: string, feedback: string, at: number) {
     const task = this.task(id);
-    if (legacyPartnerCreation(task.partnerCreation)) throw new Error("请在伙伴名片中调整要求。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1646,11 +1688,11 @@ export class BackgroundStore {
           END,
           boss_summary = CASE
             WHEN task_kind = 'matter' AND boss_summary IN ('已停止该事项', '已停止当前回复', '已重启任务，等待执行')
-              THEN '负责人正在推进执行'
+              THEN '伙伴正在推进执行'
             ELSE boss_summary
           END,
           updated_at = ?
-      WHERE id = ? AND status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION}`).run(runId, at, id);
+      WHERE id = ? AND status = 'queued'`).run(runId, at, id);
     if (started.changes !== 1) throw new Error("这项后台任务已不在队列中。");
     const task = this.findTask(id);
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
@@ -1703,7 +1745,6 @@ export class BackgroundStore {
     this.ensureQueueCapacity();
     let targetId = id;
     const direct = this.findTask(id);
-    if (legacyPartnerCreation(direct?.partnerCreation)) throw new Error("请在伙伴名片中重新生成。");
     if (direct && direct.taskKind === "matter" && direct.status === "completed") {
       // If the root matter already finished round 1 and a follow-up (or child task) failed/stopped/interrupted, retry that child.
       const retryableChild = this.db.prepare(`SELECT id FROM background_tasks
@@ -1717,7 +1758,6 @@ export class BackgroundStore {
     }
     const queued = this.db.prepare(`UPDATE background_tasks
       SET status = 'queued',
-          assignee_agent_id = CASE WHEN task_kind = 'matter' THEN COALESCE(owner_agent_id, assignee_agent_id) ELSE assignee_agent_id END,
           run_id = NULL,
           error = NULL,
           finished_at = NULL,
@@ -1790,7 +1830,7 @@ export class BackgroundStore {
   createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean; packRuleId?: string }, at: number) {
     const {
       orgId, requestId, title, text, startsAt, timeZone, cadence,
-      channelId = DEFAULT_CHANNEL_ID, targetAgentId, workflowMode = "single", requireApprovalOnWrite = true,
+      channelId = DEFAULT_CHANNEL_ID, workflowMode = "single", requireApprovalOnWrite = true,
     } = input;
     const existing = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`)
       .get(requestId) as ScheduleRow | undefined;
@@ -1802,10 +1842,6 @@ export class BackgroundStore {
     if (!resolvedOrgId && channelId) {
       const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
       if (ch?.orgId) resolvedOrgId = ch.orgId;
-    }
-    if (!resolvedOrgId && targetAgentId) {
-      const ag = this.db.prepare("SELECT org_id AS orgId FROM agents WHERE id = ?").get(targetAgentId) as { orgId: string | null } | undefined;
-      if (ag?.orgId) resolvedOrgId = ag.orgId;
     }
     const initialNextAt = cadence === "weekdays" && startsAt > at
       ? (occurrences(input, at).nextAt ?? startsAt)
@@ -1827,12 +1863,12 @@ export class BackgroundStore {
     const enabled = ready && !input.startPaused;
     this.db.prepare(`INSERT INTO task_schedules
       (id, org_id, project_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
-       channel_id, target_agent_id, workflow_mode, require_approval_on_write,
+       channel_id, workflow_mode, require_approval_on_write,
        playbook_id, tool_id, tool_input_json, tool_gate_mode, notify_connector_binding_id, notify_external_chat_id, only_notify_on_change,
        schedule_config_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
       .run(randomUUID(), resolvedOrgId, projectId, requestId, title, text, startsAt, timeZone, cadence, Number(enabled), enabled ? initialNextAt : null,
-        channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
+        channelId, workflowMode, Number(requireApprovalOnWrite),
         playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
         Object.keys(config).length ? JSON.stringify(config) : null, at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
@@ -1892,7 +1928,6 @@ export class BackgroundStore {
     // Ordinary editor patches inherit omitted fields. A historical configuration
     // is complete, including the absence of a tool, variables or destination.
     const fallback: Partial<ScheduleInput> = options?.replaceConfig ? {} : schedule;
-    const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : fallback.targetAgentId;
     const workflowMode = input.workflowMode ?? schedule.workflowMode ?? "single";
     const requireApprovalOnWrite = input.requireApprovalOnWrite ?? schedule.requireApprovalOnWrite ?? true;
     const playbookId = input.playbookId !== undefined
@@ -1932,13 +1967,13 @@ export class BackgroundStore {
       assertScheduleReady({ ...config, text: input.text, toolId: toolId ?? undefined });
     }
     const clearBaseline = Number(scheduleResetsBaseline(schedule, {
-      ...input, ...config, targetAgentId, projectId, toolId: toolId ?? undefined,
+      ...input, ...config, projectId, toolId: toolId ?? undefined,
       toolInputJson: toolInputJson ?? undefined, toolGateMode: toolGateMode ?? undefined,
       playbookId: playbookId ?? undefined, notifyConnectorBindingId: notifyConnectorBindingId ?? undefined,
       notifyExternalChatId: notifyExternalChatId ?? undefined,
     }));
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
-      project_id = ?, channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
+      project_id = ?, channel_id = ?, workflow_mode = ?, require_approval_on_write = ?,
       playbook_id = ?, tool_id = ?, tool_input_json = ?, tool_gate_mode = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
       schedule_config_json = ?,
       last_tool_output_hash = CASE WHEN ? THEN NULL ELSE last_tool_output_hash END,
@@ -1946,7 +1981,7 @@ export class BackgroundStore {
       last_skipped_unchanged_at = CASE WHEN ? THEN NULL ELSE last_skipped_unchanged_at END,
       next_at = ?, updated_at = ?, result_config_revision = result_config_revision + 1 WHERE id = ?`)
       .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
-        projectId, channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
+        projectId, channelId, workflowMode, Number(requireApprovalOnWrite),
         playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
         Object.keys(config).length ? JSON.stringify(config) : null,
         clearBaseline, clearBaseline, clearBaseline,
@@ -2005,11 +2040,15 @@ export class BackgroundStore {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
       .map((s) => (s.startsWith(".") ? s : `.${s}`));
+    const runtimeProviderId = input.runtimeProviderId?.trim() || null;
+    const runtimeOverrideJson = input.runtimeOverride && typeof input.runtimeOverride === "object" && !Array.isArray(input.runtimeOverride) && Object.keys(input.runtimeOverride).length > 0
+      ? JSON.stringify(input.runtimeOverride)
+      : null;
     this.db.prepare(`INSERT INTO folder_watchers
       (id, org_id, project_id, title, folder_path, extensions_json, recursive, glob_pattern, prompt_template, playbook_id, tool_id, tool_gate_mode,
-       target_agent_id, channel_id, notify_connector_binding_id, notify_external_chat_id,
+       channel_id, notify_connector_binding_id, notify_external_chat_id, runtime_provider_id, runtime_override_json,
        enabled, processed_files_json, trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
@@ -2023,10 +2062,11 @@ export class BackgroundStore {
         input.playbookId?.trim() || null,
         input.toolId?.trim() || null,
         input.toolGateMode ?? null,
-        input.targetAgentId?.trim() || null,
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
         input.notifyExternalChatId?.trim() || null,
+        runtimeProviderId,
+        runtimeOverrideJson,
         input.startPaused ? 0 : 1,
         at,
         at,
@@ -2048,10 +2088,20 @@ export class BackgroundStore {
     const toolId = input.toolId !== undefined ? (input.toolId?.trim() || null) : (fallback.toolId ?? null);
     const binding = input.notifyConnectorBindingId !== undefined
       ? (input.notifyConnectorBindingId?.trim() || null) : (fallback.notifyConnectorBindingId ?? null);
+    const nextRuntimeProviderId = input.runtimeProviderId !== undefined
+      ? (input.runtimeProviderId?.trim() || null)
+      : (fallback.runtimeProviderId?.trim() || null);
+    const nextRuntimeOverrideRaw = input.runtimeOverride !== undefined
+      ? input.runtimeOverride
+      : fallback.runtimeOverride;
+    const nextRuntimeOverrideJson = nextRuntimeOverrideRaw && typeof nextRuntimeOverrideRaw === "object" && !Array.isArray(nextRuntimeOverrideRaw) && Object.keys(nextRuntimeOverrideRaw).length > 0
+      ? JSON.stringify(nextRuntimeOverrideRaw)
+      : null;
     this.db.prepare(`UPDATE folder_watchers SET
       project_id = ?, title = ?, folder_path = ?, extensions_json = ?, recursive = ?, glob_pattern = ?, prompt_template = ?,
-      playbook_id = ?, tool_id = ?, tool_gate_mode = ?, target_agent_id = ?, channel_id = ?,
+      playbook_id = ?, tool_id = ?, tool_gate_mode = ?, channel_id = ?,
       notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      runtime_provider_id = ?, runtime_override_json = ?,
       ${folderChanged ? "processed_files_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
@@ -2066,12 +2116,13 @@ export class BackgroundStore {
         input.playbookId !== undefined ? (input.playbookId?.trim() || null) : (fallback.playbookId ?? null),
         toolId,
         !toolId && existing.toolId ? null : (input.toolGateMode ?? fallback.toolGateMode ?? null),
-        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (fallback.targetAgentId ?? null),
         input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
         binding,
         !binding ? null : input.notifyExternalChatId !== undefined
           ? (input.notifyExternalChatId?.trim() || null)
           : binding === fallback.notifyConnectorBindingId ? (fallback.notifyExternalChatId ?? null) : null,
+        nextRuntimeProviderId,
+        nextRuntimeOverrideJson,
         at,
         id,
       );
@@ -2166,10 +2217,13 @@ export class BackgroundStore {
       pollIntervalSec: Math.max(30, Math.min(3600, Number(row.poll_interval_sec ?? 120) || 120)),
       replyMode,
       promptTemplate: String(row.prompt_template ?? ""),
-      ...(row.target_agent_id ? { targetAgentId: String(row.target_agent_id) } : {}),
       ...(row.channel_id ? { channelId: String(row.channel_id) } : {}),
       ...(row.notify_connector_binding_id ? { notifyConnectorBindingId: String(row.notify_connector_binding_id) } : {}),
       ...(row.notify_external_chat_id ? { notifyExternalChatId: String(row.notify_external_chat_id) } : {}),
+      ...(row.runtime_provider_id ? { runtimeProviderId: String(row.runtime_provider_id) } : {}),
+      ...(typeof row.runtime_override_json === "string" && parseJsonObject<Record<string, unknown>>(row.runtime_override_json)
+        ? { runtimeOverride: parseJsonObject<Record<string, unknown>>(row.runtime_override_json) }
+        : {}),
       enabled: Boolean(row.enabled),
       triggerCount: Number(row.trigger_count ?? 0),
       ...(typeof row.last_triggered_at === "number" ? { lastTriggeredAt: row.last_triggered_at } : {}),
@@ -2208,12 +2262,17 @@ export class BackgroundStore {
     const pollIntervalSec = Math.max(30, Math.min(3600, Math.round(input.pollIntervalSec ?? 120)));
     const replyMode: GitHubWatchReplyMode =
       input.replyMode === "auto_reply" || input.replyMode === "notify_only" ? input.replyMode : "require_approval";
+    const runtimeProviderId = input.runtimeProviderId?.trim() || null;
+    const runtimeOverrideJson = input.runtimeOverride && typeof input.runtimeOverride === "object" && !Array.isArray(input.runtimeOverride) && Object.keys(input.runtimeOverride).length > 0
+      ? JSON.stringify(input.runtimeOverride)
+      : null;
     this.db.prepare(`INSERT INTO github_watchers
       (id, org_id, project_id, title, endpoint_id, repo, events_json, label_filter_json,
-       ignore_self, poll_interval_sec, reply_mode, prompt_template, target_agent_id, channel_id,
-       notify_connector_binding_id, notify_external_chat_id, enabled, seeded, processed_events_json,
+       ignore_self, poll_interval_sec, reply_mode, prompt_template, channel_id,
+       notify_connector_binding_id, notify_external_chat_id, runtime_provider_id, runtime_override_json,
+       enabled, seeded, processed_events_json,
        trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
@@ -2227,10 +2286,11 @@ export class BackgroundStore {
         pollIntervalSec,
         replyMode,
         (input.promptTemplate ?? "").trim(),
-        input.targetAgentId?.trim() || null,
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
         input.notifyExternalChatId?.trim() || null,
+        runtimeProviderId,
+        runtimeOverrideJson,
         at,
         at,
       );
@@ -2253,10 +2313,20 @@ export class BackgroundStore {
       : existing.replyMode;
     const targetChanged = existing.endpointId !== input.endpointId.trim()
       || existing.repo.toLowerCase() !== input.repo.trim().toLowerCase();
+    const nextRuntimeProviderId = input.runtimeProviderId !== undefined
+      ? (input.runtimeProviderId?.trim() || null)
+      : (existing.runtimeProviderId ?? null);
+    const nextRuntimeOverrideRaw = input.runtimeOverride !== undefined
+      ? input.runtimeOverride
+      : existing.runtimeOverride;
+    const nextRuntimeOverrideJson = nextRuntimeOverrideRaw && typeof nextRuntimeOverrideRaw === "object" && !Array.isArray(nextRuntimeOverrideRaw) && Object.keys(nextRuntimeOverrideRaw).length > 0
+      ? JSON.stringify(nextRuntimeOverrideRaw)
+      : null;
     this.db.prepare(`UPDATE github_watchers SET
       project_id = ?, title = ?, endpoint_id = ?, repo = ?, events_json = ?, label_filter_json = ?,
       ignore_self = ?, poll_interval_sec = ?, reply_mode = ?, prompt_template = ?,
-      target_agent_id = ?, channel_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      channel_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      runtime_provider_id = ?, runtime_override_json = ?,
       ${targetChanged ? "seeded = 0, processed_events_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
@@ -2271,7 +2341,6 @@ export class BackgroundStore {
         pollIntervalSec,
         replyMode,
         input.promptTemplate !== undefined ? input.promptTemplate.trim() : existing.promptTemplate,
-        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (existing.targetAgentId ?? null),
         input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId !== undefined
           ? (input.notifyConnectorBindingId?.trim() || null)
@@ -2279,6 +2348,8 @@ export class BackgroundStore {
         input.notifyExternalChatId !== undefined
           ? (input.notifyExternalChatId?.trim() || null)
           : (existing.notifyExternalChatId ?? null),
+        nextRuntimeProviderId,
+        nextRuntimeOverrideJson,
         at,
         id,
       );
@@ -2420,18 +2491,37 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
+  private primaryPartnerIdForOrg(orgId?: string): string | undefined {
+    const cleanOrgId = orgId?.trim();
+    if (!cleanOrgId) return undefined;
+    try {
+      const row = this.db.prepare(
+        "SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC, rowid ASC LIMIT 1",
+      ).get(cleanOrgId) as { id?: string } | undefined;
+      return typeof row?.id === "string" && row.id.trim() ? row.id.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   runScheduleNow(id: string, at: number): BackgroundTask {
     const schedule = this.schedule(id);
     assertScheduleReady(schedule);
+    const primaryPartnerId = this.primaryPartnerIdForOrg(schedule.orgId);
     return this.createTask({
       orgId: schedule.orgId,
       ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
+      ...(primaryPartnerId ? { assigneeAgentId: primaryPartnerId } : {}),
+      ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
+      ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
+      ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
+      ...(schedule.runtimeProviderId || schedule.runtimeModel || schedule.reasoningEffort
+        ? { runtimeRoutingMeta: { source: "automation" as const, ruleId: schedule.id, decidedAt: at } }
+        : {}),
       requestId: `schedule-manual:${schedule.id}:${at}:${randomUUID().slice(0, 8)}`,
       title: schedule.title,
       text: boundText(scheduleBrief(schedule, at, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
       channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
-      assigneeAgentId: schedule.targetAgentId,
-      ownerAgentId: schedule.targetAgentId,
     }, at, { id: schedule.id, at });
   }
 
@@ -2454,13 +2544,20 @@ export class BackgroundStore {
       const schedule = scheduleFromRow(row);
       const { dueAt, nextAt } = occurrences(schedule, now);
       if (dueAt !== undefined && dueAt >= row.nextAt!) {
+        const primaryPartnerId = this.primaryPartnerIdForOrg(schedule.orgId);
         const task = this.createTask({
           orgId: schedule.orgId,
           ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
+          ...(primaryPartnerId ? { assigneeAgentId: primaryPartnerId } : {}),
+          ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
+          ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
+          ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
+          ...(schedule.runtimeProviderId || schedule.runtimeModel || schedule.reasoningEffort
+            ? { runtimeRoutingMeta: { source: "automation" as const, ruleId: schedule.id, decidedAt: now } }
+            : {}),
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title,
           text: boundText(scheduleBrief(schedule, now, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
-          assigneeAgentId: schedule.targetAgentId,
         }, now, { id: schedule.id, at: dueAt });
         this.db.prepare(`INSERT INTO schedule_run_results(task_id, schedule_id, rule_revision)
           SELECT ?, id, result_config_revision FROM task_schedules WHERE id = ?

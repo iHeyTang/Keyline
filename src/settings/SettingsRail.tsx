@@ -156,6 +156,13 @@ export function useSettingsJump(location: SettingsLocation) {
 
 function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
   switch (kind) {
+    case "partner":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2 9.4 5.8 13 7.2 9.4 8.6 8 12.2 6.6 8.6 3 7.2 6.6 5.8 8 2.2Z" />
+          <path d="M12.4 10.8v2.4M11.2 12h2.4" />
+        </svg>
+      );
     case "general":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

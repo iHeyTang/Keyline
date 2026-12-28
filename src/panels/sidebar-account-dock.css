@@ -27,6 +27,31 @@
   transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
 }
 
+.pp-account-dock[data-compact="true"] {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 6px 0 4px;
+  gap: 6px;
+  border-radius: 8px;
+}
+
+.pp-account-dock[data-compact="true"] .pp-account-dock-badge {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
+}
+
+.pp-account-dock[data-compact="true"] .pp-account-dock-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px var(--pp-sidebar-bg, #f7f7f8);
+}
+
+.pp-account-dock[data-compact="true"] .pp-account-dock-title {
+  font-size: 12px;
+  font-weight: 540;
+}
+
 .pp-account-dock.is-signed-in:hover {
   background: var(--pp-nav-hover-bg);
 }

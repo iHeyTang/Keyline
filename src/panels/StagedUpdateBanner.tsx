@@ -3,8 +3,10 @@ import { createPortal } from "react-dom";
 import type { UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import {
   computeStagedUpdatePopoverPosition,
+  describeSidebarAppUpdate,
   describeStagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
+  type SidebarAppUpdateNotice,
   type StagedUpdateCardVisualState,
   type StagedUpdatePopoverPosition,
 } from "./staged-update-presentation";
@@ -23,6 +25,10 @@ export interface StagedUpdateBannerProps {
   onToggleDrain: (enabled: boolean) => void;
   onApplyNow: () => void;
   onDismiss: () => void;
+  appUpdate?: SidebarAppUpdateNotice | null;
+  appUpdateBusy?: boolean;
+  onApplyAppUpdate?: () => void;
+  onDismissAppUpdate?: () => void;
 }
 
 function UpdateStateGlyph({
@@ -63,9 +69,15 @@ export function StagedUpdateBanner({
   onToggleDrain,
   onApplyNow,
   onDismiss,
+  appUpdate = null,
+  appUpdateBusy = false,
+  onApplyAppUpdate,
+  onDismissAppUpdate,
 }: StagedUpdateBannerProps) {
   const { tr } = useI18n();
   const hasStagedUpdate = Boolean(updateState?.stagedUpdate);
+  const hasFallbackAppUpdate = !hasStagedUpdate && Boolean(appUpdate);
+  const hasAnyUpdate = hasStagedUpdate || hasFallbackAppUpdate;
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<StagedUpdatePopoverPosition>({
     left: 16,
@@ -77,13 +89,13 @@ export function StagedUpdateBanner({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
-  const disabled = busyAction !== null;
+  const disabled = hasStagedUpdate ? busyAction !== null : appUpdateBusy;
 
   useEffect(() => {
-    if (!hasStagedUpdate) {
+    if (!hasAnyUpdate) {
       setOpen(false);
     }
-  }, [hasStagedUpdate]);
+  }, [hasAnyUpdate]);
 
   const updatePosition = useCallback(() => {
     const anchor = triggerRef.current;
@@ -106,11 +118,11 @@ export function StagedUpdateBanner({
   }, []);
 
   useLayoutEffect(() => {
-    if (!open || !hasStagedUpdate) return;
+    if (!open || !hasAnyUpdate) return;
     if (!updatePosition()) {
       setOpen(false);
     }
-  }, [open, hasStagedUpdate, updatePosition]);
+  }, [open, hasAnyUpdate, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -160,11 +172,31 @@ export function StagedUpdateBanner({
     };
   }, [disabled, open, updatePosition]);
 
-  if (!hasStagedUpdate || !updateState) return null;
+  if (!hasAnyUpdate) return null;
 
-  const info = describeStagedUpdateBanner(updateState);
+  const info = hasStagedUpdate && updateState
+    ? describeStagedUpdateBanner(updateState)
+    : describeSidebarAppUpdate(appUpdate!);
   const hasTwoActions = info.showDrainButton || info.draining;
-  const stripLabelText = busyAction === "apply" ? tr("正在切换…", "Switching…") : info.stripLabel;
+  const isApplying = hasStagedUpdate ? busyAction === "apply" : appUpdateBusy;
+  const stripLabelText = isApplying
+    ? (appUpdate?.kind === "native_download" && !hasStagedUpdate ? tr("正在打开…", "Opening…") : tr("正在切换…", "Switching…"))
+    : info.stripLabel;
+  const handleApply = () => {
+    if (hasStagedUpdate) {
+      onApplyNow();
+    } else {
+      onApplyAppUpdate?.();
+    }
+  };
+  const handleDismiss = () => {
+    setOpen(false);
+    if (hasStagedUpdate) {
+      onDismiss();
+    } else {
+      onDismissAppUpdate?.();
+    }
+  };
 
   return (
     <>
@@ -187,27 +219,16 @@ export function StagedUpdateBanner({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className="pp-update-strip-icon" data-state={info.visualState} aria-hidden="true">
-          <UpdateStateGlyph visualState={info.visualState} draining={info.draining} size={13.5} />
+          {info.draining ? (
+            <UpdateStateGlyph visualState={info.visualState} draining={true} size={13} />
+          ) : (
+            <span className="pp-update-strip-dot" data-state={info.visualState} data-tone={info.tone} />
+          )}
         </span>
         <span className="pp-update-strip-label">{stripLabelText}</span>
         <span className="pp-update-strip-tag" data-tone={info.tone}>
-          {info.tone === "busy" && <span className="pp-update-strip-tag-dot" aria-hidden="true" />}
-          <span>{info.stripTag}</span>
+          {info.stripTag}
         </span>
-        <svg
-          className="pp-update-strip-chevron"
-          width="10"
-          height="10"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.65"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M3 7.5 6 4.5 9 7.5" />
-        </svg>
         {info.draining && (
           <span className="pp-update-strip-bar" aria-hidden="true">
             <span className="pp-update-strip-bar-fill" />
@@ -320,9 +341,11 @@ export function StagedUpdateBanner({
               className={`pp-update-btn ${hasTwoActions && info.visualState !== "broker_safe" ? "pp-update-btn-secondary" : "pp-update-btn-primary"}`}
               disabled={disabled}
               title={info.applyTooltip}
-              onClick={onApplyNow}
+              onClick={handleApply}
             >
-              {busyAction === "apply" ? tr("切换中…", "Switching…") : info.applyLabel}
+              {isApplying
+                ? (appUpdate?.kind === "native_download" && !hasStagedUpdate ? tr("正在打开…", "Opening…") : tr("切换中…", "Switching…"))
+                : info.applyLabel}
             </button>
           </div>
 
@@ -332,8 +355,10 @@ export function StagedUpdateBanner({
               type="button"
               className="pp-update-popover-dismiss"
               disabled={disabled}
-              title={tr("暂时收起更新横条（已暂存的新包仍保留）", "Temporarily hide the update banner (the staged update remains ready)")}
-              onClick={onDismiss}
+              title={hasStagedUpdate
+                ? tr("暂时收起更新横条（已暂存的新包仍保留）", "Temporarily hide the update banner (the staged update remains ready)")
+                : tr("暂时收起更新提示", "Temporarily hide the update notice")}
+              onClick={handleDismiss}
             >
               {busyAction === "dismiss" ? tr("收起中…", "Dismissing…") : tr("稍后提醒", "Remind Later")}
             </button>

@@ -200,6 +200,7 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({
   className?: string;
 }) {
   const { tr } = useI18n();
+  const { readOnlySnapshot } = useKeylineMarkdownWorkspace();
   const parsed = agentInternalLink(href);
   const kind = parsed?.kind;
   const linkProps = {
@@ -208,7 +209,46 @@ export const AgentReferenceLink = memo(function AgentReferenceLink({
     onClick(event: MouseEvent<HTMLAnchorElement>) { event.preventDefault(); onOpenLink(href); },
     onAuxClick(event: MouseEvent<HTMLAnchorElement>) { event.preventDefault(); },
   };
-  if (!kind) return <a {...linkProps} title={href}>{children}</a>;
+  if (!kind) {
+    if (readOnlySnapshot) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={["agent-markdown-link", className].filter(Boolean).join(" ")}
+          data-reference-kind="external"
+          title={href}
+        >
+          {children}
+        </a>
+      );
+    }
+    return <a {...linkProps} title={href}>{children}</a>;
+  }
+
+  if (readOnlySnapshot) {
+    const disabledTip = tr("只读快照中暂不支持打开桌面端内部链接", "Internal Keyline links are disabled in read-only snapshots");
+    return (
+      <Tooltip
+        className="agent-reference-anchor"
+        placement="up"
+        delay="slow"
+        content={disabledTip}
+        renderAnchor={(hint) => (
+          <span
+            {...hint}
+            className={["agent-markdown-link is-readonly-disabled", className].filter(Boolean).join(" ")}
+            data-reference-kind={kind}
+            aria-disabled="true"
+          >
+            <ReferenceGlyph kind={kind} />
+            <span className="agent-reference-label">{children}</span>
+          </span>
+        )}
+      />
+    );
+  }
 
   if (parsed?.kind === "agent") {
     return (

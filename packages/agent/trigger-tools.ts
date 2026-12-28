@@ -171,7 +171,7 @@ function requestedStep(store:AgentStore,rule:FolderWatcher,task:BackgroundTask) 
   const [m]=instructions;
   const meta=m.metadata, id=meta?.followupTaskId;
   if (instructions.length!==1 || typeof id!=="string" || !meta || m.fromAgentId || m.artifactIds.length ||
-      m.channelId!==task.channelId || m.toAgentId!==task.ownerAgentId || !task.finishedAt || m.createdAt<task.finishedAt ||
+      m.channelId!==task.channelId || m.toAgentId!==task.assigneeAgentId || !task.finishedAt || m.createdAt<task.finishedAt ||
       !["queue","interrupt"].includes(String(meta.deliveryMode)) || meta.triggerKind || meta.workRelations ||
       meta.interveningAgentId || meta.attachmentNames || meta.emptyText || m.body.length>100 ||
       /@|[?？“”"\n]|仅此|今天|这份|这回|本周|再说|参考|示例|例如|以后|\b(?:only|example|today|this time)\b/i.test(m.body) ||
@@ -180,10 +180,10 @@ function requestedStep(store:AgentStore,rule:FolderWatcher,task:BackgroundTask) 
   const user=messages.find(row=>row.role==="user");
   const result=step.result?.text.trim();
   if (step.taskKind!=="followup" || step.status!=="completed" || step.error || step.previousAttempts?.length ||
-      step.assigneeAgentId!==task.ownerAgentId || step.rootTaskId!==task.id || step.parentTaskId!==task.id ||
+      step.assigneeAgentId!==task.assigneeAgentId || step.rootTaskId!==task.id || step.parentTaskId!==task.id ||
       step.channelId!==task.channelId || step.projectId!==task.projectId || step.orgId!==task.orgId ||
       !step.finishedAt || step.finishedAt<m.createdAt || !run || run.status!=="completed" || run.parentRunId ||
-      run.agentId!==task.ownerAgentId || !user || user.externalOrigin || user.attachments.length ||
+      run.agentId!==task.assigneeAgentId || !user || user.externalOrigin || user.attachments.length ||
       user.senderType!=="user" || user.mentions?.length || !result || failed.test(result)) return;
   const kind=operation({...rule,promptTemplate:m.body});
   if (!kind || operation({...rule,promptTemplate:rule.promptTemplate+"\n"+m.body})!==kind) return;
@@ -203,7 +203,7 @@ export function toolCandidate(store:AgentStore,rule:TriggerRule,decisions:Decisi
   if (examples.length!==3 || new Set(examples.map(d=>d.object)).size!==3) return;
   const proof:{taskId:string;at:number}[]=[];
   let kind:Operation|undefined,followup:boolean|undefined;
-  let owner=rule.targetAgentId;
+  let owner: string | undefined;
   for (const d of examples) {
     if (d.outcome!=="dispatched" || !d.taskId || !d.object || ignored[d.object] || proof.some(row=>row.taskId===d.taskId)) return;
     const request=store.background.getTaskRequestId(d.taskId);
@@ -223,7 +223,7 @@ export function toolCandidate(store:AgentStore,rule:TriggerRule,decisions:Decisi
         kind && requestStep.kind!==kind || followup!==undefined && followup!==requestStep.followup) return;
     kind=requestStep.kind;
     followup=requestStep.followup;
-    const agent=t.ownerAgentId??t.assigneeAgentId;
+    const agent=t.assigneeAgentId;
     owner??=agent;
     if (!owner || agent!==owner) return;
     try {

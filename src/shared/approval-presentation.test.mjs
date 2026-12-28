@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CUSTOM_DECISION_OPTION_ID,
   approvalDraftState,
   countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
   formatInboxItemCompactLabel,
+  formatResolvedApprovalOptionLabel,
   getSecretInputCopy,
   groupPendingInboxItems,
   normalizeApprovalRequests,
@@ -797,5 +799,219 @@ test("pickRemoteApproveOptionId never selects destructive option at index 0 and 
   assert.equal(pickRemoteApproveOptionId(undefined), undefined);
   assert.equal(pickRemoteRejectOptionId(undefined), "cancel");
 });
+
+test("owner_escalation unifies all decisions as options + built-in Other and formats resolved labels accurately", async () => {
+  const simpleDecision = makeApproval({
+    id: "ap-simple-decision",
+    actionKind: "owner_escalation",
+    title: "是否允许隔离预发配置？",
+    summary: "确认变更范围。",
+    options: [
+      { id: "iso_only", label: "仅允许隔离预发", description: "限原项目实测", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不采用", description: "先不执行", tone: "destructive" },
+    ],
+    detail: { questionKind: "judgment" },
+  });
+  const meta = extractApprovalDetailSummary(simpleDecision);
+  assert.equal(meta.supportsCustomDecision, true);
+  assert.equal(meta.shouldRenderChoiceList, true);
+
+  // Even a compact owner_escalation without descriptions uses the unified choice list + Other card
+  const minimalDecision = makeApproval({
+    id: "ap-minimal-decision",
+    actionKind: "owner_escalation",
+    title: "是否继续发布？",
+    summary: "确认发布动作。",
+    options: [
+      { id: "yes", label: "继续发布" },
+      { id: "no", label: "暂缓", tone: "destructive" },
+    ],
+    detail: {},
+  });
+  assert.equal(extractApprovalDetailSummary(minimalDecision).shouldRenderChoiceList, true);
+  assert.equal(extractApprovalDetailSummary(minimalDecision).supportsCustomDecision, true);
+
+  // formatResolvedApprovalOptionLabel handles custom_input and distinguishes external_send reject vs generic reject
+  assert.equal(
+    formatResolvedApprovalOptionLabel({ ...simpleDecision, chosenOptionId: CUSTOM_DECISION_OPTION_ID }),
+    "自定义拍板指示",
+  );
+  assert.equal(
+    formatResolvedApprovalOptionLabel({
+      actionKind: "owner_escalation",
+      chosenOptionId: "reject",
+      options: [],
+      detail: {},
+    }),
+    "暂不采用",
+  );
+  assert.equal(
+    formatResolvedApprovalOptionLabel({
+      actionKind: "external_send",
+      chosenOptionId: "reject",
+      options: [],
+      detail: {},
+    }),
+    "取消发送",
+  );
+
+  // Structural guarantees: unified Other option lives inside the choice list, no exam-type questionKind badge,
+  // DecisionCard surfaces inline errors, SecretBlindInputForm keeps non-overlapping scrollable body + footer.
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const paperclipSrc = readFileSync(join(here, "../panels/PaperclipViews.tsx"), "utf8");
+  const secretFormSrc = readFileSync(join(here, "../panels/SecretBlindInputForm.tsx"), "utf8");
+  const inboxSrc = readFileSync(join(here, "../panels/InboxView.tsx"), "utf8");
+  const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
+
+  assert.match(dockSrc, /pp-approval-dock-choices/);
+  assert.match(dockSrc, /pp-decision-other-item/);
+  assert.match(dockSrc, /CUSTOM_DECISION_OPTION_ID/);
+  assert.match(dockSrc, /createImeCompositionGuard/);
+  assert.match(dockSrc, /busyOptionId === opt\.id/);
+  assert.doesNotMatch(dockSrc, /questionKindLabel/);
+
+  assert.match(paperclipSrc, /pp-decision-other-item/);
+  assert.match(paperclipSrc, /CUSTOM_DECISION_OPTION_ID/);
+  assert.match(paperclipSrc, /pp-decision-card-error/);
+  assert.doesNotMatch(paperclipSrc, /questionKindLabel/);
+
+  assert.match(secretFormSrc, /createImeCompositionGuard/);
+  assert.match(secretFormSrc, /pp-secret-progress/);
+  assert.match(secretFormSrc, /pp-secret-body/);
+  assert.match(secretFormSrc, /pp-secret-footer/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-body\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-footer\s*\{[^}]*border-top:/);
+  assert.match(railCss, /\.pp-approval-dock-choices\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(inboxSrc, /formatResolvedApprovalOptionLabel/);
+  assert.match(inboxSrc, /isCustomDecisionOptionId/);
+});
+
+test("side-chat approvals are excluded from Partner Chat counts and resolve to parent task side_chat source", () => {
+  const sideChatApproval = makeApproval({
+    id: "ap-side-1",
+    channelId: "sidechat:aabbccddeeff",
+    agentId: "agent:hey",
+    detail: {
+      sideChatParentTaskId: "matter-7",
+      sideChatChannelTitle: "排查扣费明细",
+    },
+  });
+  const directApproval = makeApproval({
+    id: "ap-direct-1",
+    channelId: "channel:direct:hey",
+    agentId: "agent:hey",
+  });
+
+  // Partner nav counts must NEVER include side-chat approvals
+  const counts = countPendingChatApprovalsByChannel([sideChatApproval, directApproval]);
+  assert.equal(counts.get("sidechat:aabbccddeeff"), undefined);
+  assert.equal(counts.get("channel:direct:hey"), 1);
+
+  const agentsById = new Map([["agent:hey", { id: "agent:hey", name: "Hey 研发" }]]);
+  const channelsById = new Map([
+    ["channel:direct:hey", { id: "channel:direct:hey", kind: "direct", title: "Hey 研发", primaryAgentId: "agent:hey" }],
+  ]);
+  const mattersById = new Map([
+    ["matter-7", { task: { id: "matter-7", title: "现在，把那个7天免费额度的，去了吧" }, ownerAgentId: "agent:hey" }],
+  ]);
+  const ctx = {
+    channelsById,
+    externalChannelLinksById: new Map(),
+    mattersById,
+    agentsById,
+  };
+
+  // Even when bundle.channels omits sidechat:*, detail.sideChatParentTaskId resolves cleanly to side_chat
+  const source = resolveInboxItemSource(
+    {
+      kind: "decision",
+      channelId: "sidechat:aabbccddeeff",
+      agentId: "agent:hey",
+      approval: sideChatApproval,
+    },
+    ctx,
+  );
+  assert.equal(source.kind, "side_chat");
+  assert.equal(source.typeLabel, "侧边对话");
+  assert.equal(source.fullLabel, "侧边对话 · 现在，把那个7天免费额度的，去了吧");
+  assert.equal(source.actionLabel, "前往侧边对话");
+  assert.deepEqual(source.target, {
+    type: "task",
+    rootTaskId: "matter-7",
+    sideChatChannelId: "sidechat:aabbccddeeff",
+    approvalId: "ap-side-1",
+  });
+
+  // Legacy side-chat approvals without detail.sideChatParentTaskId still resolve via sideChatChannels map
+  const legacyApproval = makeApproval({
+    id: "ap-side-legacy",
+    channelId: "sidechat:112233445566",
+    agentId: "agent:hey",
+    detail: {},
+  });
+  const ctxWithSideChat = {
+    ...ctx,
+    channelsById: new Map([
+      ...channelsById,
+      ["sidechat:112233445566", { id: "sidechat:112233445566", kind: "direct", parentTaskId: "matter-7", title: "旧侧边对话", primaryAgentId: "agent:hey" }],
+    ]),
+  };
+  const legacySource = resolveInboxItemSource(
+    {
+      kind: "decision",
+      channelId: "sidechat:112233445566",
+      agentId: "agent:hey",
+      approval: legacyApproval,
+    },
+    ctxWithSideChat,
+  );
+  assert.equal(legacySource.kind, "side_chat");
+  assert.deepEqual(legacySource.target, {
+    type: "task",
+    rootTaskId: "matter-7",
+    sideChatChannelId: "sidechat:112233445566",
+    approvalId: "ap-side-legacy",
+  });
+});
+
+test("recovery escalation cards disable rememberPreference and redundant custom decision input", () => {
+  const newRecoveryCard = makeApproval({
+    id: "ap-rec-new",
+    actionKind: "owner_escalation",
+    title: "子步骤「联调测试」受阻，待你确认",
+    summary: "已自动排查 2 次仍未恢复",
+    options: [
+      { id: "retry", label: "重试该步骤", tone: "primary", recommended: true },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+      { id: "cancel", label: "结束此任务", tone: "destructive" },
+    ],
+    detail: { recoveryEscalation: true, failedTaskId: "task-sub-1" },
+  });
+  const newSummary = extractApprovalDetailSummary(newRecoveryCard);
+  assert.equal(newSummary.canRememberPreference, false);
+  assert.equal(newSummary.supportsCustomDecision, false);
+
+  // Legacy persisted recovery cards already in user DB also drop rememberPreference & custom box
+  const legacyRecoveryCard = makeApproval({
+    id: "ap-rec-legacy",
+    actionKind: "owner_escalation",
+    title: "执行受阻，待你拍板",
+    summary: "本地 CLI 执行失败: workspace routing discovery timed out",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "cancel", label: "终止此事项", tone: "destructive" },
+    ],
+    detail: { rootTaskId: "matter-1", failedTaskId: "matter-1", questionKind: "choice" },
+  });
+  const legacySummary = extractApprovalDetailSummary(legacyRecoveryCard);
+  assert.equal(legacySummary.canRememberPreference, false);
+  assert.equal(legacySummary.supportsCustomDecision, false);
+});
+
+
 
 

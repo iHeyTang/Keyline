@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConnectorPlatform,
   ConnectorSidecarInstallManager,
   ExternalConnectorPlatform,
   PluginSidecarInstallJob,
@@ -15,7 +16,7 @@ import { formatShortVersion } from "./runtime-install-presentation.ts";
 
 export interface ConnectorSidecarInstallTarget {
   slug: string;
-  platform?: ExternalConnectorPlatform;
+  platform?: ConnectorPlatform;
   name: string;
   shortName: string;
   command: string;
@@ -170,6 +171,7 @@ function normalizeSidecarInstallJob(
     startedAt: job.startedAt,
     ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
     ...(job.error ? { error: job.error } : {}),
+    ...(job.npmFailure ? { npmFailure: job.npmFailure } : {}),
     ...(job.installedPath ? { installedPath: job.installedPath } : {}),
     ...(job.detectedVersion ? { detectedVersion: job.detectedVersion } : {}),
   };

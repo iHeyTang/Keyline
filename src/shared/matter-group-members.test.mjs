@@ -66,7 +66,7 @@ test("buildMatterGroupRoster aggregates owner, active subtasks/reviews, collabor
 
   assert.equal(roster.members[0].agent.id, "agent:dev");
   assert.equal(roster.members[0].isOwner, true);
-  assert.equal(roster.members[0].roleLabel, "负责人");
+  assert.equal(roster.members[0].roleLabel, "主控");
   assert.equal(roster.members[0].liveState, "idle");
   const feishuMember = roster.members.find((m) => m.agent.id === "agent:feishu");
   const qaMember = roster.members.find((m) => m.agent.id === "agent:qa");
@@ -113,8 +113,19 @@ test("resolveMatterComposerRouting surfaces direct mention and multi-mention coo
     null,
   );
 
+  // Mid-sentence @mentions are contextual references only — never surface a hijack/fan-out routing banner
+  assert.equal(
+    resolveMatterComposerRouting({
+      text: "你先梳理需求，如果遇到代码问题可以找 @代码审校官，发消息找 @superun 飞书事务助理",
+      agents: activeAgents,
+      ownerId: "agent:dev",
+      ownerName: "superun 开发工程师",
+    }),
+    null,
+  );
+
   const singleMention = resolveMatterComposerRouting({
-    text: "@代码审校官 看一下这个方案",
+    text: "@代码审校官 看一下这个方案，如果缺通知再找 @superun 飞书事务助理",
     agents: activeAgents,
     ownerId: "agent:dev",
     ownerName: "superun 开发工程师",
@@ -189,9 +200,12 @@ test("MatterXrayView and MatterGroupMembersButton keep clean human-first UI with
 
   // Scoped Matter thread CSS widens the stream to 820px, renders a frameless 40px Mofli speaker avatar,
   // adds top breathing room, and subtly indents body content beneath the hanging avatar line.
+  // Use descendant selectors (not `>`) so turns wrapped with EngineSwitchDivider or SelectableMessageFrame
+  // keep identical hanging-avatar indentation and trace rail alignment.
   assert.match(cssSource, /\.pp-task-thread-inner \{[\s\S]*?max-width:\s*820px;/);
-  assert.match(cssSource, /--pp-turn-body-indent:\s*20px;/);
+  assert.match(cssSource, /\.pp-task-thread-inner \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \{\s*\n\s*--pp-turn-body-indent:\s*20px;/);
+  assert.match(cssSource, /\.pp-task-thread-inner \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) > :not\(\.pp-assistant-header\):not\(\.pp-trace-with-header\) \{\s*\n\s*margin-inline-start:\s*var\(--pp-turn-body-indent\);/);
   assert.match(cssSource, /\.pp-task-thread-inner > \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \+ \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \{\s*\n\s*margin-top:\s*18px;/);
-  assert.match(cssSource, /width:\s*40px;\s*\n\s*height:\s*40px;[\s\S]*?margin-inline-end:\s*-9px;[\s\S]*?background:\s*transparent;\s*\n\s*border:\s*0;/);
+  assert.match(cssSource, /\.pp-turn-avatar-wrap \.pp-mofli-avatar[\s\S]*?background:\s*transparent;\s*\n\s*border:\s*0;/);
   assert.doesNotMatch(cssSource, /data-turn-kind="review"\] \.pp-assistant-header/);
 });

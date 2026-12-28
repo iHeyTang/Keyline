@@ -13,17 +13,17 @@ test("only selected, distinct instructions are added above the material", () => 
   assert.deepEqual(changedLines("上\n旧\n下","上\n新\n下"), {added:"新",removed:"旧",unchanged:2});
 });
 
-test("reuse borrows the task's partner and project, preserves explicit routing and never falls back to another chat", () => {
+test("reuse borrows the task's partner and space, preserves explicit routing and never falls back to another chat", () => {
   const source = { orgId:"org", agentId:"owner", projectId:"north" };
   const agents = ["owner","other"].map(id => ({ id, orgId:"org", name:id }));
-  const state = { activeOrgId:"org", agents, projects:[{id:"north",name:"北山",orgId:"org",defaultAgentId:"other"}] };
+  const state = { activeOrgId:"org", agents, projects:[{id:"north",name:"北山",orgId:"org"}] };
   const original = Object.freeze({ id:"x", kind:"agent_prompt" });
   const scoped = resolveShortcutReuse(original, source, state);
-  assert.equal(scoped.playbook.agentId,"owner");
+  assert.equal(scoped.destination.agent,"owner");
   assert.equal(scoped.playbook.projectId,"north");
   assert.equal(scoped.destination.project,"北山");
   assert.equal(original.projectId,undefined);
-  assert.equal(resolveShortcutReuse({...original,agentId:"other"},source,state).playbook.agentId,"other");
+  assert.equal(resolveShortcutReuse(original,{orgId:"org",projectId:"north"},state).destination.agent,"owner");
   assert.equal(resolveShortcutReuse({...original,projectId:"south"},source,state),undefined);
   assert.equal(resolveShortcutReuse(original,source,{...state,agents:agents.slice(1)}),undefined);
   assert.equal(resolveShortcutReuse(original,source,{...state,projects:[]}),undefined);

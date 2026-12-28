@@ -43,7 +43,8 @@ function shortDirLabel(dir?: string): string {
   if (!dir) return "";
   return dir
     .replace(/^\/Users\/[^/]+/, "~")
-    .replace(/^\/home\/[^/]+/, "~");
+    .replace(/^\/home\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
 }
 
 function formatUndoAge(ts: number): string {

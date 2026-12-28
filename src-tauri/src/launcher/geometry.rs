@@ -6,10 +6,10 @@ use tauri::{AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewW
 use crate::{platform, records};
 
 const DEFAULT_WIDTH: f64 = 640.0;
-const DEFAULT_HEIGHT: f64 = 110.0;
+const DEFAULT_HEIGHT: f64 = 64.0;
 const MIN_WIDTH: f64 = 520.0;
-// Windows allows native edge resizing. Keep the input (64) and dispatch bar (46) visible.
-const MIN_HEIGHT: f64 = if cfg!(windows) { DEFAULT_HEIGHT } else { 84.0 };
+// Keep the compact 64px single-row launcher input visible across macOS and Windows.
+const MIN_HEIGHT: f64 = DEFAULT_HEIGHT;
 const SAVE_INTERVAL: Duration = Duration::from_millis(250);
 const GEOMETRY_LIMIT: u64 = 8_192;
 
@@ -302,9 +302,9 @@ mod tests {
 
     #[test]
     fn minimum_launcher_size_keeps_the_windows_dispatch_bar_visible() {
-        let placement = fit(LogicalSize::new(960.0, 540.0), LogicalSize::new(500.0, 84.0), None);
+        let placement = fit(LogicalSize::new(960.0, 540.0), LogicalSize::new(500.0, 48.0), None);
         assert_eq!(placement.width, 520.0);
-        assert_eq!(placement.height, if cfg!(windows) { 110.0 } else { 84.0 });
+        assert_eq!(placement.height, 64.0);
     }
 
     #[test]

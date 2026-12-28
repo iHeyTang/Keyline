@@ -26,6 +26,7 @@ import {
   type QuickSiteItem,
 } from "../shared/browser-library";
 import { useI18n, tr } from "../shared/i18n";
+import { formatShortcutKey, shortcutModLabel } from "../shared/platform-copy";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -547,7 +548,7 @@ export function EmbeddedBrowserStartPage({
                   <button
                     type="button"
                     className="eb-site-tile"
-                    title={t("{label}\n{host}\n点击打开 · ⌘ 点击新建页签", "{label}\n{host}\nClick to open · ⌘-click for new tab", { label: site.label, host: displayBrowserHost(site.url) })}
+                    title={t("{label}\n{host}\n点击打开 · {mod} 点击新建页签", "{label}\n{host}\nClick to open · {mod}-click for new tab", { label: site.label, host: displayBrowserHost(site.url), mod: shortcutModLabel() })}
                     onClick={(e) => handleSiteClick(e, site.url)}
                   >
                     <QuickSiteIconBadge site={site} colorIdx={colorIdx} />
@@ -763,26 +764,26 @@ export function EmbeddedBrowserStartPage({
           </section>
         )}
 
-        {/* Quiet macOS Keyboard Shortcut Footer (Wide / Fullscreen Mode) */}
+        {/* Quiet Keyboard Shortcut Footer (Wide / Fullscreen Mode) */}
         {!compact && (
           <footer className="eb-start-shortcuts" aria-label={t("常用快捷键", "Keyboard Shortcuts")}>
             <span className="eb-start-shortcut-item">
-              <kbd className="eb-start-kbd">⌘L</kbd>
+              <kbd className="eb-start-kbd">{formatShortcutKey("L")}</kbd>
               <span>{t("地址栏", "Address Bar")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
-              <kbd className="eb-start-kbd">⌘T</kbd>
+              <kbd className="eb-start-kbd">{formatShortcutKey("T")}</kbd>
               <span>{t("新建页签", "New Tab")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
-              <kbd className="eb-start-kbd">⌘W</kbd>
+              <kbd className="eb-start-kbd">{formatShortcutKey("W")}</kbd>
               <span>{t("关闭页签", "Close Tab")}</span>
             </span>
             <span className="eb-start-shortcut-sep" aria-hidden="true" />
             <span className="eb-start-shortcut-item">
-              <kbd className="eb-start-kbd">⌘R</kbd>
+              <kbd className="eb-start-kbd">{formatShortcutKey("R")}</kbd>
               <span>{t("刷新", "Reload")}</span>
             </span>
           </footer>

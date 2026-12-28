@@ -20,35 +20,41 @@ import { getBackupSyncConfig, runWorkspaceByoSync, updateBackupSyncConfig } from
  * so Keyline client tests run 100% standalone without depending on external repos.
  */
 function createInProcessCloudTestServer() {
-  const blobsByPath = new Map(); // path -> { sha256, size, data: Buffer, updatedAt }
-  const objectStore = new Map(); // objectKey -> Buffer
-  const attachments = new Map(); // attachmentId -> { objectKey, filename, mimeType, sizeBytes, sha256 }
+  const objectStore = new Map(); // objectKey -> Buffer (must remain empty for personal traffic)
   const devices = new Map(); // deviceId -> device record
   const wsClients = new Map(); // deviceId -> socket
+  const pendingRpc = new Map(); // reqId -> { resolve, reject }
   const registeredEmails = new Set();
   const validInviteCode = "BETA-2026";
-  let latestSeq = 0;
+  let reqSeq = 0;
 
-  function sendWsText(socket, text) {
-    const payload = Buffer.from(text, "utf8");
+  function sendWsFrame(socket, opcode, payload) {
     const len = payload.byteLength;
     let header;
     if (len < 126) {
-      header = Buffer.from([0x81, len]);
+      header = Buffer.from([0x80 | opcode, len]);
     } else if (len < 65536) {
       header = Buffer.alloc(4);
-      header[0] = 0x81;
+      header[0] = 0x80 | opcode;
       header[1] = 126;
       header.writeUInt16BE(len, 2);
     } else {
       header = Buffer.alloc(10);
-      header[0] = 0x81;
+      header[0] = 0x80 | opcode;
       header[1] = 127;
       header.writeBigUInt64BE(BigInt(len), 2);
     }
     try {
       socket.write(Buffer.concat([header, payload]));
     } catch { /* closed */ }
+  }
+
+  function sendWsText(socket, text) {
+    sendWsFrame(socket, 0x01, Buffer.from(text, "utf8"));
+  }
+
+  function sendWsBinary(socket, buf) {
+    sendWsFrame(socket, 0x02, buf);
   }
 
   function decodeWsFrames(chunk, state) {
@@ -256,116 +262,24 @@ function createInProcessCloudTestServer() {
       }
       return sendJson(200, { ok: true, kicked: true, deviceId: targetId });
     }
-    if (req.method === "POST" && url.pathname === "/v1/sync/presign-upload") {
-      const b = jsonBody();
-      const key = `sync/usr-1/blobs/${b.sha256}`;
-      return sendJson(200, {
-        ok: true,
-        alreadyExists: objectStore.has(key),
-        objectKey: key,
-        uploadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(key)}`,
+    if (req.method === "POST" && url.pathname === "/v1/workspace/attachment-chunk") {
+      const targetDeviceId = String(req.headers["x-keyline-target-device"] || "");
+      const uploadId = String(req.headers["x-keyline-upload-id"] || "");
+      const offset = Number(req.headers["x-keyline-offset"]);
+      const total = Number(req.headers["x-keyline-total"]);
+      const filename = decodeURIComponent(String(req.headers["x-keyline-filename"] || "attachment.bin"));
+      const mimeType = String(req.headers["x-keyline-mime"] || "application/octet-stream");
+      const targetSock = wsClients.get(targetDeviceId);
+      if (!targetSock) return sendJson(409, { ok: false, code: "WORKSTATION_OFFLINE", message: "offline" });
+      const reqId = `up-${++reqSeq}`;
+      const header = JSON.stringify({ reqId, uploadId, offset, total, filename, mimeType });
+      const frame = Buffer.concat([Buffer.from("KLU1\n"), Buffer.from(header), Buffer.from("\n"), bodyBuf]);
+      const reply = await new Promise((resolve, reject) => {
+        pendingRpc.set(reqId, { resolve, reject });
+        sendWsBinary(targetSock, frame);
       });
-    }
-    if (req.method === "POST" && url.pathname === "/v1/sync/presign-download") {
-      const b = jsonBody();
-      const rec = blobsByPath.get(b.path);
-      if (!rec) return sendJson(404, { ok: false });
-      if (rec.objectKey) {
-        return sendJson(200, {
-          ok: true,
-          objectKey: rec.objectKey,
-          downloadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(rec.objectKey)}`,
-          sha256: rec.sha256,
-          sizeBytes: rec.size,
-        });
-      }
-      return sendJson(200, { ok: true, inlineBase64: rec.data.toString("base64"), sha256: rec.sha256, sizeBytes: rec.size });
-    }
-    if (req.method === "POST" && url.pathname === "/v1/sync/push") {
-      const b = jsonBody();
-      const changed = [];
-      for (const item of b.items || []) {
-        if (item.op === "delete") {
-          blobsByPath.delete(item.path);
-          latestSeq += 1;
-          changed.push(item.path);
-        } else {
-          const data = item.contentBase64
-            ? Buffer.from(item.contentBase64, "base64")
-            : objectStore.get(item.objectKey) || Buffer.alloc(0);
-          blobsByPath.set(item.path, {
-            sha256: item.sha256,
-            size: data.byteLength,
-            data,
-            objectKey: item.objectKey,
-            updatedAt: Date.now(),
-          });
-          latestSeq += 1;
-          changed.push(item.path);
-        }
-      }
-      for (const [devId, sock] of wsClients.entries()) {
-        if (devId !== callerDeviceId) {
-          sendWsText(sock, JSON.stringify({ type: "sync:poke", latestSeq, sourceDeviceId: callerDeviceId, paths: changed }));
-        }
-      }
-      return sendJson(200, { ok: true, latestSeq, appliedCount: changed.length, skippedCount: 0, conflictCount: 0, results: [] });
-    }
-    if (req.method === "GET" && url.pathname === "/v1/sync/list") {
-      const prefix = url.searchParams.get("prefix") || "";
-      const entries = [...blobsByPath.entries()]
-        .filter(([p]) => !prefix || p === prefix || p.startsWith(`${prefix}/`))
-        .map(([path, rec]) => ({ path, size: rec.size, mtimeMs: rec.updatedAt, etag: rec.sha256 }));
-      return sendJson(200, { ok: true, entries });
-    }
-    if (req.method === "GET" && url.pathname === "/v1/sync/stat") {
-      const path = url.searchParams.get("path") || "";
-      const rec = blobsByPath.get(path);
-      if (!rec) return sendJson(404, { ok: false });
-      return sendJson(200, { ok: true, entry: { path, size: rec.size, mtimeMs: rec.updatedAt, etag: rec.sha256 } });
-    }
-    if (req.method === "POST" && url.pathname === "/v1/attachments/presign-upload") {
-      const b = jsonBody();
-      const attachmentId = `att_${attachments.size + 1}`;
-      const objectKey = `attachments/usr-1/${attachmentId}/${b.filename}`;
-      attachments.set(attachmentId, { objectKey, filename: b.filename, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256 });
-      return sendJson(200, {
-        ok: true,
-        attachmentId,
-        objectKey,
-        uploadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(objectKey)}`,
-        expiresAt: Date.now() + 7 * 86_400_000,
-      });
-    }
-    if (req.method === "POST" && url.pathname.startsWith("/v1/attachments/") && url.pathname.endsWith("/presign-download")) {
-      const attachmentId = url.pathname.split("/")[3];
-      const meta = attachments.get(attachmentId);
-      if (!meta) return sendJson(404, { ok: false });
-      return sendJson(200, {
-        ok: true,
-        attachmentId,
-        filename: meta.filename,
-        mimeType: meta.mimeType,
-        sizeBytes: meta.sizeBytes,
-        downloadUrl: `${baseUrl}/v1/storage/local/${encodeURIComponent(meta.objectKey)}`,
-        expiresAt: Date.now() + 7 * 86_400_000,
-      });
-    }
-    if (req.method === "POST" && url.pathname === "/v1/leases/acquire") {
-      const b = jsonBody();
-      for (const [devId, sock] of wsClients.entries()) {
-        if (devId !== callerDeviceId) {
-          sendWsText(sock, JSON.stringify({
-            type: "lease:revoked",
-            resourceKind: b.resourceKind,
-            resourceId: b.resourceId,
-            newOwnerDeviceId: callerDeviceId,
-            newOwnerDeviceName: b.deviceName || callerDeviceId,
-            leaseEpoch: 2,
-          }));
-        }
-      }
-      return sendJson(200, { ok: true, lease: { ...b, ownerDeviceId: callerDeviceId, leaseEpoch: 2 } });
+      if (!reply.ok) return sendJson(502, { ok: false, message: reply.error || "upload failed" });
+      return sendJson(200, { ok: true, ...reply.result });
     }
     sendJson(404, { ok: false });
   });
@@ -396,9 +310,8 @@ function createInProcessCloudTestServer() {
       userId: "usr-1",
       deviceId: devId,
       region: "cn-hangzhou",
-      latestSyncSeq: latestSeq,
       devices: allDevs,
-      pendingApprovals: [],
+      capabilities: ["workspace_device.v1", "workspace_attachment_stream.v1", "zero_retention.v1", "plugin_webhooks.v2"],
     }));
     for (const [peerId, peerSock] of wsClients.entries()) {
       if (peerId !== devId) {
@@ -421,6 +334,12 @@ function createInProcessCloudTestServer() {
           const list = [...devices.values()];
           for (const [peerId, peerSock] of wsClients.entries()) {
             if (peerId !== devId) sendWsText(peerSock, JSON.stringify({ type: "presence:update", device: cur, devices: list }));
+          }
+        } else if (msg.type === "rpc:response") {
+          const pending = pendingRpc.get(msg.reqId);
+          if (pending) {
+            pendingRpc.delete(msg.reqId);
+            pending.resolve(msg);
           }
         } else if (msg.type === "approval:request") {
           const cur = devices.get(devId);
@@ -453,18 +372,6 @@ function createInProcessCloudTestServer() {
               responderDeviceId: devId,
             }));
           }
-        } else if (msg.type === "workstation:dispatch") {
-          const cur = devices.get(devId);
-          const targetSock = wsClients.get(msg.targetDeviceId);
-          if (!targetSock) {
-            sendWsText(socket, JSON.stringify({ type: "workstation:dispatch_ack", dispatchId: msg.dispatchId, ok: false, error: "offline" }));
-          } else {
-            sendWsText(targetSock, JSON.stringify({ ...msg, sourceDeviceId: devId, sourceDeviceName: cur?.name || devId }));
-            sendWsText(socket, JSON.stringify({ type: "workstation:dispatch_ack", dispatchId: msg.dispatchId, ok: true }));
-          }
-        } else if (msg.type === "workstation:stream") {
-          const targetSock = msg.targetDeviceId ? wsClients.get(msg.targetDeviceId) : null;
-          if (targetSock) sendWsText(targetSock, JSON.stringify({ ...msg, sourceDeviceId: devId }));
         }
       }
     });
@@ -559,10 +466,11 @@ test("Engine consistency guardrail blocks silent downgrade and recommends online
   assert.equal(offlineReport.canInstallLocally, true);
 });
 
-test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in Keychain only, exchange remote approvals, hand off leases, and preserve declared runtimes", async () => {
+test("Two Keyline AgentEngines store tokens in Keychain only, exchange remote approvals, stream KLU1 attachments with zero server retention, and preserve declared runtimes via BYO sync", async () => {
   const srv = createInProcessCloudTestServer();
   const dirA = mkdtempSync(join(tmpdir(), "keyline-cloud-client-a-"));
   const dirB = mkdtempSync(join(tmpdir(), "keyline-cloud-client-b-"));
+  const byoDir = mkdtempSync(join(tmpdir(), "keyline-cloud-byo-"));
   const keychainA = new Map();
   const keychainB = new Map();
   const storeA = new AgentStore(dirA);
@@ -573,7 +481,7 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
   try {
     const { baseUrl, objectStore } = await srv.start();
 
-    // Seed Device A with Claude runtime + partner + schedule + large >140KB memory/wiki note to exercise presigned S3 upload!
+    // Seed Device A with Claude runtime + partner + large >140KB memory note
     const orgA = storeA.workspace.upsertOrganization({ name: "官方云协同组织" });
     const claudeA = storeA.workspace.upsertProvider({
       id: "runtime:claude",
@@ -590,28 +498,17 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
       systemPrompt: "你是资深架构师。",
     });
     storeA.memoryUpdate("global", "large_cloud_doc", "K".repeat(150_000), "owner");
-    const schedA = storeA.createSchedule({
-      requestId: "sched-cloud-1",
-      orgId: orgA.id,
-      title: "官方云定时巡检",
-      text: "检查构建状态",
-      startsAt: Date.now() + 3_600_000,
-      timeZone: "Asia/Shanghai",
-      cadence: "daily",
-    });
 
     updateBackupSyncConfig(storeA, { deviceName: "公司 Mac Studio", autoSyncEnabled: false });
     updateBackupSyncConfig(storeB, { deviceName: "随身 MacBook Air", autoSyncEnabled: false });
 
     // 1. Device A (new unregistered user):
-    //    1a) First send without invite code returns structured inviteCodeRequired=true so UI reveals invite input
     const codeAMissingInvite = await engineA.handle("cloud_auth_send_code", { email: "user@keyline.ai", serverUrl: baseUrl });
     assert.equal(codeAMissingInvite.sent, false);
     assert.equal(codeAMissingInvite.isNewUser, true);
     assert.equal(codeAMissingInvite.inviteCodeRequired, true);
     assert.equal(codeAMissingInvite.inviteCodeInvalid, false);
 
-    //    1b) Wrong invite code returns inviteCodeInvalid=true without sending OTP
     const codeABadInvite = await engineA.handle("cloud_auth_send_code", {
       email: "user@keyline.ai",
       inviteCode: "WRONG-CODE",
@@ -621,7 +518,6 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     assert.equal(codeABadInvite.inviteCodeRequired, true);
     assert.equal(codeABadInvite.inviteCodeInvalid, true);
 
-    //    1c) Valid invite code sends OTP & verify auto-registers the new account
     const codeA = await engineA.handle("cloud_auth_send_code", {
       email: "user@keyline.ai",
       inviteCode: "BETA-2026",
@@ -661,18 +557,16 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     assert.equal(statusB.signedIn, true);
     await new Promise((r) => setTimeout(r, 120));
 
-    // 3. Enable `keyline_cloud` sync on both devices; A pushes (exercising S3 presigned upload for >128KB payload), B pulls
-    await engineA.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud", cloudServerUrl: baseUrl } });
-    await engineB.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud", cloudServerUrl: baseUrl } });
+    // 3. Legacy keyline_cloud provider coerces to none; BYO folder sync transfers workspace between A and B
+    await engineA.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud" } });
+    assert.equal((await engineA.handle("workspace_sync_config_get", {})).provider, "none");
 
-    const connTestA = await engineA.handle("workspace_sync_test_connection", {});
-    assert.equal(connTestA.ok, true);
-    assert.equal(connTestA.provider, "keyline_cloud");
+    await engineA.handle("workspace_sync_config_update", { config: { provider: "self_hosted", selfHostedTransport: "folder", syncFolderPath: byoDir } });
+    await engineB.handle("workspace_sync_config_update", { config: { provider: "self_hosted", selfHostedTransport: "folder", syncFolderPath: byoDir } });
 
     const pushA = await engineA.handle("workspace_sync_run", { action: "push" });
     assert.equal(pushA.ok, true);
     assert.ok(pushA.pushed);
-    assert.ok(objectStore.size >= 1, "large >128KB workspace.json should have uploaded via S3 presigned URL");
 
     const pullB = await engineB.handle("workspace_sync_run", { action: "pull" });
     assert.equal(pullB.ok, true);
@@ -680,7 +574,6 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     assert.ok(storeB.memory.list().some((m) => m.key === "large_cloud_doc" && m.value.length === 150_000));
 
     // 4. Verify Declare Globally, Resolve Locally: Device B preserved partner's `runtime:claude` binding as unavailable placeholder
-    //    and engine consistency guardrail immediately detects online workstation A has Claude ready!
     const syncedPartnerB = storeB.workspace.listAgents(true).find((a) => a.name === "主力架构师");
     assert.ok(syncedPartnerB);
     assert.equal(syncedPartnerB.runtimeProviderId, "runtime:claude");
@@ -724,33 +617,20 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(storeA.workspace.getApproval(apprA.id).status, "approved");
 
-    // 6. Execution Lease Handoff: B claims ownership of synced schedule -> A receives `lease:revoked` and disables it locally!
-    const schedsB = storeB.background.schedules();
-    assert.equal(schedsB.length, 1);
-    assert.equal(schedsB[0].enabled, false);
-    assert.equal(storeA.background.schedule(schedA.id).enabled, true);
-
-    await engineB.handle("workspace_sync_claim_owner", {
-      kind: "schedule",
-      entityId: schedsB[0].id,
-      enableLocally: true,
-    });
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(storeA.background.schedule(schedA.id).enabled, false, "old owner device A must disable schedule on lease:revoked");
-
-    // 7. Attachment fly-transfer round-trip via presigned URLs
-    const fakePdf = Buffer.from("%PDF-1.4 keyline-fly-attachment", "utf8");
+    // 6. Zero-retention KLU1 chunked attachment stream from B -> online A (server objectStore remains completely empty!)
+    const fakePdf = Buffer.from("%PDF-1.4 keyline-zero-retention-stream-" + "Z".repeat(600_000), "utf8");
     const uploadedRef = await engineB.cloudService.uploadRelayAttachment({
       targetDeviceId: getBackupSyncConfig(storeA).deviceId,
       filename: "spec.pdf",
       mimeType: "application/pdf",
       data: fakePdf,
     });
-    assert.ok(uploadedRef.attachmentId);
-    const downloadedOnA = await engineA.cloudService.downloadRelayAttachment(uploadedRef.attachmentId, "disp-fly-1");
-    assert.equal(readFileSync(downloadedOnA.localPath, "utf8"), fakePdf.toString("utf8"));
+    assert.ok(uploadedRef.stagedAttachmentId.startsWith("stg_"));
+    assert.equal(objectStore.size, 0, "server objectStore must store zero personal attachment bytes");
+    const stagedOnA = engineA.cloudService.consumeStagedAttachment(uploadedRef.stagedAttachmentId);
+    assert.equal(readFileSync(stagedOnA.localPath, "utf8"), fakePdf.toString("utf8"));
 
-    // 8. Kick Device A from Device B -> Device A's Keychain session is cleared cleanly
+    // 7. Kick Device A from Device B -> Device A's Keychain session is cleared cleanly
     await engineB.handle("cloud_device_kick", { deviceId: getBackupSyncConfig(storeA).deviceId });
     await new Promise((r) => setTimeout(r, 120));
     const stAAfterKick = await engineA.handle("cloud_status_get", { refreshMeta: true });
@@ -758,10 +638,10 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     assert.equal(keychainA.get(kcKey), undefined);
     assert.equal(stAAfterKick.registrationPolicy?.inviteCodeRequired, true);
 
-    // 9. Re-signing in as an existing user via OTP after kick restores Keychain without requiring inviteCode
+    // 8. Re-signing in as an existing user via OTP after kick restores Keychain without requiring inviteCode
     const reloginOtp = await engineA.handle("cloud_auth_send_code", {
       email: "user@keyline.ai",
-      serverUrl: srv.baseUrl,
+      serverUrl: baseUrl,
     });
     assert.equal(reloginOtp.sent, true);
     assert.equal(reloginOtp.isNewUser, false);
@@ -769,7 +649,7 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     const reloginStatus = await engineA.handle("cloud_auth_verify_code", {
       email: "user@keyline.ai",
       code: reloginOtp.devCode,
-      serverUrl: srv.baseUrl,
+      serverUrl: baseUrl,
     });
     assert.equal(reloginStatus.signedIn, true);
     assert.ok(keychainA.get(kcKey), "Keychain token must be restored after OTP re-login");
@@ -781,6 +661,7 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
     await srv.close();
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
+    rmSync(byoDir, { recursive: true, force: true });
   }
 });
 
@@ -1073,14 +954,14 @@ test("KeylineCloudService keeps reconnecting when refresh fails transiently duri
   const keychain = new Map();
   const sockets = [];
   let refreshCalls = 0;
-  let workspaceConnectedCount = 0;
+  let stateConnectedCount = 0;
 
   const FakeWs = createControlledFakeWebSocketClass((sock) => {
     sockets.push(sock);
     queueMicrotask(() => {
       if (sock.readyState === 0) {
         sock.triggerOpen();
-        sock.triggerMessage({ type: "welcome", devices: [], latestSyncSeq: 1 });
+        sock.triggerMessage({ type: "welcome", devices: [] });
       }
     });
   });
@@ -1093,7 +974,9 @@ test("KeylineCloudService keeps reconnecting when refresh fails transiently duri
       delete: async (k) => { keychain.delete(k); },
     },
     callbacks: {
-      onWorkspaceConnected: () => { workspaceConnectedCount += 1; },
+      onStateChanged: (status) => {
+        if (status.wsStatus === "connected") stateConnectedCount += 1;
+      },
     },
     webSocketCtor: FakeWs,
     wsReconnectDelaysMs: [20, 20, 20],
@@ -1144,7 +1027,8 @@ test("KeylineCloudService keeps reconnecting when refresh fails transiently duri
   try {
     await service.verifyEmailCode({ email: "dev@keyline.ai", code: "123456", serverUrl: "https://cloud.test" });
     await waitUntil(() => service.getStatusSnapshot().wsStatus === "connected" && sockets.length === 1);
-    assert.equal(workspaceConnectedCount, 1);
+    assert.ok(stateConnectedCount >= 1);
+    assert.ok(sockets[0].url.includes("protocolVersion=2"));
 
     // Simulate >15 minutes uptime so access token is expired when the cloud server restarts
     service.cachedTokens.expiresAt = Date.now() - 10_000;
@@ -1157,7 +1041,7 @@ test("KeylineCloudService keeps reconnecting when refresh fails transiently duri
     assert.equal(refreshCalls, 3);
     assert.equal(service.isSignedIn(), true);
     assert.ok(sockets[1].url.includes("token=tok-v2"), `expected refreshed token in WS URL, got ${sockets[1].url}`);
-    assert.equal(workspaceConnectedCount, 2);
+    assert.ok(sockets[1].url.includes("protocolVersion=2"));
   } finally {
     service.close();
     store.close();

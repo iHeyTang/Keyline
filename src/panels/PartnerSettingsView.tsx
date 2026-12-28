@@ -12,6 +12,7 @@ import type {
   McpServerRecord,
   McpServerTransport,
   Organization,
+  ReasoningEffortLevel,
   RuntimeProviderRecord,
   ToolRegistryRecord,
   WorkspacePolicy,
@@ -28,6 +29,7 @@ import {
   detectPartnerCapabilityTier,
 } from "../shared/partner-presets";
 import { SettingsInfoTip } from "../settings/controls";
+import { osCredentialStoreInline } from "../shared/platform-copy";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
 import {
@@ -41,19 +43,25 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
+import { PartnerMemoryPanel, type MemoryScopeFilter } from "./PartnerMemoryPanel";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
   isKeylineRuntime,
+  providerDisplayLabel,
   providerSupportsMcp,
-  readAgentModelOverride,
+  readAgentPickerModelValue,
   readAgentPinProviderSlot,
+  readAgentReasoningEffortOverride,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
   withAgentPinProviderSlot,
+  withAgentReasoningEffort,
 } from "./runtime-provider-picker";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
+import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { type SkillPackageInfo } from "../shared/SkillPackageModal";
 import { SkillsManagerPanel } from "../shared/SkillsManagerPanel";
@@ -182,11 +190,6 @@ function getMemoryModeLabel(mode: AgentMemoryMode): string {
   }
 }
 
-import {
-  EXECUTION_SAFETY_MODE_META,
-  EXECUTION_SAFETY_MODE_ORDER,
-  resolveSafetyModeEngineHint,
-} from "../shared/execution-safety-modes";
 
 const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "folder", "url"];
 
@@ -218,12 +221,12 @@ function getPartnerPresets(locale: ResolvedLocale): PartnerPreset[] {
       name: t("幕僚长", "Chief of Staff"),
       roleTitle: "Chief of Staff",
       description: t(
-        "统筹目标、拆解复杂事项、起草行动方案，并在合适时机召集其他伙伴协同推进。",
-        "Coordinates goals, breaks down complex matters, drafts action plans, and brings in other partners to collaborate at the right time.",
+        "统筹目标、拆解复杂事项、起草行动方案，并结合不同空间持续推进落地。",
+        "Coordinates goals, breaks down complex matters, drafts action plans, and drives delivery across Spaces.",
       ),
       systemPrompt: t(
-        "你是本空间的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要确认时呈报选项。",
-        "You are the Chief of Staff for this space. Communicate concisely and lead with your judgment and plan before details; answer lightweight questions directly, proactively break complex goals into milestones and coordinate other partners, and present options only when confirmation is genuinely needed.",
+        "你是本工作区的专属伙伴。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并结合空间资料库推进落地，只在真正需要确认时呈报选项。",
+        "You are the dedicated partner for this workspace. Communicate concisely and lead with your judgment and plan before details; answer lightweight questions directly, break complex goals into milestones using Space context, and present options only when confirmation is genuinely needed.",
       ),
       resources: ["text", "file", "url"],
     },
@@ -267,6 +270,8 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   return ver ? `${base} ${ver}` : base;
 }
 
+type MonthlyUsageByAgent = Record<string, { estimatedCostUsd: number; runCount: number }>;
+
 interface PartnerDraft {
   name: string;
   roleTitle: string;
@@ -275,10 +280,10 @@ interface PartnerDraft {
   providerId: string;
   pinProviderSlot: boolean;
   cliModel: string;
+  reasoningEffort: ReasoningEffortLevel | "";
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
-  monthlyBudgetUsd: string;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
   skillIds: string[];
@@ -304,37 +309,44 @@ function sameMofliConfig(
   return mofliConfigKey(a) === mofliConfigKey(b);
 }
 
-function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): PartnerDraft {
+function draftFromAgent(
+  agent: AgentProfile,
+  fallbackProviderId: string,
+): PartnerDraft {
+  const providerId = agent.runtimeProviderId || fallbackProviderId;
   return {
     name: agent.name,
-    roleTitle: agent.roleTitle ?? "",
+    roleTitle: "",
     description: agent.description ?? "",
     avatarMofli: agent.avatar?.mofli ?? undefined,
-    providerId: agent.runtimeProviderId || fallbackProviderId,
+    providerId,
     pinProviderSlot: readAgentPinProviderSlot(agent),
-    cliModel: readAgentModelOverride(agent),
+    cliModel: readAgentPickerModelValue(agent),
+    reasoningEffort: readAgentReasoningEffortOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
-    executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
-    monthlyBudgetUsd: typeof agent.monthlyBudgetUsd === "number" ? String(agent.monthlyBudgetUsd) : "",
-    memoryMode: agent.memoryMode ?? "read_global_write_private",
+    executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
+    memoryMode: agent.memoryMode ?? "shared_global",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
     extensionIds: [...(agent.extensionIds ?? ["*"])],
     mcpTeam: agent.mcpPolicy?.team !== false,
     mcpExtensions: agent.mcpPolicy?.extensions !== false,
-    mcpPartnerAdmin: Boolean(agent.mcpPolicy?.partnerAdmin ?? agent.isSecretary),
+    mcpPartnerAdmin: Boolean(agent.mcpPolicy?.partnerAdmin ?? true),
     mcpServerIds: [...(agent.mcpPolicy?.serverIds ?? [])],
-    ruleEnabled: agent.contextRules?.enabled !== false,
-    ruleResources: [...(agent.contextRules?.resources ?? ["text"])],
-    ruleExtensions: (agent.contextRules?.extensions ?? []).join(", "),
-    ruleKeywords: (agent.contextRules?.keywords ?? []).join(", "),
-    ruleActionLabel: agent.contextRules?.actionLabel ?? "",
-    rulePromptTemplate: agent.contextRules?.promptTemplate ?? "",
+    ruleEnabled: false,
+    ruleResources: ["text"],
+    ruleExtensions: "",
+    ruleKeywords: "",
+    ruleActionLabel: "",
+    rulePromptTemplate: "",
   };
 }
 
-function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDraft {
+function emptyDraft(
+  fallbackProviderId: string,
+  isFirstAgent = false,
+): PartnerDraft {
   return {
     name: "",
     roleTitle: "",
@@ -343,10 +355,10 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     providerId: fallbackProviderId,
     pinProviderSlot: false,
     cliModel: "",
+    reasoningEffort: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
-    executionSafetyMode: "workspace_write",
-    monthlyBudgetUsd: "",
+    executionSafetyMode: "auto_approve",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -371,11 +383,12 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.description === b.description
     && sameMofliConfig(a.avatarMofli, b.avatarMofli)
     && a.providerId === b.providerId
+    && a.pinProviderSlot === b.pinProviderSlot
     && a.cliModel === b.cliModel
+    && a.reasoningEffort === b.reasoningEffort
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
-    && a.monthlyBudgetUsd === b.monthlyBudgetUsd
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
     && a.mcpTeam === b.mcpTeam
@@ -394,7 +407,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
   );
 }
 
-type PartnerSettingSectionId =
+export type PartnerSettingSectionId =
   | "general"
   | "appearance"
   | "prompt"
@@ -598,7 +611,6 @@ export interface PartnerSavePayload {
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
     executionSafetyMode?: ExecutionSafetyMode;
-    monthlyBudgetUsd?: number | null;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
     skillIds: string[];
@@ -624,9 +636,15 @@ export interface PartnerSettingsViewProps {
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
   embedded?: boolean;
+  inSettingsPage?: boolean;
+  hideTopHeader?: boolean;
+  hideBackButton?: boolean;
   onSectionSelected?: () => void;
   targetAgentId?: string;
   initialSection?: PartnerSettingSectionId;
+  sectionRequestSeq?: number;
+  focusTarget?: "memory";
+  initialMemoryFilter?: MemoryScopeFilter;
   startInCreateMode?: boolean;
   initialArchitectDraft?: PartnerArchitectDraft | null;
   initialProviderId?: string;
@@ -643,6 +661,7 @@ export interface PartnerSettingsViewProps {
   onViewPartnerTasks: (agentId: string) => void;
   onOpenRemoteApprovalSettings?: () => void;
   onOpenGlobalConnections?: () => void;
+  onOpenRuntimeSettings?: () => void;
   onShareAgent?: (agent: AgentProfile) => void;
 }
 
@@ -655,9 +674,15 @@ export function PartnerSettingsView({
   matterCountByAgent,
   probingCli,
   embedded = false,
+  inSettingsPage = false,
+  hideTopHeader = false,
+  hideBackButton = false,
   onSectionSelected,
   targetAgentId,
   initialSection = "general",
+  sectionRequestSeq,
+  focusTarget,
+  initialMemoryFilter,
   startInCreateMode,
   initialArchitectDraft,
   initialProviderId,
@@ -674,6 +699,7 @@ export function PartnerSettingsView({
   onViewPartnerTasks,
   onOpenRemoteApprovalSettings,
   onOpenGlobalConnections,
+  onOpenRuntimeSettings,
   onShareAgent,
 }: PartnerSettingsViewProps) {
   const { tr, locale, isEn } = useI18n();
@@ -709,7 +735,41 @@ export function PartnerSettingsView({
       : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
-  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const [advancedNavOpen, setAdvancedNavOpen] = useState(() => ADVANCED_SECTION_IDS.has(initialSection));
+  const memorySectionRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (ADVANCED_SECTION_IDS.has(activeSection)) {
+      setAdvancedNavOpen(true);
+    }
+  }, [activeSection]);
+  useEffect(() => {
+    if (!startInCreateMode && targetAgentId && agents.some((a) => a.id === targetAgentId)) {
+      setCreating(false);
+      setSelectedId(targetAgentId);
+    }
+  }, [targetAgentId, startInCreateMode, agents]);
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+      if (ADVANCED_SECTION_IDS.has(initialSection)) {
+        setAdvancedNavOpen(true);
+      }
+    }
+  }, [initialSection, sectionRequestSeq]);
+  useEffect(() => {
+    if (focusTarget !== "memory" || activeSection !== "workspace" || creating || !selectedId) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        memorySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [focusTarget, activeSection, creating, selectedId]);
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -763,6 +823,7 @@ export function PartnerSettingsView({
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
+  const [monthlyUsageByAgent, setMonthlyUsageByAgent] = useState<MonthlyUsageByAgent>({});
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
     !startInCreateMode && initialAgent?.defaultCwd?.trim() ? "custom" : "isolated"
   ));
@@ -785,12 +846,6 @@ export function PartnerSettingsView({
     tools: { name: string; description?: string }[];
     message: string;
   } | null>(null);
-  const [monthlySpendByAgent, setMonthlySpendByAgent] = useState<Record<string, {
-    inputTokens: number;
-    outputTokens: number;
-    estimatedCostUsd: number;
-    runCount: number;
-  }>>({});
   const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
   const [mcpIdInput, setMcpIdInput] = useState("");
   const [mcpNameInput, setMcpNameInput] = useState("");
@@ -821,6 +876,7 @@ export function PartnerSettingsView({
     setSandboxError(null);
     setSandboxResult(null);
     try {
+      const cleanSandboxModel = draft.cliModel.trim();
       const res = await workspaceRpc<{
         output: string;
         durationMs: number;
@@ -832,7 +888,8 @@ export function PartnerSettingsView({
         roleTitle: draft.roleTitle.trim(),
         systemPrompt: draft.systemPrompt,
         runtimeProviderId: draft.providerId,
-        runtimeModel: draft.cliModel.trim(),
+        runtimeModel: cleanSandboxModel,
+        ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -847,6 +904,7 @@ export function PartnerSettingsView({
     () => (creating ? undefined : agents.find((a) => a.id === selectedId) ?? agents[0]),
     [agents, creating, selectedId],
   );
+  const monthlyUsage = selectedAgent ? monthlyUsageByAgent[selectedAgent.id] : undefined;
 
   const refreshCatalogs = useCallback(async () => {
     try {
@@ -888,9 +946,9 @@ export function PartnerSettingsView({
       .catch(() => {
         if (!cancelled) setConnectorCount(0);
       });
-    void workspaceRpc<{ byAgent?: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> }>("usage_summary")
+    void workspaceRpc<{ byAgent?: MonthlyUsageByAgent }>("usage_summary")
       .then((res) => {
-        if (!cancelled && res?.byAgent) setMonthlySpendByAgent(res.byAgent);
+        if (!cancelled && res?.byAgent) setMonthlyUsageByAgent(res.byAgent);
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -1000,9 +1058,9 @@ export function PartnerSettingsView({
 
   const baselineDraft = useMemo(
     () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId, agents.length === 0)),
-    [selectedAgent, defaultProviderId, agents.length],
+    [selectedAgent, defaultProviderId, agents.length, externalProviders],
   );
-  const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
+  const isDirty = creating ? draft.providerId.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
   const sectionDirty = useMemo<Record<PartnerSettingSectionId, boolean>>(() => {
     if (creating) {
@@ -1014,8 +1072,7 @@ export function PartnerSettingsView({
         tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
         connectors: false,
         permissions: (
-          draft.executionSafetyMode !== "workspace_write"
-          || draft.monthlyBudgetUsd.trim().length > 0
+          draft.executionSafetyMode === "readonly"
           || draft.mcpPartnerAdmin
           || !draft.mcpTeam
         ),
@@ -1040,6 +1097,7 @@ export function PartnerSettingsView({
         || draft.providerId !== baselineDraft.providerId
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || draft.cliModel !== baselineDraft.cliModel
+        || draft.reasoningEffort !== baselineDraft.reasoningEffort
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
@@ -1052,7 +1110,6 @@ export function PartnerSettingsView({
       connectors: false,
       permissions: (
         draft.executionSafetyMode !== baselineDraft.executionSafetyMode
-        || draft.monthlyBudgetUsd !== baselineDraft.monthlyBudgetUsd
         || draft.mcpTeam !== baselineDraft.mcpTeam
         || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
       ),
@@ -1178,7 +1235,7 @@ export function PartnerSettingsView({
       setCwdMode(restored.defaultCwd.trim() ? "custom" : "isolated");
       lastCustomCwdRef.current = restored.defaultCwd.trim();
     }
-  }, [agents, creating, defaultProviderId, embedded, handleSelectAgent, onClose, selectedAgent]);
+  }, [agents, creating, defaultProviderId, embedded, externalProviders, handleSelectAgent, onClose, selectedAgent]);
 
   const handleSwitchCwdMode = useCallback((nextMode: "isolated" | "custom") => {
     setCwdError(null);
@@ -1259,15 +1316,18 @@ export function PartnerSettingsView({
 
   const handleSubmit = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
-    const trimmedName = draft.name.trim();
-    if (!trimmedName || !hasValidProvider || saving) return;
+    const trimmedName = draft.name.trim() || selectedAgent?.name?.trim() || "Keyline";
+    if (!hasValidProvider || saving) return;
     if (!creating && !isDirty) return;
 
     const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
-    const nextRuntimeOverride = withAgentPinProviderSlot(
-      withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
-      draft.pinProviderSlot,
+    const nextRuntimeOverride = withAgentReasoningEffort(
+      withAgentPinProviderSlot(
+        withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
+        draft.pinProviderSlot,
+      ),
+      draft.reasoningEffort,
     );
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
@@ -1296,9 +1356,6 @@ export function PartnerSettingsView({
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
           executionSafetyMode: draft.executionSafetyMode,
-          monthlyBudgetUsd: draft.monthlyBudgetUsd.trim() !== "" && Number.isFinite(Number(draft.monthlyBudgetUsd))
-            ? Math.max(0, Number(draft.monthlyBudgetUsd))
-            : null,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
           skillIds: draft.skillIds,
@@ -1353,7 +1410,7 @@ export function PartnerSettingsView({
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== "s") return;
-      if (!draft.name.trim() || !hasValidProvider || (!creating && !isDirty)) return;
+      if (!hasValidProvider || (!creating && !isDirty)) return;
       event.preventDefault();
       void handleSubmit();
     };
@@ -1601,12 +1658,10 @@ export function PartnerSettingsView({
 
   const previewPartnerIdentity = useMemo(() => ({
     id: creating ? undefined : selectedAgent?.id,
-    name: draft.name.trim() || selectedAgent?.name || tr("新伙伴", "New Partner"),
-    roleTitle: draft.roleTitle.trim() || selectedAgent?.roleTitle,
+    name: draft.name.trim() || selectedAgent?.name || tr("伙伴", "Partner"),
     description: draft.description.trim() || selectedAgent?.description,
-    isSecretary: creating ? agents.length === 0 : selectedAgent?.isSecretary,
     avatar: creating ? undefined : selectedAgent?.avatar,
-  }), [agents.length, creating, draft.description, draft.name, draft.roleTitle, selectedAgent, tr]);
+  }), [creating, draft.description, draft.name, selectedAgent, tr]);
 
   const resolvedDraftMofli = useMemo(() => {
     if (draft.avatarMofli) {
@@ -1615,9 +1670,7 @@ export function PartnerSettingsView({
     if (creating) {
       return designDistinctPartnerAppearance({
         name: previewPartnerIdentity.name,
-        roleTitle: previewPartnerIdentity.roleTitle,
         description: previewPartnerIdentity.description,
-        isSecretary: previewPartnerIdentity.isSecretary,
         existingPalette: existingTeamPalette,
       }).mofli as unknown as ReturnType<typeof resolvePartnerMofliConfig>;
     }
@@ -1642,12 +1695,12 @@ export function PartnerSettingsView({
         />
         <div className="pp-partner-nav-id-copy">
           <span className="pp-partner-nav-id-name">
-            {creating ? (draft.name.trim() || tr("新建伙伴", "New Partner")) : (draft.name.trim() || selectedAgent?.name || tr("伙伴", "Partner"))}
+            {creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}
           </span>
           <span className="pp-partner-nav-id-sub">
             {creating
               ? (selectedProvider ? runtimeShortLabel(selectedProvider) : tr("选择执行引擎", "Select a runtime"))
-              : `${selectedAgent?.roleTitle ? `${selectedAgent.roleTitle} · ` : ""}${runtimeShortLabel(selectedProviderLive)}`}
+              : runtimeShortLabel(selectedProviderLive)}
           </span>
         </div>
         {!creating && selectedAgent && (
@@ -1744,10 +1797,9 @@ export function PartnerSettingsView({
 
       <nav className="pp-chat-rail-scroll pp-partner-nav-scroll" aria-label={tr("设置分组导航", "Settings section navigation")}>
         {settingNavGroups.map((group) => {
-          const hasActiveChild = group.items.some((item) => item.id === activeSection);
           const hasDirtyChild = group.items.some((item) => sectionDirty[item.id]);
           const isCollapsible = Boolean(group.collapsible);
-          const expanded = !isCollapsible || advancedNavOpen || hasActiveChild || hasDirtyChild;
+          const expanded = !isCollapsible || advancedNavOpen;
           const badgeCount = isCollapsible
             ? group.items.filter((item) => Boolean(navBadges[item.id])).length
             : 0;
@@ -1762,6 +1814,9 @@ export function PartnerSettingsView({
                 >
                   <span>{group.group}</span>
                   <span className="pp-partner-nav-collapse-meta">
+                    {!expanded && hasDirtyChild && (
+                      <span className="pp-partner-nav-dirty" title={tr("有未保存更改", "Unsaved changes")} aria-hidden="true" />
+                    )}
                     {!expanded && badgeCount > 0 && (
                       <span className="pp-partner-nav-badge">{badgeCount}</span>
                     )}
@@ -1863,7 +1918,7 @@ export function PartnerSettingsView({
                           interactive
                         />
                         <div className="pp-mofli-quick-copy">
-                          <strong>{draft.name.trim() || selectedAgent?.name || tr("新伙伴", "New Partner")}</strong>
+                          <strong>{creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}</strong>
                           <span>
                             {draftAppearanceSummary
                               ? tr(
@@ -1907,21 +1962,9 @@ export function PartnerSettingsView({
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
                       <h3>{tr("基本资料", "Profile")}</h3>
+                      <span className="pp-set-hint">{tr("如需自定义昵称或称呼，可直接写在人设提示词中或在对话里告诉它记住", "To set a custom nickname or persona, write it in the system prompt or ask your partner to remember it")}</span>
                     </div>
                     <div className="pp-set-card">
-                      <div className="pp-set-row">
-                        <label className="pp-set-label" htmlFor="partner-name">{tr("名称", "Name")}</label>
-                        <input
-                          id="partner-name"
-                          type="text"
-                          className="pp-set-input"
-                          required
-                          autoFocus={creating}
-                          value={draft.name}
-                          placeholder={tr("自由起名，如：幕僚长、代码伙伴…", "Any name, e.g., Chief of Staff, Code Partner…")}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-                        />
-                      </div>
                       <div className="pp-set-row">
                         <label className="pp-set-label" htmlFor="partner-role">{tr("角色定位", "Role")}</label>
                         <input
@@ -1929,21 +1972,21 @@ export function PartnerSettingsView({
                           type="text"
                           className="pp-set-input"
                           value={draft.roleTitle}
-                          placeholder={tr("可选，如 Chief of Staff", "Optional, e.g., Chief of Staff")}
+                          placeholder={tr("可选，如 研发与产品搭档", "Optional, e.g., Engineering & Product Partner")}
                           onChange={(e) => setDraft((prev) => ({ ...prev, roleTitle: e.target.value }))}
                         />
                       </div>
                       <div className="pp-set-row pp-set-row-stack">
                         <div className="pp-set-row-stack-head">
                           <label className="pp-set-label" htmlFor="partner-desc">{tr("职责简介", "Responsibilities")}</label>
-                          <span className="pp-set-hint">{tr("派发任务未指定对象时据此自动匹配", "Used for auto-matching when no partner is specified for a task")}</span>
+                          <span className="pp-set-hint">{tr("简要记录长期关注领域与协作边界", "Briefly note core focus areas and collaboration preferences")}</span>
                         </div>
                         <textarea
                           id="partner-desc"
                           className="pp-set-textarea"
                           rows={2}
                           value={draft.description}
-                          placeholder={tr("简单描述这位伙伴擅长处理哪类事务…", "Briefly describe what kinds of matters this partner handles best…")}
+                          placeholder={tr("简单描述你的长期目标与常见工作场景…", "Briefly describe your ongoing goals and typical workflows…")}
                           onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
                         />
                       </div>
@@ -1952,58 +1995,71 @@ export function PartnerSettingsView({
 
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
-                      <h3>{tr("引擎与模型", "Runtime & Model")}</h3>
+                      <h3>{tr("全局主力引擎与模型", "Global Primary Runtime & Model")}</h3>
                     </div>
                     <div className="pp-set-card">
-                      <RuntimeEngineModelField
-                        providers={externalProviders}
-                        providerId={draft.providerId}
-                        modelId={draft.cliModel}
-                        onStaleModel={setStaleModel}
-                        pinProviderSlot={draft.pinProviderSlot}
-                        probingCli={probingCli}
-                        onDiscoverCli={onDiscoverCli}
-                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot) => {
-                          setDraft((prev) => ({
-                            ...prev,
-                            providerId: nextProviderId,
-                            pinProviderSlot: nextPinProviderSlot ?? false,
-                            cliModel: nextModelId,
-                          }));
-                        }}
-                      />
-                      {(() => {
-                        const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
-                        const engineHint = resolveSafetyModeEngineHint(draft.executionSafetyMode, boundProvider);
-                        return (
-                          <div className="pp-set-row">
-                            <div className="pp-set-label-wrap">
-                              <label className="pp-set-label" htmlFor="partner-general-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                              <SettingsInfoTip content={tr("控制该伙伴执行写文件、终端命令与越界操作时的默认审批策略；对话或任务输入框底部也可针对当前会话临时切换。", "Controls the default approval policy for file writes, shell commands, and out-of-scope actions; can also be overridden per session in the chat or task composer.")} />
-                              <span className="pp-set-hint">{engineHint}</span>
-                            </div>
-                            <div className="pp-set-control">
-                              <CapsuleSelect
-                                id="partner-general-safety-mode"
-                                className="pp-set-select"
-                                variant="compact"
-                                selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                                value={draft.executionSafetyMode}
-                                onChange={(e) => setDraft((prev) => ({
-                                  ...prev,
-                                  executionSafetyMode: e.target.value as ExecutionSafetyMode,
-                                }))}
+                      {!creating && onOpenRuntimeSettings ? (
+                        (() => {
+                          const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
+                          const effortLabel = draft.reasoningEffort
+                            ? formatReasoningEffortLabel(draft.reasoningEffort, isEn ? "en" : "zh")
+                            : "";
+                          const summaryParts = [
+                            boundProvider ? providerDisplayLabel(boundProvider) : (draft.providerId || tr("未配置", "Not configured")),
+                            draft.cliModel || tr("引擎默认模型", "Engine default model"),
+                            effortLabel,
+                          ].filter(Boolean);
+                          return (
+                            <div style={{ padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                                {boundProvider && <RuntimeEngineIcon provider={boundProvider} size={18} />}
+                                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                                  <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
+                                    {summaryParts.join(" · ")}
+                                  </span>
+                                  <span className="pp-set-hint">
+                                    {tr(
+                                      "统一由「设置 → 执行引擎」维护，避免多处配置冲突；任意任务与空间仍可随时独立覆盖。",
+                                      "Managed centrally in Settings → Runtimes; individual tasks and Spaces can still override anytime.",
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="glass"
+                                size="small"
+                                onClick={onOpenRuntimeSettings}
                               >
-                                {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                                  <option key={mode} value={mode}>
-                                    {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                                  </option>
-                                ))}
-                              </CapsuleSelect>
+                                {tr("前往执行引擎设置修改 →", "Change in Runtime Settings →")}
+                              </Button>
                             </div>
-                          </div>
-                        );
-                      })()}
+                          );
+                        })()
+                      ) : (
+                        <RuntimeEngineModelField
+                          providers={externalProviders}
+                          providerId={draft.providerId}
+                          modelId={draft.cliModel}
+                          reasoningEffort={draft.reasoningEffort}
+                          showReasoningControl
+                          onStaleModel={setStaleModel}
+                          pinProviderSlot={draft.pinProviderSlot}
+                          probingCli={probingCli}
+                          onDiscoverCli={onDiscoverCli}
+                          onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              providerId: nextProviderId,
+                              pinProviderSlot: nextPinProviderSlot ?? false,
+                              cliModel: nextModelId,
+                              reasoningEffort: extras?.reasoningEffort !== undefined
+                                ? extras.reasoningEffort
+                                : prev.reasoningEffort,
+                            }));
+                          }}
+                        />
+                      )}
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         if (!boundProvider) return null;
@@ -2031,8 +2087,8 @@ export function PartnerSettingsView({
                             {!providerSupportsMcp(boundProvider) && (
                               <span className="pp-set-hint">
                                 {tr(
-                                  "提示：该引擎暂不支持 MCP 工具注入，多伙伴协作、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
-                                  "Tip: This runtime does not yet support MCP tool injection, so multi-partner collaboration, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
+                                  "提示：该引擎暂不支持 MCP 工具注入，跨空间参考、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
+                                  "Tip: This runtime does not yet support MCP tool injection, so cross-space context, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                                 )}
                               </span>
                             )}
@@ -2108,7 +2164,7 @@ export function PartnerSettingsView({
                       </div>
                     ) : (
                       <div className="pp-tier-foot-links">
-                        <span className="pp-set-hint">{tr("需要单独微调目录、预算或沙盒策略？", "Need to fine-tune directory, budget, or sandbox policies individually?")}</span>
+                        <span className="pp-set-hint">{tr("需要单独微调目录或沙盒策略？", "Need to fine-tune directory or sandbox policies individually?")}</span>
                         <div className="pp-tier-custom-links">
                           <button
                             type="button"
@@ -2217,7 +2273,7 @@ export function PartnerSettingsView({
                         className="pp-set-prompt"
                         rows={12}
                         value={draft.systemPrompt}
-                        placeholder={tr("定义这位伙伴的身份、沟通风格与执行原则…", "Define this partner's identity, communication style, and working principles…")}
+                        placeholder={tr("定义伙伴的人设、昵称称呼、沟通风格与执行原则…", "Define your partner's persona, optional nickname, communication style, and working principles…")}
                         onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
                       />
                     </div>
@@ -2541,84 +2597,45 @@ export function PartnerSettingsView({
                   <div className="pp-set-card">
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                        <SettingsInfoTip content={tr("统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的默认沙盒与审批方式；在伙伴对话与任务输入框底部也可针对当前会话随时切换。", "Controls the default sandbox and approval mode across Codex, Claude Code, Antigravity, ACP, and other runtimes. Can also be switched per session in the chat or task composer.")} />
+                        <label className="pp-set-label" htmlFor="partner-readonly-only">{tr("严格只读限制", "Strict Read-Only Restriction")}</label>
+                        <SettingsInfoTip content={tr("开启后，该伙伴在所有任务与外部消息通道中均仅限只读分析，禁止写文件与执行写命令（未开启时默认采用「帮我批准」，可在单个任务中按需切换）。", "When enabled, this Partner stays strictly read-only across all tasks and external channels, blocking file writes and write commands (otherwise defaults to Auto Review, switchable per task).")} />
                         <span className="pp-set-hint">
-                          {resolveSafetyModeEngineHint(
-                            draft.executionSafetyMode,
-                            externalProviders.find((p) => p.id === draft.providerId),
-                          )}
+                          {draft.executionSafetyMode === "readonly"
+                            ? tr("已锁定只读：在任务与外部通道中也禁止写文件与执行写命令", "Locked read-only: blocks file writes and write commands across tasks and external channels")
+                            : tr("默认采用「帮我批准」推进任务，可在单个任务内按需切换安全级别", "Runs tasks with Auto Review by default; switchable per task")}
                         </span>
                       </div>
                       <div className="pp-set-control">
-                        <CapsuleSelect
-                          id="partner-safety-mode"
-                          className="pp-set-select"
-                          variant="compact"
-                          selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                          value={draft.executionSafetyMode}
+                        <Switch
+                          id="partner-readonly-only"
+                          checked={draft.executionSafetyMode === "readonly"}
                           onChange={(e) => setDraft((prev) => ({
                             ...prev,
-                            executionSafetyMode: e.target.value as ExecutionSafetyMode,
+                            executionSafetyMode: e.target.checked ? "readonly" : "auto_approve",
                           }))}
-                        >
-                          {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                            <option key={mode} value={mode}>
-                              {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                            </option>
-                          ))}
-                        </CapsuleSelect>
-                      </div>
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-monthly-budget">{tr("月度预算上限（USD）", "Monthly Budget Limit (USD)")}</label>
-                        <SettingsInfoTip content={tr("设置后，当该伙伴本月累计成本达到上限时，系统会在运行前自动弹出审批卡征得你同意；留空表示不设上限。", "When set, Keyline prompts for your approval before running once this partner reaches the monthly cost cap. Leave blank for no limit.")} />
-                      </div>
-                      <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        {selectedAgent && monthlySpendByAgent[selectedAgent.id] && (
-                          <span className="pp-set-hint">
-                            {tr(
-                              "本月已用 ${cost}（{runs} 次）",
-                              "Spent ${cost} this month ({runs} {runUnit})",
-                              {
-                                cost: monthlySpendByAgent[selectedAgent.id]!.estimatedCostUsd.toFixed(2),
-                                runs: monthlySpendByAgent[selectedAgent.id]!.runCount,
-                                runUnit: monthlySpendByAgent[selectedAgent.id]!.runCount === 1 ? "run" : "runs",
-                              },
-                            )}
-                          </span>
-                        )}
-                        <input
-                          id="partner-monthly-budget"
-                          type="number"
-                          min={0}
-                          step={0.5}
-                          className="pp-set-input pp-set-input-mono"
-                          style={{ width: 110 }}
-                          value={draft.monthlyBudgetUsd}
-                          placeholder={tr("不限", "Unlimited")}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, monthlyBudgetUsd: e.target.value }))}
                         />
                       </div>
                     </div>
+                    {monthlyUsage && (
+                      <div className="pp-set-row">
+                        <span className="pp-set-label">{tr("本月用量", "This Month's Usage")}</span>
+                        <span className="pp-set-hint">
+                          {tr(
+                            "API 费用 ${cost} · {runs} 次",
+                            "API cost ${cost} · {runs} {runUnit}",
+                            {
+                              cost: monthlyUsage.estimatedCostUsd.toFixed(2),
+                              runs: monthlyUsage.runCount,
+                              runUnit: monthlyUsage.runCount === 1 ? "run" : "runs",
+                            },
+                          )}
+                        </span>
+                      </div>
+                    )}
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许与其他 AI 伙伴协作", "Allow collaboration with other AI partners")}</label>
-                        <SettingsInfoTip content={tr("支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通。", "Allows breaking down subtasks, handing off work to other partners, and communicating in collaboration threads.")} />
-                      </div>
-                      <div className="pp-set-control">
-                        <Switch
-                          id="partner-mcp-team"
-                          checked={draft.mcpTeam}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, mcpTeam: e.target.checked }))}
-                        />
-                      </div>
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-mcp-admin">{tr("允许创建与装配伙伴", "Allow Creating & Configuring Partners")}</label>
-                        <SettingsInfoTip content={tr("可读写共享技能库与外部 MCP 目录，并招募或配置其他伙伴（空间首个伙伴默认开启）。", "Can read/write the shared skills catalog and external MCP directory, and create or configure other partners (enabled by default for the first partner in a space).")} />
+                        <label className="pp-set-label" htmlFor="partner-mcp-admin">{tr("允许管理技能、MCP 与伙伴配置", "Allow Managing Skills, MCP & Partner Config")}</label>
+                        <SettingsInfoTip content={tr("可读写共享技能库与外部 MCP 目录，并协助调整我的伙伴配置（默认开启）。", "Can read/write the shared skills catalog and external MCP directory, and update your Partner configuration (enabled by default).")} />
                       </div>
                       <div className="pp-set-control">
                         <Switch
@@ -2765,7 +2782,7 @@ export function PartnerSettingsView({
                                 <div className="pp-cwd-title-row">
                                   <span className="pp-cwd-name">{tr("保存后自动创建专属隔离目录", "Dedicated isolated folder created on save")}</span>
                                 </div>
-                                <span className="pp-cwd-path">{tr("位于当前空间的 agents 目录下，与其他伙伴文件相互独立", "Located under the current space's agents directory, isolated from other partners' files")}</span>
+                                <span className="pp-cwd-path">{tr("位于当前工作区的托管目录下，用于存放伙伴的长期文件与产出", "Located under the current workspace's managed directory for your partner's files and outputs")}</span>
                               </>
                             ) : (
                               <span className="pp-cwd-path">{tr("正在读取伙伴专属目录…", "Loading partner folder…")}</span>
@@ -2875,6 +2892,15 @@ export function PartnerSettingsView({
                       )}
                     </div>
                   </div>
+                  {!creating && selectedAgent && (
+                    <div ref={memorySectionRef} className="pp-set-card">
+                      <PartnerMemoryPanel
+                        agent={selectedAgent}
+                        compact
+                        initialFilter={initialMemoryFilter}
+                      />
+                    </div>
+                  )}
                 </div>
                 );
               })()}
@@ -3027,7 +3053,7 @@ export function PartnerSettingsView({
                       <Button
                         variant="filled"
                         className="agent-modal-primary pp-partner-save-btn"
-                        disabled={saving || !draft.name.trim() || !hasValidProvider}
+                        disabled={saving || !hasValidProvider}
                         onClick={() => { void handleSubmit(); }}
                       >
                         {saving
@@ -3179,7 +3205,7 @@ export function PartnerSettingsView({
             </>
           )}
           <p className="pp-set-hint" style={{ margin: "2px 0 0" }}>
-            {tr("环境变量与请求头密钥会自动存入系统钥匙串（Keychain），不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the system Keychain rather than in plaintext in the local database.")}
+            {tr("环境变量与请求头密钥会自动存入{store}，不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the {store} rather than in plaintext in the local database.", { store: osCredentialStoreInline() })}
           </p>
           {mcpTestResult && (
             <div
@@ -3211,6 +3237,77 @@ export function PartnerSettingsView({
     </>
   );
 
+  if (inSettingsPage) {
+    const allNavItems = settingNavGroups.flatMap((group) => group.items);
+    return (
+      <div className="pp-partner-in-settings">
+        <div className="pp-partner-settings-bar">
+          <div className="pp-partner-settings-bar-head">
+            <div className="pp-partner-settings-bar-id">
+              <PartnerAvatar
+                agent={previewPartnerIdentity}
+                mofliConfig={resolvedDraftMofli}
+                size="sm"
+                dotState={!creating && selectedAgent ? selectedStatus : undefined}
+              />
+              <div className="pp-partner-nav-id-copy">
+                <span className="pp-partner-nav-id-name">
+                  {creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}
+                </span>
+                <span className="pp-partner-nav-id-sub">
+                  {creating
+                    ? (selectedProvider ? runtimeShortLabel(selectedProvider) : tr("选择执行引擎", "Select a runtime"))
+                    : runtimeShortLabel(selectedProviderLive)}
+                </span>
+              </div>
+            </div>
+            {!creating && selectedAgent && (
+              <div className="pp-partner-settings-bar-actions">
+                <Button variant="glass" size="small" onClick={() => onOpenNewTask(selectedAgent.id)}>
+                  {tr("派发新任务", "New Task")}
+                </Button>
+                <Button variant="text" size="small" onClick={() => onViewPartnerTasks(selectedAgent.id)}>
+                  {selectedMatterCount > 0
+                    ? tr("参与任务 ({count})", "Tasks ({count})", { count: selectedMatterCount })
+                    : tr("参与任务", "Tasks")}
+                </Button>
+              </div>
+            )}
+          </div>
+          <nav className="pp-partner-settings-tabs" role="tablist" aria-label={tr("伙伴配置分页", "Partner configuration sections")}>
+            {allNavItems.map((item) => {
+              const isActive = activeSection === item.id;
+              const badge = navBadges[item.id];
+              const dirty = sectionDirty[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className="pp-partner-settings-tab"
+                  data-active={isActive || undefined}
+                  onClick={() => {
+                    if (ADVANCED_SECTION_IDS.has(item.id)) setAdvancedNavOpen(true);
+                    handleSelectSection(item.id);
+                    onSectionSelected?.();
+                  }}
+                >
+                  <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>
+                  <span>{item.label}</span>
+                  {dirty && <span className="pp-partner-nav-dirty" title={tr("有未保存更改", "Unsaved changes")} aria-hidden="true" />}
+                  {badge && <span className="pp-partner-nav-badge">{badge}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+        {stageNode}
+        {modalsNode}
+      </div>
+    );
+  }
+
   if (embedded) {
     return (
       <>
@@ -3223,25 +3320,16 @@ export function PartnerSettingsView({
 
   return (
     <div className="pp-view-shell">
-      <DeskHeader
-        leading={selectedAgent ? (
-          <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
-            {tr("← 返回对话", "← Back to Chat")}
-          </Button>
-        ) : undefined}
-        title={creating
-          ? tr("新建伙伴", "New Partner")
-          : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
-        actions={(
-          <Button
-            variant="glass"
-            disabled={creating}
-            onClick={handleStartCreate}
-          >
-            {tr("+ 新建伙伴", "+ New Partner")}
-          </Button>
-        )}
-      />
+      {!hideTopHeader && (
+        <DeskHeader
+          leading={!hideBackButton && selectedAgent ? (
+            <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
+              {tr("← 返回伙伴", "← Back to Partners")}
+            </Button>
+          ) : undefined}
+          title={tr("我的伙伴 · 配置", "My Partner · Settings")}
+        />
+      )}
 
       <div className="pp-partner-layout">
         {settingsNavRail}

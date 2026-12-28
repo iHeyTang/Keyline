@@ -20,7 +20,7 @@ const result = await build({
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
   },
   bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
-  loader: { ".css": "empty", ".svg": "dataurl" },
+  loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl" },
   plugins: [{
     name: "ssr-ui",
     setup(ctx) {
@@ -93,19 +93,26 @@ test("native device remarks survive reconnects, clear on sign-out and never bloc
   }
 });
 
-test("native selection only opens other computers and keeps the local host selected", () => {
+test("native selection defaults to All computers when peers exist, opens peers, and keeps local switchable", () => {
   const opened = [];
+  const scopes = [];
   const data = {
     ...localStatus, devices: [browser, office, home, { ...office, deviceId: "phone", platform: "ios" }],
     remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
   };
-  const menu = nativeComputerMenu(data, d => opened.push(d));
+  const menu = nativeComputerMenu(data, d => opened.push(d), undefined, {
+    activeScope: "all",
+    selectScope: s => scopes.push(s),
+  });
   assert.deepEqual(menu.options.map(d => d.deviceId), ["home", "office"]);
-  assert.equal(menu.shortName, desktopComputerMenu({ ...snapshot, devices: data.devices }, true).shortName);
+  assert.equal(menu.supportsAllOption, true);
+  assert.equal(menu.activeId, "__all__");
+  assert.match(menu.shortName, /全部设备|All computers/);
   for (const id of ["home", "web", "phone", "missing", "office"]) menu.select(id);
+  assert.deepEqual(scopes, ["local"]);
   assert.deepEqual(opened, [office]);
-  assert.equal(menu.activeId, "home");
   const view = renderLocal(data);
+  assert.match(view, /data-computer-id="__all__"/);
   assert.match(view, /kl-workstation-request/);
   assert.match(view, /办公室 MacBook Pro/);
   assert.doesNotMatch(view, /Browser/);
@@ -127,13 +134,14 @@ test("an empty team directory accepts invitations inline with creation below, an
   assert.doesNotMatch(error, /kl-team-invite/);
 });
 
-test("team management opens on membership with shared files and resources independent of billing", () => {
+test("team management opens on membership with shared resources independent of billing", () => {
   const teams = [{ id: "lab", name: "Lab", myRole: "owner", memberCount: 2, templateCount: 7 }];
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.match(detail, /aria-pressed="false"[^>]*>(共享视图|Shared views)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
-  assert.match(detail, /共享文件|>Files</);
+  assert.doesNotMatch(detail, /共享文件|>Files</);
   assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
   assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
@@ -143,12 +151,12 @@ test("team management opens on membership with shared files and resources indepe
   const oldTab = view({initialTab: "plan", personalSharing: true});
   assert.match(oldTab, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
   assert.doesNotMatch(oldTab, /团队编号|Team ID|席位|套餐|[Ss]eats|[Pp]lans/);
-  assert.match(oldTab, /资源和文件归分享者|Members own what they share/);
+  assert.match(oldTab, /归分享者所有|Members own what they share/);
   const membership = personalSharing => renderToStaticMarkup(React.createElement(SpaceMembersSection, {
     cloudSignedIn: true, personalSharing, organization: { id: "lab", cloudSpaceId: "lab", cloudSpaceRole: "member" },
   }));
-  assert.match(membership(true), /资源和文件归分享者|Members own what they share/);
-  assert.doesNotMatch(membership(false), /资源和文件归分享者|Members own what they share/);
+  assert.match(membership(true), /归分享者所有|Members own what they share/);
+  assert.doesNotMatch(membership(false), /归分享者所有|Members own what they share/);
   assert.doesNotMatch(membership(true), /生成邀请链接|Invite Link/);
 });
 
@@ -160,9 +168,8 @@ test("desktop shows even a single computer in the existing switcher without an e
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true, devices: [office, browser] };
   assert.equal(desktopComputerMenu(offline, true).shortName, office.name);
   assert.match(bar(offline), /办公室 MacBook Pro/);
-  assert.doesNotMatch(bar({ ...offline, offlineRecordsReady: false }), /暂无保存的记录|No saved records/);
-  assert.match(bar(offline), /暂无保存的记录|No saved records/);
-  assert.match(bar({ ...offline, lastRecordAt: office.lastSeenAt }), /上次记录|Saved /);
+  assert.match(bar(offline), /实时连接|connect live/);
+  assert.doesNotMatch(bar(offline), /上次记录|Saved |暂无保存的记录|No saved records/);
 });
 
 test("desktop browser shares one menu between computers and the selected computer's workspaces", () => {
@@ -171,7 +178,8 @@ test("desktop browser shares one menu between computers and the selected compute
   const html = popup(data, orgs);
   assert.equal(bar(data), "");
   assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, 1);
-  assert.equal((html.match(/data-computer-id=/g) ?? []).length, 2);
+  assert.equal((html.match(/data-computer-id=/g) ?? []).length, 3);
+  assert.match(html, /data-computer-id="__all__"/);
   assert.match(html, /家里 Mac mini/);
   assert.match(html, /办公室 MacBook Pro/);
   assert.doesNotMatch(html, /Browser/);
@@ -187,11 +195,13 @@ test("desktop browser shares one menu between computers and the selected compute
   assert.match(popup(snapshot, orgs), /data-computer-switcher/);
 });
 
-test("desktop browser keeps unavailable targets explicit and team invitations independent", () => {
-  const choosing = { ...snapshot, workstation: null, workstationState: "choose", devices: [home, office] };
-  assert.equal(desktopComputerMenu(choosing, true).openInitially, true);
-  assert.equal(desktopComputerMenu(choosing, false).openInitially, false);
-  const invalid = { ...choosing, workstationState: "unavailable", devices: [home] };
+test("desktop browser defaults to all devices without forcing a picker and keeps unavailable targets explicit", () => {
+  const allDevices = { ...snapshot, workstation: null, workstationState: "all", devices: [home, office] };
+  assert.equal(desktopComputerMenu(allDevices, true).openInitially, false);
+  assert.equal(desktopComputerMenu(allDevices, true).activeId, "__all__");
+  assert.equal(bar(allDevices), "");
+  assert.match(popup(allDevices, []), /data-computer-id="__all__"/);
+  const invalid = { ...allDevices, workstationState: "unavailable", devices: [home] };
   assert.equal(desktopComputerMenu(invalid, true).activeId, undefined);
   assert.match(popup(invalid, []), /data-computer-id="home"/);
   for (const state of ["none", "error", "unsupported", "unavailable"]) {
@@ -272,12 +282,9 @@ test("mobile Me offers team management before joining a team and shows the count
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true };
-  const pending = { bridge: { ...offline, offlineRecordsReady: false } };
-  assert.doesNotMatch(renderMobile(MobileComputerNotice, pending), /暂无保存的记录|No saved records/);
-  const queued = { bridge: offline, matters: [{ task: { cloudQueued: true } }] };
-  assert.match(renderMobile(MobileComputerNotice, queued), /已排队|Queued tasks/);
-  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /暂无保存的记录|No saved records/);
-  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /暂不可审批|Approvals paused/);
+  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /电脑离线.*实时连接|Computer offline.*connect live/);
+  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /电脑离线.*处理审批|Computer offline.*approvals/);
+  assert.doesNotMatch(renderMobile(MobileComputerNotice, { bridge: offline }), /已排队|Queued tasks|暂无保存的记录|No saved records/);
   const unavailable = {
     bridge: { ...snapshot, workstationState: "unavailable", workstation: null },
   };
@@ -318,4 +325,19 @@ test("explicit computer labels take priority, preserve model suffixes and leave 
   assert.match(renderMobile(MobileComputerMenu, { bridge: data, workstations: [labeled], computerLabel: label }), />剪辑 Mac mini</);
   assert.match(popup({ ...data, devices: [labeled, { ...office, deviceId: "other-4321", remark: labeled.remark }] }, []), /4321/);
   assert.equal(shortComputerName(home, [home, { ...office, remark: "家里" }]), home.name);
+});
+
+test("freeRemoteAccess keeps peer computers and remote approval badges available even without Personal Cloud", () => {
+  const opened = [];
+  const menu = nativeComputerMenu({
+    ...localStatus,
+    personalCloudEnabled: false,
+    freeRemoteAccess: true,
+    devices: [home, office],
+    remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
+  }, d => opened.push(d));
+  assert.deepEqual(menu.options.map(device => device.deviceId), ["home", "office"]);
+  assert.deepEqual([...menu.approvalDeviceIds], [office.deviceId]);
+  menu.select(office.deviceId);
+  assert.deepEqual(opened, [office]);
 });

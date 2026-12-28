@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isIssueMaintenanceDocumentPath, verifyIssueMaintenance } from "./issue-maintenance-verification.ts";
+import {
+  isIssueMaintenanceDocumentPath, prepareIssueMaintenanceRebaseline, verifyIssueMaintenance,
+} from "./issue-maintenance-verification.ts";
 
 const sandboxAvailable = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 const canEnterSandbox = sandboxAvailable && spawnSync("/usr/bin/sandbox-exec", [
   "-p", "(version 1) (allow default)", "/bin/sh", "-c", "exit 0",
 ], { stdio: "ignore" }).status === 0;
 const regression = "grep -q '^fixed$' README.md; case $? in 0) exit 0;; 1) echo KEYLINE_REGRESSION_FAILED; exit 1;; *) exit 2;; esac";
+const publicUrl = "https://github.example/owner/docs.git";
 
-function fixture(t) {
+function fixture(t, attributes) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "keyline-issue-verification-test-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "repo");
@@ -25,7 +29,9 @@ function fixture(t) {
   git(cwd, "config", "user.name", "Fixture");
   git(cwd, "config", "user.email", "fixture@example.invalid");
   writeFileSync(join(cwd, "README.md"), "original\n");
+  writeFileSync(join(cwd, "README.en.md"), "original in English\n");
   writeFileSync(join(cwd, "package.json"), "{}\n");
+  if (attributes) writeFileSync(join(cwd, ".gitattributes"), attributes);
   git(cwd, "add", ".");
   git(cwd, "commit", "-m", "Public baseline");
   const base = git(cwd, "rev-parse", "HEAD");
@@ -39,7 +45,16 @@ function fixture(t) {
   };
   const verify = (head, command = regression, signal = new AbortController().signal) =>
     verifyIssueMaintenance(workspace, base, head, command, () => {}, signal);
-  return { root, directory, commit, verify };
+  const publicCommit = (change) => {
+    change(cwd);
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", "Advance public main");
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const prepare = (oldBase, oldHead, newBase, files = ["README.md"], command = regression, checkout = oldHead) =>
+    prepareIssueMaintenanceRebaseline(workspace, publicUrl, oldBase, oldHead, newBase, files, command, () => {},
+      new AbortController().signal, checkout);
+  return { root, cwd, directory, workspace, base, git, commit, verify, publicCommit, prepare };
 }
 
 test("automated maintenance only accepts regular Markdown scope by path", () => {
@@ -116,4 +131,121 @@ test("the identical trusted assertion is red on base and green on head in separa
   await assert.rejects(verify(change, "exit 127"), /基线未得到预期/);
   await assert.rejects(verify(change, 'printf "%s\\n" KEYLINE_REGRESSION_FAILED; exit 1'), /候选未得到预期/);
   await assert.rejects(verify(change, regression, AbortSignal.abort()));
+});
+
+test("rebaseline verifies and retains a deterministic merge without moving the checked-out branch", {
+  skip: !canEnterSandbox,
+}, async (t) => {
+  const { cwd, directory, workspace, base, git, commit, publicCommit, prepare } = fixture(t);
+  writeFileSync(join(directory, "README.md"), "fixed\n");
+  const fix = commit();
+  const main = publicCommit((repo) => writeFileSync(join(repo, "package.json"), '{"latest":true}\n'));
+  const candidate = await prepare(base, fix, main);
+  assert.equal(git(cwd, "show", "-s", "--format=%P", candidate), fix + " " + main);
+  assert.equal(git(cwd, "show", candidate + ":package.json"), '{"latest":true}');
+  assert.equal(git(cwd, "diff", "--name-only", main, candidate), "README.md");
+  assert.equal(await prepare(base, fix, main), candidate);
+  assert.equal(git(cwd, "rev-parse", "refs/keyline/issue-maintenance/" + workspace.branch + "/" + candidate), candidate);
+
+  const next = publicCommit((repo) => writeFileSync(join(repo, "package.json"), '{"latest":2}\n'));
+  const rebasedAgain = await prepare(main, candidate, next, ["README.md"], regression, fix);
+  assert.equal(git(cwd, "show", "-s", "--format=%P", rebasedAgain), candidate + " " + next);
+  assert.equal(git(cwd, "show", rebasedAgain + ":package.json"), '{"latest":2}');
+  assert.equal(git(directory, "rev-parse", "HEAD"), fix);
+  assert.equal(git(directory, "branch", "--show-current"), workspace.branch);
+  assert.equal(git(directory, "status", "--porcelain"), "");
+});
+
+test("rebaseline rejects conflicts even with union attributes or local merge drivers", {
+  skip: !sandboxAvailable,
+}, async (t) => {
+  const { root, cwd, directory, base, git, commit, publicCommit, prepare } = fixture(t, "README.md merge=union\n");
+  const sentinel = join(root, "driver-ran");
+  writeFileSync(join(directory, "README.md"), "fixed\n");
+  const fix = commit();
+  const main = publicCommit((repo) => writeFileSync(join(repo, "README.md"), "a conflicting rewrite\n"));
+  git(cwd, "config", "merge.union.driver", "/usr/bin/touch " + sentinel);
+  await assert.rejects(prepare(base, fix, main), /无法干净合并/);
+  assert.equal(existsSync(sentinel), false);
+  assert.equal(git(directory, "rev-parse", "HEAD"), fix);
+  assert.equal(git(cwd, "for-each-ref", "refs/keyline/issue-maintenance"), "");
+});
+
+test("fetches the policy's target branch and rejects it moving beyond the pinned SHA", {
+  skip: !sandboxAvailable,
+}, async (t) => {
+  const { root, cwd, directory, workspace, base, git, commit, prepare } = fixture(t);
+  const publicRepo = join(root, "public-repo");
+  git(cwd, "clone", "--no-local", cwd, publicRepo);
+  workspace.baseBranch = "release/docs";
+  git(publicRepo, "branch", "-m", workspace.baseBranch);
+  git(publicRepo, "config", "user.name", "Fixture");
+  git(publicRepo, "config", "user.email", "fixture@example.invalid");
+  writeFileSync(join(directory, "README.md"), "fixed\n");
+  const fix = commit();
+  writeFileSync(join(publicRepo, "package.json"), '{"latest":1}\n');
+  git(publicRepo, "commit", "-am", "Pin public main");
+  const pinned = git(publicRepo, "rev-parse", "HEAD");
+  writeFileSync(join(publicRepo, "package.json"), '{"latest":2}\n');
+  git(publicRepo, "commit", "-am", "Advance public main again");
+  const latest = git(publicRepo, "rev-parse", "HEAD");
+  assert.throws(() => git(cwd, "cat-file", "-e", pinned));
+
+  const originalExec = childProcess.execFile;
+  const transport = t.mock.method(childProcess, "execFile", (file, args, ...options) => {
+    if (!args.includes(publicUrl)) return originalExec(file, args, ...options);
+    assert.ok(args.includes("protocol.allow=never"));
+    assert.ok(args.includes("protocol.https.allow=always"));
+    assert.ok(args.includes("refs/heads/release/docs:refs/keyline/public-base"));
+    const localArgs = args.map((arg) => {
+      if (arg === publicUrl) return publicRepo;
+      if (arg === "protocol.https.allow=always") return "protocol.file.allow=always";
+      return arg;
+    });
+    return originalExec(file, localArgs, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(prepare(base, fix, pinned), /公开目标分支在获取期间再次变化/);
+    assert.equal(git(cwd, "show", latest + ":package.json"), '{"latest":2}');
+    assert.equal(git(cwd, "rev-parse", "main"), base);
+    assert.equal(git(cwd, "for-each-ref", "refs/keyline"), "");
+  } finally {
+    transport.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("rebaseline rejects non-descendant public main and a change to the verified document set", {
+  skip: !sandboxAvailable,
+}, async (t) => {
+  const { cwd, directory, base, git, commit, publicCommit, prepare } = fixture(t);
+  writeFileSync(join(directory, "README.md"), "fixed\n");
+  writeFileSync(join(directory, "README.en.md"), "fixed in English\n");
+  const fix = commit();
+  const diverged = git(cwd, "commit-tree", base + "^{tree}", "-m", "Unrelated root");
+  const expected = ["README.md", "README.en.md"];
+  await assert.rejects(prepare(base, fix, diverged, expected), /merge-base/);
+  const main = publicCommit((repo) => writeFileSync(join(repo, "README.en.md"), "fixed in English\n"));
+  await assert.rejects(prepare(base, fix, main, expected), /改动范围与原修复不一致/);
+  await assert.rejects(prepare(base, fix, main), /改动范围与原修复不一致/);
+  assert.equal(git(cwd, "for-each-ref", "refs/keyline/issue-maintenance"), "");
+});
+
+test("only a previously retained merge may be used for a subsequent rebaseline", {
+  skip: !sandboxAvailable,
+}, async (t) => {
+  const { cwd, directory, base, git, commit, verify, publicCommit, prepare } = fixture(t);
+  writeFileSync(join(directory, "README.md"), "fixed\n");
+  const fix = commit();
+  const main = publicCommit((repo) => writeFileSync(join(repo, "package.json"), '{"latest":true}\n'));
+  git(directory, "merge", "--no-ff", "--no-edit", main);
+  const unverified = git(directory, "rev-parse", "HEAD");
+  const next = publicCommit((repo) => writeFileSync(join(repo, "package.json"), '{"latest":2}\n'));
+  await assert.rejects(verify(unverified), /包含合并提交/);
+  await assert.rejects(prepare(base, unverified, next), /包含合并提交/);
+  git(directory, "checkout", "--detach", fix);
+  git(directory, "branch", "-f", "fix-fixture", fix);
+  git(directory, "checkout", "fix-fixture");
+  await assert.rejects(prepare(main, unverified, next, ["README.md"], regression, fix), /找不到上一次通过验证/);
 });

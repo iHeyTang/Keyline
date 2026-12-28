@@ -8,14 +8,6 @@ import type {
 import { tr } from "./i18n.ts";
 import { MATTER_PHASE_META } from "./matter-phase-meta.ts";
 
-export type TasksWorkbenchView =
-  | "my_turn"
-  | "in_progress"
-  | "waiting"
-  | "automations"
-  | "closed"
-  | "all";
-
 export type { MatterInteractionState };
 
 export interface MatterInteractionContext {
@@ -89,10 +81,9 @@ export function canMarkMatterComplete(state: MatterInteractionState): boolean {
   return state === "needs_review" || state === "waiting";
 }
 
-// After confirmation, the card is a receipt. Subsequent turns use the ordinary task controls.
-export function isPartnerSetupPending(matter: MatterSummary): boolean {
-  const creation = matter.task.partnerCreation;
-  return Boolean(creation && !creation.replyRunId && creation.phase !== "saved");
+// Legacy compatibility helper kept for callers; partner creation flow has been removed in Single Partner mode.
+export function isPartnerSetupPending(_matter: MatterSummary): boolean {
+  return false;
 }
 
 /**
@@ -188,6 +179,119 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
   };
 }
 
+export function getMatterAutomationRuleKeyOrNull(
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
+): string | null {
+  if (matter.signalOrigin?.flowId) {
+    return `signal_flow:${matter.signalOrigin.flowId}`;
+  }
+  const src = matter.task.automationSource
+    ?? (matter.task.scheduleId ? { kind: "schedule" as const, ruleId: matter.task.scheduleId } : null);
+  return src ? `${src.kind}:${src.ruleId}` : null;
+}
+
+export function isAutomatedMatter(
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
+): boolean {
+  return Boolean(matter.signalOrigin?.flowId || matter.task.automationSource || matter.task.scheduleId);
+}
+
+/**
+ * Automated runs (schedules, folder/repo watchers, signal flows) stay out of the
+ * primary manual task list until the user intervenes with a follow-up (which
+ * promotes the matter into the main working set).
+ */
+export function isCollapsedAutomationMatter(
+  matter: Pick<MatterSummary, "task" | "userIntervened"> & Partial<Pick<MatterSummary, "signalOrigin">>,
+): boolean {
+  if (matter.userIntervened) return false;
+  return isAutomatedMatter(matter);
+}
+
+export interface TaskRailAutomatedSummary {
+  total: number;
+  decisionCount: number;
+  interruptedCount: number;
+  urgentCount: number;
+  newReplyCount: number;
+  viewedPendingCount: number;
+  inProgressCount: number;
+  /** Completed `needs_review` automated matters safe for one-click batch confirmation. */
+  reviewableCompletedIds: string[];
+  hasUrgent: boolean;
+  topTone: MatterSidebarStatusTone | null;
+}
+
+export function splitTaskRailActiveMatters(
+  activeOrdered: readonly MatterSummary[],
+  options?: {
+    /** When provided, only automated runs whose rule key is represented in the bottom pane are separated out of primary. */
+    collapsedRuleKeys?: ReadonlySet<string>;
+  },
+): {
+  primary: MatterSummary[];
+  automated: MatterSummary[];
+  automatedSummary: TaskRailAutomatedSummary;
+} {
+  const primary: MatterSummary[] = [];
+  const automated: MatterSummary[] = [];
+  let decisionCount = 0;
+  let interruptedCount = 0;
+  let newReplyCount = 0;
+  let viewedPendingCount = 0;
+  let inProgressCount = 0;
+  const reviewableCompletedIds: string[] = [];
+
+  for (const matter of activeOrdered) {
+    const ruleKey = getMatterAutomationRuleKeyOrNull(matter);
+    const shouldCollapse = isCollapsedAutomationMatter(matter)
+      && (!options?.collapsedRuleKeys || (ruleKey !== null && options.collapsedRuleKeys.has(ruleKey)));
+    if (!shouldCollapse) {
+      primary.push(matter);
+      continue;
+    }
+    automated.push(matter);
+    const state = resolveMatterInteractionState(matter);
+    if (state === "awaiting_approval") {
+      decisionCount += 1;
+    } else if (state === "in_progress") {
+      inProgressCount += 1;
+    } else if (state === "needs_review") {
+      if (matter.matterPhase === "needs_boss") {
+        decisionCount += 1;
+      } else if (matter.matterPhase === "interrupted") {
+        interruptedCount += 1;
+      } else {
+        if (isMatterUnseen(matter)) newReplyCount += 1;
+        else viewedPendingCount += 1;
+        if (matter.matterPhase === "completed" && !isPartnerSetupPending(matter)) {
+          reviewableCompletedIds.push(matter.task.id);
+        }
+      }
+    }
+  }
+
+  const urgentCount = decisionCount + interruptedCount;
+  const topTone = automated.length > 0 ? resolveMatterSidebarStatus(automated[0]!).statusTone : null;
+
+  return {
+    primary,
+    automated,
+    automatedSummary: {
+      total: automated.length,
+      decisionCount,
+      interruptedCount,
+      urgentCount,
+      newReplyCount,
+      viewedPendingCount,
+      inProgressCount,
+      reviewableCompletedIds,
+      hasUrgent: urgentCount > 0,
+      topTone,
+    },
+  };
+}
+
 /**
  * Partitions and sorts matters for the Tasks left rail by user-attention priority:
  * 1. `awaiting_approval` (mid-run permission/input/decision pauses, always pinned first)
@@ -257,9 +361,10 @@ export function selectExternalPendingInboxItems(
   inboxItems: readonly InboxItem[],
   matters: readonly MatterSummary[],
 ): InboxItem[] {
-  const myTurnMatterIds = new Set(
+  const excludedMatterIds = new Set(
     matters
       .filter((m) => {
+        if (isCollapsedAutomationMatter(m)) return true;
         const s = resolveMatterInteractionState(m);
         return s === "awaiting_approval" || s === "needs_review";
       })
@@ -267,19 +372,22 @@ export function selectExternalPendingInboxItems(
   );
   return inboxItems.filter((item) => {
     if (!isActionableUrgentInboxItem(item)) return false;
-    if (item.rootTaskId && myTurnMatterIds.has(item.rootTaskId)) return false;
+    if (item.rootTaskId && excludedMatterIds.has(item.rootTaskId)) return false;
     return true;
   });
 }
 
 /**
  * Total badge count on the primary "任务" navigation item:
- * counts ALL matters awaiting approval or review (both unseen and viewed-pending)
+ * counts matters awaiting approval or review (both unseen and viewed-pending)
  * plus any standalone non-matter pending approvals/plan reviews.
+ * When `excludeCollapsedAutomations` is true (desktop sidebar where "自动化" is a peer primary nav),
+ * routine automation runs owned by Automations are excluded to prevent double-counting.
  */
 export function computeTasksNavBadgeSummary(
   matters: readonly MatterSummary[],
   inboxItems: readonly InboxItem[],
+  options?: { excludeCollapsedAutomations?: boolean },
 ): {
   total: number;
   decisionCount: number;
@@ -290,7 +398,10 @@ export function computeTasksNavBadgeSummary(
   externalPendingCount: number;
   hasUrgent: boolean;
 } {
-  const { awaitingApproval, unseen, viewedPending } = partitionMyTurnMatters(matters);
+  const badgeMatters = options?.excludeCollapsedAutomations
+    ? matters.filter((m) => !isCollapsedAutomationMatter(m))
+    : matters;
+  const { awaitingApproval, unseen, viewedPending } = partitionMyTurnMatters(badgeMatters);
   const externalPending = selectExternalPendingInboxItems(inboxItems, matters);
   const hasUrgent = externalPending.length > 0
     || awaitingApproval.length > 0
@@ -330,6 +441,46 @@ export interface ProjectNavActivitySummary {
   counts: Map<MatterStatusIconKind, number>;
 }
 
+export interface AutomationRuleActivitySummary extends ProjectNavActivitySummary {
+  iconKind: MatterStatusIconKind;
+  total: number;
+  /** Canonical attention-priority rank from `partitionTaskRailMatters().activeOrdered`. */
+  priorityRank: number;
+}
+
+/**
+ * Computes per-automation-rule live status matching the exact task-rail priority and
+ * status icon/color grammar (`decision` / `interrupted` -> `unseen_reply` -> `seen_pending` -> `in_progress`).
+ */
+export function computeAutomationRuleActivityMap(
+  matters: readonly MatterSummary[],
+  options?: { excludePromoted?: boolean },
+): Map<string, AutomationRuleActivitySummary> {
+  const result = new Map<string, AutomationRuleActivitySummary>();
+  const ordered = partitionTaskRailMatters(matters).activeOrdered;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const matter = ordered[i]!;
+    if (options?.excludePromoted && matter.userIntervened) continue;
+    const ruleKey = getMatterAutomationRuleKeyOrNull(matter);
+    if (!ruleKey) continue;
+    const { iconKind, statusTone } = resolveMatterSidebarStatus(matter);
+    let summary = result.get(ruleKey);
+    if (!summary) {
+      summary = {
+        iconKind,
+        tone: statusTone,
+        total: 0,
+        priorityRank: i,
+        counts: new Map(),
+      };
+      result.set(ruleKey, summary);
+    }
+    summary.total += 1;
+    summary.counts.set(iconKind, (summary.counts.get(iconKind) ?? 0) + 1);
+  }
+  return result;
+}
+
 /** The first active row per project determines the dot. Read and unread urgent rows
  * share a tone but have different positions in the rail, so never rank colors. */
 export function computeProjectNavActivityMap(
@@ -337,6 +488,9 @@ export function computeProjectNavActivityMap(
 ): Map<string, ProjectNavActivitySummary> {
   const result = new Map<string, ProjectNavActivitySummary>();
   for (const matter of partitionTaskRailMatters(matters).activeOrdered) {
+    // Collapsed automation runs live exclusively in the peer top-level Automations workspace,
+    // so they must not light up Space sidebar dots unless explicitly promoted by user intervention.
+    if (isCollapsedAutomationMatter(matter)) continue;
     const projectId = matter.task.projectId;
     if (!projectId) continue;
     const { iconKind, statusTone } = resolveMatterSidebarStatus(matter);
@@ -625,7 +779,8 @@ export function resolveMatterSidebarStatus(
     };
   }
   if (matter.matterPhase === "interrupted") {
-    const interruptedLabel = tr("已中断", "Interrupted");
+    const isFailed = matter.task.status === "failed";
+    const interruptedLabel = isFailed ? tr("执行失败", "Failed") : tr("已中断", "Interrupted");
     return {
       iconKind,
       iconTone: "warn",

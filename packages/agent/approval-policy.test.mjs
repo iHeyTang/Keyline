@@ -9,12 +9,16 @@ import {
   checkAdaptivePolicyHardRedline,
   defaultAdaptiveApprovalPolicyState,
   extractApprovalActionHints,
+  normalizeAdaptiveApprovalPolicyState,
   recordAdaptivePolicyHits,
   resolveAdaptiveScope,
+  sanitizePreferAllowScenario,
+  sanitizeRequireAskMatchHints,
   selectRelevantAdaptivePolicies,
   synthesizeDeterministicProposalsFromEvidence,
 } from "./approval-policy.ts";
 import { AgentEngine } from "./engine.ts";
+import { isCallerRoleAllowedForWorkspaceRpc } from "./rpc-acl.ts";
 import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
@@ -403,12 +407,12 @@ if (!args.includes("acp")) {
     return snap;
   };
 
-  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` is auto-approved by AI and cached!
+  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` fast-allows at 0ms and records an auditable fast-allow event!
   await runCompleted("t-1", "请同步脚本");
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
   const allowAudit = store.audit.list({ category: "approval", limit: 10 })
-    .find((e) => e.action === "auto_approve_ai_review" && e.outcome === "allowed");
-  assert.ok(allowAudit, "must have recorded auto_approve_ai_review event");
+    .find((e) => e.action === "auto_approve_fast_allow" && e.outcome === "allowed");
+  assert.ok(allowAudit, "must have recorded auto_approve_fast_allow event");
 
   // 2. User clicks "下次问我" (Ask Next Time) on that audit event -> immediately creates active tighten rule & clears cache!
   const tightened = engine.handle("adaptive_approval_tighten_from_audit", { auditEventId: allowAudit.id });
@@ -476,10 +480,8 @@ if (!args.includes("acp")) {
   assert.equal(adoptedPush?.status, "active");
   assert.equal(adoptedPush?.source, "user_pinned");
 
-  // 6. Run gradlew -> AI prompt receives `[可优先放行]` and hitCount increments!
+  // 6. Run gradlew -> fast-allows at 0ms while recording the adaptive prefer_allow rule hitCount!
   await runCompleted("t-3", "RUN_GRADLE");
-  const promptsAfter3 = JSON.parse(readFileSync(logFile, "utf8")).reviewPrompts;
-  assert.match(promptsAfter3.at(-1), /\[可优先放行 · 全局\].*gradlew/);
   const finalView = engine.handle("adaptive_approval_policy_get", {});
   assert.equal(finalView.rules.find((r) => r.id === gradlewRule.id)?.hitCount, 1);
 
@@ -496,8 +498,7 @@ if (!args.includes("acp")) {
   });
   assert.equal(rejectedRes.state.rules.find((r) => r.id === gradlewRule.id)?.status, "paused");
 
-  // 8. Wiring check: Tauri RPC allowlist and SecurityAuditSettings UI both expose all 7 adaptive policy RPCs
-  const agentRs = readFileSync(join(process.cwd(), "src-tauri/src/agent.rs"), "utf8");
+  // 8. Wiring check: L2 RPC ACL and SecurityAuditSettings UI both expose all 7 adaptive policy RPCs
   const secUi = readFileSync(join(process.cwd(), "src/settings/SecurityAuditSettings.tsx"), "utf8");
   for (const rpc of [
     "adaptive_approval_policy_get",
@@ -508,7 +509,168 @@ if (!args.includes("acp")) {
     "adaptive_approval_tighten_from_audit",
     "adaptive_approval_policy_curate_now",
   ]) {
-    assert.ok(agentRs.includes(`"${rpc}"`), `missing RPC in src-tauri/src/agent.rs: ${rpc}`);
+    assert.ok(isCallerRoleAllowedForWorkspaceRpc("settings", rpc), `missing settings ACL for RPC: ${rpc}`);
+    assert.ok(isCallerRoleAllowedForWorkspaceRpc("workspace", rpc), `missing workspace ACL for RPC: ${rpc}`);
     assert.ok(secUi.includes(`"${rpc}"`), `missing RPC in SecurityAuditSettings.tsx: ${rpc}`);
   }
+});
+
+test("adaptive policy prevents generic PATH/worktree hint poisoning on require_ask and cures contradictory prefer_allow wording", () => {
+  const now = Date.now();
+
+  // 1. NVM PATH segment `/node/` must NOT be extracted as a `node` action hint
+  const deployCmd = [
+    'export PATH="/Users/dev/.nvm/versions/node/v22.21.1/bin:$PATH"',
+    "cd /Users/dev/CodeRepo/superun/.worktrees/fix-scroll/uxarts-glow-pre && ./bin/deploy-pre.sh merge/20261223",
+  ].join("\n");
+  const deployHints = extractApprovalActionHints({ command: deployCmd, cwd: "/Users/dev/CodeRepo" });
+  assert.ok(deployHints.includes("bin/deploy-pre.sh"), `expected bin/deploy-pre.sh in ${JSON.stringify(deployHints)}`);
+  assert.ok(!deployHints.includes("node"), `nvm PATH must not extract bare node hint: ${JSON.stringify(deployHints)}`);
+
+  // 2. Even if a rejected script also invokes `node -e`, require_ask strips generic runtime tokens when specific hints exist
+  assert.deepEqual(
+    sanitizeRequireAskMatchHints(["bin/deploy-pre.sh", "node", "python3", "repo:fix-scroll", "uxarts-glow-pre"]),
+    ["bin/deploy-pre.sh", "repo:fix-scroll", "uxarts-glow-pre"],
+  );
+
+  // 3. Loading a previously poisoned require_ask rule immediately cures it and stops false matches on `node` & worktree directory names
+  const legacyState = normalizeAdaptiveApprovalPolicyState({
+    version: 1,
+    mode: "tiered",
+    rules: [
+      {
+        id: "apol:poisoned",
+        scenario: "在 Superun 的 uxarts-glow-pre 工作树中调用 bin/deploy-pre.sh 执行预发部署前，必须弹窗确认。",
+        effect: "require_ask",
+        riskTier: "medium",
+        scopeKind: "project",
+        projectId: "proj:superun",
+        projectName: "superun",
+        cwdPrefix: "/Users/dev/CodeRepo",
+        actionKinds: ["destructive_command"],
+        matchHints: ["bin/deploy-pre.sh", "node", "deploy-pre.sh merge/20261223", "repo:fix-scroll", "uxarts-glow-pre"],
+        status: "active",
+        source: "user_rejection",
+        evidenceCount: 1,
+        hitCount: 31,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "apol:contradictory",
+        scenario: "仅建议放行指定 iOS 工作树中非强制推送至 origin 的 feat/cloud-sync 分支，执行前须确认。",
+        effect: "prefer_allow",
+        riskTier: "medium",
+        scopeKind: "project",
+        projectId: "proj:superun",
+        projectName: "superun",
+        cwdPrefix: "/Users/dev/CodeRepo",
+        actionKinds: ["destructive_command"],
+        matchHints: ["git push origin", "superun-fde-ios"],
+        status: "active",
+        source: "auto_learned",
+        evidenceCount: 17,
+        hitCount: 46,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  }, now);
+
+  const curedTighten = legacyState.rules.find((r) => r.id === "apol:poisoned");
+  assert.ok(curedTighten);
+  assert.ok(!curedTighten.matchHints.includes("node"), "loading legacy require_ask rule must strip generic node hint");
+
+  // Unrelated vitest + node -e command MUST NOT match the deploy-pre.sh require_ask rule
+  const vitestMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: 'cd /Users/dev/CodeRepo/superun/.worktrees/fix-pat/uxarts-glow/client && npx vitest run && node -e "console.log(1)"',
+  }, { now });
+  assert.equal(vitestMatch.hasTightenMatch, false, "vitest + node -e must NOT trigger bin/deploy-pre.sh require_ask");
+
+  // Unrelated read-only git fetch inside the uxarts-glow-pre worktree MUST NOT match the deploy-pre.sh require_ask rule
+  const gitFetchMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: "opscli deploy status 2857672 && cd /Users/dev/CodeRepo/superun/.worktrees/fix-scroll/uxarts-glow-pre && git fetch origin pre master",
+  }, { now });
+  assert.equal(gitFetchMatch.hasTightenMatch, false, "worktree directory name alone must NOT trigger bin/deploy-pre.sh require_ask");
+
+  // Even when a bare worktree/directory token appears space-bounded in echo/ls output, it must stay weak context
+  // and NEVER trigger a require_ask rule that specifies a concrete script hint (`bin/deploy-pre.sh`).
+  const spaceBoundedDirMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: 'ls -la /Users/dev/CodeRepo/.worktrees/fix-scroll && echo "=== WORKTREE 2: uxarts-glow-pre ==="',
+  }, { now });
+  assert.equal(spaceBoundedDirMatch.hasTightenMatch, false, "space-bounded bare worktree directory token must NOT trigger concrete script require_ask");
+
+  // The actual deploy-pre.sh invocation MUST STILL match require_ask!
+  const realDeployMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: deployCmd,
+  }, { now });
+  assert.equal(realDeployMatch.hasTightenMatch, true, "real bin/deploy-pre.sh must still trigger require_ask");
+
+  // 4. Curator `op: "tighten"` with targetRuleId replaces hints instead of accumulating old junk
+  const refined = applyCuratedAdaptiveApprovalProposals(legacyState, {
+    now,
+    evidence: [],
+    proposals: [{
+      op: "tighten",
+      targetRuleId: "apol:poisoned",
+      scenario: "调用 bin/deploy-pre.sh 预发部署脚本前必须确认。",
+      matchHints: ["bin/deploy-pre.sh", "node", "repo:fix-scroll"],
+    }],
+  });
+  const refinedRule = refined.state.rules.find((r) => r.id === "apol:poisoned");
+  assert.deepEqual(refinedRule?.matchHints, ["bin/deploy-pre.sh", "repo:fix-scroll"]);
+
+  // 5. Contradictory `prefer_allow` confirmation suffixes are stripped and matchHints are rendered into AI prompt
+  const curedAllow = legacyState.rules.find((r) => r.id === "apol:contradictory");
+  assert.ok(curedAllow);
+  assert.doesNotMatch(curedAllow.scenario, /执行前须确认|提交用户确认/);
+  assert.match(curedAllow.scenario, /^优先放行/);
+  assert.equal(
+    sanitizePreferAllowScenario("使用飞书 CLI 只读搜索消息时，建议放行并提交用户确认。"),
+    "使用飞书 CLI 只读搜索消息时，建议放行。",
+  );
+  const pushMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: "cd /Users/dev/CodeRepo/superun/.worktrees/m1/superun-fde-ios && git push origin HEAD:refs/heads/feat/cloud-sync",
+  }, { now });
+  assert.equal(pushMatch.matchedRules.length, 1);
+  const reviewMsgs = buildAutoApprovalReviewMessages({
+    actionKind: "destructive_command",
+    title: "Push iOS branch",
+    command: "git push origin HEAD:refs/heads/feat/cloud-sync",
+    adaptivePolicies: pushMatch.promptItems,
+  });
+  assert.match(reviewMsgs.userPrompt, /涵盖特征：git push origin/);
+  assert.doesNotMatch(reviewMsgs.userPrompt, /执行前须确认/);
+
+  // 6. Rejecting a browser_click must NOT create a blanket host require_ask rule
+  const browserReject = applyImmediateTightenFromRejection(defaultAdaptiveApprovalPolicyState(), {
+    approval: {
+      id: "ap-browser-1",
+      channelId: "ch-1",
+      agentId: "agent:dev",
+      actionKind: "external_send",
+      title: "允许伙伴在 www.superun.com 点击「删除」？",
+      summary: "",
+      status: "rejected",
+      detail: { source: "runtime_permission", toolName: "browser_click", networkHost: "www.superun.com", submit: false },
+      createdAt: now,
+    },
+  });
+  assert.equal(browserReject.rule, null);
+  assert.equal(browserReject.state.rules.length, 0);
 });

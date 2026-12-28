@@ -1,4 +1,4 @@
-import { observeProviders, providers } from "../connectors/provider-runtime.ts";
+import { getDeclaredReadOnlyTools, observePluginExtensions } from "../plugins/plugin-extensions.ts";
 import type { BundledQrInput } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -67,7 +67,7 @@ import {
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
-  type ExternalChannelLink, type HostToolResult,
+  type ExecutionSafetyMode, type ExternalChannelLink, type HostToolResult,
   type KtoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
@@ -121,6 +121,7 @@ import {
 export const UNHANDLED_MCP_TOOL = Symbol("UNHANDLED_MCP_TOOL");
 
 export type McpToolsetId =
+  | "chat_tools"
   | "browser"
   | "feishu"
   | "github"
@@ -134,6 +135,10 @@ export type McpToolsetId =
   | "apple";
 
 export interface McpHotContextHints {
+  /** Only a standalone salutation, not a reply, continuation or attached request. */
+  standaloneGreeting?: boolean;
+  /** Focused local coding/engineering turn on an external CLI/ACP: defer non-coding Layer-1 tools into the on-demand gateway. */
+  focusedCoding?: boolean;
   /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */
@@ -151,6 +156,10 @@ export interface McpRunGrant {
   runId: string;
   channelId: string;
   agentId: string;
+  /** Runtime provider ID executing the current turn (for cross-engine handoff & return matching). */
+  runtimeProviderId?: string;
+  /** Model ID executing the current turn (for cross-engine handoff return preservation). */
+  runtimeModel?: string;
   taskId?: string;
   rootTaskId?: string;
   role: ChannelRole;
@@ -179,13 +188,37 @@ export interface McpRunGrant {
   piProjectEdit?: boolean;
   /** Host-defined tool ceiling for a specialized run. An empty list permits no tools. */
   nativeToolAllowlist?: readonly string[];
+  /** Host-only login identity captured when an interactive media run starts. */
+  mediaAccountId?: string;
+  mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** True when the current run was triggered by an automation/schedule/watcher rather than direct human interaction. */
+  automated?: boolean;
+  /** Effective execution safety mode for this turn (may narrow agent default, e.g. readonly review/subtask). */
+  executionSafetyMode?: ExecutionSafetyMode;
+  /** Skill IDs explicitly invoked by the user via `$skill` in this turn. */
+  explicitSkillIds?: readonly string[];
+  /** Proxy third-party external MCP servers lazily through Keyline bridge to prevent eager CLI schema bloat. */
+  lazyExternalMcpProxy?: boolean;
+  /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
+  piCommandPolicy?: {
+    mode: () => ExecutionSafetyMode;
+    request: (permission: import("../runtime-permissions.ts").RuntimePermissionRequest,
+      mode: ExecutionSafetyMode) => Promise<ApprovalDecisionResult>;
+  };
+  /** Opaque references granted to the current turn, never their contents. */
+  workbenchReferenceIds?: ReadonlySet<string>;
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
 
 export interface McpBridgeCallbacks {
+  readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
+  mediaCloud?: Pick<import("../keyline-cloud.ts").KeylineCloudService, "getMediaAccountId" | "requestMedia">
+    & Partial<Pick<import("../keyline-cloud.ts").KeylineCloudService, "hasMediaCapability">>;
+  /** Host/test-only override for async media poll timeout (ms). Defaults to `(waitSec + 120) * 1000`. */
+  mediaPollTimeoutMs?: number;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
@@ -203,7 +236,11 @@ export interface McpBridgeCallbacks {
     projectId?: string;
     transferOwnership?: boolean;
     fromAgentId: string;
-    toAgentId: string;
+    toAgentId?: string;
+    fromProviderId?: string;
+    toProviderId?: string;
+    toModel?: string;
+    toReasoningEffort?: import("../protocol.ts").ReasoningEffortLevel;
     subject: string;
     summary: string;
     nextAction?: string;
@@ -211,6 +248,9 @@ export interface McpBridgeCallbacks {
     contextMode?: MatterContextMode;
     freshContext?: boolean;
     returnToAgentId?: string;
+    returnToProviderId?: string;
+    returnToModel?: string;
+    returnToReasoningEffort?: import("../protocol.ts").ReasoningEffortLevel;
     artifactIds?: string[];
     autoWake: boolean;
   }) => unknown;
@@ -232,6 +272,8 @@ export interface McpBridgeCallbacks {
     options?: DecisionOption[];
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  /** Returns true when `requestApproval` for `runId` is backed by Keyline's unified runtime permission gate (AI review + grants + policies). */
+  hasUnifiedRuntimePermissionGate?: (runId: string) => boolean;
   requestDecisionCard?: (
     input: {
       channelId: string;
@@ -481,6 +523,7 @@ export interface McpBridgeCallbacks {
   onSignalFlowPollNow?: (flowId: string) => Promise<unknown>;
   onSignalFlowDryRun?: (params: { flowId?: string; flow?: Record<string, unknown>; limit?: number }) => Promise<unknown>;
   requestRepositoryMaintenanceApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
+  requestRepositoryRebaselineApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
   onStagedActionsChanged?: () => void;
   onFeishuOAuthBegin?: (params: {
     agentId?: string;
@@ -607,6 +650,8 @@ export interface McpBridgeCallbacks {
     agentId: string;
     toolset: McpToolsetId;
   }) => void;
+  /** Registers an active tool grant so out-of-process legacy plugin tools can request interactive approval via `host.approval.request`. */
+  registerActiveToolGrant?: (grant: McpRunGrant, ctx: McpToolContext) => () => void;
 }
 
 export interface McpToolAnnotations {
@@ -631,6 +676,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "team_get_task",
   "team_read_mail",
   "artifact_list",
+  "workbench_context_read",
   "artifact_read",
   "view_image",
   "read_document",
@@ -640,6 +686,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "independent_verify",
   "memory_search",
   "memory_audit_conflicts",
+  "working_routine_inspect",
   "matter_get_trace_for_distill",
   "partner_list_channel_threads",
   "partner_search_channel_history",
@@ -654,11 +701,19 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "quick_action_list",
   "project_list_files",
   "project_read_file",
+  "read_file",
+  "glob",
+  "grep",
+  "update_plan",
   "workspace_read_command",
   "project_list",
   "project_wiki_list",
   "project_wiki_read",
   "project_wiki_search",
+  "space_list_linked",
+  "space_read_digest",
+  "space_read_wiki",
+  "channel_read_digest",
   "skill_list",
   "skill_read",
   "skill_search_remote",
@@ -684,12 +739,10 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "wakeup_watch_list",
 ]);
 export const MCP_READ_ONLY_TOOLS = new Set<string>();
-observeProviders(() => {
+observePluginExtensions(() => {
   MCP_READ_ONLY_TOOLS.clear();
   for (const name of CORE_READ_ONLY_TOOLS) MCP_READ_ONLY_TOOLS.add(name);
-  for (const provider of providers) {
-    for (const name of provider.readOnlyTools ?? []) MCP_READ_ONLY_TOOLS.add(name);
-  }
+  for (const name of getDeclaredReadOnlyTools()) MCP_READ_ONLY_TOOLS.add(name);
 });
 
 
@@ -871,4 +924,18 @@ export interface McpToolContext {
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
   unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
+}
+
+/**
+ * Tool execution error that returns a machine-readable MCP `isError: true` content payload
+ * instead of collapsing into an opaque JSON-RPC error string.
+ */
+export class McpStructuredToolError extends Error {
+  readonly payload: Record<string, unknown>;
+
+  constructor(message: string, payload: Record<string, unknown>) {
+    super(message);
+    this.name = "McpStructuredToolError";
+    this.payload = { ok: false, error: message, ...payload };
+  }
 }

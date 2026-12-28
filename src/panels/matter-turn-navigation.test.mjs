@@ -82,3 +82,19 @@ test("library receipts group edits across internal events and split at a new use
   assert.deepEqual(receipts.map(({ firstSeq, lastSeq, revisionCount }) =>
     [firstSeq, lastSeq, revisionCount]), [[1, 20, 20], [21, 40, 20]]);
 });
+
+test("navigation reply preview tracks the latest autonomous continuation deliverable", () => {
+  const { turns } = prepare([
+    prompt("cmd-1", 3, "【Keyline 异步后台命令完成通知】", { triggerKind: "async_command_completed", followupTaskId: "f2" }),
+    reply("f2", 4, "正在拉取第二批日志"),
+    prompt("cont-1", 5, "【自动衔接下一步：最终验证】", {
+      triggerKind: "silent_continuity_advance",
+      silentContinuity: true,
+      supersededTaskId: "f2",
+      followupTaskId: "f3",
+    }),
+    reply("f3", 6, "最终修复完成并验证通过"),
+  ], { result: { text: "正在启动第一轮诊断脚本" } });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].reply, "最终修复完成并验证通过");
+});

@@ -376,7 +376,7 @@ export const DeskListSidebar = memo(function DeskListSidebar({
           aria-label={ariaLabel}
           onClick={(event) => {
             if (single && open && onRequestClose && (event.target as Element).closest(
-              ".pp-rail-item-btn, .pp-conv-row, .pp-partner-ext-row, .pp-rail-matter-btn",
+              ".pp-rail-item-btn, .pp-conv-row, .pp-ext-rail-item, .pp-rail-matter-btn",
             )) {
               onRequestClose();
               return;

@@ -15,16 +15,18 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { getIntlLocale, isEnglish, tr } from "../shared/i18n.ts";
-import { resolveMatterInteractionState } from "../shared/matter-disposition.ts";
+import { isMatterUnseen, resolveMatterInteractionState } from "../shared/matter-disposition.ts";
 import { describeScheduleRule } from "../shared/schedule-helpers.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
 export type AutomationStageViewMode = "tasks" | "config";
 
 export interface AutomationsNavActivity {
-  readonly status: "idle" | "running" | "attention";
+  readonly status: "idle" | "running" | "review" | "attention";
   readonly runningCount: number;
   readonly attentionCount: number;
+  readonly reviewCount: number;
+  readonly unseenReviewCount: number;
   readonly tooltipSuffix: string;
 }
 
@@ -32,36 +34,76 @@ export function resolveInitialAutomationStageView(ruleCount: number): Automation
   return ruleCount === 0 ? "config" : "tasks";
 }
 
+export function isAutomationMatterNeedsAttention(matter: MatterSummary): boolean {
+  if (
+    matter.automationDelivery?.status === "failed"
+    || matter.automationDelivery?.status === "unknown"
+    || matter.task.status === "failed"
+  ) {
+    return true;
+  }
+  const state = resolveMatterInteractionState(matter);
+  return state === "awaiting_approval" || state === "needs_review";
+}
+
 export function summarizeAutomationsNavActivity(
   matters: readonly MatterSummary[],
 ): AutomationsNavActivity {
   let runningCount = 0;
   let attentionCount = 0;
+  let reviewCount = 0;
+  let unseenReviewCount = 0;
   for (const m of matters) {
     if (!getMatterAutomationSource(m)) continue;
     const state = resolveMatterInteractionState(m);
     if (state === "closed") continue;
     const isUrgentFailure = m.matterPhase === "needs_boss"
       || m.matterPhase === "interrupted"
-      || m.task.status === "failed";
+      || m.task.status === "failed"
+      || m.automationDelivery?.status === "failed"
+      || m.automationDelivery?.status === "unknown";
     if (state === "awaiting_approval" || isUrgentFailure) {
       attentionCount += 1;
+    } else if (state === "needs_review") {
+      reviewCount += 1;
+      if (isMatterUnseen(m)) {
+        unseenReviewCount += 1;
+      }
     } else if (state === "in_progress") {
       runningCount += 1;
     }
   }
   const status: AutomationsNavActivity["status"] = attentionCount > 0
     ? "attention"
-    : runningCount > 0
-      ? "running"
-      : "idle";
+    : unseenReviewCount > 0
+      ? "review"
+      : runningCount > 0
+        ? "running"
+        : "idle";
   const parts: string[] = [];
   if (attentionCount > 0) {
     parts.push(
       tr(
-        "{count} 项待处理",
+        "{count} 项待确认",
         attentionCount === 1 ? "{count} needs attention" : "{count} need attention",
         { count: attentionCount },
+      ),
+    );
+  }
+  if (unseenReviewCount > 0) {
+    parts.push(
+      tr(
+        "{count} 项新结果",
+        unseenReviewCount === 1 ? "{count} new result" : "{count} new results",
+        { count: unseenReviewCount },
+      ),
+    );
+  } else if (reviewCount > 0) {
+    parts.push(
+      tr(
+        "{count} 项待处理",
+        reviewCount === 1 ? "{count} pending review" : "{count} pending review",
+        { count: reviewCount },
       ),
     );
   }
@@ -72,6 +114,8 @@ export function summarizeAutomationsNavActivity(
     status,
     runningCount,
     attentionCount,
+    reviewCount,
+    unseenReviewCount,
     tooltipSuffix: parts.join(" · "),
   };
 }
@@ -146,8 +190,11 @@ export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): s
 }
 
 export function getMatterAutomationSource(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): AutomationTaskSource | null {
+  if (matter.signalOrigin?.flowId) {
+    return { kind: "signal_flow", ruleId: matter.signalOrigin.flowId };
+  }
   if (matter.task.automationSource) return matter.task.automationSource;
   if (matter.task.scheduleId) {
     return { kind: "schedule", ruleId: matter.task.scheduleId };
@@ -156,7 +203,7 @@ export function getMatterAutomationSource(
 }
 
 export function getMatterAutomationRuleKey(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): string | null {
   const source = getMatterAutomationSource(matter);
   return source ? formatAutomationRuleKey(source.kind, source.ruleId) : null;
@@ -165,19 +212,16 @@ export function getMatterAutomationRuleKey(
 export function automationTaskHistoryRefreshKey(
   recentTasks: readonly BackgroundTask[],
   schedules: readonly TaskSchedule[],
-  projectId?: string,
   ruleKey?: string | null,
 ): string {
-  const inProject = (target?: string) => !projectId
-    || (projectId === "__unassigned__" ? !target : projectId === target);
   const runStates = recentTasks.flatMap(task => {
-    if ((task.taskKind && task.taskKind !== "matter") || !inProject(task.projectId)) return [];
+    if (task.taskKind && task.taskKind !== "matter") return [];
     const key = getMatterAutomationRuleKey({ task });
     if (!key || (ruleKey && key !== ruleKey)) return [];
     return [[task.id, task.runId, task.status, task.matterPhase, task.disposition, task.finishedAt] as const];
   }).sort(([a], [b]) => a.localeCompare(b));
   const scheduleStates = schedules.flatMap(schedule => {
-    if (!inProject(schedule.projectId) || (ruleKey && ruleKey !== formatAutomationRuleKey("schedule", schedule.id))) return [];
+    if (ruleKey && ruleKey !== formatAutomationRuleKey("schedule", schedule.id)) return [];
     return [[schedule.id, schedule.nextAt, schedule.updatedAt] as const];
   }).sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify([runStates, scheduleStates]);
@@ -356,30 +400,8 @@ function getBaseStarterScenarios(): AutomationStarterScenario[] {
   ];
 }
 
-export function buildAutomationStarterScenarios(projectName?: string | null): readonly AutomationStarterScenario[] {
-  const baseScenarios = getBaseStarterScenarios();
-  const cleanProject = typeof projectName === "string" ? projectName.trim() : "";
-  if (!cleanProject) return baseScenarios;
-  return [
-    {
-      id: "project-weekly-digest",
-      kind: "schedule",
-      badge: tr("定时执行", "Scheduled"),
-      title: tr("项目周报汇总", "Weekly Project Digest"),
-      description: tr(
-        "每周一 9:30 梳理「{project}」上周进展与下周重点",
-        'Every Monday at 9:30, summarize last week\'s progress and next week\'s priorities for "{project}"',
-        { project: cleanProject },
-      ),
-      prompt: tr(
-        "每周一早上 9:30 梳理项目「{project}」上周工作进展并生成周报",
-        'Every Monday at 9:30 AM, review last week\'s progress for project "{project}" and generate a weekly report',
-        { project: cleanProject },
-      ),
-    },
-    baseScenarios[1]!,
-    baseScenarios[2]!,
-  ];
+export function buildAutomationStarterScenarios(): readonly AutomationStarterScenario[] {
+  return getBaseStarterScenarios();
 }
 
 export function formatWatcherFolderLabel(rawPath: string): string {
@@ -526,11 +548,7 @@ export function filterUnifiedAutomationRules(params: {
         : rule.flow.target.kind === "write_knowledge"
           ? rule.flow.target.agentId
           : undefined)
-      : rule.kind === "schedule"
-        ? rule.schedule.targetAgentId
-        : rule.kind === "watcher"
-          ? rule.watcher.targetAgentId
-          : rule.repositoryWatcher.targetAgentId;
+      : undefined;
     const agentName = targetAgentId ? (agentNamesById?.get(targetAgentId) ?? "") : "";
     const haystacks: string[] = [
       getUnifiedAutomationRuleTitle(rule),
@@ -553,54 +571,6 @@ export function filterUnifiedAutomationRules(params: {
     }
     return haystacks.some((s) => s.toLowerCase().includes(normalized));
   });
-}
-
-export interface AutomationSidebarProjectGroup {
-  readonly project: TaskProject;
-  readonly rules: readonly UnifiedAutomationRule[];
-}
-
-export function partitionAutomationRulesForSidebar(params: {
-  rules: readonly UnifiedAutomationRule[];
-  projects: readonly TaskProject[];
-  includeArchivedDisabled?: boolean;
-}): {
-  globalRules: UnifiedAutomationRule[];
-  projectGroups: AutomationSidebarProjectGroup[];
-} {
-  const { rules, projects, includeArchivedDisabled = false } = params;
-  const projectsById = new Map(projects.map((p) => [p.id, p]));
-  const globalRules: UnifiedAutomationRule[] = [];
-  const rulesByProjectId = new Map<string, UnifiedAutomationRule[]>();
-
-  for (const rule of rules) {
-    const pid = getUnifiedAutomationRuleProjectId(rule);
-    const proj = pid ? projectsById.get(pid) : undefined;
-    if (!proj) {
-      globalRules.push(rule);
-      continue;
-    }
-    if (proj.archived && !rule.enabled && !includeArchivedDisabled) {
-      continue;
-    }
-    const bucket = rulesByProjectId.get(proj.id) ?? [];
-    bucket.push(rule);
-    rulesByProjectId.set(proj.id, bucket);
-  }
-
-  const orderedProjects = [
-    ...projects.filter((p) => !p.archived),
-    ...projects.filter((p) => p.archived),
-  ];
-  const projectGroups: AutomationSidebarProjectGroup[] = [];
-  for (const proj of orderedProjects) {
-    const groupRules = rulesByProjectId.get(proj.id);
-    if (groupRules && groupRules.length > 0) {
-      projectGroups.push({ project: proj, rules: groupRules });
-    }
-  }
-
-  return { globalRules, projectGroups };
 }
 
 export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "promptTemplate">): string {

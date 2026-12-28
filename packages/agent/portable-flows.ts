@@ -189,7 +189,7 @@ export function checkPortableBinding(input: SignalFlowRuleInput) {
   if (binding.pending || !portableSourceKey(source)) throw new Error("请先配置并保存本机事件来源。");
   if (source.kind === "web_url" && !/^https?:\/\/[^\s]+$/i.test(source.url)) throw new Error("请填写有效的网页地址。");
   if (binding.needsInput && source.kind === "micro_tool" && !Object.keys(source.toolInput ?? {}).length) throw new Error("请重新填写小工具输入参数。");
-  if (binding.needsProject && !input.projectId && !("projectId" in target && target.projectId)) throw new Error("请先选择本机项目。");
+  if (binding.needsProject && !input.projectId && !("projectId" in target && target.projectId)) throw new Error("请先选择关联空间。");
   if (binding.needsAgent && (target.kind === "create_matter" || target.kind === "wake_or_create_matter") && !target.ownerAgentId) throw new Error("请先选择负责伙伴。");
   if (target.kind === "run_micro_tool" && !target.toolId) throw new Error("请选择要运行的小工具。");
 }

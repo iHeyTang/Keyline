@@ -97,14 +97,14 @@ test("mapSafetyModeToCodexAppServerPolicy enables networkAccess by default and r
 
   const auto = mapSafetyModeToCodexAppServerPolicy("auto_approve", ["/tmp/out"], true);
   assert.equal(auto.sandbox, "workspace-write");
-  assert.equal(auto.approvalPolicy, "on-request");
-  assert.equal(auto.approvalsReviewer, "auto_review");
+  assert.equal(auto.approvalPolicy, "untrusted");
+  assert.equal(auto.approvalsReviewer, "user");
   assert.equal(auto.sandboxPolicy.type, "workspaceWrite");
   assert.equal(auto.sandboxPolicy.networkAccess, true);
   assert.deepEqual(auto.sandboxPolicy.writableRoots, ["/tmp/out"]);
 });
 
-test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, smart permission boundaries, and persists in AgentStore", (t) => {
+test("auto_approve routes Codex and Claude through Keyline unified approval brain while preserving sandboxes and AgentStore persistence", (t) => {
   const sampleVars = { prompt: "hello", promptFile: "/tmp/p.md", cwd: "/tmp", sessionId: "", model: "" };
 
   const codexArgs = buildCliProcessArgs({
@@ -115,7 +115,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     useResume: false,
     safetyMode: "auto_approve",
   });
-  assert.ok(codexArgs.includes('approvals_reviewer="auto_review"'));
+  assert.ok(codexArgs.includes('approvals_reviewer="user"'));
   assert.ok(codexArgs.includes("workspace-write"));
 
   const claudeArgs = buildCliProcessArgs({
@@ -127,21 +127,48 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     safetyMode: "auto_approve",
   });
   const pmIdx = claudeArgs.indexOf("--permission-mode");
-  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "auto");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "default");
+  const atIdx = claudeArgs.indexOf("--allowedTools");
+  assert.ok(atIdx >= 0);
+  assert.equal(claudeArgs[atIdx + 1].includes("Edit"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("Write"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("WebFetch"), false);
 
   // Regular non-destructive command allowed under auto_approve
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "git status" }, "auto_approve").decision,
     "allow",
   );
-  // A temp path does not authorize shell removal under Auto Review.
+  // Proven safe_temp & disposable workspace_cleanup pass static classification under Auto Review
+  // (AI reviewer still reviews them semantically, while high-risk & unowned source deletion stay ask).
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
-  // High-risk destructive command, workspace cleanup, extension write, and external send still ask user under auto_approve
+  // Non-recursive workspace file deletion passes static auto_approve, while core-dir recursive wipe,
+  // home deletion, force-push, L0 publish/broadcast, and system escalation still ask under auto_approve.
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
+    "allow",
+  );
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf src" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "git push --force origin main" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "npm publish" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "lark-cli im +messages-send --chat-id oc_1 --text hi" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
@@ -158,7 +185,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
   );
   assert.equal(
     classifyAcpPermissionRequest("Run rm -rf dist", { toolCall: { kind: "execute", rawInput: { command: "rm -rf dist" } } }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
 
   // Store persists auto_approve cleanly on partner profile
@@ -417,14 +444,14 @@ rl.on("line", (line) => {
     const resp = msg.response?.response;
     results.decisions.push({ rid, behavior: resp?.behavior, message: resp?.message, hasUpdatedPerms: Boolean(resp?.updatedPermissions) });
     if (rid === "ctl-bash-1") {
-      // Second Bash call in same session should auto-allow via session allowlist!
+      // Second Bash call matching the same scoped command (opscli deploy) should auto-allow via Keyline session grant!
       send({
         type: "control_request",
         request_id: "ctl-bash-2",
         request: {
           subtype: "can_use_tool",
           tool_name: "Bash",
-          input: { command: "opscli app version" },
+          input: { command: "opscli deploy status" },
         },
       });
     } else if (rid === "ctl-bash-2") {
@@ -503,7 +530,8 @@ rl.on("line", (line) => {
   assert.equal(parsed.hasPermStdio, true);
   assert.equal(parsed.decisions.length, 3);
   assert.equal(parsed.decisions[0].behavior, "allow");
-  assert.equal(parsed.decisions[0].hasUpdatedPerms, true);
+  // Shell tools MUST NOT forward blanket `updatedPermissions` (e.g. `Bash`) to the child CLI so Keyline stays authoritative!
+  assert.equal(parsed.decisions[0].hasUpdatedPerms, false);
   assert.equal(parsed.decisions[1].behavior, "allow");
   assert.equal(parsed.decisions[2].behavior, "deny");
   assert.equal(parsed.decisions[2].message, "不要改这个文件");
@@ -549,13 +577,13 @@ rl.on("line", (line) => {
     });
   } else if (msg.id === "agy-perm-1") {
     chosenOptions.push(msg.result?.outcome?.optionId);
-    // Second permission of same kind should auto-approve via session allowlist!
+    // Second permission of same scoped command (opscli deploy) should auto-approve via Keyline session grant!
     send({
       jsonrpc: "2.0",
       id: "agy-perm-2",
       method: "session/request_permission",
       params: {
-        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli app version" } },
+        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli deploy status" } },
         options: [
           { optionId: "once_opt", kind: "allow_once" },
           { optionId: "always_opt", kind: "allow_always" },
@@ -626,7 +654,8 @@ rl.on("line", (line) => {
   assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
   const parsed = JSON.parse(snap.messages.at(-1).text);
   assert.deepEqual(parsed.args.slice(0, 2), ["acp", "--stdio"]);
-  assert.deepEqual(parsed.chosenOptions, ["always_opt", "always_opt"]);
+  // Child ACP runtime stays on `once_opt` for shell commands so Keyline's host policy remains authoritative!
+  assert.deepEqual(parsed.chosenOptions, ["once_opt", "once_opt"]);
 });
 
 test("Rejecting a live runtime permission approval inside a background Matter does not cancel the Matter", async (t) => {
@@ -648,7 +677,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       id: "cmd-deny",
       method: "item/commandExecution/requestApproval",
-      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf /tmp/foo" },
+      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf ~/Documents" },
     });
   } else if (msg.id === "cmd-deny") {
     send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "thr-matter-1", turnId: "t1", itemId: "m1", delta: "已跳过被拒绝的命令，继续完成了只读分析。" } });
@@ -688,6 +717,7 @@ rl.on("line", (line) => {
     requestId: "matter-live-approval-1",
     channelId: channel.id,
     assigneeAgentId: agent.id,
+    executionSafetyMode: "workspace_write",
     title: "排查线上状态",
     text: "请先做只读排查",
   });
@@ -887,7 +917,7 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
   assert.equal(followups.length, 1);
   assert.equal(followups[0].executionSafetyMode, "full_auto");
 
-  // Clearing override (null) resets root + children to undefined so they inherit partner default
+  // Clearing override (null) resets root + children to undefined
   const cleared = engine.handle("matter_set_safety_mode", {
     taskId: created.task.id,
     executionSafetyMode: null,
@@ -895,6 +925,60 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
   assert.equal(cleared.task.executionSafetyMode, undefined);
   assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, undefined);
   assert.equal(store.background.findTask(followups[0].id)?.executionSafetyMode, undefined);
+});
+
+test("new partners, tasks, and project bootstrap tasks default to auto_approve regardless of legacy partner modes", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-default-auto-approve-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const org = engine.handle("organization_upsert", { name: "默认帮我批准测试", activate: true });
+
+  // 1. Newly created partner defaults to auto_approve
+  const freshPartner = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "新建伙伴",
+  });
+  assert.equal(freshPartner.executionSafetyMode, "auto_approve");
+
+  // 2. Legacy partner with approve_high_risk: new task still defaults to auto_approve
+  const legacyPartner = engine.handle("agent_upsert", {
+    id: freshPartner.id,
+    orgId: org.id,
+    name: "旧模式伙伴",
+    executionSafetyMode: "approve_high_risk",
+  });
+  assert.equal(legacyPartner.executionSafetyMode, "approve_high_risk");
+
+  const newTask = await engine.handle("matter_create", {
+    orgId: org.id,
+    requestId: "matter-default-auto-1",
+    title: "新任务默认帮我批准",
+    text: "执行一次常规整理",
+    ownerAgentId: legacyPartner.id,
+  });
+  assert.equal(newTask.task.executionSafetyMode, "auto_approve");
+
+  // 3. Explicit task mode override is still honored (e.g., readonly)
+  const explicitReadonlyTask = await engine.handle("matter_create", {
+    orgId: org.id,
+    requestId: "matter-explicit-readonly-1",
+    title: "显式只读任务",
+    text: "只读核查",
+    ownerAgentId: legacyPartner.id,
+    executionSafetyMode: "readonly",
+  });
+  assert.equal(explicitReadonlyTask.task.executionSafetyMode, "readonly");
+
+  // 4. Newly created project bootstrap task defaults to auto_approve even with legacy partner mode
+  const project = engine.handle("project_upsert", {
+    orgId: org.id,
+    name: "新项目",
+  });
+  const bootstrapTask = engine.handle("project_bootstrap_task", { projectId: project.id });
+  assert.equal(bootstrapTask.task.executionSafetyMode, "auto_approve");
 });
 
 test("Codex App Server supports live mid-turn turn/steer via matter_instruct without queueing a duplicate followup", async (t) => {
@@ -2030,6 +2114,8 @@ let sessCounter = 0;
 let mixedSession = "";
 let mixedRetryCount = 0;
 let qaOutcome;
+let rejectionContinuationCount = 0;
+let lastContinuationPrompt = "";
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -2041,6 +2127,41 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/prompt") {
     promptId = msg.id;
     const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    if (text.includes("[Keyline 工具执行反馈]")) {
+      rejectionContinuationCount += 1;
+      lastContinuationPrompt = text;
+      if (scenario === "cancel_after_reject_stalls") {
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+      } else if (scenario === "policy_reject_loop") {
+        send({
+          jsonrpc: "2.0",
+          id: "perm-policy-loop-" + rejectionContinuationCount,
+          method: "session/request_permission",
+          params: {
+            toolCall: {
+              toolCallId: "tc-policy-loop-" + rejectionContinuationCount,
+              title: "MCP Tool async_command_start",
+              kind: "execute",
+              rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git status" } },
+            },
+            options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+          },
+        });
+      } else {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "CONTINUATION_ADAPTED:" + JSON.stringify({ scenario, count: rejectionContinuationCount, feedback: lastContinuationPrompt }) },
+            },
+          },
+        });
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+      }
+      return;
+    }
     if (text.includes("SCENARIO_CONTINUE_ON_REJECT")) {
       scenario = "continue";
       send({
@@ -2070,8 +2191,42 @@ rl.on("line", (line) => {
           ],
         },
       });
+    } else if (text.includes("SCENARIO_CANCEL_AFTER_REJECT_STALLS")) {
+      scenario = "cancel_after_reject_stalls";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，我现在就执行清理部署。" } } },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-orphan-stall-1",
+            kind: "execute",
+            title: "opscli purge-cache",
+            rawInput: { command: "opscli purge-cache" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cancel-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-orphan-stall-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [
+            { optionId: "allow_1", kind: "allow_once" },
+            { optionId: "reject_1", kind: "reject_once" },
+          ],
+        },
+      });
     } else if (text.includes("SCENARIO_CANCEL_AFTER_REJECT")) {
       scenario = "cancel_after_reject";
+      rejectionContinuationCount = 0;
       // Stale pre-tool narration before tool_call + permission request
       send({
         jsonrpc: "2.0",
@@ -2103,6 +2258,53 @@ rl.on("line", (line) => {
           ],
         },
       });
+    } else if (text.includes("SCENARIO_POLICY_REJECT_LOOP")) {
+      scenario = "policy_reject_loop";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        id: "perm-policy-loop-0",
+        method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-policy-loop-0",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git status" } },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_POLICY_REJECT_ASYNC_CMD")) {
+      scenario = "policy_reject_async_cmd";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-async-ro-1",
+            kind: "execute",
+            title: "MCP Tool async_command_start",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git log -n 5" } },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cancel-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-async-ro-1",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git log -n 5" } },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
     } else if (text.includes("SCENARIO_NO_REJECT_OPTION")) {
       scenario = "no_reject_option";
       send({
@@ -2124,7 +2326,7 @@ rl.on("line", (line) => {
         method: "session/request_permission",
         params: {
           toolCall: { toolCallId: "tc-mixed", title: "Run local snapshot check", kind: "execute",
-            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift" } },
+            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -rf src" } },
           options: [
             { optionId: "allow_1", kind: "allow_once" },
             { optionId: "reject_all", kind: "reject_always" },
@@ -2137,7 +2339,7 @@ rl.on("line", (line) => {
       process.stderr.write("mixed QA retry received\\n");
       if (scenario === "mixed_stalls") {
         send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
-      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -f")) {
+      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -rf")) {
         send({
           jsonrpc: "2.0", id: "perm-retry-qa", method: "session/request_permission",
           params: {
@@ -2177,7 +2379,7 @@ rl.on("line", (line) => {
       });
       send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
     }
-  } else if (msg.id === "perm-cancel-1" && promptId !== null) {
+  } else if ((msg.id === "perm-cancel-1" || String(msg.id || "").startsWith("perm-policy-loop-")) && promptId !== null) {
     // Even after receiving selected reject_once, some servers still return stopReason: "cancelled" with no text or tool_call_update.
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
   } else if (msg.id === "perm-mixed-qa" && promptId !== null) {
@@ -2190,7 +2392,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0", id: "perm-retry-cleanup", method: "session/request_permission",
       params: {
         toolCall: { toolCallId: "tc-retry-cleanup", title: "Clean snapshot test source", kind: "execute",
-          rawInput: { CommandLine: "rm -f DemoTests/TempSnapshot.swift" } },
+          rawInput: { CommandLine: "rm -rf src" } },
         options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
       },
     });
@@ -2268,12 +2470,18 @@ rl.on("line", (line) => {
   const mixedCallbacks = [];
   await adapter.run({
     ...makeReq("mixed-qa", "SCENARIO_MIXED_NATIVE_QA", async request => {
-      mixedCallbacks.push(request.detail.command);
-      return "rejected";
+      mixedCallbacks.push({
+        command: request.detail.command,
+        staticAllow: request.detail.staticAutoApproveDecision === "allow",
+      });
+      return request.detail.staticAutoApproveDecision === "allow" ? "approved" : "rejected";
     }),
     executionSafetyMode: "auto_approve",
   }, event => mixedEvents.push(event));
-  assert.deepEqual(mixedCallbacks, ["rm -f DemoTests/TempSnapshot.swift"]);
+  assert.deepEqual(mixedCallbacks, [
+    { command: "xcodebuild -scheme Demo test", staticAllow: true },
+    { command: "rm -rf src", staticAllow: false },
+  ]);
   assert.deepEqual(JSON.parse(mixedEvents.find(event => event.type === "completed").finalText), {
     qa: { outcome: "selected", optionId: "allow_1" },
     cleanup: { outcome: "selected", optionId: "reject_1" },
@@ -2301,21 +2509,81 @@ rl.on("line", (line) => {
   assert.equal(cancelledEvents.some(event => event.type === "cli_log" && event.line === "mixed QA retry received"), false);
   assert.equal(cancelledEvents.find(event => event.type === "failed")?.error, "运行已停止。");
 
-  // 2. Server still returns stopReason: "cancelled" with empty reply after user rejection:
-  //    must NOT emit "ACP 任务已完成。" or stale pre-tool narration, and must close orphaned rejected tool.
+  // 2a. Server cancels with empty reply after user rejection -> Keyline hands rejection feedback
+  //     (including user note) back to the same ACP session so the agent decides how to continue.
   const events2 = [];
   await adapter.run(
-    makeReq("r2", "SCENARIO_CANCEL_AFTER_REJECT", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    makeReq("r2", "SCENARIO_CANCEL_AFTER_REJECT", async () => ({
+      status: "rejected",
+      chosenOptionId: "decline",
+      note: "先别清缓存，只输出排查结论",
+    })),
     (ev) => events2.push(ev),
   );
   const completed2 = events2.find((e) => e.type === "completed");
   assert.ok(completed2);
-  assert.doesNotMatch(completed2.finalText, /ACP 任务已完成/);
+  assert.ok(completed2.finalText.startsWith("CONTINUATION_ADAPTED:"), completed2.finalText);
+  const contPayload2 = JSON.parse(completed2.finalText.slice("CONTINUATION_ADAPTED:".length));
+  assert.equal(contPayload2.count, 1);
+  assert.match(contPayload2.feedback, /已被用户拒绝/);
+  assert.match(contPayload2.feedback, /先别清缓存，只输出排查结论/);
   assert.doesNotMatch(completed2.finalText, /我现在就执行清理部署/);
-  assert.match(completed2.finalText, /已拒绝「.*」，当前执行已停止/);
   const orphanToolEnd = events2.find((e) => e.type === "tool_end" && e.id === "tc-orphan-1");
   assert.ok(orphanToolEnd, "orphaned rejected tool must be closed as failed");
   assert.equal(orphanToolEnd.status, "failed");
+
+  // 2b. If server STILL cancels with empty reply on continuation, never leak stale narration or hang.
+  const events2b = [];
+  await adapter.run(
+    makeReq("r2b", "SCENARIO_CANCEL_AFTER_REJECT_STALLS", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    (ev) => events2b.push(ev),
+  );
+  const completed2b = events2b.find((e) => e.type === "completed");
+  assert.ok(completed2b);
+  assert.doesNotMatch(completed2b.finalText, /ACP 任务已完成/);
+  assert.doesNotMatch(completed2b.finalText, /我现在就执行清理部署/);
+  assert.match(completed2b.finalText, /已拒绝「.*」，执行引擎未继续输出后续答复/);
+  const stallToolEnd = events2b.find((e) => e.type === "tool_end" && e.id === "tc-orphan-stall-1");
+  assert.ok(stallToolEnd);
+  assert.equal(stallToolEnd.status, "failed");
+
+  // 2c. Policy rejection (e.g. readonly rejecting MCP Tool async_command_start) does NOT hard-stop:
+  //     Keyline feeds the concrete readonly policy reason back so the agent can adapt or explain.
+  const events2c = [];
+  let policyApprovalCalls = 0;
+  await adapter.run(
+    {
+      ...makeReq("r2c", "SCENARIO_POLICY_REJECT_ASYNC_CMD", async () => {
+        policyApprovalCalls += 1;
+        return "approved";
+      }),
+      executionSafetyMode: "readonly",
+    },
+    (ev) => events2c.push(ev),
+  );
+  assert.equal(policyApprovalCalls, 0, "readonly policy reject must not pop approval card");
+  const completed2c = events2c.find((e) => e.type === "completed");
+  assert.ok(completed2c);
+  assert.ok(completed2c.finalText.startsWith("CONTINUATION_ADAPTED:"), completed2c.finalText);
+  const contPayload2c = JSON.parse(completed2c.finalText.slice("CONTINUATION_ADAPTED:".length));
+  assert.equal(contPayload2c.count, 1);
+  assert.match(contPayload2c.feedback, /MCP Tool async_command_start/);
+  assert.match(contPayload2c.feedback, /只读安全模式（readonly）/);
+
+  // 2d. Stubborn ACP agent repeatedly invoking policy-rejected tool is bounded by MAX_ACP_REJECTION_CONTINUATIONS
+  //     and falls back with an explicit policy reason instead of looping forever.
+  const events2d = [];
+  await adapter.run(
+    {
+      ...makeReq("r2d", "SCENARIO_POLICY_REJECT_LOOP"),
+      executionSafetyMode: "readonly",
+    },
+    (ev) => events2d.push(ev),
+  );
+  const completed2d = events2d.find((e) => e.type === "completed");
+  assert.ok(completed2d);
+  assert.match(completed2d.finalText, /当前安全策略已拒绝「MCP Tool async_command_start」/);
+  assert.match(completed2d.finalText, /只读安全模式（readonly）/);
 
   // 3. Server offers no reject option -> falls back to spec-compliant { outcome: "cancelled" } without optionId.
   const events3 = [];

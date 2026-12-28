@@ -1,6 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { conversationLinkAction, linkMenuPosition, opensSeparateTab, resolveConversationPage } from "./browser-links.ts";
+import {
+  BROWSER_LINK_HREF_ATTR,
+  BROWSER_LINK_SELECTOR,
+  browserLinkDisplayUrl,
+  browserLinkHref,
+  browserLinkHrefFromTarget,
+  conversationLinkAction,
+  isBrowserTabRefHref,
+  linkMenuPosition,
+  opensSeparateTab,
+  resolveConversationPage,
+} from "./browser-links.ts";
 import {
   getLinkPreferences, linkHostname, preferredLinkBrowser, setDefaultLinkBrowser,
   setSiteLinkBrowser, subscribeLinkPreferences,
@@ -102,4 +113,127 @@ test("the context menu fits beside a native web view near the divider and at the
   assert.ok(pos.top >= 0 && pos.top + size.height < screen.height);
   assert.deepEqual(linkMenuPosition({ x: 180, y: 300 }, size, screen, page), { left: 180, top: 300 });
   assert.deepEqual(linkMenuPosition({ x: 515, y: 300 }, size, screen), { left: 515, top: 300 });
+});
+
+test("browserLinkHref accepts web and browser links while excluding non-browser internal links", () => {
+  assert.equal(browserLinkHref("  https://appstoreconnect.apple.com/apps  "), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHref("http://localhost:5173/demo"), "http://localhost:5173/demo");
+  assert.equal(
+    browserLinkHref("keyline://browser/open?url=https%3A%2F%2Fappstoreconnect.apple.com%2Fapps"),
+    "keyline://browser/open?url=https%3A%2F%2Fappstoreconnect.apple.com%2Fapps",
+  );
+  assert.equal(browserLinkHref("keyline://browser/tab/tab_123"), "keyline://browser/tab/tab_123");
+  for (const nonWeb of [
+    "",
+    undefined,
+    null,
+    "keyline://task/task-123",
+    "keyline://agent/coder",
+    "keyline://tool/release",
+    "javascript:alert(1)",
+    "file:///etc/hosts",
+    "https://user:pass@example.com/",
+    "https://example.com/\n",
+  ]) {
+    assert.equal(browserLinkHref(nonWeb), undefined, String(nonWeb));
+  }
+});
+
+test("browserLinkHrefFromTarget resolves action buttons, nested icons, anchors, and skips disabled controls", () => {
+  const makeEl = ({ attrs = {}, disabled = false, matchesSelector = false, ancestor = null } = {}) => ({
+    closest(selector) {
+      assert.equal(selector, BROWSER_LINK_SELECTOR);
+      return matchesSelector ? this : ancestor;
+    },
+    matches(selector) {
+      return disabled && selector.includes(":disabled");
+    },
+    getAttribute(name) {
+      return Object.hasOwn(attrs, name) ? attrs[name] : null;
+    },
+  });
+
+  const actionButton = makeEl({
+    attrs: { [BROWSER_LINK_HREF_ATTR]: "https://appstoreconnect.apple.com/apps" },
+    matchesSelector: true,
+  });
+  const nestedSpan = makeEl({ ancestor: actionButton });
+  const textNode = { parentElement: nestedSpan };
+  assert.equal(browserLinkHrefFromTarget(actionButton), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHrefFromTarget(nestedSpan), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHrefFromTarget(textNode), "https://appstoreconnect.apple.com/apps");
+
+  const disabledButton = makeEl({
+    attrs: { [BROWSER_LINK_HREF_ATTR]: "https://appstoreconnect.apple.com/apps" },
+    disabled: true,
+    matchesSelector: true,
+  });
+  assert.equal(browserLinkHrefFromTarget(disabledButton), undefined);
+
+  const markdownAnchor = makeEl({
+    attrs: { href: "https://example.org/docs" },
+    matchesSelector: true,
+  });
+  assert.equal(browserLinkHrefFromTarget(markdownAnchor), "https://example.org/docs");
+
+  const plainButton = makeEl();
+  assert.equal(browserLinkHrefFromTarget(plainButton), undefined);
+  assert.equal(browserLinkHrefFromTarget(null), undefined);
+});
+
+test("closed conversation tab references resolve for reopen while preserving scope, profile, and incognito isolation", () => {
+  const chat = { kind: "agent", channelId: "channel", agentId: "p" };
+  const task = { kind: "matter", taskId: "matter" };
+  const previewUrl = "http://localhost:3000/demo";
+  const siteUrl = "https://board.example/project/1";
+  const liveTabs = [
+    { tabId: "reopened_default", url: previewUrl, owner: chat },
+  ];
+  const closedTabs = [
+    { tabId: "closed_default", url: previewUrl, title: "Demo", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_unique", url: "http://localhost:3000/other", title: "Other", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_isolated", url: siteUrl, title: "Board", profileId: "kl-site-abc", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_incognito", url: "https://secret.example/", title: "Secret", profileId: "incognito", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_task", url: previewUrl, title: "Task", owner: { kind: "agent", rootTaskId: "matter" }, updatedAt: 1, closedAt: 2 },
+  ];
+
+  // Closed default tab whose URL is already open again focuses the live tab without reopening a duplicate
+  const alreadyOpen = resolveConversationPage("keyline://browser/tab/closed_default", chat, liveTabs, closedTabs);
+  assert.equal(alreadyOpen?.url.href, previewUrl);
+  assert.equal(alreadyOpen?.tabId, "reopened_default");
+  assert.equal(alreadyOpen?.reopenTabId, undefined);
+
+  // Closed default tab with no live match resolves with reopenTabId so clicking reopens it
+  const needsReopen = resolveConversationPage("keyline://browser/tab/closed_unique", chat, liveTabs, closedTabs);
+  assert.equal(needsReopen?.url.href, "http://localhost:3000/other");
+  assert.equal(needsReopen?.tabId, undefined);
+  assert.equal(needsReopen?.reopenTabId, "closed_unique");
+
+  // Closed isolated profile tab preserves profileId & reopenTabId and never attaches to a default-profile live tab
+  const isolated = resolveConversationPage("keyline://browser/tab/closed_isolated", chat, liveTabs, closedTabs);
+  assert.equal(isolated?.url.href, siteUrl);
+  assert.equal(isolated?.profileId, "kl-site-abc");
+  assert.equal(isolated?.reopenTabId, "closed_isolated");
+  assert.equal(isolated?.tabId, undefined);
+
+  // Closed incognito and cross-conversation tabs never resolve
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_incognito", chat, liveTabs, closedTabs), undefined);
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_task", chat, liveTabs, closedTabs), undefined);
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_task", task, liveTabs, closedTabs)?.reopenTabId, "closed_task");
+});
+
+test("browserLinkDisplayUrl hides internal browser wrappers and reveals clean target URLs", () => {
+  assert.equal(browserLinkDisplayUrl("https://console.example.com/a"), "https://console.example.com/a");
+  assert.equal(
+    browserLinkDisplayUrl("keyline://browser/open?url=https%3A%2F%2Fconsole.example.com%2Fa"),
+    "https://console.example.com/a",
+  );
+  assert.equal(browserLinkDisplayUrl("keyline://browser/tab/tab_fdceee89"), undefined);
+  assert.equal(
+    browserLinkDisplayUrl("keyline://browser/tab/tab_fdceee89", "http://localhost:3000/"),
+    "http://localhost:3000/",
+  );
+  assert.equal(isBrowserTabRefHref("keyline://browser/tab/tab_fdceee89"), true);
+  assert.equal(isBrowserTabRefHref("keyline://browser/open?url=https%3A%2F%2Fconsole.example.com"), false);
+  assert.equal(isBrowserTabRefHref("https://console.example.com"), false);
 });

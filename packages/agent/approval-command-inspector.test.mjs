@@ -177,6 +177,51 @@ test("inspectRuntimePermissionRequest extracts upstream toolSummary/description 
     buildInspectedPermissionOptions(opaquePython, "destructive_command").map((o) => o.id),
     ["accept", "accept_session", "decline"],
   );
+
+  // Composite git commit+push with read-only glab api piped into pure stdin JSON formatter yields a project/session grant rule!
+  const iosPushWithNodePipe = [
+    "cd /Users/dev/CodeRepo/superun/.worktrees/m1/superun-fde-ios &&",
+    "git add SuperunFDE/App.swift &&",
+    'git commit -m "feat(ios): update" &&',
+    "git push origin HEAD:refs/heads/feat/20261218/fde-v23-cloud-sync &&",
+    "git rev-parse --short HEAD &&",
+    'glab api "projects/ai-ued%2Fsuperun-fde-ios/merge_requests/1" | node -e "const d=JSON.parse(require(\'fs\').readFileSync(0,\'utf8\')); console.log(d.iid);"',
+  ].join(" ");
+  const iosInspected = inspectRuntimePermissionRequest({
+    actionKind: "destructive_command",
+    engineLabel: "Antigravity CLI",
+    command: iosPushWithNodePipe,
+  });
+  assert.ok(iosInspected.grantRule, "piped read-only node stdin formatter must not discard git push grant rule");
+  assert.equal(iosInspected.grantRule.exactKey, "cmd:destructive_command:bin:git add+bin:git commit+bin:git push");
+  assert.equal(iosInspected.grantRule.canSession, true);
+  assert.equal(iosInspected.grantRule.canProject, true);
+  assert.equal(iosInspected.grantRule.canAlways, false);
+
+  // Mutating node -e pipe or standalone stdin formatter MUST still stay opaque (no grant rule)
+  assert.equal(
+    deriveRuntimePermissionGrantRule({
+      actionKind: "destructive_command",
+      command: 'glab api projects/1 | node -e "require(\'fs\').writeFileSync(\'x\', require(\'fs\').readFileSync(0))"',
+    }),
+    undefined,
+  );
+  assert.equal(
+    deriveRuntimePermissionGrantRule({
+      actionKind: "destructive_command",
+      command: 'node -e "const d=JSON.parse(require(\'fs\').readFileSync(0,\'utf8\')); console.log(d);"',
+    }),
+    undefined,
+  );
+
+  // Read-only opscli deploy list piped to awk & pure node JSON formatter yields a clean grant rule
+  const opsListInspected = inspectRuntimePermissionRequest({
+    actionKind: "destructive_command",
+    engineLabel: "Antigravity CLI",
+    command: "opscli deploy list uxarts-glow -e prod -b 1 --format table | awk 'NR<=27'; opscli deploy list uxarts-glow -e prod -b 1 --format json | node -e 'const d=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")); console.log(d.length);'",
+  });
+  assert.equal(opsListInspected.grantRule?.exactKey, "cmd:destructive_command:bin:opscli deploy");
+  assert.equal(opsListInspected.grantRule?.canProject, true);
 });
 
 test("parseShellStatements ignores heredoc bodies and matchesRuntimeCommandGrantTargets enforces strict target coverage", () => {

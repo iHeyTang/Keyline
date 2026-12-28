@@ -1,6 +1,8 @@
 import type {
   AgentProfile,
+  MatterRunSessionMode,
   MatterRunSummary,
+  ReasoningEffortLevel,
   Run,
   RunStatus,
   RuntimeKind,
@@ -8,7 +10,9 @@ import type {
   RunUsage,
   ToolExecution,
 } from "../../packages/agent/protocol.ts";
-import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
+import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
+import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
+import { formatCompactTokens, resolveUsageBreakdown } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
 
 export type TurnDetailsStatusTone = "done" | "accent" | "warn" | "error" | "muted";
@@ -19,6 +23,7 @@ export interface TurnDetailsTokenSummary {
   outputLabel?: string;
   totalCompactLabel?: string;
   cachedInputLabel?: string;
+  uncachedInputLabel?: string;
   cacheWriteLabel?: string;
   reasoningLabel?: string;
   costLabel?: string;
@@ -26,11 +31,15 @@ export interface TurnDetailsTokenSummary {
 
 export interface TurnDetailsViewModel {
   status: RunStatus;
+  isRunning: boolean;
   statusLabel: string;
   statusTone: TurnDetailsStatusTone;
   modelLabel: string;
   modelIsFallback: boolean;
   engineLabel?: string;
+  effortLabel?: string;
+  sessionLabel?: string;
+  sessionTone?: TurnDetailsStatusTone;
   durationLabel?: string;
   toolsSummary?: string;
   finishedAtLabel?: string;
@@ -42,10 +51,13 @@ export interface TurnDetailsInput {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  sessionMode?: MatterRunSessionMode;
   usage?: RunUsage;
   startedAt?: number;
   finishedAt?: number;
   durationMs?: number;
+  nowMs?: number;
   tools?: readonly ToolExecution[];
   provider?: RuntimeProviderRecord;
   agent?: AgentProfile;
@@ -188,23 +200,20 @@ function resolveModelLabel(input: TurnDetailsInput): { label: string; isFallback
   return { label: tr("引擎默认", "Runtime default"), isFallback: true };
 }
 
-function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary {
+function buildTokenSummary(usage: RunUsage | undefined, presetOrProviderId?: string): TurnDetailsTokenSummary {
   if (!usage) {
     return { hasTokenUsage: false };
   }
 
-  const inputTokens = nonNegativeFinite(usage.inputTokens);
-  const outputTokens = nonNegativeFinite(usage.outputTokens);
-  const cachedInputTokens = nonNegativeFinite(usage.cachedInputTokens);
-  const cacheWriteTokens = nonNegativeFinite(usage.cacheWriteTokens);
-  const reasoningTokens = nonNegativeFinite(usage.reasoningTokens);
+  const breakdown = resolveUsageBreakdown(usage, presetOrProviderId);
   const costUsd = nonNegativeFinite(usage.costUsd);
 
-  const hasPositiveTokens = (inputTokens ?? 0) > 0
-    || (outputTokens ?? 0) > 0
-    || (cachedInputTokens ?? 0) > 0
-    || (cacheWriteTokens ?? 0) > 0
-    || (reasoningTokens ?? 0) > 0;
+  const hasPositiveTokens = (breakdown.totalInputTokens ?? 0) > 0
+    || (breakdown.outputTokens ?? 0) > 0
+    || (breakdown.cachedInputTokens ?? 0) > 0
+    || (breakdown.cacheWriteTokens ?? 0) > 0
+    || (breakdown.reasoningTokens ?? 0) > 0
+    || breakdown.effectiveTotalTokens > 0;
 
   const costLabel = costUsd !== undefined && costUsd > 0
     ? formatTurnCostUsd(costUsd)
@@ -217,37 +226,24 @@ function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary
     };
   }
 
-  const inputVal = inputTokens ?? 0;
-  const outputVal = outputTokens ?? 0;
-  const cachedVal = cachedInputTokens ?? 0;
-  const cacheWriteVal = cacheWriteTokens ?? 0;
-
-  // OpenAI/Codex/Gemini report cachedInputTokens as a subset of inputTokens,
-  // whereas Anthropic reports cache_read/cache_creation separately from uncached input_tokens.
-  const separateCacheAccounting = cachedVal > inputVal;
-  const effectiveTotal = separateCacheAccounting
-    ? inputVal + cachedVal + cacheWriteVal + outputVal
-    : inputVal + outputVal;
-
   let cachedInputLabel: string | undefined;
-  if (cachedVal > 0) {
-    if (!separateCacheAccounting && inputVal > 0) {
-      const pct = Math.min(100, Math.round((cachedVal / inputVal) * 100));
-      cachedInputLabel = `${formatExactTokens(cachedVal)} (${pct}%)`;
-    } else {
-      cachedInputLabel = formatExactTokens(cachedVal);
-    }
+  if (breakdown.cachedInputTokens !== undefined) {
+    cachedInputLabel = breakdown.cacheHitPercent !== undefined
+      ? `${formatExactTokens(breakdown.cachedInputTokens)} (${breakdown.cacheHitPercent}%)`
+      : formatExactTokens(breakdown.cachedInputTokens);
   }
 
   return {
     hasTokenUsage: true,
-    ...(inputTokens !== undefined ? { inputLabel: formatExactTokens(inputTokens) } : {}),
-    ...(outputTokens !== undefined ? { outputLabel: formatExactTokens(outputTokens) } : {}),
-    ...(effectiveTotal > 0 ? { totalCompactLabel: `${formatCompactTokens(effectiveTotal)} tok` } : {}),
+    ...(breakdown.totalInputTokens !== undefined ? { inputLabel: formatExactTokens(breakdown.totalInputTokens) } : {}),
+    ...(breakdown.outputTokens !== undefined ? { outputLabel: formatExactTokens(breakdown.outputTokens) } : {}),
+    ...(breakdown.effectiveTotalTokens > 0 ? { totalCompactLabel: `${formatCompactTokens(breakdown.effectiveTotalTokens)} tok` } : {}),
     ...(cachedInputLabel ? { cachedInputLabel } : {}),
-    ...(cacheWriteVal > 0 ? { cacheWriteLabel: formatExactTokens(cacheWriteVal) } : {}),
-    ...(reasoningTokens !== undefined && reasoningTokens > 0
-      ? { reasoningLabel: formatExactTokens(reasoningTokens) }
+    ...(breakdown.uncachedInputTokens !== undefined
+      ? { uncachedInputLabel: formatExactTokens(breakdown.uncachedInputTokens) } : {}),
+    ...(breakdown.cacheWriteTokens !== undefined ? { cacheWriteLabel: formatExactTokens(breakdown.cacheWriteTokens) } : {}),
+    ...(breakdown.reasoningTokens !== undefined && breakdown.reasoningTokens > 0
+      ? { reasoningLabel: formatExactTokens(breakdown.reasoningTokens) }
       : {}),
     ...(costLabel ? { costLabel } : {}),
   };
@@ -269,40 +265,72 @@ function summarizeTools(tools: readonly ToolExecution[] | undefined): string | u
     : tr("{total} 次", "{total} {unit}", { total: tools.length, unit });
 }
 
+function formatEffortLabel(effort?: ReasoningEffortLevel): string | undefined {
+  if (!effort) return undefined;
+  const locale: "zh" | "en" = getIntlLocale().toLowerCase().startsWith("en") ? "en" : "zh";
+  return formatReasoningEffortLabel(effort, locale);
+}
+
+function formatSessionModeMeta(
+  mode?: MatterRunSessionMode,
+): { label: string; tone: TurnDetailsStatusTone } | undefined {
+  switch (mode) {
+    case "resumed":
+      return { label: tr("续接原会话（保留缓存）", "Resumed session (cache kept)"), tone: "done" };
+    case "clean":
+      return { label: tr("干净独立会话（不污染主线）", "Clean isolated session"), tone: "accent" };
+    case "fresh":
+      return { label: tr("新建会话", "Fresh session"), tone: "muted" };
+    default:
+      return undefined;
+  }
+}
+
 export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel {
   const statusMeta = getStatusMeta(input.status);
   const model = resolveModelLabel(input);
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
+  const effortLabel = formatEffortLabel(input.reasoningEffort);
+  const sessionMeta = formatSessionModeMeta(input.sessionMode);
 
-  const computedDurationMs = input.durationMs !== undefined
-    ? input.durationMs
-    : (input.startedAt !== undefined && input.finishedAt !== undefined && input.finishedAt >= input.startedAt
-      ? input.finishedAt - input.startedAt
-      : undefined);
+  const isRunning = input.status === "running";
+  const computedDurationMs = isRunning && typeof input.startedAt === "number" && input.startedAt > 0
+    ? Math.max(0, (input.nowMs ?? Date.now()) - input.startedAt)
+    : input.durationMs !== undefined
+      ? input.durationMs
+      : (input.startedAt !== undefined && input.finishedAt !== undefined && input.finishedAt >= input.startedAt
+        ? input.finishedAt - input.startedAt
+        : undefined);
 
   const durationLabel = formatTurnDuration(computedDurationMs);
   const toolsSummary = summarizeTools(input.tools);
-  const finishedAtLabel = typeof input.finishedAt === "number" && Number.isFinite(input.finishedAt) && input.finishedAt > 0
+  const finishedAtLabel = !isRunning && typeof input.finishedAt === "number" && Number.isFinite(input.finishedAt) && input.finishedAt > 0
     ? formatExactTime(input.finishedAt)
     : undefined;
 
   return {
     status: input.status,
+    isRunning,
     statusLabel: statusMeta.label,
     statusTone: statusMeta.tone,
     modelLabel: model.label,
     modelIsFallback: model.isFallback,
     ...(engineLabel ? { engineLabel } : {}),
+    ...(effortLabel ? { effortLabel } : {}),
+    ...(sessionMeta ? { sessionLabel: sessionMeta.label, sessionTone: sessionMeta.tone } : {}),
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
-    tokens: buildTokenSummary(input.usage),
+    tokens: buildTokenSummary(
+      input.usage,
+      input.provider?.preset ?? input.runtimeProviderId ?? input.provider?.id ?? (input.runtimeKind === "builtin_api" ? "keyline" : undefined),
+    ),
   };
 }
 
 export function buildTurnDetailsFromRun(
   run: Run,
-  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile } = {},
+  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile; nowMs?: number } = {},
 ): TurnDetailsViewModel {
   const finishedAt = run.status === "running" ? undefined : (run.updatedAt || run.createdAt);
   const durationMs = finishedAt !== undefined && run.createdAt > 0
@@ -313,10 +341,12 @@ export function buildTurnDetailsFromRun(
     runtimeKind: run.runtimeKind,
     runtimeProviderId: run.runtimeProviderId,
     runtimeModel: run.runtimeModel,
+    reasoningEffort: run.reasoningEffort,
     usage: run.usage,
     startedAt: run.createdAt,
     finishedAt,
     durationMs,
+    nowMs: opts.nowMs,
     tools: run.tools,
     provider: opts.provider,
     agent: opts.agent,
@@ -325,7 +355,7 @@ export function buildTurnDetailsFromRun(
 
 export function buildTurnDetailsFromMatterRun(
   summary: MatterRunSummary,
-  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile } = {},
+  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile; nowMs?: number } = {},
 ): TurnDetailsViewModel {
   const finishedAt = summary.status === "running"
     ? undefined
@@ -335,10 +365,13 @@ export function buildTurnDetailsFromMatterRun(
     runtimeKind: summary.runtimeKind,
     runtimeProviderId: summary.runtimeProviderId,
     runtimeModel: summary.runtimeModel,
+    reasoningEffort: summary.reasoningEffort,
+    sessionMode: summary.sessionMode,
     usage: summary.usage,
     startedAt: summary.startedAt,
     finishedAt,
-    durationMs: summary.durationMs,
+    durationMs: summary.status === "running" && summary.startedAt > 0 ? undefined : summary.durationMs,
+    nowMs: opts.nowMs,
     tools: summary.tools,
     provider: opts.provider,
     agent: opts.agent,

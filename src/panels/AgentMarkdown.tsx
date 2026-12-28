@@ -12,6 +12,7 @@ import { InlineA2UIToolWindow } from "../a2ui/InlineA2UIToolWindow";
 import {
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
+  parseStreamingA2UIBlock,
 } from "../../packages/agent/a2ui.ts";
 import {
   detectUnfencedCodeBlock,
@@ -24,18 +25,23 @@ import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { isUnclosedFence, richFenceKind } from "./agent-markdown-fence";
 import { pendingInlineBlockLabel } from "./agent-markdown-pending";
 import { AgentReferenceLink } from "./AgentReferenceLink";
+import { AgentMarkdownTable } from "./AgentMarkdownTable";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../shared/code-highlight";
 import { useI18n } from "../shared/i18n";
+import { computeInlineToolEmbedKey, type SharedInlineToolSnapshot } from "../shared/share-view";
+import { useKeylineMarkdownWorkspace } from "./AgentSnippetCard";
 
 interface AgentMarkdownProps {
   text: string;
   incomplete: boolean;
   superseded?: boolean;
   turnAttachments?: readonly Artifact[];
+  /** Optional map of frozen inline tool snapshots for read-only shared views. */
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
   onOpenLink: (href: string) => void;
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
@@ -50,6 +56,7 @@ const VisualContext = createContext<{
   markdownText?: string;
   superseded?: boolean;
   turnAttachments?: readonly Artifact[];
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
   footnotePrefix: string;
   footnoteLabelId: string;
   onOpenLink?: (href: string) => void;
@@ -175,7 +182,18 @@ function MarkdownCodeBlock({
 
 const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   useI18n();
-  const { lines, superseded, turnAttachments, onOpenLink, onOpenVisual } = useContext(VisualContext);
+  const { lines, superseded, turnAttachments, sharedInlineTools, onOpenLink, onOpenVisual } = useContext(VisualContext);
+  const resolveFrozenTool = (spec: Parameters<typeof computeInlineToolEmbedKey>[0]) => {
+    if (!sharedInlineTools || sharedInlineTools.size === 0) return undefined;
+    const byKey = sharedInlineTools.get(computeInlineToolEmbedKey(spec));
+    if (byKey) return byKey;
+    if (spec.embedId) {
+      for (const item of sharedInlineTools.values()) {
+        if (item.embedId === spec.embedId) return item;
+      }
+    }
+    return undefined;
+  };
   const code = node?.children.length === 1 ? node.children[0] : undefined;
   if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
   const classes = code.properties.className;
@@ -189,17 +207,35 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const kind = languages.map(richFenceKind).find(Boolean);
   if (kind === "a2ui" || kind === "tool") {
     if (unclosed) {
-      return (
+      const pendingEl = (
         <p className="agent-visual-pending" role="status">
           {pendingInlineBlockLabel(kind, source)}
         </p>
       );
+      if (kind === "a2ui" && onOpenLink) {
+        const streamingSurface = parseStreamingA2UIBlock(source, `inline-stream-${node?.position?.start.line ?? 0}`);
+        if (streamingSurface) {
+          return (
+            <InlineA2UICard
+              surface={streamingSurface}
+              streaming
+              renderToolEmbed={(spec) => <InlineA2UIToolWindow spec={spec} onOpenLink={onOpenLink} />}
+              onOpenLink={onOpenLink}
+              superseded={superseded}
+              turnAttachments={turnAttachments}
+              fallback={pendingEl}
+            />
+          );
+        }
+      }
+      return pendingEl;
     }
     const toolEmbed = parseInlineA2UIToolEmbed(source);
     if (toolEmbed) {
       return (
         <InlineA2UIToolWindow
           spec={toolEmbed}
+          frozenSnapshot={resolveFrozenTool(toolEmbed)}
           onOpenLink={onOpenLink}
           fallback={<pre {...props}>{children}</pre>}
         />
@@ -211,7 +247,13 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
         return (
           <InlineA2UICard
             surface={surface}
-            renderToolEmbed={(spec) => <InlineA2UIToolWindow spec={spec} onOpenLink={onOpenLink} />}
+            renderToolEmbed={(spec) => (
+              <InlineA2UIToolWindow
+                spec={spec}
+                frozenSnapshot={resolveFrozenTool(spec)}
+                onOpenLink={onOpenLink}
+              />
+            )}
             onOpenLink={onOpenLink}
             superseded={superseded}
             turnAttachments={turnAttachments}
@@ -320,18 +362,21 @@ const MarkdownHeading2: Components["h2"] = ({ node: _, id, ...attributes }) => {
   return <h2 {...attributes} id={id === "footnote-label" ? footnoteLabelId : id} />;
 };
 
-const MarkdownImage: Components["img"] = ({ alt }) => (
-  alt ? <span className="agent-markdown-image">{alt}</span> : null
-);
-
-const MarkdownTable: Components["table"] = ({ children }) => {
-  const { tr } = useI18n();
-  return (
-    <div className="agent-markdown-table" role="region" aria-label={tr("表格", "Table")} tabIndex={0}>
-      <table>{children}</table>
-    </div>
-  );
+const MarkdownImage: Components["img"] = ({ src, alt }) => {
+  const { readOnlySnapshot } = useKeylineMarkdownWorkspace();
+  if (
+    readOnlySnapshot
+    && typeof src === "string"
+    && (/^(?:https?:\/\/|blob:|\/v1\/shares\/)/i.test(src))
+  ) {
+    return <img className="agent-markdown-inline-img" src={src} alt={alt || ""} loading="lazy" />;
+  }
+  return alt ? <span className="agent-markdown-image">{alt}</span> : null;
 };
+
+const MarkdownTable: Components["table"] = ({ children }) => (
+  <AgentMarkdownTable>{children}</AgentMarkdownTable>
+);
 
 // Keep component identities module-stable so React never unmounts/remounts <a> DOM nodes
 // mid-click if parent callbacks or streaming text update.
@@ -348,6 +393,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   incomplete,
   superseded,
   turnAttachments,
+  sharedInlineTools,
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
@@ -359,6 +405,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   incomplete: boolean;
   superseded?: boolean;
   turnAttachments?: readonly Artifact[];
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
   footnotePrefix: string;
   footnoteLabelId: string;
   remarkRehypeOptions: {
@@ -377,12 +424,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
       markdownText: text,
       superseded,
       turnAttachments,
+      sharedInlineTools,
       footnotePrefix,
       footnoteLabelId,
       onOpenLink,
       onOpenVisual,
     }),
-    [incomplete, text, superseded, turnAttachments, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
+    [incomplete, text, superseded, turnAttachments, sharedInlineTools, footnotePrefix, footnoteLabelId, onOpenLink, onOpenVisual],
   );
 
   return (
@@ -408,6 +456,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   incomplete,
   superseded,
   turnAttachments,
+  sharedInlineTools,
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
@@ -422,6 +471,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   incomplete: boolean;
   superseded?: boolean;
   turnAttachments?: readonly Artifact[];
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
   footnotePrefix: string;
   footnoteLabelId: string;
   remarkRehypeOptions: {
@@ -467,6 +517,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
               incomplete={incomplete && unclosed}
               superseded={superseded}
               turnAttachments={turnAttachments}
+              sharedInlineTools={sharedInlineTools}
               footnotePrefix={footnotePrefix}
               footnoteLabelId={footnoteLabelId}
               remarkRehypeOptions={remarkRehypeOptions}
@@ -481,7 +532,15 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   );
 });
 
-export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, turnAttachments, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({
+  text,
+  incomplete,
+  superseded,
+  turnAttachments,
+  sharedInlineTools,
+  onOpenLink,
+  onOpenVisual,
+}: AgentMarkdownProps) {
   const { tr } = useI18n();
   const displayText = useMemo(() => stripAgentDirectives(text, incomplete), [text, incomplete]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
@@ -493,6 +552,10 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
     footnoteBackLabel: tr("返回引用处", "Back to reference"),
   }), [footnotePrefix, tr]);
   const urlTransform = useCallback((url: string, key: string) => {
+    if (key === "src") {
+      if (/^(?:https?:\/\/|blob:|\/v1\/shares\/)/i.test(url)) return url;
+      return undefined;
+    }
     if (key !== "href") return;
     if (url.startsWith(`#${footnotePrefix}`) || agentInternalLink(url)) return url;
     return agentExternalUrl(url)?.href;
@@ -524,6 +587,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
                 incomplete={incomplete && isLast}
                 superseded={superseded}
                 turnAttachments={turnAttachments}
+                sharedInlineTools={sharedInlineTools}
                 footnotePrefix={footnotePrefix}
                 footnoteLabelId={footnoteLabelId}
                 remarkRehypeOptions={remarkRehypeOptions}
@@ -540,6 +604,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
               incomplete={incomplete && isLast}
               superseded={superseded}
               turnAttachments={turnAttachments}
+              sharedInlineTools={sharedInlineTools}
               footnotePrefix={footnotePrefix}
               footnoteLabelId={footnoteLabelId}
               remarkRehypeOptions={remarkRehypeOptions}
@@ -557,6 +622,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
             incomplete={index === streamingBlocks.length - 1}
             superseded={superseded}
             turnAttachments={turnAttachments}
+            sharedInlineTools={sharedInlineTools}
             footnotePrefix={footnotePrefix}
             footnoteLabelId={footnoteLabelId}
             remarkRehypeOptions={remarkRehypeOptions}
@@ -571,6 +637,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, sup
           incomplete={incomplete}
           superseded={superseded}
           turnAttachments={turnAttachments}
+          sharedInlineTools={sharedInlineTools}
           footnotePrefix={footnotePrefix}
           footnoteLabelId={footnoteLabelId}
           remarkRehypeOptions={remarkRehypeOptions}

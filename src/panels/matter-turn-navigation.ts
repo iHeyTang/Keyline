@@ -1,5 +1,6 @@
 import type { Artifact, BackgroundTask, MatterTimelineItem } from "../../packages/agent/protocol.ts";
 import { tr } from "../shared/i18n.ts";
+import { detectAutonomousTriggerKind, isQuietChainContinuityNotice } from "../shared/matter-autonomous-work.ts";
 import { resolveFollowupTimelineStatus, stripLegacyAttachmentDisplayText } from "../shared/matter-queue-dock.ts";
 import { isFollowupTriggerInstructionItem, type MatterThreadEntry } from "../shared/matter-thread-order.ts";
 import {
@@ -55,6 +56,10 @@ export function prepareMatterTurns(
     }
   }
   let legacyTurn: NavigationTurn | undefined;
+  let activeTurnForAutonomous: NavigationTurn | undefined = turns[0];
+  const pendingAutoFollowupIds = new Set<string>();
+  let pendingUnlinkedAutoTrigger = false;
+
   for (const entry of entries) {
     if (entry.kind !== "timeline") continue;
     const ev = entry.item;
@@ -63,12 +68,42 @@ export function prepareMatterTurns(
     if (isTrigger) legacyTurn = undefined;
     if (presentation.kind !== "user_bubble") {
       presentations.set(ev.id, presentation);
-      if (presentation.kind === "followup" && legacyTurn) {
-        legacyTurn.reply = followupReply(ev);
-        legacyTurn = undefined;
+      const autoTrigger = detectAutonomousTriggerKind(ev);
+      if (autoTrigger) {
+        const linkedFollowup = typeof ev.metadata?.followupTaskId === "string" && ev.metadata.followupTaskId.trim()
+          ? ev.metadata.followupTaskId.trim()
+          : undefined;
+        if (linkedFollowup) pendingAutoFollowupIds.add(linkedFollowup);
+        else pendingUnlinkedAutoTrigger = true;
+        continue;
       }
+      if (presentation.kind === "hidden") continue;
+      if (isQuietChainContinuityNotice(ev)) {
+        continue;
+      }
+      if (presentation.kind === "followup" || ev.kind === "followup") {
+        if (legacyTurn) {
+          legacyTurn.reply = followupReply(ev);
+          legacyTurn = undefined;
+        }
+        const matchedAuto = (ev.taskId && pendingAutoFollowupIds.delete(ev.taskId))
+          || pendingUnlinkedAutoTrigger;
+        if (matchedAuto) {
+          pendingUnlinkedAutoTrigger = false;
+          const nextReply = followupReply(ev);
+          if (activeTurnForAutonomous && nextReply) {
+            activeTurnForAutonomous.reply = nextReply;
+          }
+        }
+        continue;
+      }
+      // Non-autonomous system event or collaborator turn ends autonomous preview propagation.
+      pendingAutoFollowupIds.clear();
+      pendingUnlinkedAutoTrigger = false;
       continue;
     }
+    pendingAutoFollowupIds.clear();
+    pendingUnlinkedAutoTrigger = false;
     const meta = ev.metadata;
     const at = typeof meta?.displayAt === "number" ? meta.displayAt : ev.at;
     const bubble = preparePrompt(ev.body || ev.title, ev.artifactIds, meta?.emptyText === true);
@@ -78,6 +113,7 @@ export function prepareMatterTurns(
     if (typeof target === "string") turn.reply = replies.get(target);
     else if (isTrigger) legacyTurn = turn;
     turns.push(turn);
+    activeTurnForAutonomous = turn;
   }
   return { initial, presentations, turns };
 }

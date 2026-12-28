@@ -8,6 +8,97 @@ import { tr } from "../shared/i18n.ts";
 export type StagedUpdateCardVisualState = "ui_only" | "broker_safe" | "draining" | "busy" | "ready";
 export type StagedUpdateTone = "accent" | "busy" | "draining" | "success";
 
+export type SidebarAppUpdateNotice =
+  | {
+      kind: "ota_ui";
+      version: string;
+    }
+  | {
+      kind: "ota_runtime";
+      version: string;
+    }
+  | {
+      kind: "native_download";
+      version: string;
+      downloadUrl: string;
+    };
+
+export function describeSidebarAppUpdate(notice: SidebarAppUpdateNotice): StagedUpdateBannerPresentation {
+  if (notice.kind === "ota_ui") {
+    return {
+      visualState: "ui_only",
+      tone: "success",
+      stripLabel: tr("界面更新", "UI Update"),
+      stripTag: tr("热切", "Reload"),
+      title: tr("界面新版本已就绪", "UI Update Ready"),
+      versionMeta: `v${notice.version}`,
+      statusBadge: tr("不中断任务", "Zero Interrupt"),
+      detail: tr("界面新版本 v{version} 已校验就绪", "UI update v{version} is verified and ready", { version: notice.version }),
+      explanation: tr(
+        "本次仅包含界面改动，可直接刷新切换至 v{version}，正在运行的后台任务不会中断。",
+        "This update only changes the UI. Reloading switches to v{version} immediately without interrupting background tasks.",
+        { version: notice.version },
+      ),
+      footerHint: tr("随时可安全刷新，不影响后台进度", "Safe to reload anytime without losing progress"),
+      activeItems: [],
+      tooltip: tr("界面新版本 v{version} 已就绪，点击查看详情", "UI update v{version} ready — click for details", { version: notice.version }),
+      applyLabel: tr("刷新界面", "Reload UI"),
+      applyTooltip: tr("立即刷新界面切换到新版本", "Reload the UI to switch to the new version immediately"),
+      drainLabel: "",
+      showDrainButton: false,
+      draining: false,
+    };
+  }
+  if (notice.kind === "ota_runtime") {
+    return {
+      visualState: "ready",
+      tone: "accent",
+      stripLabel: tr("新版本就绪", "Update Ready"),
+      stripTag: `v${notice.version}`,
+      title: tr("Keyline 热更新已就绪", "Keyline Update Ready"),
+      versionMeta: `v${notice.version}`,
+      statusBadge: tr("免重装", "No Installer"),
+      detail: tr("Keyline 热更新 v{version} 已就绪", "Keyline update v{version} is ready", { version: notice.version }),
+      explanation: tr(
+        "新版本 v{version} 已在后台校验就绪，无需重新下载安装包，点击即可平滑升级。",
+        "Version v{version} is verified and ready in the background. Apply now without downloading a new installer.",
+        { version: notice.version },
+      ),
+      footerHint: tr("已暂存的新版本将保留，可随时升级", "The staged update stays ready until you apply it"),
+      activeItems: [],
+      tooltip: tr("Keyline 热更新 v{version} 已就绪，点击查看详情", "Keyline update v{version} ready — click for details", { version: notice.version }),
+      applyLabel: tr("立即更新", "Apply Now"),
+      applyTooltip: tr("应用已就绪的热更新", "Apply the ready hot update"),
+      drainLabel: "",
+      showDrainButton: false,
+      draining: false,
+    };
+  }
+  return {
+    visualState: "ready",
+    tone: "accent",
+    stripLabel: tr("有新版本", "Update Available"),
+    stripTag: `v${notice.version}`,
+    title: tr("发现 Keyline 新版本", "New Keyline Version Available"),
+    versionMeta: `v${notice.version}`,
+    statusBadge: tr("可下载", "Download"),
+    detail: tr("Keyline v{version} 已可下载", "Keyline v{version} is available", { version: notice.version }),
+    explanation: tr(
+      "已检测到新版 Keyline 安装包（v{version}），可点击前往下载页获取并覆盖安装。",
+      "A new Keyline installer (v{version}) is available. Open the download link to install the update.",
+      { version: notice.version },
+    ),
+    footerHint: tr("也可随时在「设置 → 通用」中检查更新", "You can also check updates anytime in Settings → General"),
+    activeItems: [],
+    tooltip: tr("Keyline v{version} 已可下载，点击查看详情", "Keyline v{version} available — click for details", { version: notice.version }),
+    applyLabel: tr("下载更新", "Download Update"),
+    applyTooltip: tr("打开下载链接获取 Keyline v{version}", "Open the download link for Keyline v{version}", { version: notice.version }),
+    drainLabel: "",
+    showDrainButton: false,
+    draining: false,
+  };
+}
+
 export interface StagedUpdateActiveItemView {
   id: string;
   kind: RuntimeWorkActiveItem["kind"];

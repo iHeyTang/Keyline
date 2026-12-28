@@ -850,6 +850,13 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.usage-cache-totals {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
 @container settings-content (max-width: 440px) {
   .usage-kpi-grid,
   .usage-kpi-grid.has-cost {
@@ -1111,18 +1118,6 @@
   border-radius: 999px;
   background: var(--settings-accent);
   opacity: 0.72;
-}
-
-.usage-budget-input {
-  width: 78px;
-  appearance: textfield;
-  -moz-appearance: textfield;
-}
-
-.usage-budget-input::-webkit-outer-spin-button,
-.usage-budget-input::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
 }
 
 .sync-conflict-list {

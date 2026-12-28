@@ -21,15 +21,22 @@ const reads = new Set([
   "request_lookup", "organizations_list", "agents_list", "agent_get", "agent_workspace_info",
   "channels_list", "channel_get", "channel_sessions_list", "mailbox_list", "inbox_list", "activity_feed",
   "projects_list", "project_wiki_tree", "project_wiki_read", "project_wiki_history", "project_wiki_diff",
-  "doc_get", "doc_list", "doc_revisions", "matter_list", "matters_list", "matter_xray", "all_tasks_list",
+  "doc_get", "doc_list", "doc_revisions", "matter_list", "matters_list", "matter_xray", "matter_usage", "all_tasks_list",
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "background_snapshot", "background_detail", "background_request_lookup", "workspace_fulltext_search",
   "workspace_files_list", "workspace_files_search", "workspace_file_read", "artifact_get", "artifact_read",
-  "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions",
-  "skills_list", "tools_list", "plugins_list", "quick_actions_list", "staged_actions_list",
+  "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions", "working_routines_list",
+  "skills_list", "tools_list", "plugins_list", "quick_actions_list", "staged_actions_list", "approvals_list",
+  "workspace_review_settings_get",
 ]);
-const writes = new Set(["send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed"]);
-const liveEvents = new Set(["conversation-updated", "agent-delta", "agent-runtime-error", "plugin-event", "a2ui-session-update"]);
+const writes = new Set([
+  "send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed",
+  "matter_independent_verify", "matter_review_action", "matter_set_project", "agent_set_secretary",
+  "workspace_migrate_legacy_chats", "memory_undo_learning_receipt", "workspace_review_settings_set",
+]);
+const liveEvents = new Set([
+  "conversation-updated", "agent-delta", "agent-runtime-error", "plugin-event", "a2ui-session-update", "learning-receipt",
+]);
 const uuid = /^[a-f0-9-]{36}$/i;
 const leaseMs = 65_000;
 const maxPending = 32;

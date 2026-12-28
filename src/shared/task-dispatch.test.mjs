@@ -7,13 +7,13 @@ import { completedQuickPeek, launcherShortcutMode, resolveTaskDestination, taskD
 
 const orgId = "org";
 const projects = [
-  { orgId, id: "store", name: "甲店", defaultCwd: "/synthetic/甲店", defaultAgentId: "sales" },
-  { orgId, id: "office", name: "总部", defaultAgentId: "buyer" },
+  { orgId, id: "store", name: "甲店", defaultCwd: "/synthetic/甲店" },
+  { orgId, id: "office", name: "总部" },
   { orgId, id: "old", name: "旧项目", archived: true },
   { orgId: "other", id: "foreign", name: "异地" },
 ];
 const agents = ["sales", "buyer", "editor"].map(id => ({ orgId, id, name: id }));
-const defaults = { orgId, projects, agents, selection: {}, matchedProjectId: "store" };
+const defaults = { orgId, projects, agents, selection: {}, matchedProjectId: "store", defaultAgentId: "sales" };
 const input = { orgId, title: "核对", text: "只看数量", attachments: [{ id: "a" }] };
 
 test("Only a real quick answer or its streamed text can be handed off", () => {
@@ -103,12 +103,11 @@ test("Direct and variable-filled task shortcuts share project, assigned partner 
     assert.equal(rpc.method, "matter_create");
     assert.equal(rpc.args.text, "核对目录");
     assert.equal(rpc.args.projectId, "office");
-    assert.equal(rpc.args.ownerAgentId, "buyer");
+    assert.equal(rpc.args.ownerAgentId, "sales");
     assert.deepEqual(rpc.args.attachments, input.attachments);
   }
-  assert.equal(resolveTaskDestination({ ...defaults, shortcut: { ...shortcut, agentId: "editor" } }).agent.id, "editor");
-  assert.equal(resolveTaskDestination({ ...defaults, shortcut: { ...shortcut, agentId: "editor" }, selectedAgentId: "sales" }).agent.id, "sales");
-  const unassigned = resolveTaskDestination({ ...defaults, selection: { projectId: "" } });
+  assert.equal(resolveTaskDestination({ ...defaults, shortcut, selectedAgentId: "editor" }).agent.id, "editor");
+  const unassigned = resolveTaskDestination({ ...defaults, defaultAgentId: undefined, selection: { projectId: "" } });
   assert.equal(taskDispatchRequest(unassigned, input).args.projectId, undefined);
   assert.equal(taskDispatchRequest(unassigned, input).args.ownerAgentId, undefined);
 });

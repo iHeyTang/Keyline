@@ -231,34 +231,155 @@ test("partner external group/DM lists default to collapsed and respond cleanly t
   );
 });
 
-test("partner sidebar external toggle renders as a consistent capsule with count and chevron", () => {
+test("external messages reader flattens channels without partner trees and uses collapsible reader bar", async () => {
+  const {
+    formatExternalChannelShortTime,
+    isExternalChannelUnread,
+    partitionExternalChannelsForRail,
+    resolveExternalChannelPreviewText,
+  } = await import("./external-messages-model.ts");
+
+  const feishuGroup = makeChannel({
+    id: "ext:feishu:grp_1",
+    title: "[飞书] 产品研发群",
+    description: "发布清单核对",
+    lastActivityAt: 300,
+    lastReplyAt: 300,
+    lastViewedAt: 100,
+  });
+  const wecomDm = makeChannel({
+    id: "ext:wecom:dm_1",
+    title: "[企微] 客户对接",
+    description: "客户对接",
+    lastActivityAt: 500,
+    lastReplyAt: 500,
+    lastViewedAt: 500,
+  });
+  const feishuPending = makeChannel({
+    id: "ext:feishu:grp_2",
+    title: "[飞书] 线上告警群",
+    description: "",
+    lastActivityAt: 200,
+  });
+
+  assert.equal(isExternalChannelUnread(feishuGroup), true);
+  assert.equal(isExternalChannelUnread(wecomDm), false);
+  assert.equal(resolveExternalChannelPreviewText(feishuGroup, "产品研发群"), "发布清单核对");
+  assert.equal(resolveExternalChannelPreviewText(wecomDm, "客户对接"), undefined);
+  assert.equal(formatExternalChannelShortTime(1000, (zh) => zh, 30_000), "刚刚");
+  assert.equal(formatExternalChannelShortTime(1000, (zh) => zh, 181_000), "3m");
+
+  const partitioned = partitionExternalChannelsForRail({
+    channels: [feishuGroup, wecomDm, feishuPending],
+    pendingApprovalsByChannel: new Map([[feishuPending.id, 1]]),
+    platformFilter: "all",
+    getPlatformInfo: (ch) => (ch.id.includes(":feishu:")
+      ? { platformKey: "feishu", platformLabel: "飞书" }
+      : { platformKey: "wecom", platformLabel: "企微" }),
+  });
+
+  assert.deepEqual(partitioned.attentionChannels.map((c) => c.id), ["ext:feishu:grp_2"]);
+  assert.deepEqual(partitioned.regularChannels.map((c) => c.id), ["ext:wecom:dm_1", "ext:feishu:grp_1"]);
+  assert.deepEqual(partitioned.platformOptions.map((p) => p.key), ["feishu", "wecom"]);
+
+  const feishuOnly = partitionExternalChannelsForRail({
+    channels: [feishuGroup, wecomDm, feishuPending],
+    pendingApprovalsByChannel: new Map([[feishuPending.id, 1]]),
+    platformFilter: "feishu",
+    getPlatformInfo: (ch) => (ch.id.includes(":feishu:")
+      ? { platformKey: "feishu", platformLabel: "飞书" }
+      : { platformKey: "wecom", platformLabel: "企微" }),
+  });
+  assert.deepEqual(feishuOnly.attentionChannels.map((c) => c.id), ["ext:feishu:grp_2"]);
+  assert.deepEqual(feishuOnly.regularChannels.map((c) => c.id), ["ext:feishu:grp_1"]);
+
   const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
-  assert.match(
-    workspaceSource,
-    /className="pp-partner-ext-toggle"[\s\S]*?<span className="pp-partner-ext-count">\{agentExts\.length\}<\/span>/,
-  );
-  assert.doesNotMatch(
-    workspaceSource,
-    /\{!isExtExpanded && \(\s*<span className="pp-partner-ext-count">/,
-  );
+  assert.match(workspaceSource, /className="pp-ext-rail-item"/);
+  assert.match(workspaceSource, /className="pp-ext-rail-heading"/);
+  assert.match(workspaceSource, /data-tour-target="external"/);
+  assert.match(workspaceSource, /<ExternalMessagesReaderBar/);
+  assert.doesNotMatch(workspaceSource, /pp-partner-ext-toggle|pp-partner-ext-list|pp-ext-switcher|pp-ext-channel-banner/);
 
   const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));
-  assert.match(
-    deskCss,
-    /\.pp-partner-ext-toggle\s*\{[^}]*border:\s*1px solid var\(--pp-ext-toggle-border\);[^}]*border-radius:\s*999px;/,
-  );
-  // Top header capsule lives inside .pp-shell-title-group (which sets pointer-events: none for window dragging)
-  // so interactive controls and .pp-ext-switcher MUST re-enable pointer-events: auto to be clickable.
-  assert.match(
-    deskCss,
-    /\.pp-shell-title-group\s+:is\([^)]*\.pp-ext-switcher[^)]*\)\s*\{[^}]*pointer-events:\s*auto;/,
-  );
-  assert.match(
-    deskCss,
-    /\.pp-ext-switcher\s*\{[^}]*pointer-events:\s*auto;/,
-  );
-  assert.match(
-    deskCss,
-    /\.pp-ext-switcher-menu\s*\{[^}]*pointer-events:\s*auto;/,
-  );
+  assert.match(deskCss, /\.pp-ext-rail-item\s*\{/);
+  assert.match(deskCss, /\.pp-ext-reader-bar\s*\{/);
+  assert.match(deskCss, /\.pp-ext-reply-box\s*\{/);
+  assert.doesNotMatch(deskCss, /\.pp-partner-ext-toggle\s*\{|\.pp-ext-switcher\s*\{|\.pp-ext-channel-banner\s*\{/);
+});
+
+test("ExternalMessagesReaderBar supports collapsed reader mode, inline external reply, local follow-up, and stop-running strip", async () => {
+  const { transformSync } = await import("esbuild");
+  const { runInNewContext } = await import("node:vm");
+  const React = await import("react");
+  const jsxRuntime = await import("react/jsx-runtime");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+
+  const src = readFileSync(join(import.meta.dirname, "ExternalMessagesReaderBar.tsx"), "utf8");
+  const { code } = transformSync(src, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const mod = { exports: {} };
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => {
+      if (id === "react") return React;
+      if (id === "react/jsx-runtime") return jsxRuntime;
+      if (id === "../../packages/ui/index.js") {
+        return {
+          Button: ({ children, ...rest }) => React.createElement("button", rest, children),
+        };
+      }
+      if (id === "../shared/i18n") {
+        return {
+          useI18n: () => ({
+            tr: (zh, _en, vars) => (vars
+              ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""))
+              : zh),
+          }),
+        };
+      }
+      throw new Error(`Unexpected require: ${id}`);
+    },
+  });
+  const { ExternalMessagesReaderBar } = mod.exports;
+  const baseProps = {
+    onModeChange: () => {},
+    platformLabel: "飞书",
+    chatTitle: "产品研发群",
+    botLabel: "研发机器人",
+    canReplyExternally: true,
+    isRunning: false,
+    stopping: false,
+    onStopRun: () => {},
+    onSendExternalReply: async () => {},
+    renderLocalComposer: () => React.createElement("div", { className: "stub-composer" }, "COMPOSER"),
+  };
+
+  const collapsedHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, { ...baseProps, mode: "collapsed" }));
+  assert.match(collapsedHtml, /回复到飞书/);
+  assert.match(collapsedHtml, /本地追问/);
+  assert.doesNotMatch(collapsedHtml, /COMPOSER/);
+
+  const readOnlyHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, {
+    ...baseProps,
+    mode: "collapsed",
+    canReplyExternally: false,
+  }));
+  assert.doesNotMatch(readOnlyHtml, /回复到飞书/);
+  assert.match(readOnlyHtml, /本地追问/);
+
+  const replyHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, { ...baseProps, mode: "external_reply" }));
+  assert.match(replyHtml, /以机器人「研发机器人」身份回复到「产品研发群」/);
+  assert.match(replyHtml, /发送到飞书/);
+
+  const followupHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, { ...baseProps, mode: "local_followup" }));
+  assert.match(followupHtml, /仅本地向 AI 追问这段记录，不会发回飞书/);
+  assert.match(followupHtml, /COMPOSER/);
+
+  const runningHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, {
+    ...baseProps,
+    mode: "collapsed",
+    isRunning: true,
+  }));
+  assert.match(runningHtml, /AI 正在本地分析这段记录/);
+  assert.match(runningHtml, /停止/);
 });

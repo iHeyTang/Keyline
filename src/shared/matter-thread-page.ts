@@ -57,7 +57,10 @@ export function mergeMatterThreadPage(older: MatterXray, current: MatterXray): M
 
 /** Reconcile after loading history so a new tail page does not drop the reader's earlier turns. */
 export function mergeMatterThreadRefresh(previous: MatterXray, next: MatterXray): MatterXray {
-  if (!next.threadPage?.nextCursor) return next;
+  const boundary = next.threadPage?.nextCursor;
+  // More than one page may have arrived while the task was closed. Without
+  // overlap we must keep the fresh cursor so the intervening turns are reachable.
+  if (!boundary || !previous.timeline.some((item) => item.kind === "followup" && item.taskId === boundary)) return next;
   // The fresh page owns live entries. A cancelled or replaced run must not
   // persist on screen just because it used to be in the visible tail.
   const older = {

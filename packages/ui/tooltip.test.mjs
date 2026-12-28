@@ -94,6 +94,7 @@ function createFakeEnv() {
     };
 
     const tooltip = {
+      contains: (node) => node === tooltip,
       textContent: text,
       childElementCount: 0,
       style: {
@@ -208,6 +209,30 @@ test("right tooltip prefers the right, then left, then vertical placement within
   }
 });
 
+test("interacting with a side preview keeps its controls steady as the preview grows", () => {
+  const env = createFakeEnv();
+  try {
+    const item = env.makeAnchor({ delay: "instant", placement: "right" });
+    const detach = attachTooltip(item.anchor, { hoverable: true });
+    item.anchor.dispatch("pointerenter");
+    const top = () => item.styleMap.get("--keyline-tooltip-y");
+    assert.equal(top(), "200px");
+    const matches = item.tooltip.matches;
+    item.tooltip.matches = selector => selector.includes(":hover") || matches(selector);
+    const resize = height => {
+      item.tooltip.getBoundingClientRect = () => ({ top: 200, width: 80, height });
+      env.viewport.dispatch("resize");
+    };
+    resize(80);
+    assert.equal(top(), "200px");
+    resize(700);
+    assert.equal(top(), "92px");
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
 test("only native right placement uses a row reference, and clipping still follows the trigger", () => {
   const env = createFakeEnv();
   try {
@@ -294,6 +319,65 @@ test("default tooltip waits 380ms, cancels on early leave, and warms up adjacent
   }
 });
 
+test("hoverable previews load only when visible, survive crossing the gap and close on row click", () => {
+  const env = createFakeEnv();
+  try {
+    const item = env.makeAnchor({ placement: "right", hasPopup: true });
+    const changes = [];
+    const detach = attachTooltip(item.anchor, { hoverable: true, onOpenChange: open => changes.push(open) });
+    item.anchor.dispatch("pointerenter");
+    env.advance(100);
+    item.anchor.dispatch("pointerleave");
+    env.advance(500);
+    assert.deepEqual(changes, []);
+    item.anchor.dispatch("pointerenter");
+    env.advance(380);
+    item.anchor.dispatch("pointerleave");
+    env.advance(80);
+    item.anchor.dispatch("pointerenter");
+    item.anchor.dispatch("pointerdown", { target: item.tooltip });
+    env.advance(300);
+    assert.deepEqual(changes, [true]);
+    item.anchor.dispatch("pointerdown", { target: item.trigger });
+    assert.deepEqual(changes, [true, false]);
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
+test("crossing another row to reach preview controls keeps the original preview open", () => {
+  const env = createFakeEnv();
+  try {
+    const first = env.makeAnchor({ placement: "right" });
+    const next = env.makeAnchor({ placement: "right" });
+    const detachFirst = attachTooltip(first.anchor, { hoverable: true });
+    const detachNext = attachTooltip(next.anchor, { hoverable: true });
+    first.anchor.dispatch("pointerenter");
+    env.advance(380);
+    first.anchor.dispatch("pointerleave");
+    next.anchor.dispatch("pointerenter");
+    env.advance(100);
+    assert.equal(first.isVisible(), true);
+    assert.equal(next.isVisible(), false);
+    next.anchor.dispatch("pointerleave");
+    first.anchor.dispatch("pointerenter", { target: first.tooltip });
+    env.advance(250);
+    assert.equal(first.isVisible(), true);
+    assert.equal(next.isVisible(), false);
+
+    first.anchor.dispatch("pointerleave");
+    next.anchor.dispatch("pointerenter");
+    env.advance(250);
+    assert.equal(first.isVisible(), false);
+    assert.equal(next.isVisible(), true);
+    detachFirst();
+    detachNext();
+  } finally {
+    env.restore();
+  }
+});
+
 test("mouse click focus does not stick tooltip open; keyboard focus-visible shows immediately", () => {
   const env = createFakeEnv();
   try {
@@ -346,6 +430,35 @@ test("pointerdown cancels pending tooltip and suppresses tooltips while popup me
     menuBtn.anchor.dispatch("pointerenter", { pointerType: "mouse" });
     env.advance(380);
     assert.equal(menuBtn.isVisible(), true);
+
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
+test("right-click and contextmenu immediately dismiss visible tooltips so context menus are not obscured", () => {
+  const env = createFakeEnv();
+  try {
+    const linkBtn = env.makeAnchor({ delay: "instant", text: "打开网页链接" });
+    const detach = attachTooltip(linkBtn.anchor);
+
+    linkBtn.anchor.dispatch("pointerenter", { pointerType: "mouse" });
+    assert.equal(linkBtn.isVisible(), true);
+    assert.equal(linkBtn.isPopoverOpen(), true);
+
+    linkBtn.anchor.dispatch("pointerdown", { button: 2, target: linkBtn.trigger });
+    assert.equal(linkBtn.isVisible(), false);
+    assert.equal(linkBtn.isPopoverOpen(), false);
+
+    // Re-hover shows tooltip again, then contextmenu (e.g. macOS Ctrl+Click) hides it
+    linkBtn.anchor.dispatch("pointerleave");
+    linkBtn.anchor.dispatch("pointerenter", { pointerType: "mouse" });
+    assert.equal(linkBtn.isVisible(), true);
+
+    linkBtn.anchor.dispatch("contextmenu", { target: linkBtn.trigger });
+    assert.equal(linkBtn.isVisible(), false);
+    assert.equal(linkBtn.isPopoverOpen(), false);
 
     detach();
   } finally {

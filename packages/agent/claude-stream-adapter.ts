@@ -10,15 +10,21 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
+import { boundMediaAwareToolPayload } from "./media-provenance.ts";
 import {
   classifyDestructiveCommandRisk,
+  classifyKeylineNativeMcpPermission,
   classifyRuntimePermissionAction,
   classifyPluginTool,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
+  isFileEditWithinAuthorizedWorkspace,
+  isSensitiveMetadataHost,
   isKeylineOwnedTempTool,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNote,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -35,6 +41,7 @@ import {
 } from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeLaunchRequest,
 } from "./runtime-adapter.ts";
@@ -50,6 +57,7 @@ export interface ClaudeStreamControlOptions {
   fullPrompt: string;
   env: NodeJS.ProcessEnv;
   safetyMode: ExecutionSafetyMode;
+  extraWritableDirs?: readonly string[];
   upstreamAutoReviewed?: boolean;
   engineLabel: string;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
@@ -79,6 +87,55 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
+}
+
+/** Shared by bidirectional Claude control and one-shot stream-json launches. */
+export function trackClaudeContextUsage(report: RuntimeLaunchRequest["onContextUsage"]) {
+  if (!report) return;
+  let last: { inputTokens: number; model?: string } | undefined;
+  let completed: RuntimeContextUsage | undefined;
+  return {
+    observe(raw: string | Record<string, unknown> | undefined, sessionId?: string) {
+      if (!sessionId || !raw || completed) return;
+      let frame: Record<string, unknown> | undefined;
+      if (typeof raw === "string") {
+        try { frame = asRecord(JSON.parse(raw)); } catch { return; }
+      } else {
+        frame = raw;
+      }
+      if (frame?.session_id !== sessionId || frame.parent_tool_use_id != null || frame.agent_id
+        || frame.isReplay || frame.isSynthetic || frame.error || frame.aborted) return;
+      if (frame.type === "assistant") {
+        const message = asRecord(frame.message);
+        const usage = asRecord(message?.usage);
+        if (!usage || message?.model === "<synthetic>") return;
+        // Anthropic's three input buckets are disjoint on each assistant message.
+        const input = usage.input_tokens;
+        const read = usage.cache_read_input_tokens ?? 0;
+        const write = usage.cache_creation_input_tokens ?? 0;
+        if (typeof input !== "number" || typeof read !== "number" || typeof write !== "number"
+          || ![input, read, write].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+        const inputTokens = input + read + write;
+        if (Number.isSafeInteger(inputTokens) && inputTokens > 0) {
+          last = { inputTokens, ...(typeof message?.model === "string" ? { model: message.model } : {}) };
+        }
+      } else if (frame.type === "result" && last && frame.subtype === "success" && !frame.is_error
+        && frame.stop_reason !== "cancelled" && frame.stop_reason !== "canceled") {
+        // result.usage and modelUsage contain aggregates. Only read the exact model's capacity.
+        const windowTokens = last.model ? asRecord(asRecord(frame.modelUsage)?.[last.model])?.contextWindow : undefined;
+        completed = {
+          inputTokens: last.inputTokens,
+          ...(typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0
+            ? { windowTokens } : {}),
+        };
+      }
+    },
+    complete() {
+      if (completed) {
+        try { report(completed); } catch { /* Optional telemetry. */ }
+      }
+    },
+  };
 }
 
 function describeClaudeToolRequest(
@@ -133,16 +190,24 @@ function describeClaudeToolRequest(
   }
 
   if (lower === "webfetch" || lower === "websearch") {
+    let networkHost = url;
+    if (url) {
+      try {
+        networkHost = new URL(url).hostname || url;
+      } catch {
+        networkHost = url;
+      }
+    }
     return {
       title: url
         ? `允许 ${engineLabel} 访问 ${boundText(url, 72)}`
         : `允许 ${engineLabel} 执行联网查询`,
       summary: description || `${engineLabel} 请求通过 ${toolName} 联网获取信息。`,
-      kindHint: "fetch",
+      kindHint: lower === "websearch" ? "websearch" : "fetch",
       detail: {
         requestType: "network",
         toolName,
-        ...(url ? { networkHost: url } : {}),
+        ...(networkHost ? { networkHost } : {}),
         toolInput: summarizeToolInputPreview(toolInput, 600),
       },
     };
@@ -230,6 +295,7 @@ export async function runClaudeStreamControl(
   const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
   let sessionBound = Boolean(reattachState?.externalSessionId);
   let boundSessionId = reattachState?.externalSessionId;
+  const context = trackClaudeContextUsage(request.onContextUsage);
   let collectedText = reattachState?.collectedText ?? "";
   let fallbackLastText = reattachState?.fallbackLastText ?? "";
   let finalJsonResult = reattachState?.finalJsonResult ?? "";
@@ -240,6 +306,7 @@ export async function runClaudeStreamControl(
   let detachedForRestart = false;
   let bufferedThought = reattachState?.thoughtBuffer ?? "";
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const toolNamesById = new Map<string, string>(Object.entries(reattachState?.toolNamesById ?? {}));
   let stdinClosed = false;
   let triggerForceSettle = () => {};
   let resolveDetached: (() => void) | undefined;
@@ -317,6 +384,8 @@ export async function runClaudeStreamControl(
     }
   };
 
+  const effectiveUpstreamAutoReviewed = options.upstreamAutoReviewed === true || reattachState?.upstreamAutoReviewed === true;
+
   const detachForBrokerRestart = (): BrokerAdapterAttachState | null => {
     if (!brokerHandle || !brokerHandle.isAlive()) return null;
     detachedForRestart = true;
@@ -327,6 +396,7 @@ export async function runClaudeStreamControl(
       brokerProcId: brokerHandle.procId,
       lastSeq,
       ...(boundSessionId ? { externalSessionId: boundSessionId } : {}),
+      ...(effectiveUpstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
       collectedText,
       fallbackLastText,
       ...(finalJsonResult ? { finalJsonResult } : {}),
@@ -334,6 +404,7 @@ export async function runClaudeStreamControl(
       ...(stderrTail ? { stderrTail } : {}),
       ...(cfg.sessionIdPattern ? { sessionIdPattern: cfg.sessionIdPattern } : {}),
       seenToolCallIds: [...seenToolCallIds].slice(-256),
+      ...(toolNamesById.size > 0 ? { toolNamesById: Object.fromEntries([...toolNamesById.entries()].slice(-256)) } : {}),
       sessionAllowedTools: [...sessionAllowedTools],
       ...(pendingPermissions.size > 0 ? { pendingPermissions: [...pendingPermissions.values()] } : {}),
     };
@@ -376,26 +447,36 @@ export async function runClaudeStreamControl(
 
     const toolName = typeof reqObj.tool_name === "string" ? reqObj.tool_name : "Tool";
     const toolInput = asRecord(reqObj.input) ?? {};
-    const permissionSuggestions = Array.isArray(reqObj.permission_suggestions)
-      ? reqObj.permission_suggestions
-      : undefined;
     const described = describeClaudeToolRequest(engineLabel, toolName, toolInput);
     const pluginName = /^mcp__keyline__([a-zA-Z0-9_]+)$/.exec(toolName)?.[1];
+    const isForeignMcp = toolName.startsWith("mcp__") && !pluginName;
     const permissionKind = pluginName === "workspace_read_command" || isKeylineOwnedTempTool(pluginName) ? "mcp" : described.kindHint;
-    const classified = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk)
-      ?? classifyRuntimePermissionAction(
-      `${toolName} ${described.title}`,
-      permissionKind,
-      toolInput,
-      safetyMode,
-      { cwd: request.cwd },
-    );
-
+    const extraWritableDirs = options.extraWritableDirs ?? [];
     const command = typeof described.detail.command === "string" ? described.detail.command : undefined;
     const paths = Array.isArray(described.detail.paths)
       ? described.detail.paths.filter((p): p is string => typeof p === "string")
       : undefined;
     const networkHost = typeof described.detail.networkHost === "string" ? described.detail.networkHost : undefined;
+    const pluginDecision = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk);
+    const nativeMcpDecision = pluginName
+      ? classifyKeylineNativeMcpPermission(`mcp__keyline__${pluginName}`, safetyMode, toolInput, permissionKind === "mcp")
+      : undefined;
+    const isKeylineNativeOrPlugin = Boolean(pluginName && (pluginDecision || nativeMcpDecision));
+    const classified = pluginDecision
+      ?? nativeMcpDecision
+      ?? classifyRuntimePermissionAction(
+      `${toolName} ${described.title}`,
+      permissionKind,
+      toolInput,
+      safetyMode,
+      {
+        cwd: request.cwd,
+        extraWritableDirs,
+        ...(paths ? { paths } : {}),
+        ...(isForeignMcp ? { foreignMcp: true } : {}),
+      },
+    );
+
     const inspection = inspectRuntimePermissionRequest({
       actionKind: classified.actionKind,
       engineLabel,
@@ -408,39 +489,83 @@ export async function runClaudeStreamControl(
       networkHost,
     });
 
-    const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+    const expandedWritableDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+    const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd, authorizedDirs: expandedWritableDirs }) : undefined;
     const isHighRiskCmd = commandRisk?.level === "high_risk";
-    const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
-    const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+    const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd: request.cwd, authorizedDirs: expandedWritableDirs }));
     const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
-    const toolKey = classified.actionKind === "external_send"
-      ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
-      : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
-        ? `${classified.actionKind}:${inspection.grantRule.exactKey}`
-        : toolName.toLowerCase());
+    const isShellTool = /^(?:bash|shell|terminal)$/i.test(toolName);
+    const isFileEditTool = /^(?:edit|write|multiedit|notebookedit)$/i.test(toolName);
+    const isWebFetchTool = /^webfetch$/i.test(toolName);
+    // Never fall back to blanket `"bash"` session allow — require a concrete scoped grantRuleKey
+    // for shell tools so Keyline's host policy & project grants stay authoritative.
+    const toolKey = isShellTool || isForeignMcp || classified.actionKind === "external_send"
+      ? (inspection.grantRule ? `${classified.actionKind}:${inspection.grantRule.exactKey}` : "")
+      : toolName.toLowerCase();
     let allow = false;
-    let sessionAllow = false;
     let denyMessage = "用户在 Keyline 审批弹窗中拒绝了该操作。";
 
     const deferToAiReviewer = safetyMode === "auto_approve"
-      && options.upstreamAutoReviewed !== true
+      && !effectiveUpstreamAutoReviewed
       && request.aiAutoReviewEnabled === true
       && Boolean(request.onPermissionRequest)
-      && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput);
+      && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput, {
+        cwd: request.cwd,
+        extraWritableDirs: expandedWritableDirs,
+        ...(paths ? { paths } : {}),
+        foreignMcp: isForeignMcp,
+      });
 
-    const splitNote = toolName.toLowerCase() === "bash" ? splitNativeQaRemovalRetryNote(command, safetyMode) : undefined;
+    const inWorkspaceEdit = isFileEditTool
+      && !effectiveUpstreamAutoReviewed
+      && !isForeignMcp
+      && (safetyMode === "auto_approve" || safetyMode === "workspace_write")
+      && classified.decision !== "reject"
+      && isFileEditWithinAuthorizedWorkspace(paths ?? [], undefined, request.cwd, expandedWritableDirs);
+
+    const readOnlyFastAllow = !isKeylineNativeOrPlugin
+      && !effectiveUpstreamAutoReviewed
+      && !isFileEditTool
+      && !isShellTool
+      && !isForeignMcp
+      && !isWebFetchTool
+      && !networkHost
+      && classified.decision === "allow"
+      && !deferToAiReviewer
+      && !manualRemoval;
+
+    const staticAllowable = safetyMode === "auto_approve"
+      && !effectiveUpstreamAutoReviewed
+      && !isForeignMcp
+      && !manualRemoval
+      && !isHighRiskCmd
+      && !isSensitiveMetadataHost(networkHost)
+      && classified.decision === "allow"
+      && (inWorkspaceEdit || readOnlyFastAllow || isShellTool || isWebFetchTool);
+
+    const splitNote = isShellTool
+      ? splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: request.cwd, authorizedDirs: expandedWritableDirs })
+      : undefined;
+    const headlessChromiumGuardNote = isShellTool
+      ? macOsHeadlessChromiumKeychainGuardNote(command)
+      : undefined;
     if (splitNote) {
       denyMessage = splitNote;
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });
-    } else if (
-      (classified.decision === "allow" && !deferToAiReviewer && !manualRemoval)
-      || (classified.decision === "ask" && !isHighRiskCmd && !manualRemoval && toolKey && sessionAllowedTools.has(toolKey))
-    ) {
-      allow = true;
+    } else if (headlessChromiumGuardNote) {
+      denyMessage = headlessChromiumGuardNote;
+      emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${headlessChromiumGuardNote}` });
     } else if (classified.decision === "reject") {
       allow = false;
-      denyMessage = "当前伙伴处于只读安全模式，禁止执行写操作或外部命令。";
+      denyMessage = "当前安全策略已拒绝该操作：当前伙伴或任务处于只读安全模式（readonly），禁止执行写操作或外部命令。请勿重复该调用，可改用只读方式继续或向用户说明限制。";
+    } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
+      // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
+      allow = true;
+    } else if (safetyMode === "full_auto" && !manualRemoval) {
+      allow = true;
     } else if (request.onPermissionRequest) {
+      // Always route non-Keyline-native actions through Keyline's unified permission gate so
+      // cross-engine `require_ask` tightening rules, workspace bounds, and project grants stay authoritative.
       pauseableTimeout.pause();
       let detachedDecision = false;
       const approvalTitle = inspection.suggestedTitle
@@ -461,8 +586,10 @@ export async function runClaudeStreamControl(
               engine: engineLabel,
               cwd: request.cwd,
               ...described.detail,
-              ...(options.upstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
-              ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
+              ...(effectiveUpstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
+              ...(inWorkspaceEdit ? { inWorkspaceEdit: true } : {}),
+              ...(readOnlyFastAllow ? { readOnlyFastAllow: true } : {}),
+              ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
               ...buildInspectionDetailFields(inspection),
             }),
             onApprovalCreated: (approvalId) => {
@@ -473,7 +600,7 @@ export async function runClaudeStreamControl(
                 actionKind: classified.actionKind,
                 permGroupKey: toolKey,
                 hasRmCommand,
-                canSession: !manualRemoval && inspection.grantRule?.canSession !== false,
+                canSession: !manualRemoval && Boolean(toolKey) && inspection.grantRule?.canSession !== false,
                 toolName,
                 toolInput,
               });
@@ -486,10 +613,6 @@ export async function runClaudeStreamControl(
         }
         pendingPermissions.delete(requestId);
         allow = decision.status === "approved";
-        sessionAllow = !manualRemoval && isSessionApprovalChoice(decision);
-        if (allow && sessionAllow && toolKey && inspection.grantRule?.canSession !== false) {
-          sessionAllowedTools.add(toolKey);
-        }
         if (!allow && decision.note?.trim()) {
           denyMessage = decision.note.trim();
         }
@@ -509,20 +632,22 @@ export async function runClaudeStreamControl(
         }
       }
     } else {
-      allow = safetyMode === "full_auto";
+      allow = classified.decision === "allow" && !deferToAiReviewer && !manualRemoval && !effectiveUpstreamAutoReviewed;
+      if (!allow) {
+        denyMessage = manualRemoval
+          ? "当前非交互安全策略已拒绝该删除操作（缺少本轮独占临时文件凭据）。请改用其他方式或向用户说明。"
+          : "当前非交互安全策略已拒绝该受限操作（运行环境不支持弹窗审批）。请改用只读或免审批方式继续，或向用户说明限制。";
+      }
     }
     if (detachedForRestart) return;
 
     if (allow) {
+      // Never forward child-CLI `updatedPermissions` so Keyline's unified gate stays authoritative
+      // across every subsequent tool call (including newly learned `require_ask` tightening rules).
       const responsePayload: Record<string, unknown> = {
         behavior: "allow",
         updatedInput: toolInput,
       };
-      // Never grant blanket child-CLI Bash permissions on external_send or rm-bearing commands;
-      // Keyline enforces scoped grants and high-risk blocks authoritatively.
-      if (sessionAllow && classified.actionKind !== "external_send" && !hasRmCommand && permissionSuggestions && permissionSuggestions.length > 0) {
-        responsePayload.updatedPermissions = permissionSuggestions;
-      }
       sendFrame({
         type: "control_response",
         response: {
@@ -572,7 +697,10 @@ export async function runClaudeStreamControl(
       return true;
     }
 
-    const actions = parseStructuredCliLine(line);
+    context?.observe(parsedFrame, boundSessionId);
+    const actions = parseStructuredCliLine(line, {
+      resolveToolName: (id) => toolNamesById.get(id),
+    });
     if (actions === null) return false;
     for (const action of actions) {
       switch (action.type) {
@@ -588,18 +716,26 @@ export async function runClaudeStreamControl(
             bufferedThought = boundText(bufferedThought + action.text, 2_400);
           }
           break;
-        case "tool_start":
-          flushThought();
-          promotePreToolNarration();
-          if (action.id) seenToolCallIds.add(action.id);
+        case "tool_start": {
+          const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+          if (!isUpdate) {
+            flushThought();
+            promotePreToolNarration();
+          }
+          if (action.id) {
+            seenToolCallIds.add(action.id);
+            if (action.name) toolNamesById.set(action.id, action.name);
+          }
           emit({
             type: "tool_start",
             id: action.id,
             name: action.name,
             ...(action.label ? { label: action.label } : {}),
-            ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+            ...(isUpdate ? { isUpdate: true } : {}),
           });
           break;
+        }
         case "tool_end": {
           flushThought();
           // Late completions of already-started background tools or pure tool_result updates
@@ -614,15 +750,19 @@ export async function runClaudeStreamControl(
           if (isOneShotToolEnd) {
             promotePreToolNarration();
           }
-          if (action.id) seenToolCallIds.add(action.id);
+          const resolvedToolName = action.name || (action.id ? toolNamesById.get(action.id) : undefined) || "";
+          if (action.id) {
+            seenToolCallIds.add(action.id);
+            toolNamesById.delete(action.id);
+          }
           emit({
             type: "tool_end",
             id: action.id,
-            ...(action.name ? { name: action.name } : {}),
+            ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
             ...(action.label ? { label: action.label } : {}),
-            ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
             status: action.status,
-            ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+            ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
             ...(action.error ? { error: boundText(action.error, 800) } : {}),
           });
           break;
@@ -870,6 +1010,7 @@ export async function runClaudeStreamControl(
       return;
     }
     const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+    context?.complete();
     emit({ type: "completed", finalText: finalText || `${engineLabel} 已完成执行。` });
   } catch (error) {
     if (detachedForRestart) return;

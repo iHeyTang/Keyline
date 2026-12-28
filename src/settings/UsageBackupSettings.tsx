@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { BackupV2Counts, FullBackupInspection } from "../../packages/agent/workspace-backup-v2.ts";
 import type { LocalSnapshotSummary, WorkspaceBackupSyncConfig } from "../../packages/agent/workspace-sync.ts";
 import { Button } from "../../packages/ui/index.js";
-import { deviceDisplayName, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { deviceDisplayName, isRemoteAccessBlocked, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { isWebShellDocument } from "../shared/mobile-web";
 import { getProviderTitle, type SyncStatus } from "./sync-provider";
 import type { SettingsLocation } from "./settings-navigation";
@@ -41,6 +41,11 @@ interface UsageAnalyticsSummary {
   totals: {
     runs: number;
     inputTokens: number;
+    cachedInputTokens?: number;
+    cacheReadInputTokens?: number;
+    cacheReadReportedRuns?: number;
+    cacheWriteTokens?: number;
+    cacheWriteReportedRuns?: number;
     outputTokens: number;
     estimatedCostUsd: number;
     totalDurationMs: number;
@@ -197,7 +202,7 @@ export function UsageAnalyticsPreferences() {
                 </span>
               </div>
               <div className="usage-kpi-item">
-                <span className="usage-kpi-label">{tr("模型调用次数", "Model Runs")}</span>
+                <span className="usage-kpi-label">{tr("运行次数", "Runs")}</span>
                 <span className="usage-kpi-value">{data.totals.runs}</span>
                 <span className="usage-kpi-sub">
                   {avgTokensPerRun > 0
@@ -215,6 +220,37 @@ export function UsageAnalyticsPreferences() {
                   <span className="usage-kpi-label">{tr("API 上报费用", "Reported API Cost")}</span>
                   <span className="usage-kpi-value">{formatCost(data.totals.estimatedCostUsd)}</span>
                   <span className="usage-kpi-sub">{tr("仅含返回金额的引擎", "Runtimes reporting cost only")}</span>
+                </div>
+              )}
+              {(data.totals.cachedInputTokens !== undefined || data.totals.cacheWriteTokens !== undefined) && (
+                <div className="usage-cache-totals usage-kpi-sub">
+                  {data.totals.cachedInputTokens !== undefined && (() => {
+                    const hitPct = data.totals.cacheReadInputTokens && data.totals.cacheReadInputTokens > 0
+                      ? Math.min(100, Math.round((data.totals.cachedInputTokens / data.totals.cacheReadInputTokens) * 100))
+                      : undefined;
+                    return (
+                      <span>
+                        {hitPct !== undefined
+                          ? tr("缓存读取 {tokens}（{pct}% · {reported}/{runs} 次上报）", "Cache read {tokens} ({pct}% · {reported}/{runs} runs reporting)", {
+                            tokens: formatTokens(data.totals.cachedInputTokens),
+                            pct: hitPct,
+                            reported: data.totals.cacheReadReportedRuns ?? 0,
+                            runs: data.totals.runs,
+                          })
+                          : tr("缓存读取 {tokens}（{reported}/{runs} 次上报）", "Cache read {tokens} ({reported}/{runs} runs reporting)", {
+                            tokens: formatTokens(data.totals.cachedInputTokens),
+                            reported: data.totals.cacheReadReportedRuns ?? 0,
+                            runs: data.totals.runs,
+                          })}
+                      </span>
+                    );
+                  })()}
+                  {data.totals.cacheWriteTokens !== undefined && (
+                    <span>{tr("缓存写入 {tokens}（{reported}/{runs} 次上报）", "Cache write {tokens} ({reported}/{runs} runs reporting)", {
+                      tokens: formatTokens(data.totals.cacheWriteTokens),
+                      reported: data.totals.cacheWriteReportedRuns ?? 0, runs: data.totals.runs,
+                    })}</span>
+                  )}
                 </div>
               )}
             </div>
@@ -328,239 +364,6 @@ export function UsageAnalyticsPreferences() {
   );
 }
 
-interface BudgetRoutingPolicyView {
-  dailyBudgetUsd?: number;
-  weeklyBudgetUsd?: number;
-  monthlyBudgetUsd?: number;
-  automationDailyBudgetUsd?: number;
-  perProjectMonthlyBudgets: Record<string, number>;
-  softWarningRatio: number;
-  onExceedAction: "ask_approval" | "downgrade_model" | "block";
-  tieredRoutingEnabled: boolean;
-  economyProviderId?: string;
-  economyModelByPreset: Record<string, string>;
-}
-
-interface BudgetRoutingStateResponse {
-  policy: BudgetRoutingPolicyView;
-  spend: {
-    dailyUsd: number;
-    weeklyUsd: number;
-    monthlyUsd: number;
-    automationDailyUsd: number;
-    agentMonthlyUsd: number;
-    projectMonthlyUsd: number;
-  };
-}
-
-export function BudgetRoutingGuardrailSection() {
-  const { tr } = useI18n();
-  const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
-  const [saving, setSaving] = useState(false);
-  const showNotice = useNotice();
-  const [budgetOpen, setBudgetOpen] = useState(false);
-  const [dailyInput, setDailyInput] = useState("");
-  const [weeklyInput, setWeeklyInput] = useState("");
-  const [monthlyInput, setMonthlyInput] = useState("");
-  const [autoDailyInput, setAutoDailyInput] = useState("");
-
-  const loadBudget = useCallback(async () => {
-    try {
-      const res = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_get");
-      setState(res);
-      setDailyInput(res.policy.dailyBudgetUsd ? String(res.policy.dailyBudgetUsd) : "");
-      setWeeklyInput(res.policy.weeklyBudgetUsd ? String(res.policy.weeklyBudgetUsd) : "");
-      setMonthlyInput(res.policy.monthlyBudgetUsd ? String(res.policy.monthlyBudgetUsd) : "");
-      setAutoDailyInput(res.policy.automationDailyBudgetUsd ? String(res.policy.automationDailyBudgetUsd) : "");
-    } catch { /* non-fatal */ }
-  }, []);
-
-  useEffect(() => {
-    void loadBudget();
-  }, [loadBudget]);
-
-  const savePatch = async (patch: Record<string, unknown>) => {
-    setSaving(true);
-    showNotice("");
-    try {
-      const updated = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_update", { policy: patch });
-      setState(updated);
-      showNotice(tr("设置已保存。", "Settings saved."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!state) return null;
-  const { policy, spend } = state;
-
-  const configuredLimits = [
-    policy.dailyBudgetUsd ? tr("日 ${amount}", "Daily ${amount}", { amount: policy.dailyBudgetUsd }) : "",
-    policy.weeklyBudgetUsd ? tr("周 ${amount}", "Weekly ${amount}", { amount: policy.weeklyBudgetUsd }) : "",
-    policy.monthlyBudgetUsd ? tr("月 ${amount}", "Monthly ${amount}", { amount: policy.monthlyBudgetUsd }) : "",
-    policy.automationDailyBudgetUsd ? tr("自动化日 ${amount}", "Automations Daily ${amount}", { amount: policy.automationDailyBudgetUsd }) : "",
-  ].filter(Boolean);
-
-  const budgetSummary = configuredLimits.length > 0
-    ? tr("已设上限：{limits}（仅对上报费用的 API 引擎生效）", "Limits set: {limits} (applies only to API runtimes reporting cost)", {
-      limits: configuredLimits.join(" · "),
-    })
-    : tr("未设置美元上限 · 仅对上报费用的 API 按量引擎生效（订阅制 CLI 无需配置）", "No USD cap set · Applies only to pay-as-you-go API runtimes reporting cost (not needed for subscription CLIs)");
-
-  const exceedActionLabel =
-    policy.onExceedAction === "downgrade_model"
-      ? tr("自动降级至经济档模型", "Auto-downgrade to economy model")
-      : policy.onExceedAction === "block"
-        ? tr("硬拦截并中止运行", "Hard block and stop run")
-        : tr("弹窗等待我批准", "Prompt for my approval");
-
-  return (
-    <>
-      <SettingsGroup title={tr("省流与路由", "Cost Saving & Routing")}>
-        <SettingsRow
-          label={tr("智能分层路由", "Smart Tiered Routing")}
-          description={tr("对短摘要、翻译、格式整理、日常巡检等简单任务，自动降级至经济模型（如 Flash / Haiku）节省额度。", "Automatically routes simple tasks like short summaries, translations, formatting, and routine checks to economy models (e.g., Flash / Haiku) to save quota.")}
-        >
-          <SettingsSwitch
-            checked={policy.tieredRoutingEnabled}
-            disabled={saving}
-            onChange={(e) => void savePatch({ tieredRoutingEnabled: e.target.checked })}
-          />
-        </SettingsRow>
-      </SettingsGroup>
-
-      <SettingsGroup>
-        <button
-          type="button"
-          className="sync-disclosure-trigger"
-          aria-expanded={budgetOpen}
-          onClick={() => setBudgetOpen((v) => !v)}
-        >
-          <div className="sync-disclosure-copy">
-            <span className="settings-row-label">{tr("API 费用预算上限（高级）", "API Cost Budget Caps (Advanced)")}</span>
-            <span className="settings-row-description">{budgetSummary}</span>
-          </div>
-          <svg
-            className={`sync-chevron${budgetOpen ? " is-open" : ""}`}
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m6 3.8 4.2 4.2L6 12.2" />
-          </svg>
-        </button>
-
-        {budgetOpen && (
-          <>
-            {(spend.dailyUsd > 0 || spend.weeklyUsd > 0 || spend.monthlyUsd > 0) && (
-              <SettingsRow
-                label={tr("当前 API 费用累计", "Current API Spend")}
-                description={tr(
-                  "今日 {daily} · 近 7 天 {weekly} · 本月 {monthly} · 自动化今日 {autoDaily}",
-                  "Today {daily} · Last 7d {weekly} · This month {monthly} · Automations today {autoDaily}",
-                  {
-                    daily: formatCost(spend.dailyUsd),
-                    weekly: formatCost(spend.weeklyUsd),
-                    monthly: formatCost(spend.monthlyUsd),
-                    autoDaily: formatCost(spend.automationDailyUsd),
-                  },
-                )}
-              >
-                <Button variant="text" size="small" disabled={saving} onClick={() => void loadBudget()}>
-                  {tr("刷新", "Refresh")}
-                </Button>
-              </SettingsRow>
-            )}
-            <SettingsRow
-              label={tr("日 / 周 / 月预算上限（USD）", "Daily / Weekly / Monthly Budget Caps (USD)")}
-              description={tr("留空表示不限制。", "Leave blank for no limit.")}
-            >
-              <div className="sync-inline-controls">
-                <SettingsInput
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  placeholder={tr("日限", "Daily")}
-                  value={dailyInput}
-                  onChange={(e) => setDailyInput(e.target.value)}
-                  className="usage-budget-input"
-                />
-                <SettingsInput
-                  type="number"
-                  min="0"
-                  step="1"
-                  placeholder={tr("周限", "Weekly")}
-                  value={weeklyInput}
-                  onChange={(e) => setWeeklyInput(e.target.value)}
-                  className="usage-budget-input"
-                />
-                <SettingsInput
-                  type="number"
-                  min="0"
-                  step="5"
-                  placeholder={tr("月限", "Monthly")}
-                  value={monthlyInput}
-                  onChange={(e) => setMonthlyInput(e.target.value)}
-                  className="usage-budget-input"
-                />
-                <Button
-                  variant="capsule"
-                  size="small"
-                  disabled={saving}
-                  onClick={() => void savePatch({
-                    dailyBudgetUsd: dailyInput ? Number(dailyInput) : null,
-                    weeklyBudgetUsd: weeklyInput ? Number(weeklyInput) : null,
-                    monthlyBudgetUsd: monthlyInput ? Number(monthlyInput) : null,
-                    automationDailyBudgetUsd: autoDailyInput ? Number(autoDailyInput) : null,
-                  })}
-                >
-                  {tr("保存", "Save")}
-                </Button>
-              </div>
-            </SettingsRow>
-            <SettingsRow
-              label={tr("自动化每日上限（USD）", "Automations Daily Cap (USD)")}
-              description={tr("专门限制定时任务与监听器的每日费用，防止无人值守循环过度消耗。", "Caps daily spend for scheduled tasks and watchers to prevent runaway unattended loops.")}
-            >
-              <SettingsInput
-                type="number"
-                min="0"
-                step="0.5"
-                placeholder={tr("例如 2.0", "e.g. 2.0")}
-                value={autoDailyInput}
-                onChange={(e) => setAutoDailyInput(e.target.value)}
-                className="usage-budget-input"
-              />
-            </SettingsRow>
-            <SettingsRow
-              label={tr("超额处理方式", "When Budget Exceeded")}
-              description={tr("达到预算上限时的默认动作。", "Default action when a budget cap is reached.")}
-            >
-              <SettingsSelect
-                value={policy.onExceedAction}
-                selectedLabel={exceedActionLabel}
-                disabled={saving}
-                onChange={(e) => void savePatch({ onExceedAction: e.target.value })}
-              >
-                <option value="ask_approval">{tr("弹窗等待我批准", "Prompt for my approval")}</option>
-                <option value="downgrade_model">{tr("自动降级至经济档模型", "Auto-downgrade to economy model")}</option>
-                <option value="block">{tr("硬拦截并中止运行", "Hard block and stop run")}</option>
-              </SettingsSelect>
-            </SettingsRow>
-          </>
-        )}
-      </SettingsGroup>
-
-    </>
-  );
-}
-
 function formatBytesShort(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -652,7 +455,7 @@ function WebBackupPreferences(props: BackupPageProps) {
     ? otherComputers(status).find(d => d.deviceId === status.workstationId)
     : undefined;
   if (status === undefined) return <p className="settings-note" role="status">{tr("正在确认目标电脑…", "Checking the selected computer…")}</p>;
-  if (status?.personalCloudEnabled === false) return (
+  if (isRemoteAccessBlocked(status)) return (
     <SettingsGroup>
       <SettingsRow label={tr("远程访问需开通个人云服务", "Remote access requires personal cloud")}
         description={tr("本机备份和恢复仍可在电脑上使用。", "Local backup and restore are available on the computer.")}>
@@ -1158,15 +961,13 @@ function DeviceBackupPreferences({ location, cloudInactive, onOpenAccount, onOpe
           <div className="sync-disclosure-copy">
             <span className="settings-row-label">{tr("双向同步（高级）", "Two-way Sync (Advanced)")}</span>
             <span className="settings-row-description">
-              {cloudInactive && sync?.provider === "keyline_cloud"
-                ? tr("同步已暂停，请开通个人云服务。", "Sync paused. Activate personal cloud to resume.")
-                : syncActive ? [
+              {syncActive ? [
                 getProviderTitle(sync.provider),
                 sync.autoSyncEnabled ? tr("自动同步已开启", "Automatic sync on") : tr("手动同步", "Manual sync"),
                 sync.lastSyncStatus === "error" && tr("上次同步失败", "Last sync failed"),
               ].filter(Boolean).join(" · ") : tr(
-                "在多台电脑间合并资料。换机和远程访问都无需开启。",
-                "Merge data across computers. Migration and remote access work without sync.",
+                "通过自带云盘或自建存储服务在多台电脑间合并资料。换机和远程访问都无需开启。",
+                "Merge data across computers using your own drive or self-hosted storage. Migration and remote access work without sync.",
               )}
             </span>
           </div>

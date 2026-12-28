@@ -39,11 +39,15 @@ function fields(value: unknown, allowed: string[]) {
 }
 
 const marks = ["bar", "line", "area", "point", "circle", "tick", "rule", "text", "arc"];
+const markKeys = ["type", "point", "line", "filled", "opacity", "interpolate", "innerRadius", "cornerRadius", "strokeWidth",
+  "size", "color", "tooltip", "orient", "clip", "strokeDash"];
 const channels = ["x", "x2", "y", "y2", "xOffset", "yOffset", "color", "theta", "theta2", "radius", "size", "shape", "opacity",
   "detail", "order", "text", "tooltip", "strokeDash"];
 const axisKeys = ["title", "format", "labelAngle", "labelLimit", "labelOverlap", "tickCount", "grid", "ticks", "labels", "domain", "orient"];
 const scaleKeys = ["type", "domain", "range", "scheme", "zero", "nice", "reverse", "clamp", "padding", "domainMin", "domainMax"];
 const legendKeys = ["title", "format", "orient", "direction", "columns", "labelLimit", "symbolType"];
+const maxChartLayers = 4;
+const maxChartRows = 5_000;
 
 function checkOption(key: string, value: unknown) {
   if (Array.isArray(value)) {
@@ -73,34 +77,111 @@ function checkEncoding(input: unknown) {
   }
 }
 
-export function readChart(source: string): TopLevelSpec {
-  if (source.length > visualSourceLimit["vega-lite"]) throw new VisualFormatError(tr("图表数据太大，请减少数据点。", "Chart data is too large. Please reduce the number of data points."));
-  const value = JSON.parse(source, (key, item) => {
-    if (["__proto__", "constructor", "prototype"].includes(key)) throw new VisualFormatError(tr("图表字段无效。", "Invalid chart field."));
-    return item;
-  });
-  const spec = fields(value, ["$schema", "description", "title", "data", "width", "height", "mark", "encoding"]);
-  const data = fields(spec.data, ["values"]);
-  if (!Array.isArray(data.values) || !data.values.length || data.values.length > 5_000 ||
+function checkInlineData(rawData: unknown): Record<string, unknown>[] {
+  const data = fields(rawData, ["values"]);
+  if (!Array.isArray(data.values) || !data.values.length || data.values.length > maxChartRows ||
       !data.values.every((row) => record(row) && Object.keys(row).length <= 64 && Object.values(row).every(scalar))) {
     throw new VisualFormatError(tr("图表需要 1 至 5,000 行内联数据。", "Charts require 1 to 5,000 inline data rows."));
   }
-  const mark = typeof spec.mark === "string" ? { type: spec.mark } :
-    fields(spec.mark, ["type", "point", "line", "filled", "opacity", "interpolate", "innerRadius", "cornerRadius", "strokeWidth",
-      "size", "color", "tooltip", "orient", "clip"]);
-  if (typeof mark.type !== "string" || !marks.includes(mark.type)) throw new VisualFormatError(tr("这种图表类型暂时无法预览。", "This chart type is not supported for preview yet."));
+  return data.values as Record<string, unknown>[];
+}
+
+function checkMarkSpec(rawMark: unknown): Record<string, unknown> {
+  const mark = typeof rawMark === "string" ? { type: rawMark } : fields(rawMark, markKeys);
+  if (typeof mark.type !== "string" || !marks.includes(mark.type)) {
+    throw new VisualFormatError(tr("这种图表类型暂时无法预览。", "This chart type is not supported for preview yet."));
+  }
   for (const [key, item] of Object.entries(mark)) checkOption(key, item);
-  const encoding = fields(spec.encoding, channels);
-  if (!Object.keys(encoding).length) throw new VisualFormatError(tr("图表缺少数据与图形的对应关系。", "Chart is missing data-to-visual encoding mappings."));
+  return mark;
+}
+
+function checkEncodingMap(rawEncoding: unknown, allowEmpty = false): Record<string, unknown> {
+  const encoding = fields(rawEncoding, channels);
+  if (!allowEmpty && !Object.keys(encoding).length) {
+    throw new VisualFormatError(tr("图表缺少数据与图形的对应关系。", "Chart is missing data-to-visual encoding mappings."));
+  }
   for (const [key, item] of Object.entries(encoding)) {
     if (Array.isArray(item) && ["tooltip", "detail", "order"].includes(key)) {
       if (item.length > 24) throw new VisualFormatError(tr("编码字段过多。", "Too many encoding fields."));
       item.forEach(checkEncoding);
     } else checkEncoding(item);
   }
+  return encoding;
+}
+
+function checkResolveSpec(rawResolve: unknown): { scale?: Record<string, "independent" | "shared"> } {
+  const resolve = fields(rawResolve, ["scale"]);
+  if (!resolve.scale) return {};
+  const scale = fields(resolve.scale, ["x", "y", "color"]);
+  const out: Record<string, "independent" | "shared"> = {};
+  for (const [key, val] of Object.entries(scale)) {
+    if (val !== "independent" && val !== "shared") {
+      throw new VisualFormatError(tr("图表坐标轴融合配置无效。", "Invalid chart scale resolution."));
+    }
+    out[key] = val;
+  }
+  return { scale: out };
+}
+
+export function readChart(source: string): TopLevelSpec {
+  if (source.length > visualSourceLimit["vega-lite"]) throw new VisualFormatError(tr("图表数据太大，请减少数据点。", "Chart data is too large. Please reduce the number of data points."));
+  const value = JSON.parse(source, (key, item) => {
+    if (["__proto__", "constructor", "prototype"].includes(key)) throw new VisualFormatError(tr("图表字段无效。", "Invalid chart field."));
+    return item;
+  });
+  const spec = fields(value, ["$schema", "description", "title", "data", "width", "height", "mark", "encoding", "layer", "resolve"]);
   const title = typeof spec.title === "string" ? spec.title : undefined;
   const description = typeof spec.description === "string" ? spec.description : undefined;
-  return { data: { values: data.values }, mark, encoding, title, description } as unknown as TopLevelSpec;
+
+  if (spec.layer !== undefined) {
+    if (spec.mark !== undefined) {
+      throw new VisualFormatError(tr("多图层图表不能同时定义顶层 mark。", "Layered charts cannot also define a top-level mark."));
+    }
+    if (!Array.isArray(spec.layer) || spec.layer.length < 1 || spec.layer.length > maxChartLayers) {
+      throw new VisualFormatError(tr("多图层图表支持 1 至 4 个图层。", "Layered charts support 1 to 4 layers."));
+    }
+    const topDataValues = spec.data !== undefined ? checkInlineData(spec.data) : undefined;
+    const sharedEncoding = spec.encoding !== undefined ? checkEncodingMap(spec.encoding, true) : undefined;
+    const resolve = spec.resolve !== undefined ? checkResolveSpec(spec.resolve) : undefined;
+    let totalRows = topDataValues?.length ?? 0;
+    const validatedLayers: Record<string, unknown>[] = [];
+    for (const rawLayer of spec.layer) {
+      const layerObj = fields(rawLayer, ["data", "mark", "encoding"]);
+      const layerDataValues = layerObj.data !== undefined ? checkInlineData(layerObj.data) : undefined;
+      if (!layerDataValues && !topDataValues) {
+        throw new VisualFormatError(tr("图表需要 1 至 5,000 行内联数据。", "Charts require 1 to 5,000 inline data rows."));
+      }
+      if (layerDataValues) {
+        totalRows += layerDataValues.length;
+        if (totalRows > maxChartRows) {
+          throw new VisualFormatError(tr("图表需要 1 至 5,000 行内联数据。", "Charts require 1 to 5,000 inline data rows."));
+        }
+      }
+      const mark = checkMarkSpec(layerObj.mark);
+      const encoding = layerObj.encoding !== undefined ? checkEncodingMap(layerObj.encoding, Boolean(sharedEncoding && Object.keys(sharedEncoding).length)) : undefined;
+      if ((!encoding || !Object.keys(encoding).length) && (!sharedEncoding || !Object.keys(sharedEncoding).length)) {
+        throw new VisualFormatError(tr("图表缺少数据与图形的对应关系。", "Chart is missing data-to-visual encoding mappings."));
+      }
+      validatedLayers.push({
+        ...(layerDataValues ? { data: { values: layerDataValues } } : {}),
+        mark,
+        ...(encoding ? { encoding } : {}),
+      });
+    }
+    return {
+      ...(topDataValues ? { data: { values: topDataValues } } : {}),
+      ...(sharedEncoding ? { encoding: sharedEncoding } : {}),
+      layer: validatedLayers,
+      ...(resolve ? { resolve } : {}),
+      title,
+      description,
+    } as unknown as TopLevelSpec;
+  }
+
+  const dataValues = checkInlineData(spec.data);
+  const mark = checkMarkSpec(spec.mark);
+  const encoding = checkEncodingMap(spec.encoding);
+  return { data: { values: dataValues }, mark, encoding, title, description } as unknown as TopLevelSpec;
 }
 
 export function readDiagram(source: string) {

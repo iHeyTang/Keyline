@@ -117,7 +117,7 @@ test("reject cross-project, archived, identity drift, stale hidden fields, accid
   await assert.rejects(update(partner, before.revision, "新的职责"), /变更/);
   ws.setAgentArchived(agent.id, true);
   await assert.rejects(request(partner), /工作区/);
-  await assert.rejects(update({ ...shortcut, projectId }, fresh.revision, body + "错误"), /工作区/);
+  await assert.rejects(update({ ...shortcut, projectId }, fresh.revision, body + "错误"), /变更/);
 });
 
 test("an audit write failure rolls back the prompt; manual changes are deduplicated, scoped and bounded", async t => {

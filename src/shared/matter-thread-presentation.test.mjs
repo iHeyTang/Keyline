@@ -6,6 +6,7 @@ import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
+  isDelegatedCrossEngineTurn,
   isQuietInTurnSystemTimelineItem,
   isSyntheticBossInstructionItem,
   resolveRootInterimBody,
@@ -170,6 +171,19 @@ test("classifies system-synthesized boss_instruction items (new metadata and leg
   assert.equal(asyncFailPres.icon, "alert");
   assert.equal(asyncFailPres.tone, "warn");
   assert.match(asyncFailPres.label, /退出码 65/);
+
+  const asyncLegacy = {
+    id: "mail:async-legacy",
+    kind: "mail",
+    at: 3_470,
+    subKind: "boss_instruction",
+    title: "命令完成续跑：示例任务",
+    body: "【Keyline 异步后台命令完成通知】\n- 任务标签：历史构建\n- 执行结果：成功完成（exitCode=0）",
+  };
+  assert.equal(isSyntheticBossInstructionItem(asyncLegacy), true);
+  const asyncLegacyPres = classifyMatterTimelineItem(asyncLegacy, ctx);
+  assert.equal(asyncLegacyPres.kind, "system_notice");
+  assert.equal(asyncLegacyPres.tone, "accent");
 
   // A5: Plan document approval / changes requested (legacy + new)
   const planLegacy = {
@@ -1135,7 +1149,7 @@ test("groupMatterDocsByThreadEntry works for active root_interim and interrupted
   // Regression guard: neither MatterXrayView nor AgentWorkspaceWindow renders a doc strip above user messages
   const matterViewSrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const threadInnerIdx = matterViewSrc.indexOf('className="pp-task-thread-inner"');
-  const initialPromptIdx = matterViewSrc.indexOf("{/* Initial User Prompt */}");
+  const initialPromptIdx = matterViewSrc.indexOf("data-nav-turn={matter.task.id}");
   assert.ok(threadInnerIdx !== -1 && initialPromptIdx > threadInnerIdx);
   const betweenThreadStartAndUserPrompt = matterViewSrc.slice(threadInnerIdx, initialPromptIdx);
   assert.doesNotMatch(betweenThreadStartAndUserPrompt, /InlinePlanSidebarButton|InlineDocAttachmentCard|pp-inline-doc-stack/);
@@ -1220,4 +1234,289 @@ test("planned restart and abnormal-exit resume notices render as unified quiet s
     }),
     { kind: "summary", text: "正在后台执行命令：构建生产包（完成后自动续跑）" },
   );
+});
+
+
+test("silent_continuity_advance folds superseded intermediate followup into a single expandable system_notice hairline", () => {
+  const supersededFollowup = {
+    id: "followup:f-mid",
+    kind: "followup",
+    at: 2_000,
+    taskId: "f-mid",
+    subKind: "followup_completed",
+    title: "跟进响应",
+    body: "代码已经修好了，请问需要我跑一下本地测试吗？",
+    metadata: { status: "completed" },
+  };
+  const continuityMail = {
+    id: "mail:cont-1",
+    kind: "mail",
+    at: 2_050,
+    taskId: "matter-1",
+    subKind: "boss_instruction",
+    title: "自动衔接",
+    body: "【自动衔接下一步：本地端到端测试】直接运行本地测试",
+    metadata: {
+      triggerKind: "silent_continuity_advance",
+      silentContinuity: true,
+      supersededTaskId: "f-mid",
+      nextStepLabel: "本地端到端测试",
+      triggerLabel: "代码修改已完成，正在跑本地端到端测试",
+      followupTaskId: "f-final",
+    },
+  };
+  const finalFollowup = {
+    id: "followup:f-final",
+    kind: "followup",
+    at: 3_000,
+    taskId: "f-final",
+    subKind: "followup_completed",
+    title: "自动衔接",
+    body: "问题已修复，本地测试与预发 E2E 均已通过，请验收。",
+    metadata: { status: "completed" },
+  };
+  const timeline = [supersededFollowup, continuityMail, finalFollowup];
+  const ctx = {
+    rootTaskId: "matter-1",
+    timeline,
+    decisions: [],
+    agentsById: AGENTS,
+  };
+
+  // Intermediate superseded followup folds into a muted expandable hairline strip with original body in detail.
+  const midPres = classifyMatterTimelineItem(supersededFollowup, ctx);
+  assert.equal(midPres.kind, "system_notice");
+  assert.equal(midPres.label, "代码修改已完成，正在跑本地端到端测试");
+  assert.equal(midPres.detail, supersededFollowup.body);
+
+  // Paired silent_continuity_advance mail hides cleanly to avoid duplicate strips.
+  const mailPres = classifyMatterTimelineItem(continuityMail, ctx);
+  assert.equal(mailPres.kind, "hidden");
+
+  // Final checkpoint delivery remains a full visible followup turn.
+  const finalPres = classifyMatterTimelineItem(finalFollowup, ctx);
+  assert.equal(finalPres.kind, "followup");
+
+  // When the root turn is superseded, the continuity mail shows as a muted system_notice (never user_bubble).
+  const rootContMail = {
+    ...continuityMail,
+    id: "mail:cont-root",
+    metadata: { ...continuityMail.metadata, supersededTaskId: "matter-1" },
+  };
+  const rootMailPres = classifyMatterTimelineItem(rootContMail, {
+    rootTaskId: "matter-1",
+    timeline: [rootContMail],
+    decisions: [],
+    agentsById: AGENTS,
+  });
+  assert.equal(rootMailPres.kind, "system_notice");
+  assert.equal(rootMailPres.label, "代码修改已完成，正在跑本地端到端测试");
+});
+
+test("cross-engine handoff and return mails render pure engine notices with context mode and cache status instead of partner name", () => {
+  const providersById = new Map([
+    ["rt:antigravity", { id: "rt:antigravity", name: "Antigravity CLI", preset: "agy", kind: "cli_process" }],
+    ["rt:codex", { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process" }],
+    ["rt:astra", { id: "rt:astra", name: "Astra", kind: "cli_process" }],
+  ]);
+  const singlePartnerAgents = new Map([
+    ["agent:lead", { name: "幕僚长" }],
+  ]);
+
+  const dispatchMail = {
+    id: "mail:handoff-clean-return",
+    kind: "mail",
+    at: 2_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "交接检查缓存实现",
+    body: "请检查并发写锁问题",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "collaborate",
+      contextMode: "clean",
+      freshContext: true,
+      relayFromProviderId: "rt:antigravity",
+      relayToProviderId: "rt:astra",
+      returnToProviderId: "rt:antigravity",
+      wokenTaskId: "sub-astra-1",
+    },
+  };
+  const returnMail = {
+    id: "mail:handoff-return-agy",
+    kind: "mail",
+    at: 3_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "回传结果：检查缓存实现",
+    body: "发现第 42 行竞态问题",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "report_back",
+      contextMode: "continue",
+      autoReturn: true,
+      relayFromProviderId: "rt:astra",
+      relayToProviderId: "rt:antigravity",
+      wokenTaskId: "sub-agy-return-1",
+    },
+  };
+  const legacySelfReviewMail = {
+    id: "mail:legacy-self-review",
+    kind: "mail",
+    at: 4_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "review_request",
+    title: "请核查实现",
+    body: "检查逻辑",
+    metadata: {
+      matterRelay: true,
+      contextMode: "clean",
+      wokenTaskId: "sub-legacy-1",
+    },
+  };
+
+  const ctx = {
+    rootTaskId: "matter-1",
+    timeline: [dispatchMail, returnMail, legacySelfReviewMail],
+    decisions: [],
+    agentsById: singlePartnerAgents,
+    providersById,
+  };
+
+  const dispatchPres = classifyMatterTimelineItem(dispatchMail, ctx);
+  assert.equal(dispatchPres.kind, "system_notice");
+  assert.equal(dispatchPres.icon, "switch");
+  assert.ok(!dispatchPres.label.includes("幕僚长"), "must never render partner name in cross-engine notice");
+  assert.equal(dispatchPres.label, "Antigravity → Astra");
+  assert.ok(!dispatchPres.label.includes("会话保留") && !dispatchPres.label.includes("干净上下文"));
+
+  const returnPres = classifyMatterTimelineItem(returnMail, ctx);
+  assert.equal(returnPres.kind, "system_notice");
+  assert.ok(!returnPres.label.includes("幕僚长"));
+  assert.equal(returnPres.label, "已切回 Antigravity");
+  assert.ok(!returnPres.label.includes("续接原会话"));
+
+  const sameEngineModelMail = {
+    id: "mail:same-engine-model",
+    kind: "mail",
+    at: 3_500,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "同引擎换模型",
+    body: "检查逻辑",
+    metadata: {
+      matterRelay: true,
+      relayFromProviderId: "rt:codex",
+      relayToProviderId: "rt:codex",
+      relayToModel: "gpt-6.3-astra",
+      wokenTaskId: "sub-same-1",
+    },
+  };
+  const sameEnginePres = classifyMatterTimelineItem(sameEngineModelMail, { ...ctx, timeline: [sameEngineModelMail] });
+  assert.equal(sameEnginePres.kind, "system_notice");
+  assert.equal(sameEnginePres.label, "已交由 Codex · gpt-6.3-astra 处理");
+  assert.ok(!sameEnginePres.label.includes("Codex → Codex"));
+
+  const legacySelfPres = classifyMatterTimelineItem(legacySelfReviewMail, ctx);
+  assert.equal(legacySelfPres.kind, "system_notice");
+  assert.ok(!legacySelfPres.label.includes("幕僚长"), "self-handoff without provider metadata must not display partner name");
+  assert.equal(legacySelfPres.label, "已转交处理");
+
+  // When the woken delegated subtask & auto-return subtask are present in the stream,
+  // both split notices hide so the outbound turn renders cleanly as an inline sub-agent card
+  // and the primary engine's reply resumes the main conversation without duplicate horizontal dividers.
+  const wokenDelegatedSubtask = {
+    id: "subtask-done:sub-astra-1",
+    kind: "subtask_event",
+    at: 2_001,
+    taskId: "sub-astra-1",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "检查缓存实现",
+    body: "发现第 42 行竞态问题",
+    metadata: {
+      taskKind: "subtask",
+      status: "completed",
+      contextMode: "clean",
+      relayToProviderId: "rt:astra",
+      returnToProviderId: "rt:antigravity",
+    },
+  };
+  const wokenReturnSubtask = {
+    id: "subtask-done:sub-agy-return-1",
+    kind: "subtask_event",
+    at: 3_001,
+    taskId: "sub-agy-return-1",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "回传结果",
+    body: "已修复第 42 行竞态并通过单测。",
+    metadata: {
+      taskKind: "subtask",
+      status: "completed",
+      relayIntent: "report_back",
+      autoReturn: true,
+      relayToProviderId: "rt:antigravity",
+    },
+  };
+  const permanentHandoffMail = {
+    id: "mail:handoff-permanent",
+    kind: "mail",
+    at: 5_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "转交主大脑",
+    body: "后续由 Astra 持续推进",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "collaborate",
+      contextMode: "continue",
+      relayFromProviderId: "rt:antigravity",
+      relayToProviderId: "rt:astra",
+      wokenTaskId: "sub-astra-perm",
+    },
+  };
+  const wokenPermanentSubtask = {
+    id: "subtask-done:sub-astra-perm",
+    kind: "subtask_event",
+    at: 5_001,
+    taskId: "sub-astra-perm",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "持续推进",
+    body: "我来继续推进。",
+    metadata: { taskKind: "subtask", status: "completed", relayToProviderId: "rt:astra" },
+  };
+  const inThreadCtx = {
+    ...ctx,
+    timeline: [
+      dispatchMail,
+      wokenDelegatedSubtask,
+      returnMail,
+      wokenReturnSubtask,
+      permanentHandoffMail,
+      wokenPermanentSubtask,
+    ],
+  };
+  assert.equal(classifyMatterTimelineItem(dispatchMail, inThreadCtx).kind, "hidden");
+  assert.equal(classifyMatterTimelineItem(returnMail, inThreadCtx).kind, "hidden");
+  assert.equal(isDelegatedCrossEngineTurn(wokenDelegatedSubtask), true);
+  assert.equal(isDelegatedCrossEngineTurn(wokenReturnSubtask), false);
+  assert.equal(isDelegatedCrossEngineTurn(wokenPermanentSubtask), false);
+  assert.equal(isDelegatedCrossEngineTurn({
+    kind: "followup",
+    metadata: { returnToProviderId: "rt:antigravity", contextMode: "clean" },
+  }), true);
+  assert.equal(isDelegatedCrossEngineTurn({
+    kind: "followup",
+    metadata: { contextMode: "continue" },
+  }), false);
+  const permPres = classifyMatterTimelineItem(permanentHandoffMail, inThreadCtx);
+  assert.equal(permPres.kind, "system_notice");
+  assert.equal(permPres.icon, "switch");
 });

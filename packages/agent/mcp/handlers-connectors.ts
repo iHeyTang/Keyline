@@ -190,7 +190,7 @@ export async function handleConnectorsMcpTool(
         const targetAgentId = typeof args.agentId === "string" && args.agentId.trim()
           ? args.agentId.trim()
           : grant.agentId;
-        const targetAgent = ctx.store.workspace.getAgent(targetAgentId);
+        const targetAgent = ctx.store.workspace.resolveAgent(targetAgentId, grant.agent.orgId);
         const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
         const {qrImageDataUrl, ...raw} = await ctx.callbacks.onConnectorQrBegin({...qrInput, agentId:targetAgent.id}) as {
           qrImageDataUrl?: string;
@@ -255,7 +255,7 @@ export async function handleConnectorsMcpTool(
         if (bindingId && !existingBinding) throw new Error("连接绑定已移除。");
         const agentId = String(args.agentId ?? existingBinding?.agentId ?? "").trim();
         if (!agentId || (existingBinding && existingBinding.agentId !== agentId)) throw new Error("请确认要配置的伙伴。");
-        const targetAgent = ctx.store.workspace.getAgent(agentId);
+        const targetAgent = ctx.store.workspace.resolveAgent(agentId, grant.agent.orgId);
         const existingEndpointId = String(args.endpointId ?? existingBinding?.endpointId ?? "").trim();
         const existingEndpoint = existingEndpointId ? ctx.store.connectors.getEndpoint(existingEndpointId) : undefined;
         if ((existingEndpointId && !existingEndpoint) || (existingBinding && existingBinding.endpointId !== existingEndpointId))
@@ -600,16 +600,20 @@ export async function handleConnectorsMcpTool(
         });
       }
 
-      case "signal_flow_request_repository_maintenance": {
+      case "signal_flow_request_repository_maintenance":
+      case "signal_flow_request_repository_rebaseline": {
         if ((grant.externalTrustScope ?? "owner") !== "owner" || grant.agent.executionSafetyMode === "readonly" ||
           grant.externalLink || grant.piHostMode === "automation" || grant.piHostMode === "external") {
           throw new Error("仅本机主人会话中的可写伙伴可发起仓库维护审批。");
         }
         ctx.assertActiveGrant(grant);
-        if (!ctx.callbacks.requestRepositoryMaintenanceApproval) {
+        const request = name === "signal_flow_request_repository_rebaseline"
+          ? ctx.callbacks.requestRepositoryRebaselineApproval
+          : ctx.callbacks.requestRepositoryMaintenanceApproval;
+        if (!request) {
           throw new Error("当前运行时不支持本机仓库维护审批。");
         }
-        return ctx.callbacks.requestRepositoryMaintenanceApproval(grant, args);
+        return request(grant, args);
       }
 
       case "signal_flow_upsert": {

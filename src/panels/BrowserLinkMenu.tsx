@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { preferredLinkBrowser, setSiteLinkBrowser, type LinkBrowser } from "../shared/browser-link-preferences";
-import { linkMenuPosition, opensSeparateTab, type LinkOpenAction, type ConversationPage } from "./browser-links";
+import { browserLinkHrefFromTarget, linkMenuPosition, opensSeparateTab, type LinkOpenAction, type ConversationPage } from "./browser-links";
 import { useI18n } from "../shared/i18n";
 
 interface LinkTarget { href: string; url: URL; x: number; y: number }
@@ -18,16 +18,15 @@ export function BrowserLinkMenu({ onOpenLink, onError, resolvePage }: {
     const handleLink = (e: MouseEvent) => {
       const menu = e.type === "contextmenu";
       if (!menu && !opensSeparateTab(e)) return;
-      const link = e.target instanceof Element && e.target.closest("a.agent-markdown-link, a.pp-user-md-link, a[href^='keyline://browser/']");
-      if (!link) return;
-      const href = link.getAttribute("href") ?? "";
+      const href = browserLinkHrefFromTarget(e.target);
+      if (!href) return;
       const page = resolvePage(href);
       if (!page) return;
       e.preventDefault();
       if (menu) {
         setTarget({ href, url: page.url, x: e.clientX, y: e.clientY });
       } else {
-        // Intercept before either the partner or user Markdown renderer opens the link.
+        // Intercept before the link or action button opens the page normally.
         e.stopPropagation();
         setTarget(null);
         onOpenLink(href, "new-tab");

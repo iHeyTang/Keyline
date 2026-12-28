@@ -9,8 +9,10 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { formatApprovalDecisionOutcome } from "../../packages/agent/execution-trace.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
 import { tr } from "./i18n.ts";
+import { formatCompactModelLabel } from "./runtime-inheritance.ts";
 
 export type SystemNoticeTone = "muted" | "accent" | "ready" | "warn" | "error" | "purple";
 
@@ -58,6 +60,7 @@ export interface MatterTimelinePresentationContext {
   timeline?: readonly MatterTimelineItem[];
   foldedDecisionIds?: ReadonlySet<string>;
   agentsById?: ReadonlyMap<string, { name: string }>;
+  providersById?: ReadonlyMap<string, { id: string; name?: string; preset?: string; kind?: string }>;
 }
 
 const RESUME_INTERRUPTED_LEGACY_RE = /^请承接上次中断前的上下文与工作区现状/;
@@ -68,6 +71,8 @@ const AUTO_RESUME_SCHEDULE_LEGACY_RE = /^已到约定时间(?:（备注：(.+?)�
 const PLAN_REVIEW_LEGACY_RE = /^老板(已批准|退回修改)文档「(.+?)」\(v(\d+)\)(?:[，,]?\s*(?:补充说明|修改意见)：([\s\S]+))?/;
 const RETRY_RUNTIME_LEGACY_RE = /^换用「(.+?)」(?:基于同一上下文重新推进|重做：([\s\S]+))/;
 const DECISION_ECHO_LEGACY_RE = /^针对决策卡「(.+?)」，老板选择了「(.+?)」(?:\(([^)]+)\))?/;
+const ASYNC_COMMAND_LEGACY_RE = /^【Keyline 异步后台命令完成通知】/;
+const ASYNC_WAKEUP_LEGACY_RE = /^【Keyline 长周期异步唤醒通知】/;
 const SYSTEM_REVIEW_PROMPT_LEGACY_RE = /^(?:请审校任务「|你正在以独立审校身份执行「)/;
 
 function asTrimmedString(val: unknown): string | undefined {
@@ -86,6 +91,19 @@ function extractApprovalIdFromDecisionItem(ev: MatterTimelineItem): string {
   const fromMeta = asTrimmedString(ev.metadata?.approvalId);
   if (fromMeta) return fromMeta;
   return ev.id.startsWith("decision:") ? ev.id.slice("decision:".length) : ev.id;
+}
+
+export function isDelegatedCrossEngineTurn(item: {
+  kind: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  if (item.kind !== "followup" && item.kind !== "subtask_event") return false;
+  const meta = item.metadata;
+  if (!meta) return false;
+  const returnToProviderId = typeof meta.returnToProviderId === "string" && meta.returnToProviderId.trim()
+    ? meta.returnToProviderId.trim()
+    : undefined;
+  return Boolean(returnToProviderId) && meta.autoReturn !== true;
 }
 
 /**
@@ -107,7 +125,8 @@ export function isQuietInTurnSystemTimelineItem(ev: MatterTimelineItem, rootTask
     if (ev.subKind === "delegate" && (!ev.taskId || (rootTaskId && ev.taskId === rootTaskId))) return true;
     if (ev.subKind === "status") {
       if (
-        ev.metadata?.failoverStage
+        ev.metadata?.learningReceipt
+        || ev.metadata?.failoverStage
         || ev.metadata?.capabilityGrantRefresh
         || ev.metadata?.systemNotice === "planned_restart_resumed"
         || ev.metadata?.systemNotice === "abnormal_exit_resumed"
@@ -140,6 +159,8 @@ export function isSyntheticBossInstructionItem(ev: MatterTimelineItem): boolean 
     || CONTINUE_AFTER_DEP_LEGACY_RE.test(body)
     || RETRY_RUNTIME_LEGACY_RE.test(body)
     || DECISION_ECHO_LEGACY_RE.test(body)
+    || ASYNC_COMMAND_LEGACY_RE.test(body)
+    || ASYNC_WAKEUP_LEGACY_RE.test(body)
   );
 }
 
@@ -402,11 +423,29 @@ function classifyBossInstruction(
     };
   }
 
-  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, async wakeup watch, or host async command finished).
-  if (triggerKind === "async_wakeup_triggered") {
+  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, async wakeup watch, host async command finished, or silent routine continuity).
+  if (triggerKind === "silent_continuity_advance" || meta?.silentContinuity === true) {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    const nextStepLabel = asTrimmedString(meta?.nextStepLabel);
+    return {
+      kind: "system_notice",
+      icon: "spark",
+      tone: "muted",
+      label: triggerLabel || (
+        nextStepLabel
+          ? tr("已自动衔接：{step}", "Auto-continued: {step}", { step: nextStepLabel })
+          : tr("已自动衔接下一步", "Auto-continued to next step")
+      ),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
+  if (triggerKind === "async_wakeup_triggered" || ASYNC_WAKEUP_LEGACY_RE.test(body)) {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
     const reason = asTrimmedString(meta?.wakeupTriggerReason);
-    const isWarn = reason === "timeout" || reason === "error_threshold";
+    const isWarn = reason === "timeout" || reason === "error_threshold"
+      || (!reason && /超时唤醒|探测异常/.test(body));
     return {
       kind: "system_notice",
       icon: isWarn ? "alert" : "clock",
@@ -421,10 +460,11 @@ function classifyBossInstruction(
     };
   }
 
-  if (triggerKind === "async_command_completed") {
+  if (triggerKind === "async_command_completed" || ASYNC_COMMAND_LEGACY_RE.test(body)) {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
     const cmdStatus = asTrimmedString(meta?.asyncCommandStatus);
-    const isAbnormal = cmdStatus === "failed" || cmdStatus === "timed_out";
+    const isAbnormal = cmdStatus === "failed" || cmdStatus === "timed_out"
+      || (!cmdStatus && /执行失败|超时终止/.test(body));
     return {
       kind: "system_notice",
       icon: isAbnormal ? "alert" : "clock",
@@ -463,6 +503,18 @@ function classifyBossInstruction(
       icon: "clock",
       tone: "accent",
       label: triggerLabel || fallbackLabel,
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
+  if (triggerKind === "signal_flow_wake") {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    return {
+      kind: "system_notice",
+      icon: "spark",
+      tone: "accent",
+      label: triggerLabel || tr("订阅信号已触发，已自动续跑", "Signal flow triggered; auto-resumed"),
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -561,6 +613,34 @@ export function classifyMatterTimelineItem(
   };
 
   if (ev.kind === "followup") {
+    // When a completed intermediate follow-up turn was intercepted by silent routine continuity,
+    // fold it into a quiet, click-to-expand milestone hairline so the user sees one clean final delivery.
+    const isCompletedFollowup = ev.subKind === "followup_completed" || ev.metadata?.status === "completed";
+    if (isCompletedFollowup && ev.taskId) {
+      const supersedingMail = timeline.find((other) => (
+        other.kind === "mail"
+        && other.subKind === "boss_instruction"
+        && other.metadata?.triggerKind === "silent_continuity_advance"
+        && asTrimmedString(other.metadata?.supersededTaskId) === ev.taskId
+      ));
+      if (supersedingMail) {
+        const triggerLabel = asTrimmedString(supersedingMail.metadata?.triggerLabel);
+        const nextStepLabel = asTrimmedString(supersedingMail.metadata?.nextStepLabel);
+        const label = triggerLabel || (
+          nextStepLabel
+            ? tr("阶段已完成 · 自动继续：{step}", "Step done · continuing: {step}", { step: nextStepLabel })
+            : tr("阶段已完成 · 已自动衔接下一步", "Step done · auto-continued")
+        );
+        return {
+          kind: "system_notice",
+          icon: "spark",
+          tone: "muted",
+          label,
+          ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
+          displayAt: ev.at,
+        };
+      }
+    }
     return { kind: "followup" };
   }
 
@@ -697,6 +777,19 @@ export function classifyMatterTimelineItem(
 
   // `ev.kind === "mail"`
   if (ev.subKind === "boss_instruction") {
+    if (ev.metadata?.triggerKind === "silent_continuity_advance") {
+      const supersededTaskId = asTrimmedString(ev.metadata?.supersededTaskId);
+      if (supersededTaskId && supersededTaskId !== ctx.rootTaskId) {
+        const alreadyFoldedIntoFollowup = timeline.some((other) => (
+          other.kind === "followup"
+          && other.taskId === supersededTaskId
+          && (other.subKind === "followup_completed" || other.metadata?.status === "completed")
+        ));
+        if (alreadyFoldedIntoFollowup) {
+          return { kind: "hidden" };
+        }
+      }
+    }
     return classifyBossInstruction(ev, decisionById, decisions);
   }
 
@@ -716,6 +809,9 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "status") {
+    if (ev.metadata?.learningReceipt) {
+      return { kind: "hidden" };
+    }
     const guidanceApprovalId = asTrimmedString(ev.metadata?.guidanceForApprovalId);
     if (guidanceApprovalId) {
       const paired = decisionById.get(guidanceApprovalId);
@@ -744,13 +840,20 @@ export function classifyMatterTimelineItem(
     }
 
     if (ev.metadata?.failoverStage || ev.title.startsWith("引擎自动接力：")) {
+      const fromId = asTrimmedString(ev.metadata?.fromProviderId);
+      const toId = asTrimmedString(ev.metadata?.toProviderId);
       const toName = asTrimmedString(ev.metadata?.toProviderName);
+      const toModel = asTrimmedString(ev.metadata?.toModel);
+      const toLabel = toName && toModel ? `${toName} (${toModel})` : toName;
+      const sameProvider = Boolean(fromId && toId && fromId === toId);
       return {
         kind: "system_notice",
         icon: "switch",
         tone: "warn",
-        label: toName
-          ? tr("引擎已自动切换至「{provider}」", "Runtime auto-switched to \"{provider}\"", { provider: toName })
+        label: toLabel
+          ? (sameProvider
+            ? tr("模型已自动切换至「{provider}」", "Model auto-switched to \"{provider}\"", { provider: toLabel })
+            : tr("引擎已自动切换至「{provider}」", "Runtime auto-switched to \"{provider}\"", { provider: toLabel }))
           : ev.title,
         ...(ev.body ? { detail: ev.body } : {}),
         displayAt: ev.at,
@@ -899,21 +1002,71 @@ export function classifyMatterTimelineItem(
       const isReturn = ev.metadata?.autoReturn === true
         || relayIntent === "report_back"
         || relayIntent === "revision";
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? (isReturn
-          ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
-          : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || (ev.fromAgentId && ev.fromAgentId === ev.toAgentId));
+      const hasWokenSubtaskInThread = Boolean(
+        wokenTaskId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenTaskId),
+      );
+      if (isCrossEngine && hasWokenSubtaskInThread) {
+        // Outbound delegated sub-agent turns render as an inline collapsible sub-agent card,
+        // and auto-return report_back turns resume the main brain seamlessly — hide both split notices.
+        if ((returnToProvId && !isReturn) || (isReturn && ev.metadata?.autoReturn === true)) {
+          return { kind: "hidden" };
+        }
+      }
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
+        if (isReturn) {
+          label = fromEngine && toEngine && !sameEngineBase
+            ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
+            : toEngine
+              ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
+              : tr("已切回原引擎", "Returned to original engine");
+        } else {
+          label = fromEngine && toEngine && !sameEngineBase
+            ? `${fromEngine} → ${toEngine}`
+            : toEngine
+              ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+              : tr("已转交处理", "Handed off");
+        }
+      } else {
+        label = from && to && ev.fromAgentId !== ev.toAgentId
+          ? (isReturn
+            ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
+            : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
           : (ev.title || tr("已转交处理", "Handed off"));
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
@@ -961,19 +1114,56 @@ export function classifyMatterTimelineItem(
     if (isSystemDispatch) {
       const from = agentName(ev.fromAgentId);
       const to = agentName(ev.toAgentId);
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to })
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
-          : (ev.title || tr("已邀请伙伴处理", "Invited a Partner to handle"));
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId) ?? asTrimmedString(ev.metadata?.reviewerProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || !from || !to || ev.fromAgentId === ev.toAgentId);
+      const wokenReviewId = asTrimmedString(ev.metadata?.wokenTaskId) ?? asTrimmedString(ev.metadata?.reviewTaskId);
+      const hasWokenReviewInThread = Boolean(
+        wokenReviewId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenReviewId),
+      );
+      if (isCrossEngine && returnToProvId && hasWokenReviewInThread) {
+        return { kind: "hidden" };
+      }
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
+        label = fromEngine && toEngine && !sameEngineBase
+          ? `${fromEngine} → ${toEngine}`
+          : toEngine
+            ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+            : tr("已转交处理", "Handed off");
+      } else {
+        label = tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to });
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,

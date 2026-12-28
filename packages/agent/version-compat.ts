@@ -1,4 +1,4 @@
-import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { KEYLINE_APP_VERSION } from "./app-version.ts";
 
 export interface ParsedSemver {
   major: number;
@@ -29,6 +29,63 @@ export function compareSemver(a: string, b: string): number {
   if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
   if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
   return 0;
+}
+
+function normalizeTriplet(raw: string | undefined | null): string | undefined {
+  const p = parseSemverTriplet(raw);
+  return p ? `${p.major}.${p.minor}.${p.patch}` : undefined;
+}
+
+/**
+ * Extracts the canonical lower-bound Keyline version (`major.minor.patch`) from
+ * `minAppVersion` and/or `engines.keyline` (e.g. `">=0.4.3"`, `"^0.4.0"`, `"0.4.2"`).
+ * When both are present, returns the higher minimum bound.
+ */
+export function extractMinAppVersion(input: {
+  minAppVersion?: string | null;
+  enginesKeyline?: string | null;
+}): string | undefined {
+  const candidates: string[] = [];
+  const direct = normalizeTriplet(input.minAppVersion);
+  if (direct) candidates.push(direct);
+  if (typeof input.enginesKeyline === "string" && input.enginesKeyline.trim()) {
+    const branches = input.enginesKeyline.split("||").map((b) => b.trim()).filter(Boolean);
+    const branchMins: string[] = [];
+    for (const branch of branches) {
+      let branchMin: string | undefined;
+      for (const tok of branch.split(/\s+/).filter(Boolean)) {
+        if (tok.startsWith("<")) continue;
+        const ver = normalizeTriplet(tok.replace(/^(?:>=|>|\^|~|=)\s*/, ""));
+        if (ver && (!branchMin || compareSemver(ver, branchMin) > 0)) {
+          branchMin = ver;
+        }
+      }
+      if (branchMin) branchMins.push(branchMin);
+    }
+    // For OR branches (`>=0.4.0 || >=0.5.0`), the lowest branch minimum is the overall minimum.
+    if (branchMins.length > 0) {
+      branchMins.sort(compareSemver);
+      candidates.push(branchMins[0]!);
+    }
+  }
+  return maxMinAppVersion(candidates);
+}
+
+/** Returns the highest minimum Keyline version among a list of candidates. */
+export function maxMinAppVersion(versions: ReadonlyArray<string | undefined | null>): string | undefined {
+  let highest: string | undefined;
+  for (const raw of versions) {
+    const ver = normalizeTriplet(raw);
+    if (ver && (!highest || compareSemver(ver, highest) > 0)) {
+      highest = ver;
+    }
+  }
+  return highest;
+}
+
+export function formatMinAppVersionLabel(minAppVersion: string): string {
+  const clean = normalizeTriplet(minAppVersion) ?? minAppVersion.replace(/^>=?\s*/, "").trim();
+  return `Keyline ≥ ${clean}`;
 }
 
 function checkSingleComparator(current: string, token: string): boolean {

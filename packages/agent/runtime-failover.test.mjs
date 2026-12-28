@@ -6,7 +6,9 @@ import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
 import {
   buildFailoverHandoffPrompt,
+  describeFailoverReason,
   isFailoverEligibleError,
+  isProviderWideFailoverError,
   resolveProviderChain,
 } from "./runtime-failover.ts";
 import { RuntimePoolScheduler } from "./runtime-pool.ts";
@@ -129,7 +131,23 @@ describe("runtime failover & retry-with-runtime", () => {
     assert.equal(isFailoverEligibleError("HTTP 429 Too Many Requests: rate limit exceeded"), true);
     assert.equal(isFailoverEligibleError("Unauthorized: invalid api key"), true);
     assert.equal(isFailoverEligibleError("spawn codex ENOENT"), true);
+    assert.equal(
+      isFailoverEligibleError("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      true,
+    );
+    assert.equal(isFailoverEligibleError("Unknown model ID: gemini-4-neon-xhigh"), true);
     assert.equal(isFailoverEligibleError("SyntaxError in user code"), false);
+    assert.equal(
+      isProviderWideFailoverError("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      false,
+    );
+    assert.equal(
+      describeFailoverReason("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      "模型表未就绪或模型不可用",
+    );
+    assert.equal(describeFailoverReason("Unknown model ID: gemini-4-neon-xhigh"), "模型表未就绪或模型不可用");
+    assert.equal(describeFailoverReason("spawn codex ENOENT"), "引擎命令不可用");
+    assert.equal(describeFailoverReason("command not found: agy"), "引擎命令不可用");
 
     const quota = new RuntimeQuotaService({
       getLocalUsageByProvider: () => ({}),
@@ -323,6 +341,108 @@ describe("runtime failover & retry-with-runtime", () => {
     });
   }
 
+  for (const scenario of ["transient cold-start recovery", "persistent switch to backup", "persistent no backup"]) {
+    it(`handles Antigravity empty-model-catalog executor warning: ${scenario}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "keyline-agy-executor-failover-"));
+      const store = new AgentStore(dir);
+      const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+      try {
+        const counterFile = join(dir, "spawns.txt");
+        writeFileSync(counterFile, "0", "utf8");
+        const warning = "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\n";
+        const transient = scenario === "transient cold-start recovery";
+        const script = makeMockCli(dir, "mock-agy-executor.mjs", `
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { createInterface } from "node:readline";
+          const counterFile = ${JSON.stringify(counterFile)};
+          const warning = ${JSON.stringify(warning)};
+          const transient = ${JSON.stringify(transient)};
+          const send = (value) => console.log(JSON.stringify(value));
+          if (process.argv.includes("--help")) {
+            console.log("  acp  Agent Client Protocol");
+          } else {
+            const count = Number(readFileSync(counterFile, "utf8").trim() || "0") + 1;
+            writeFileSync(counterFile, String(count), "utf8");
+            const broken = !transient || count === 1;
+            createInterface({ input: process.stdin }).on("line", (line) => {
+              const { id, method, params } = JSON.parse(line);
+              const reply = (payload) => send({ jsonrpc: "2.0", id, ...payload });
+              if (method === "initialize") reply({ result: { protocolVersion: 1 } });
+              else if (method === "session/new") reply({ result: { sessionId: "agy-exec-" + count } });
+              else if (method === "session/set_model") {
+                if (broken) reply({ error: { code: -32602, message: "Unknown model ID: " + params.modelId } });
+                else reply({ result: { currentModelId: params.modelId } });
+              } else if (method === "session/prompt") {
+                const text = broken ? warning : "AGY_RECOVERED";
+                send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
+                  update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+                reply({ result: { stopReason: "end_turn" } });
+              } else if (id != null) reply({ result: {} });
+            });
+          }
+        `);
+        const agy = store.workspace.upsertProvider({
+          id: "rt:agy", name: "Antigravity", kind: "cli_process", preset: "agy",
+          command: script, config: {}, available: true,
+        });
+        const backup = store.workspace.upsertProvider({
+          id: "rt:backup", name: "Backup", kind: "cli_process", preset: "custom", available: true,
+          command: makeMockCli(dir, "backup.mjs", `
+            import { readFileSync } from "node:fs";
+            const prompt = readFileSync(0, "utf8");
+            if (!prompt.includes("继续执行")) throw new Error("Missing original task");
+            console.log(prompt.includes("MODEL_PLACEHOLDER_M535") || prompt.includes("failed to construct executor") ? "LEAKED" : "BACKUP_OK");
+          `),
+          config: { promptMode: "stdin" },
+        });
+        if (scenario !== "persistent no backup") {
+          await engine.handle("runtime_pool_settings_update", {
+            engineKey: runtimeEngineKey(agy),
+            failoverPolicy: { backupEngineKeys: [runtimeEngineKey(backup)], reservePercent: 0 },
+          });
+        }
+        const agent = store.workspace.upsertAgent({
+          name: "AGY 空模型表恢复测试", runtimeProviderId: agy.id,
+          runtimeOverride: { model: "gemini-4-neon-xhigh" }, workspacePolicy: "isolated_dir",
+        });
+        const matter = await engine.handle("matter_create", {
+          title: `测试 ${scenario}`, text: "继续执行", ownerAgentId: agent.id,
+        });
+        const deadline = Date.now() + 12_000;
+        let task = store.getMatterXray(matter.task.id).matter.task;
+        while (Date.now() < deadline && !["completed", "failed"].includes(task.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          task = store.getMatterXray(matter.task.id).matter.task;
+        }
+        const switches = store.db.prepare("SELECT payload FROM events WHERE kind = 'runtime_failover' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload));
+        assert.equal(Number(readFileSync(counterFile, "utf8").trim()), 2, "should spawn once + 1x cold-start retry");
+        assert.equal(engine.runtimeQuota.getQuickHealth(agy).status, "ok", "executor init error must not falsely mark quota rate_limited");
+        if (transient) {
+          assert.equal(task.status, "completed", task.error);
+          assert.equal(task.result.text, "AGY_RECOVERED");
+          assert.deepEqual(switches, []);
+        } else if (scenario === "persistent switch to backup") {
+          assert.equal(task.status, "completed", task.error);
+          assert.equal(task.result.text, "BACKUP_OK");
+          assert.equal(switches.length, 1);
+          assert.equal(switches[0].fromProviderId, agy.id);
+          assert.equal(switches[0].toProviderId, backup.id);
+          assert.equal(switches[0].reason, "模型表未就绪或模型不可用");
+        } else {
+          assert.equal(task.status, "failed");
+          assert.match(task.error, /模型表未就绪.*MODEL_PLACEHOLDER_M535/);
+          assert.ok(!task.result?.text?.includes("failed to construct executor"));
+          assert.deepEqual(switches, []);
+        }
+      } finally {
+        await engine.close();
+        store.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("applies the backup model to the CLI and started events for manual, quota and mid-run switches", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-backup-model-"));
     const store = new AgentStore(dir);
@@ -435,7 +555,11 @@ describe("runtime failover & retry-with-runtime", () => {
         engineKey,
         failoverPolicy: { backupEngineKeys: [backupKey], reservePercent: 5 },
       });
-      assert.deepEqual(settings.settings.failoverByEngine[engineKey], { backupEngineKeys: [backupKey], reservePercent: 5 });
+      assert.deepEqual(settings.settings.failoverByEngine[engineKey], {
+        rules: [{ id: "default", sourceModels: [], backups: [{ engineKey: backupKey }], reservePercent: 5 }],
+        backupEngineKeys: [backupKey],
+        reservePercent: 5,
+      });
 
       const agent = store.workspace.upsertAgent({
         id: "agent:failover-dev",
@@ -506,6 +630,139 @@ describe("runtime failover & retry-with-runtime", () => {
       assert.ok(retryFollowup, "Expected followup task with explicit runtimeProviderId");
       assert.equal(retryFollowup.status, "completed");
       assert.match(retryFollowup.result?.text ?? "", /BACKUP_COMPLETED/);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("routes model-scoped rules across same-engine and multi-model cross-engine backups with model-scoped cooldowns and quota groups", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-model-failover-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const stateFile = join(dir, "behavior.json");
+      writeFileSync(stateFile, JSON.stringify({ failModels: ["claude-opus-4-6"] }), "utf8");
+      const script = makeMockCli(dir, "mock-multi.mjs", `
+        import { readFileSync } from "node:fs";
+        const model = process.argv[2];
+        const cfg = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
+        if (cfg.authFailEngine && process.env.ENGINE_TAG === cfg.authFailEngine) {
+          console.error("HTTP 401 Unauthorized: invalid api key");
+          process.exit(1);
+        }
+        if ((cfg.failModels || []).includes(model)) {
+          console.error("HTTP 429 rate limit exceeded for " + model);
+          process.exit(1);
+        }
+        console.log(process.env.ENGINE_TAG + ":" + model);
+      `);
+      const main = store.workspace.upsertProvider({
+        id: "rt:agy", name: "Antigravity", kind: "cli_process", preset: "agy", available: true,
+        command: script,
+        config: { argsTemplate: ["{{model}}", "{{prompt}}"], promptMode: "arg", env: { ENGINE_TAG: "agy" } },
+      });
+      const secondary = store.workspace.upsertProvider({
+        id: "rt:codex", name: "Codex", kind: "cli_process", preset: "codex", available: true,
+        command: script,
+        config: { argsTemplate: ["{{model}}", "{{prompt}}"], promptMode: "arg", env: { ENGINE_TAG: "codex" } },
+      });
+
+      await engine.handle("runtime_pool_settings_update", {
+        engineKey: runtimeEngineKey(main),
+        failoverPolicy: {
+          rules: [
+            {
+              id: "claude-rule",
+              sourceModels: ["claude-opus-4-6", "claude-sonnet-4-6"],
+              backups: [
+                { engineKey: runtimeEngineKey(main), model: "gemini-2.5-pro" },
+                { engineKey: runtimeEngineKey(secondary), model: "gpt-5.4" },
+                { engineKey: runtimeEngineKey(secondary), model: "gpt-5.4-mini" },
+              ],
+              reservePercent: 20,
+            },
+            {
+              id: "gemini-rule",
+              sourceModels: ["gemini-2.5-pro"],
+              backups: [
+                { engineKey: runtimeEngineKey(main), model: "gemini-2.5-flash" },
+              ],
+              reservePercent: 20,
+            },
+          ],
+        },
+      });
+
+      const claudePartner = store.workspace.upsertAgent({
+        name: "Claude 伙伴", runtimeProviderId: main.id, runtimeOverride: { model: "claude-opus-4-6" }, workspacePolicy: "isolated_dir",
+      });
+      const geminiPartner = store.workspace.upsertAgent({
+        name: "Gemini 伙伴", runtimeProviderId: main.id, runtimeOverride: { model: "gemini-2.5-pro" }, workspacePolicy: "isolated_dir",
+      });
+
+      const runTask = async (ownerAgentId, title) => {
+        const matter = await engine.handle("matter_create", { title, text: "执行测试", ownerAgentId });
+        const deadline = Date.now() + 12_000;
+        let task = store.getMatterXray(matter.task.id).matter.task;
+        while (Date.now() < deadline && !["completed", "failed"].includes(task.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          task = store.getMatterXray(matter.task.id).matter.task;
+        }
+        assert.equal(task.status, "completed", task.error);
+        const starts = store.db.prepare("SELECT payload FROM events WHERE kind = 'started' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload)).map((e) => [e.provider, e.model]);
+        const switches = store.db.prepare("SELECT payload FROM events WHERE kind = 'runtime_failover' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload));
+        return { task, starts, switches };
+      };
+
+      // 1. Mid-run 429 on agy/claude-opus-4-6 switches to same-engine agy/gemini-2.5-pro
+      const r1 = await runTask(claudePartner.id, "同引擎切换备用模型");
+      assert.equal(r1.task.result.text, "agy:gemini-2.5-pro");
+      assert.deepEqual(r1.starts, [[main.id, "claude-opus-4-6"], [main.id, "gemini-2.5-pro"]]);
+      assert.equal(r1.switches[0]?.fromModel, "claude-opus-4-6");
+      assert.equal(r1.switches[0]?.toModel, "gemini-2.5-pro");
+
+      // 2. Subsequent run on claude-opus-4-6 preflight-switches because claude-opus-4-6 kept its cooldown
+      const r2 = await runTask(claudePartner.id, "主模型冷却期间事前切换");
+      assert.equal(r2.task.result.text, "agy:gemini-2.5-pro");
+      assert.deepEqual(r2.starts, [[main.id, "gemini-2.5-pro"]]);
+      assert.equal(r2.switches[0]?.stage, "preflight");
+
+      // 3. Gemini partner on the SAME engine is NOT blocked by claude-opus-4-6 cooldown!
+      const r3 = await runTask(geminiPartner.id, "同引擎其他模型不受影响");
+      assert.equal(r3.task.result.text, "agy:gemini-2.5-pro");
+      assert.deepEqual(r3.starts, [[main.id, "gemini-2.5-pro"]]);
+      assert.deepEqual(r3.switches, []);
+
+      // 4. Quota-group awareness: Gemini drops to 15% remaining while Claude/GPT stays 100%
+      engine.runtimeQuota.clearRateLimitAlert(main.id);
+      writeFileSync(stateFile, JSON.stringify({ failModels: [] }), "utf8");
+      engine.runtimeQuota.recordStreamQuota(main.id, {
+        windows: [
+          { id: "gem-5h", group: "Gemini", label: "Gemini · 5 小时", usedPercent: 85, remainingPercent: 15, status: "warning" },
+          { id: "cg-5h", group: "Claude/GPT", label: "Claude/GPT · 5 小时", usedPercent: 0, remainingPercent: 100, status: "ok" },
+        ],
+      });
+      const r4 = await runTask(geminiPartner.id, "Gemini 额度低于阈值切换");
+      assert.equal(r4.task.result.text, "agy:gemini-2.5-flash");
+      assert.equal(r4.switches[0]?.stage, "preflight");
+      const r5 = await runTask(claudePartner.id, "Claude 额度充足不切换");
+      assert.equal(r5.task.result.text, "agy:claude-opus-4-6");
+      assert.deepEqual(r5.switches, []);
+
+      // 5. Provider-wide 401 on agy skips same-engine backup and chains across multiple models on codex (gpt-5.4 429 -> gpt-5.4-mini)
+      engine.runtimeQuota.purgeProviderState(main.id);
+      writeFileSync(stateFile, JSON.stringify({ authFailEngine: "agy", failModels: ["gpt-5.4"] }), "utf8");
+      const r6 = await runTask(claudePartner.id, "认证失败跨引擎且同备用引擎多模型接力");
+      assert.equal(r6.task.result.text, "codex:gpt-5.4-mini");
+      assert.deepEqual(r6.starts, [
+        [main.id, "claude-opus-4-6"],
+        [secondary.id, "gpt-5.4"],
+        [secondary.id, "gpt-5.4-mini"],
+      ]);
     } finally {
       await engine.close();
       store.close();

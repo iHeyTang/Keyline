@@ -18,7 +18,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
-import { observeProviders, providers } from "./connectors/provider-runtime.ts";
+import { getDeclaredLegacySkills, observePluginExtensions } from "./plugins/plugin-extensions.ts";
 import {
   boundText,
   type LocalDiscoveredSkill,
@@ -578,12 +578,10 @@ const hostBuiltins = new Map(documents.map((text) => {
 // Installed providers can preserve old skill IDs while enabled. Overlay their
 // guides at runtime so removing a provider restores any same-named user skill.
 let builtins = hostBuiltins;
-observeProviders(() => {
+observePluginExtensions(() => {
   builtins = new Map(hostBuiltins);
-  for (const provider of providers) {
-    for (const skill of provider.legacySkills ?? []) {
-      if (!builtins.has(skill.id)) builtins.set(skill.id, skill);
-    }
+  for (const skill of getDeclaredLegacySkills()) {
+    if (!builtins.has(skill.id)) builtins.set(skill.id, skill);
   }
 });
 
@@ -909,7 +907,10 @@ export class SkillStore {
     if (!this.skillsDir) throw new Error("当前环境未启用技能目录存储。");
     mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
     if (!id) return realpathSync(this.skillsDir);
-    if (builtins.has(id)) throw new Error("内置技能为只读资源，不支持在访达中打开。");
+    if (builtins.has(id)) {
+      const fileManager = process.platform === "darwin" ? "访达" : process.platform === "win32" ? "资源管理器" : "文件管理器";
+      throw new Error(`内置技能为只读资源，不支持在${fileManager}中打开。`);
+    }
     const existing = this.get(id);
     if (!existing) throw new Error("没有找到这个技能。");
     this.ensureSkillDocOnDisk(existing);

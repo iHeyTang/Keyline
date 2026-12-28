@@ -143,8 +143,10 @@ export function RuntimeSlotEditorModal({
   const [slotLabel, setSlotLabel] = useState("");
   const [poolRole, setPoolRole] = useState<RuntimeSlotRole>("active");
   const [presetIdx, setPresetIdx] = useState(0);
+  const [initialPresetIdx, setInitialPresetIdx] = useState(0);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [apiKeyExistingPreview, setApiKeyExistingPreview] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
   const [baseUrlInput, setBaseUrlInput] = useState("");
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const [modelInput, setModelInput] = useState("");
@@ -160,6 +162,7 @@ export function RuntimeSlotEditorModal({
     const presets = entrySpec.apiKeyPresets ?? [];
     setFormError("");
     setSaving(false);
+    setClearApiKey(false);
 
     if (target.mode === "create") {
       // Strict compliance default: prioritize pay-as-you-go API Key first (with fallback_only
@@ -175,6 +178,7 @@ export function RuntimeSlotEditorModal({
       setSlotLabel("");
       setPoolRole(defaultRole);
       setPresetIdx(0);
+      setInitialPresetIdx(0);
       setApiKeyInput("");
       setApiKeyExistingPreview("");
       setBaseUrlInput("");
@@ -187,9 +191,10 @@ export function RuntimeSlotEditorModal({
       const cfg = readSlotConfig(target.provider);
       const env = readSlotEnv(target.provider);
       const rawAuth = typeof cfg.authMode === "string" ? cfg.authMode : (target.isPrimary ? "default" : "custom_env");
+      const supportsApiKeyEdit = rawAuth === "api_key" || (Boolean(target.isPrimary) && presets.length > 0 && rawAuth !== "oauth_isolated");
       const effectiveMode: Exclude<RuntimeSlotAuthMode, "default"> = rawAuth === "oauth_isolated"
         ? "oauth_isolated"
-        : rawAuth === "api_key"
+        : supportsApiKeyEdit
           ? "api_key"
           : "custom_env";
       setAuthMode(effectiveMode);
@@ -216,6 +221,7 @@ export function RuntimeSlotEditorModal({
       const matchedPresetIdx = presets.findIndex((p) => Boolean(env[p.apiKeyEnvVar]));
       const chosenIdx = matchedPresetIdx >= 0 ? matchedPresetIdx : 0;
       setPresetIdx(chosenIdx);
+      setInitialPresetIdx(chosenIdx);
       const chosenPreset = presets[chosenIdx];
       const consumedKeys = new Set<string>(protectedKeys);
 
@@ -253,8 +259,32 @@ export function RuntimeSlotEditorModal({
   const isPrimary = Boolean(target.isPrimary);
   const existingCfg = isEdit ? readSlotConfig(target.provider) : {};
   const existingRawAuth = typeof existingCfg.authMode === "string" ? existingCfg.authMode : (isPrimary ? "default" : "custom_env");
+  const existingEnvMap = isEdit ? readSlotEnv(target.provider) : {};
   const currentPreset = apiKeyPresets[presetIdx] ?? apiKeyPresets[0];
+  const initialPreset = apiKeyPresets[initialPresetIdx] ?? apiKeyPresets[0];
   const baseCommand = target.provider.command ?? target.entry.command;
+
+  const handlePresetSwitch = (nextIdx: number) => {
+    const nextPreset = apiKeyPresets[nextIdx];
+    if (!nextPreset) return;
+    setPresetIdx(nextIdx);
+    setFormError("");
+    setClearApiKey(false);
+    setApiKeyInput("");
+    if (isEdit) {
+      const existingKey = existingEnvMap[nextPreset.apiKeyEnvVar] ?? "";
+      setApiKeyExistingPreview(existingKey ? maskSecretPreview(existingKey) : "");
+      setBaseUrlInput(nextPreset.baseUrlEnvVar ? (existingEnvMap[nextPreset.baseUrlEnvVar] ?? "") : "");
+      const presetManagedKeys = new Set<string>([
+        nextPreset.apiKeyEnvVar,
+        ...(nextPreset.baseUrlEnvVar ? [nextPreset.baseUrlEnvVar] : []),
+      ]);
+      setEnvRows((prev) => prev.filter((row) => !presetManagedKeys.has(row.key.trim())));
+    } else {
+      setApiKeyExistingPreview("");
+      setBaseUrlInput("");
+    }
+  };
 
   const handleModeSwitch = (nextMode: Exclude<RuntimeSlotAuthMode, "default">) => {
     setAuthMode(nextMode);
@@ -337,22 +367,42 @@ export function RuntimeSlotEditorModal({
       } else {
         const existingEnv = readSlotEnv(target.provider);
         const envPatch: Record<string, string | null> = {};
+        const retainedKeys = new Set<string>();
 
-        if (existingRawAuth === "api_key" && currentPreset) {
-          if (apiKeyInput.trim()) {
-            envPatch[currentPreset.apiKeyEnvVar] = apiKeyInput.trim();
+        if (authMode === "api_key" && currentPreset) {
+          const switchedPreset = Boolean(initialPreset && initialPreset.apiKeyEnvVar !== currentPreset.apiKeyEnvVar);
+          const cleanKey = apiKeyInput.trim();
+          const hasExistingForCurrent = Boolean(existingEnv[currentPreset.apiKeyEnvVar]);
+          if (existingRawAuth === "api_key" && !cleanKey && !hasExistingForCurrent) {
+            setFormError(tr("请填写 {var}。", "Please enter {var}.", { var: currentPreset.apiKeyEnvVar }));
+            setSaving(false);
+            return;
           }
+          if (clearApiKey && isPrimary) {
+            envPatch[currentPreset.apiKeyEnvVar] = null;
+          } else if (cleanKey) {
+            envPatch[currentPreset.apiKeyEnvVar] = cleanKey;
+            retainedKeys.add(currentPreset.apiKeyEnvVar);
+          } else if (hasExistingForCurrent) {
+            retainedKeys.add(currentPreset.apiKeyEnvVar);
+          }
+
+          if (switchedPreset && initialPreset && (cleanKey || hasExistingForCurrent || clearApiKey)) {
+            envPatch[initialPreset.apiKeyEnvVar] = null;
+            if (initialPreset.baseUrlEnvVar && initialPreset.baseUrlEnvVar !== currentPreset.baseUrlEnvVar && existingEnv[initialPreset.baseUrlEnvVar]) {
+              envPatch[initialPreset.baseUrlEnvVar] = null;
+            }
+          }
+
           if (currentPreset.baseUrlEnvVar) {
             const cleanUrl = baseUrlInput.trim();
-            if (cleanUrl) envPatch[currentPreset.baseUrlEnvVar] = cleanUrl;
-            else if (existingEnv[currentPreset.baseUrlEnvVar]) envPatch[currentPreset.baseUrlEnvVar] = null;
+            if (cleanUrl && !(clearApiKey && isPrimary)) {
+              envPatch[currentPreset.baseUrlEnvVar] = cleanUrl;
+              retainedKeys.add(currentPreset.baseUrlEnvVar);
+            } else if (existingEnv[currentPreset.baseUrlEnvVar]) {
+              envPatch[currentPreset.baseUrlEnvVar] = null;
+            }
           }
-        }
-
-        const retainedKeys = new Set<string>();
-        if (existingRawAuth === "api_key" && currentPreset) {
-          retainedKeys.add(currentPreset.apiKeyEnvVar);
-          if (currentPreset.baseUrlEnvVar) retainedKeys.add(currentPreset.baseUrlEnvVar);
         }
         if (existingRawAuth === "oauth_isolated" && spec.oauthIsolation) {
           retainedKeys.add(spec.oauthIsolation.envVar);
@@ -404,7 +454,9 @@ export function RuntimeSlotEditorModal({
 
   const isIsolatedOAuthSlot = isEdit ? existingRawAuth === "oauth_isolated" : authMode === "oauth_isolated";
   const titleText = isEdit
-    ? tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName })
+    ? (authMode === "api_key"
+      ? tr("修改 {name} API Key 与配置", "Edit {name} API Key & Settings", { name: target.entry.shortName })
+      : tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName }))
     : tr("添加 {name} 槽位", "Add {name} Slot", { name: target.entry.shortName });
 
   const roleChoices: Array<{ id: RuntimeSlotRole; label: string }> = isIsolatedOAuthSlot
@@ -640,7 +692,7 @@ export function RuntimeSlotEditorModal({
 
           {authMode === "api_key" && currentPreset && (
             <>
-              {apiKeyPresets.length > 1 && !isEdit && (
+              {apiKeyPresets.length > 1 && (
                 <div className="rt-slot-row">
                   <span className="rt-slot-row-label">{tr("凭据类型", "Credential")}</span>
                   <div className="rt-slot-role-pills">
@@ -650,7 +702,8 @@ export function RuntimeSlotEditorModal({
                         type="button"
                         className="rt-slot-role-pill"
                         data-active={idx === presetIdx || undefined}
-                        onClick={() => setPresetIdx(idx)}
+                        disabled={saving}
+                        onClick={() => handlePresetSwitch(idx)}
                       >
                         {p.label}
                       </button>
@@ -670,13 +723,30 @@ export function RuntimeSlotEditorModal({
                     autoComplete="off"
                     className="rt-slot-inline-input rt-slot-mono"
                     value={apiKeyInput}
-                    placeholder={apiKeyExistingPreview
-                      ? tr("已配置（{preview}），留空不变", "Set ({preview}), leave blank to keep", { preview: apiKeyExistingPreview })
-                      : tr("粘贴专用密钥", "Paste dedicated key")}
-                    disabled={saving}
-                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder={clearApiKey
+                      ? tr("保存后将清除当前密钥", "Current key will be cleared on save")
+                      : apiKeyExistingPreview
+                        ? tr("已配置（{preview}），输入新密钥可替换", "Set ({preview}), enter a new key to replace", { preview: apiKeyExistingPreview })
+                        : isPrimary && target.entry.authSpec
+                          ? tr("可选，留空沿用账号登录态", "Optional, leave blank to use account sign-in")
+                          : tr("粘贴专用密钥", "Paste dedicated key")}
+                    disabled={saving || clearApiKey}
+                    onChange={(e) => {
+                      setApiKeyInput(e.target.value);
+                      if (clearApiKey) setClearApiKey(false);
+                    }}
                   />
                   <code className="rt-slot-env-badge">{currentPreset.apiKeyEnvVar}</code>
+                  {isEdit && isPrimary && apiKeyExistingPreview && !apiKeyInput.trim() && (
+                    <button
+                      type="button"
+                      className="rt-slot-role-pill"
+                      disabled={saving}
+                      onClick={() => setClearApiKey((prev) => !prev)}
+                    >
+                      {clearApiKey ? tr("撤销清除", "Undo") : tr("清除密钥", "Clear Key")}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -693,7 +763,7 @@ export function RuntimeSlotEditorModal({
                     placeholder={currentPreset.baseUrlPlaceholder
                       ? tr("可选，如 {url}", "Optional, e.g. {url}", { url: currentPreset.baseUrlPlaceholder })
                       : tr("可选，留空走官方地址", "Optional, defaults to official endpoint")}
-                    disabled={saving}
+                    disabled={saving || clearApiKey}
                     onChange={(e) => setBaseUrlInput(e.target.value)}
                   />
                 </div>

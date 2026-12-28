@@ -1265,12 +1265,11 @@ function buildAutomationSummary(draft: Pick<
   AutomationDraft,
   "kind" | "title" | "triggerLabel" | "targetAgentName" | "playbookTitle" | "notifyChannelLabel" | "schedule"
 >): string {
-  const who = draft.targetAgentName ? `由「${draft.targetAgentName}」` : "自动路由伙伴";
+  const who = draft.targetAgentName ? `由「${draft.targetAgentName}」` : "";
   const what = draft.playbookTitle ? `执行流程 /${draft.playbookTitle}` : `执行「${draft.title}」`;
-  const where = draft.notifyChannelLabel ? `，并推送至 ${draft.notifyChannelLabel}` : "，结果交付到收件箱";
+  const where = draft.notifyChannelLabel ? `，并推送至 ${draft.notifyChannelLabel}` : "，结果交付到任务工作台";
   const changeOnly = draft.kind === "schedule" && draft.schedule?.onlyNotifyOnChange ? "（仅变化时通知）" : "";
-  const pipeline = draft.kind === "schedule" && draft.schedule?.workflowMode === "team_pipeline" ? "（多伙伴协同）" : "";
-  return `${draft.triggerLabel}，${who}${what}${pipeline}${where}${changeOnly}。`;
+  return `${draft.triggerLabel}，${who}${what}${where}${changeOnly}。`;
 }
 
 // ============================================================================
@@ -1365,11 +1364,7 @@ export function draftAutomationLocally(
   const onlyNotifyOnChange = /有变化才|仅变化|仅在.{0,8}变化|有更新[时才]|有变动[时才]|有新消息才|有新内容才|有异常才|发现变化|发现异常才|变化时[才再]?(?:通知|提醒)|无变化不(?:打扰|通知|提醒)|\bonly\s+(?:notify\s+)?(?:on|when)\s+change/i.test(
     input,
   );
-  const workflowMode: ScheduleWorkflowMode = /团队协作|团队流水线|多伙伴|多人协同|协同完成|协同处理|流水线|先.{1,20}再.{1,20}(?:并让|再让|交给)|\bteam\s*pipeline\b|\bmulti[- ]?agent\b/i.test(
-    input,
-  )
-    ? "team_pipeline"
-    : "single";
+  const workflowMode: ScheduleWorkflowMode = "single";
   const requireApprovalOnWrite = !/免审批|无需审批|自动写入无需确认|直接执行无需审批/i.test(input);
 
   const title = deriveAutomationTitle({
@@ -1791,12 +1786,12 @@ const SIGNAL_FLOW_STRONG_RE = /(?:webhook|连线流|信号流|回写状态|写�
 const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:群消息|群聊)|收到.*(?:群消息|反馈|消息).*(?:自动|立项|建任务|排查|回写))/i;
 const EXPLICIT_SCHEDULE_TIME_RE = /(?:每个?(?:工作日|周[一二三四五六日天]|天|晚|早)|每天|每小时|\d{1,2}\s*[:：点]\s*\d{0,2})/;
 
-export function tryDraftSignalFlowLocally(
+export async function tryDraftSignalFlowLocally(
   prompt: string,
   ctx: AutomationDraftContext,
-): AutomationDraft | null {
+): Promise<AutomationDraft | null> {
   const trimmed = prompt.trim();
-  const pluginSource = draftBundledSource(trimmed,ctx);
+  const pluginSource = await draftBundledSource(trimmed, ctx);
   const mentionedChannel = pushDirectory(ctx.connectors).resolve(trimmed).platform;
   const hasStrongSignalIntent = (Boolean(mentionedChannel) && /写回/.test(trimmed)) || Boolean(pluginSource) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
   const listensToChannel = new RegExp(`监听\\s*(?:${pushDirectory(ctx.connectors).pattern})群`, "iu").test(trimmed);
@@ -1887,7 +1882,7 @@ export function tryDraftSignalFlowLocally(
       defaultSelected: true,
     });
   }
-  stagedActionTemplates.push(...draftBundledWriteBack(source,trimmed,schemaFieldNames));
+  stagedActionTemplates.push(...await draftBundledWriteBack(source, trimmed, schemaFieldNames));
   if (/回复群|通知提报人|回原群|群里回复/i.test(trimmed)) {
     stagedActionTemplates.push({
       actionType: "connector_reply",
@@ -1952,7 +1947,7 @@ export async function draftAutomationFromNaturalLanguage(
   options: DraftAutomationOptions,
 ): Promise<AutomationDraft> {
   const prompt = options.prompt.trim();
-  const signalFlowDraft = tryDraftSignalFlowLocally(prompt, options.ctx);
+  const signalFlowDraft = await tryDraftSignalFlowLocally(prompt, options.ctx);
   if (signalFlowDraft) {
     return signalFlowDraft;
   }

@@ -1,4 +1,10 @@
-import type { BackgroundTask, MailboxMessage } from "./protocol.ts";
+import {
+  normalizeReasoningEffort,
+  type BackgroundTask,
+  type ExecutionSafetyMode,
+  type MailboxMessage,
+  type ReasoningEffortLevel,
+} from "./protocol.ts";
 
 export type MatterRelayIntent = "collaborate" | "review" | "revision" | "report_back";
 export type MatterContextMode = "clean" | "continue";
@@ -31,6 +37,12 @@ export interface MatterRelayMailInfo {
   fromAgentId?: string;
   toAgentId?: string;
   returnToAgentId?: string;
+  fromProviderId?: string;
+  toProviderId?: string;
+  toModel?: string;
+  returnToProviderId?: string;
+  returnToModel?: string;
+  returnToReasoningEffort?: ReasoningEffortLevel;
   freshContext: boolean;
   autoReturn: boolean;
   wokenTaskId?: string;
@@ -90,6 +102,23 @@ export function isRelayTaskRequestId(requestId?: string | null): boolean {
   return requestId.startsWith("relay:") || requestId.startsWith("mail:");
 }
 
+export function isAsyncFollowupRequestId(requestId?: string | null): boolean {
+  return Boolean(requestId?.startsWith("async-cmd:") || requestId?.startsWith("async-wakeup:"));
+}
+
+function isAsyncWakeup(mail: MailboxMessage): boolean {
+  const kind = mail.metadata?.triggerKind;
+  return mail.kind === "boss_instruction" && !mail.fromAgentId
+    && (kind === "async_command_completed" || kind === "async_wakeup_triggered");
+}
+
+function linkAsyncTurn(mail: MailboxMessage, byTask: Map<string, MatterRelayMailInfo>): void {
+  const sourceId = asTrimmed(mail.metadata?.asyncSourceTaskId);
+  const followupId = asTrimmed(mail.metadata?.followupTaskId);
+  const source = sourceId && byTask.get(sourceId);
+  if (source && followupId && source.toAgentId === mail.toAgentId) byTask.set(followupId, source);
+}
+
 export function isDirectMentionFanoutRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
   return requestId.startsWith("fanout:");
@@ -97,7 +126,8 @@ export function isDirectMentionFanoutRequestId(requestId?: string | null): boole
 
 export function isFreshContextRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
-  return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId);
+  return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId)
+    || /^boss-instruct:[^:]+:(?:user:)?(?:fresh|clean):/.test(requestId);
 }
 
 /**
@@ -109,7 +139,11 @@ export function isFreshContextRequestId(requestId?: string | null): boolean {
 export function usesTemporaryMatterSession(
   kind: BackgroundTask["taskKind"] | undefined,
   requestId?: string | null,
+  executionSafetyMode?: ExecutionSafetyMode | null,
 ): boolean {
+  // Parallel read-only subtasks MUST use isolated ephemeral/task-scoped sessions so concurrent
+  // exploration subtasks for the same (Matter, Agent) never share or clobber `resumeSessionId`.
+  if (kind === "subtask" && executionSafetyMode === "readonly") return true;
   if (requestId && isDirectMentionFanoutRequestId(requestId)) return /^fanout:[^:]+:fresh:/.test(requestId);
   if (isFreshContextRequestId(requestId)) return true;
   return kind === "review" && !requestId?.startsWith("relay:review:");
@@ -134,7 +168,7 @@ export function computeMatterRelayWaveState(params: {
 }): MatterRelayWaveState {
   let latestBoss: MailboxMessage | undefined;
   for (const mail of params.mails) {
-    if (mail.kind !== "boss_instruction") continue;
+    if (mail.kind !== "boss_instruction" || isAsyncWakeup(mail)) continue;
     if (!latestBoss || mail.createdAt >= latestBoss.createdAt) {
       latestBoss = mail;
     }
@@ -143,7 +177,8 @@ export function computeMatterRelayWaveState(params: {
   const waveId = latestBoss?.id ?? params.matter.id;
   const waveStartedAt = latestBoss?.createdAt ?? params.matter.createdAt;
   const waveRelayMails = params.mails.filter(
-    (mail) => mail.createdAt >= waveStartedAt && isMatterRelayMail(mail),
+    (mail) => mail.createdAt >= waveStartedAt && isMatterRelayMail(mail)
+      && (!mail.metadata?.relayWaveId || mail.metadata.relayWaveId === waveId),
   );
   const maxRecordedHop = waveRelayMails.reduce((acc, mail) => {
     const hopFromMeta = asPositiveInt(mail.metadata?.relayHop);
@@ -194,6 +229,14 @@ export function extractMatterRelayInfoFromMail(mail: MailboxMessage): MatterRela
       ? { toAgentId: asTrimmed(meta.relayToAgentId) ?? mail.toAgentId }
       : {}),
     ...(asTrimmed(meta.returnToAgentId) ? { returnToAgentId: asTrimmed(meta.returnToAgentId) } : {}),
+    ...(asTrimmed(meta.relayFromProviderId) ? { fromProviderId: asTrimmed(meta.relayFromProviderId) } : {}),
+    ...(asTrimmed(meta.relayToProviderId) ? { toProviderId: asTrimmed(meta.relayToProviderId) } : {}),
+    ...(asTrimmed(meta.relayToModel) ? { toModel: asTrimmed(meta.relayToModel) } : {}),
+    ...(asTrimmed(meta.returnToProviderId) ? { returnToProviderId: asTrimmed(meta.returnToProviderId) } : {}),
+    ...(asTrimmed(meta.returnToModel) ? { returnToModel: asTrimmed(meta.returnToModel) } : {}),
+    ...(normalizeReasoningEffort(meta.returnToReasoningEffort)
+      ? { returnToReasoningEffort: normalizeReasoningEffort(meta.returnToReasoningEffort) }
+      : {}),
     freshContext,
     autoReturn: meta.autoReturn === true,
     ...(wokenTaskId ? { wokenTaskId } : {}),
@@ -219,6 +262,77 @@ export function findRelayInfoForTask(
   return undefined;
 }
 
+/** A host wake continues the same partner/engine's turn. Only an explicit dispatch
+ * can promise a return, and sending the work onward consumes that promise. */
+export function findPendingRelayReturn(
+  mails: readonly MailboxMessage[],
+  taskId: string,
+  agentId: string | undefined,
+  runtimeProviderId?: string | undefined,
+) {
+  if (!agentId) return undefined;
+  const cleanProviderId = runtimeProviderId?.trim() || undefined;
+  const pending = new Map<string, MatterRelayMailInfo>();
+  const forwarded = new Set<string>();
+  for (const mail of mails) {
+    const meta = mail.metadata;
+    if (isAsyncWakeup(mail)) {
+      linkAsyncTurn(mail, pending);
+    } else if (mail.kind === "boss_instruction") {
+      // A new user turn supersedes earlier pending returns. Steering and approvals
+      // within the current turn leave its caller intact.
+      if (meta?.followupTaskId || meta?.reviewTaskId || meta?.fanoutTaskIds) pending.clear();
+      const followupTaskId = asTrimmed(meta?.followupTaskId);
+      const returnToProviderId = asTrimmed(meta?.returnToProviderId);
+      if (followupTaskId && returnToProviderId && mail.toAgentId === agentId) {
+        const toProviderId = asTrimmed(meta?.relayToProviderId) ?? asTrimmed(meta?.oneShotProviderId);
+        if (!cleanProviderId || !toProviderId || toProviderId === cleanProviderId) {
+          const contextMode = normalizeMatterContextMode(meta?.contextMode) ?? "continue";
+          pending.set(followupTaskId, {
+            mailId: mail.id,
+            intent: "collaborate",
+            contextMode,
+            hop: 1,
+            maxHops: DEFAULT_MATTER_RELAY_MAX_HOPS,
+            fromAgentId: mail.toAgentId,
+            toAgentId: mail.toAgentId,
+            returnToAgentId: mail.toAgentId,
+            ...(toProviderId ? { toProviderId } : {}),
+            ...(asTrimmed(meta?.relayToModel) ? { toModel: asTrimmed(meta?.relayToModel) } : {}),
+            returnToProviderId,
+            ...(asTrimmed(meta?.returnToModel) ? { returnToModel: asTrimmed(meta?.returnToModel) } : {}),
+            ...(normalizeReasoningEffort(meta?.returnToReasoningEffort)
+              ? { returnToReasoningEffort: normalizeReasoningEffort(meta?.returnToReasoningEffort) }
+              : {}),
+            freshContext: contextMode === "clean",
+            autoReturn: false,
+            wokenTaskId: followupTaskId,
+            subject: mail.subject,
+          });
+        }
+      }
+    } else {
+      const info = extractMatterRelayInfoFromMail(mail);
+      if (!info?.wokenTaskId) continue;
+      const previous = info.sourceTaskId && pending.get(info.sourceTaskId);
+      if (previous) forwarded.add(previous.mailId);
+      const matchesAgentReturn = Boolean(info.toAgentId === agentId && info.returnToAgentId && !info.autoReturn);
+      const matchesEngineReturn = Boolean(
+        info.toAgentId === agentId
+        && info.returnToProviderId
+        && !info.autoReturn
+        && (!cleanProviderId || !info.toProviderId || info.toProviderId === cleanProviderId),
+      );
+      if (matchesAgentReturn || matchesEngineReturn) {
+        pending.set(info.wokenTaskId, info);
+      }
+    }
+  }
+  const relay = pending.get(taskId);
+  if (!relay || forwarded.has(relay.mailId)) return undefined;
+  return { ...relay, includesTask: (id: string) => pending.get(id) === relay };
+}
+
 /** Follow the actual dispatch chain. A newer instruction may already be queued. */
 export function findRelayUserInstruction(mails: readonly MailboxMessage[], sourceTaskId?: string): string | undefined {
   const visited = new Set<string>();
@@ -231,6 +345,10 @@ export function findRelayUserInstruction(mails: readonly MailboxMessage[], sourc
         || (Array.isArray(metadata?.fanoutTaskIds) && metadata.fanoutTaskIds.includes(taskId))
       ),
     );
+    if (instruction && isAsyncWakeup(instruction)) {
+      taskId = asTrimmed(instruction.metadata?.asyncSourceTaskId);
+      continue;
+    }
     if (instruction) return instruction.body.trim();
     taskId = findRelayInfoForTask(mails, taskId)?.sourceTaskId;
   }
@@ -252,15 +370,16 @@ export function buildMatterRelayChain(params: {
   resolveAgentName: (agentId: string) => string;
 }): MatterRelayChainNode[] {
   const relayInfos: MatterRelayMailInfo[] = [];
+  const byWokenTaskId = new Map<string, MatterRelayMailInfo>();
   for (const mail of params.mails) {
+    if (isAsyncWakeup(mail)) {
+      linkAsyncTurn(mail, byWokenTaskId);
+      continue;
+    }
     const info = extractMatterRelayInfoFromMail(mail);
     if (!info) continue;
     if (params.waveId && info.waveId && info.waveId !== params.waveId) continue;
     relayInfos.push(info);
-  }
-
-  const byWokenTaskId = new Map<string, MatterRelayMailInfo>();
-  for (const info of relayInfos) {
     if (info.wokenTaskId) {
       byWokenTaskId.set(info.wokenTaskId, info);
     }
@@ -356,21 +475,34 @@ export function formatRelayHopGuidance(params: {
   fromAgentName?: string;
   fromAgentId?: string;
   toAgentId?: string;
+  fromEngineLabel?: string;
+  toEngineLabel?: string;
   relayChain?: readonly MatterRelayChainNode[];
   returnToAgentName?: string;
   returnToAgentId?: string;
+  returnToEngineLabel?: string;
+  returnToProviderId?: string;
 }): string {
   const remaining = Math.max(0, params.maxHops - params.hop);
   const intentLabel = MATTER_RELAY_INTENT_LABELS[params.intent];
-  const fromDisplay = params.fromAgentName
-    ? (params.fromAgentId ? `「${params.fromAgentName}」(agentId: ${params.fromAgentId})` : `「${params.fromAgentName}」`)
-    : (params.fromAgentId ? `伙伴(${params.fromAgentId})` : "同伴");
-  const chainDisplay = params.relayChain && params.relayChain.length >= 2
+  const isCrossEngineSameAgent = Boolean(
+    params.fromEngineLabel
+    && params.toEngineLabel
+    && (!params.toAgentId || !params.fromAgentId || params.fromAgentId === params.toAgentId),
+  );
+  const fromDisplay = isCrossEngineSameAgent
+    ? `引擎「${params.fromEngineLabel}」 → 当前引擎「${params.toEngineLabel}」`
+    : params.fromAgentName
+      ? (params.fromAgentId ? `「${params.fromAgentName}」(agentId: ${params.fromAgentId})` : `「${params.fromAgentName}」`)
+      : (params.fromAgentId ? `伙伴(${params.fromAgentId})` : "同伴");
+  const chainDisplay = !isCrossEngineSameAgent && params.relayChain && params.relayChain.length >= 2
     ? formatMatterRelayChain(params.relayChain, params.toAgentId)
     : undefined;
 
   const lines: string[] = [
-    `【任务群聊协作交接 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
+    isCrossEngineSameAgent
+      ? `【跨引擎接力 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`
+      : `【任务群聊协作交接 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
     chainDisplay ? `- 交接链路：${chainDisplay}` : `- 交接来源：${fromDisplay}`,
   ];
 
@@ -384,7 +516,15 @@ export function formatRelayHopGuidance(params: {
     );
   }
 
-  if (params.returnToAgentId) {
+  if (params.returnToProviderId && isCrossEngineSameAgent) {
+    const returnEngineDisplay = params.returnToEngineLabel
+      ? `引擎「${params.returnToEngineLabel}」(${params.returnToProviderId})`
+      : params.returnToProviderId;
+    lines.push(
+      `- 自动回传约定：你完成本步并输出清晰结论后，若未继续交接给其他引擎，系统会自动将你的完整结论交回 ${returnEngineDisplay} 续跑原会话收尾（无需再手动交回）。`,
+      `- 受众提醒：向${returnEngineDisplay} 说明结论、依据、未核实项和待办，无需面向用户发推进卡。`,
+    );
+  } else if (params.returnToAgentId) {
     const returnDisplay = params.returnToAgentName
       ? `「${params.returnToAgentName}」(agentId: ${params.returnToAgentId})`
       : params.returnToAgentId;
@@ -394,7 +534,7 @@ export function formatRelayHopGuidance(params: {
     );
   } else {
     lines.push(
-      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序伙伴转述。仅当用户要求协作或确需补足专长、工具或通道时用 `team_handoff`，写清授权范围、材料和待办。交接或通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只需简述进展和去向，无需发推进卡。",
+      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序引擎/伙伴转述。仅当用户要求协作或确需换用另一款引擎/专长时用 `engine_handoff`，写清授权范围、材料和待办。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
     );
   }
 

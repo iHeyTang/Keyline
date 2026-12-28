@@ -1,4 +1,16 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=KEYLINE_OTA_PUBLIC_KEY_HEX");
+    println!("cargo:rerun-if-env-changed=KEYLINE_OTA_KEY_ID");
+    if let Ok(raw_hex) = std::env::var("KEYLINE_OTA_PUBLIC_KEY_HEX") {
+        let trimmed = raw_hex.trim();
+        if !trimmed.is_empty()
+            && (trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            panic!(
+                "Invalid KEYLINE_OTA_PUBLIC_KEY_HEX: expected 64 hex characters (32-byte Ed25519 public key)"
+            );
+        }
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/context/pointer_color.m");
         println!("cargo:rerun-if-changed=src/context/menu_cursor.m");
@@ -13,6 +25,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/platform/macos/favicons.m");
         println!("cargo:rerun-if-changed=src/platform/macos/autostart.m");
         println!("cargo:rerun-if-changed=src/platform/macos/video_poster.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/clipboard_files.m");
         println!("cargo:rerun-if-changed=src/platform/macos/island.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
@@ -28,12 +41,14 @@ fn main() {
             .file("src/platform/macos/favicons.m")
             .file("src/platform/macos/autostart.m")
             .file("src/platform/macos/video_poster.m")
+            .file("src/platform/macos/clipboard_files.m")
             .file("src/platform/macos/island.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
             .compile("keyline_pointer_color");
         println!("cargo:rustc-link-lib=sqlite3");
         println!("cargo:rustc-link-lib=framework=CoreImage");
+        println!("cargo:rustc-link-lib=framework=CoreText");
         println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=framework=ImageIO");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");

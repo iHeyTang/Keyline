@@ -13,6 +13,7 @@ import { SkillPackageModal, type SkillPackageInfo } from "./SkillPackageModal";
 import { CapabilityBoundaryButton } from "./CapabilityBoundaryButton";
 import { useNotice } from "./FloatingNotice";
 import { useI18n, tr } from "./i18n";
+import { fileManagerName } from "./platform-copy";
 import "../../packages/ui/modal.css";
 import "./skills-manager.css";
 
@@ -679,7 +680,7 @@ export function SkillsManagerPanel({
             </button>
           )}
           {isSystemBuiltin ? (
-            <span className="skm-pill skm-pill-locked" title={tr("系统内置技能默认对所有伙伴开启，不可关闭或修改", "Built-in system skills are enabled by default for all Partners and cannot be disabled or modified")}>
+            <span className="skm-pill skm-pill-locked" title={tr("系统内置技能默认对我的伙伴开启，不可关闭或修改", "Built-in system skills are enabled by default for your Partner and cannot be disabled or modified")}>
               {tr("默认开启", "Default on")}
             </span>
           ) : (
@@ -810,7 +811,7 @@ export function SkillsManagerPanel({
                   {tr("重新扫描目录", "Rescan directory")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => { void handleRevealDir(); }}>
-                  {tr("在访达中打开技能目录", "Reveal skills folder in Finder")}
+                  {tr("在{fm}中打开技能目录", "Reveal skills folder in {fm}", { fm: fileManagerName() })}
                 </button>
               </div>
             )}
@@ -882,7 +883,7 @@ export function SkillsManagerPanel({
             </svg>
             <span className="skm-advanced-title">{tr("高级", "Advanced")}</span>
             <span className="skm-section-count">{systemBuiltinSkills.length}</span>
-            <span className="skm-advanced-hint">{tr("系统内置技能 · 默认对所有伙伴开启（只读预览）", "Built-in system skills · Enabled for all Partners by default (read-only)")}</span>
+            <span className="skm-advanced-hint">{tr("系统内置技能 · 默认对我的伙伴开启（只读预览）", "Built-in system skills · Enabled for your Partner by default (read-only)")}</span>
           </button>
           {(advancedOpen || Boolean(searchQuery.trim())) && (
             <div className="skm-card">
@@ -906,7 +907,7 @@ export function SkillsManagerPanel({
         enabledLabel={
           inspectedSkill
             ? (inspectedSkill.source === "builtin"
-              ? tr("默认全员开启", "Enabled for all by default")
+              ? tr("默认开启", "Enabled by default")
               : (mode === "partner"
                 ? (selectedSet.has(inspectedSkill.id) ? tr("已为伙伴启用", "Enabled for Partner") : tr("未为伙伴启用", "Not enabled for Partner"))
                 : (inspectedSkill.enabled ? tr("已启用", "Enabled") : tr("未启用", "Disabled"))))

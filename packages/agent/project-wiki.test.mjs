@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
-import { buildProjectContextPromptSection, extractProjectSummaryFromAgentsFile } from "./project-wiki.ts";
+import { buildInitialAgentsMarkdown, buildProjectContextPromptSection, extractProjectSummaryFromAgentsFile } from "./project-wiki.ts";
 import { AgentStore } from "./store.ts";
 
 describe("project core container: AGENTS.md + local-first Wiki", () => {
@@ -224,14 +224,7 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       const org = store.workspace.upsertOrganization({ name: "核心研发", activate: true });
       const secretary = store.workspace.upsertAgent({
         orgId: org.id,
-        name: "总秘书",
-        roleTitle: "Chief of Staff",
-        isSecretary: true,
-      });
-      store.workspace.upsertAgent({
-        orgId: org.id,
-        name: "架构师",
-        roleTitle: "Architect",
+        name: "总伙伴",
       });
 
       const proj = await engine.handle("project_upsert", {
@@ -257,14 +250,14 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       const listedProj = listed.find((p) => p.id === proj.id);
       assert.equal(listedProj?.summary, "公司核心支付与多渠道运营平台");
 
-      // Launch AI bootstrap task without explicit defaultAgentId -> routed to secretary to survey team & assign lead
+      // Launch AI bootstrap task -> routed to org's single primary partner
       const bootstrapMatter = await engine.handle("project_bootstrap_task", { projectId: proj.id });
       assert.equal(bootstrapMatter.task.projectId, proj.id);
-      assert.equal(bootstrapMatter.ownerAgentId, secretary.id);
-      assert.match(bootstrapMatter.task.title, /初始化项目「superun」/);
+      assert.equal(bootstrapMatter.task.assigneeAgentId, secretary.id);
+      assert.match(bootstrapMatter.task.title, /初始化空间「superun」/);
       assert.match(bootstrapMatter.task.text, /project_wiki_write/);
-      assert.match(bootstrapMatter.task.text, /team_list_agents/);
-      assert.match(bootstrapMatter.task.text, /project_upsert/);
+      assert.match(bootstrapMatter.task.text, /空间定位与核心内容/);
+      assert.doesNotMatch(bootstrapMatter.task.text, /team_list_agents|defaultAgentId|建队建议/);
       assert.match(bootstrapMatter.task.text, /严禁修改或往原工作目录写入任何文件/);
     } finally {
       await engine.close();
@@ -360,7 +353,9 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       });
       assert.match(promptSection, /wiki\/releases\/Mofli-Bowong-DeveloperID-20261216\.cer/);
       assert.match(promptSection, /files\/Mofli-Bowong-DeveloperID-20261216\.certSigningRequest/);
-      assert.match(promptSection, /project_wiki_save_file/);
+      // MCP advertises the unified tool. The separate save_file name is an internal RPC.
+      assert.match(promptSection, /project_wiki_write.*sourcePath.*artifactId/);
+      assert.doesNotMatch(promptSection, /project_wiki_save_file|project_wiki_search/);
       assert.match(promptSection, /产物 vs 项目资料库自主沉淀准则/);
 
       // 7. Security: cannot overwrite AGENTS.md or traverse outside library root
@@ -385,5 +380,112 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("compact project prompt", () => {
+  function fixture(t) {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-wiki-context-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const defaultCwd = join(dir, "repo");
+    const wikiDir = join(dir, "library");
+    mkdirSync(defaultCwd);
+    mkdirSync(join(wikiDir, "wiki"), { recursive: true });
+    const project = {
+      id: "proj:payments", name: "Payments", defaultCwd, wikiDir,
+      description: "收单系统", instructions: "对账需复核。",
+    };
+    const prompt = opts => buildProjectContextPromptSection({ orgWorkspaceDir: dir, project, ...opts });
+    return { project, prompt, defaultCwd, wikiDir };
+  }
+
+  it("deduplicates known scaffold and identical rules without dropping edits or distinct constraints", t => {
+    const { project, prompt, defaultCwd, wikiDir } = fixture(t);
+    const repo = join(defaultCwd, "AGENTS.md");
+    const wiki = join(wikiDir, "AGENTS.md");
+    writeFileSync(repo, "对账需复核。");
+    writeFileSync(wiki, buildInitialAgentsMarkdown(project));
+    const generated = prompt();
+    assert.match(generated, /收单系统/);
+    assert.equal(generated.split("对账需复核。").length, 2);
+    assert.equal(generated.split(defaultCwd).length, 2);
+    assert.doesNotMatch(generated, /待补充/);
+    writeFileSync(repo, "# 规范\r\n禁止推送。");
+    writeFileSync(wiki, "# 规范\n禁止推送。");
+    assert.equal(prompt().split("禁止推送。").length, 2);
+    writeFileSync(wiki, "# 规范\n上线须审批。\n- [[wiki/roles.md|分工]]");
+    writeFileSync(join(wikiDir, "wiki/roles.md"), "# 分工");
+    const edited = prompt();
+    assert.match(edited, /禁止推送。/);
+    assert.match(edited, /上线须审批。/);
+    assert.equal(edited.split("wiki/roles.md").length, 2);
+    assert.doesNotMatch(edited, /对账需复核。|收单系统/);
+    writeFileSync(wiki, "不可省略。".repeat(800));
+    assert.match(prompt(), /执行前须先读完整文件/);
+  });
+
+  it("keeps system rules stable across turns and surfaces matching titles and assets beyond the old cutoff", t => {
+    const { prompt, wikiDir } = fixture(t);
+    const dir = join(wikiDir, "wiki");
+    for (let i = 0; i < 36; i++) {
+      writeFileSync(join(dir, `a-${i}.md`), `# 常规资料${i}\n正文不应注入`);
+      writeFileSync(join(dir, `a-${i}.pdf`), "binary");
+    }
+    writeFileSync(join(dir, "overview.md"), "# 项目总览");
+    writeFileSync(join(dir, "z-10.md"), "# 支付网关核验\n正文不应注入");
+    writeFileSync(join(dir, "z-chargeback.pdf"), "binary");
+    const fallback = prompt();
+    assert.match(fallback, /overview\.md/);
+    assert.match(fallback, /project_wiki_list.*query.*project_wiki_read/);
+    assert.doesNotMatch(fallback, /支付网关|chargeback|正文不应注入/);
+    assert.equal(prompt({ query: "继续" }), fallback);
+    const turns = [];
+    const onTurnIndex = hint => turns.push(hint);
+    assert.equal(prompt({ query: "帮我核验支付网关", onTurnIndex }), fallback);
+    assert.equal(prompt({ query: "查阅 CHARGEBACK.pdf", onTurnIndex }), fallback);
+    assert.equal(prompt({ query: "项目总览", onTurnIndex }), fallback);
+    assert.equal(turns.length, 2);
+    assert.match(turns[0], /wiki\/z-10\.md.*支付网关核验/);
+    assert.match(turns[1], /wiki\/z-chargeback\.pdf/);
+    assert.doesNotMatch(turns.join(""), /对账需复核|正文不应注入|项目总览|project_wiki_write|wiki\/a-/);
+    assert.ok(prompt({ query: "支付网关" }).includes(turns[0]));
+    const offline = prompt({ supportsMcp: false });
+    assert.match(offline, /对账需复核/);
+    assert.match(offline, /严禁归档私钥/);
+    assert.doesNotMatch(offline, /project_wiki_/);
+  });
+
+  it("caps index bytes without cutting paths and preserves pinned references and promoted document identity", t => {
+    const { prompt, project, wikiDir } = fixture(t);
+    const dir = join(wikiDir, "wiki");
+    for (let i = 0; i < 12; i++) writeFileSync(join(dir, `${"长名称".repeat(20)}-${i}.md`), "# 示例文档");
+    writeFileSync(join(dir, "pinned.md"), "---\nsourceDocId: promoted\n---\n# 已升级");
+    project.pinnedDocIds = ["promoted", "legacy"];
+    project.referencePaths = ["/workspace/readonly"];
+    const section = prompt({
+      query: "长名称",
+      getDocument: id => {
+        assert.equal(id, "legacy");
+        return { id, title: "旧文档", docKey: "plan", content: "应保留" };
+      },
+    });
+    const lines = section.split("\n").filter(line => line.startsWith("- wiki/"));
+    assert.ok(lines.length > 0 && lines.length <= 8);
+    assert.ok(Buffer.byteLength(lines.join("\n")) <= 960);
+    for (const line of lines) assert.ok(existsSync(join(wikiDir, line.slice(2).split(" — ")[0])));
+    assert.match(section, /ref:0 \/workspace\/readonly/);
+    assert.match(section, /matter_doc_read.*\n.*应保留/);
+  });
+
+  it("ignores linked folders outside the project and lists local aliases only once", t => {
+    const { prompt, wikiDir, defaultCwd } = fixture(t);
+    const local = join(wikiDir, "wiki");
+    writeFileSync(join(defaultCwd, "private.md"), "# 未授权标题");
+    writeFileSync(join(local, "public.md"), "# 已授权标题");
+    symlinkSync(defaultCwd, join(wikiDir, "outside"), "junction");
+    symlinkSync(local, join(wikiDir, "alias"), "junction");
+    const section = prompt({ query: "标题" });
+    assert.doesNotMatch(section, /private\.md|未授权标题/);
+    assert.equal(section.split("已授权标题").length, 2);
   });
 });

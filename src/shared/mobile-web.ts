@@ -85,7 +85,7 @@ export function shouldCloseMobileListRailOnClick(target: HTMLElement | null): bo
   }
   return Boolean(
     target.closest(
-      ".pp-rail-item, .pp-conv-row, .pp-project-rail-row, .pp-rail-matter-btn, .pp-inbox-item",
+      ".pp-rail-item, .pp-conv-row, .pp-ext-rail-item, .pp-project-rail-row, .pp-rail-matter-btn, .pp-inbox-item",
     ),
   );
 }

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { ensureLegacyColumnsForExistingTables } from "./migrations/index.ts";
+import { formatWorkbenchReference } from "./workbench-reference.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
@@ -34,7 +35,7 @@ async function mcpPost(url, token, body) {
   return { status: res.status, json: res.status === 200 ? await res.json() : null };
 }
 
-test("first agent in a new workspace gets default capability preset regardless of name; subsequent agents default to non-admin", (t) => {
+test("first agent in a new workspace gets default capability preset and enforces single-partner-per-org invariant", (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
@@ -46,29 +47,36 @@ test("first agent in a new workspace gets default capability preset regardless o
     description: "首位伙伴",
     systemPrompt: "帮助推进工作",
   });
-  assert.equal(first.isSecretary, true);
+  assert.equal(store.workspace.getPrimaryPartner(org.id).id, first.id);
   assert.equal(first.mcpPolicy.partnerAdmin, true);
   assert.equal(first.mcpPolicy.team, true);
   assert.equal(first.mcpPolicy.extensions, true);
   assert.deepEqual(first.skillIds, [...FIRST_AGENT_DEFAULT_SKILL_IDS]);
   assert.deepEqual(first.extensionIds, [...FIRST_AGENT_DEFAULT_EXTENSION_IDS]);
 
-  const second = store.workspace.upsertAgent({
-    orgId: org.id,
-    name: "动效导演",
-    description: "纯代码动效视频制作",
-    systemPrompt: "使用 Remotion 与 ffmpeg 制作片头",
-  });
-  assert.equal(Boolean(second.isSecretary), false);
-  assert.equal(second.mcpPolicy.partnerAdmin, false);
-  assert.deepEqual(second.skillIds, []);
-  assert.deepEqual(second.extensionIds, []);
+  // Creating a second active partner in the same org is rejected in v32 Single Partner mode
+  assert.throws(
+    () => store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "动效导演",
+      description: "纯代码动效视频制作",
+      systemPrompt: "使用 Remotion 与 ffmpeg 制作片头",
+    }),
+    /唯一一位总伙伴/,
+  );
 
-  // Any specialist can explicitly enable partnerAdmin later
+  // Updating the existing partner can explicitly toggle partnerAdmin
+  const demoted = store.workspace.upsertAgent({
+    id: first.id,
+    name: first.name,
+    mcpPolicy: { ...first.mcpPolicy, partnerAdmin: false },
+  });
+  assert.equal(demoted.mcpPolicy.partnerAdmin, false);
+
   const promoted = store.workspace.upsertAgent({
-    id: second.id,
-    name: second.name,
-    mcpPolicy: { ...second.mcpPolicy, partnerAdmin: true },
+    id: first.id,
+    name: first.name,
+    mcpPolicy: { ...demoted.mcpPolicy, partnerAdmin: true },
   });
   assert.equal(promoted.mcpPolicy.partnerAdmin, true);
 });
@@ -98,14 +106,15 @@ test("shared external MCP catalog supports CRUD, per-agent binding via serverIds
   assert.equal(render.transport, "streamable_http");
   assert.equal(store.workspace.listMcpServers().length, 2);
 
-  const org = store.workspace.upsertOrganization({ name: "Shared MCP Org" });
+  const org1 = store.workspace.upsertOrganization({ name: "Shared MCP Org 1" });
+  const org2 = store.workspace.upsertOrganization({ name: "Shared MCP Org 2" });
   const a1 = store.workspace.upsertAgent({
-    orgId: org.id,
+    orgId: org1.id,
     name: "伙伴甲",
     mcpPolicy: { serverIds: ["playwright", "render-http"] },
   });
   const a2 = store.workspace.upsertAgent({
-    orgId: org.id,
+    orgId: org2.id,
     name: "伙伴乙",
     mcpPolicy: { serverIds: ["playwright"] },
   });
@@ -359,12 +368,58 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(parsedMcp.mcpServers.remote.url, "https://example.com/mcp");
 });
 
+test("capability approval preserves the current turn's mode and any partner edits made while waiting", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-refresh-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const ws = store.workspace;
+  const bridge = new LocalMcpBridge(store, {
+    requestCapabilityGrant: async ({ agentId }) => {
+      const profile = ws.getAgent(agentId);
+      ws.upsertAgent({
+        ...profile, description: "Edited while approval was open",
+        executionSafetyMode: profile.name === "locked" ? "readonly" : "auto_approve",
+        mcpPolicy: { ...profile.mcpPolicy, memoryWrite: true },
+      });
+      return { status: "approved" };
+    },
+  });
+  onCleanup(() => bridge.close());
+  for (const [name, turnMode, expected] of [
+    ["auto", "auto_approve", "auto_approve"],
+    ["manual", "approve_high_risk", "approve_high_risk"],
+    ["locked", "auto_approve", "readonly"],
+  ]) {
+    const profile = ws.upsertAgent({
+      name, executionSafetyMode: "workspace_write", mcpPolicy: { extensions: false, memoryWrite: false },
+    });
+    const { token } = await bridge.issueToken({
+      runId: name, channelId: DEFAULT_CHANNEL_ID, agentId: profile.id, role: "worker",
+      agent: { ...profile, executionSafetyMode: turnMode }, piHostMode: "local", taskDir: dir, cwd: dir,
+    });
+    const grant = bridge.grants.get(token);
+    const response = await bridge.handleRpc(grant, "tools/call", {
+      name: "boss_request_capability", arguments: { capability: "extensions", reason: "Enable tools" },
+    });
+    assert.equal(JSON.parse(response.content[0].text).granted, true);
+    const saved = ws.getAgent(profile.id);
+    assert.equal(saved.executionSafetyMode, name === "locked" ? "readonly" : "auto_approve");
+    assert.equal(saved.description, "Edited while approval was open");
+    assert.equal(saved.mcpPolicy.memoryWrite, true);
+    assert.equal(grant.agent.mcpPolicy.extensions, true);
+    assert.equal(grant.agent.executionSafetyMode, expected);
+    bridge.refreshRunGrantAgent(name, { ...saved, executionSafetyMode: "full_auto" });
+    assert.equal(grant.agent.executionSafetyMode, expected, "a later refresh must not loosen the turn");
+  }
+});
+
 test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provisions skills, shared MCP, and seedFiles", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "测试团队" });
+  const workerOrg = store.workspace.upsertOrganization({ name: "普通专员工作区" });
   const adminAgent = store.workspace.upsertAgent({
     orgId: org.id,
     name: "一号伙伴",
@@ -373,9 +428,10 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(adminAgent.mcpPolicy.partnerAdmin, true);
 
   const workerAgent = store.workspace.upsertAgent({
-    orgId: org.id,
+    orgId: workerOrg.id,
     name: "普通专员",
     description: "执行专员",
+    mcpPolicy: { partnerAdmin: false },
   });
   assert.equal(workerAgent.mcpPolicy.partnerAdmin, false);
 
@@ -536,14 +592,14 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(listedServers[0].id, "ffmpeg-helper");
   assert.equal("env" in listedServers[0], false);
 
-  // Create specialist partner with bound skill, extension whitelist, shared MCP, appearance design, and scaffold seedFiles
+  // Update primary partner with bound skill, extension whitelist, shared MCP, appearance design, and scaffold seedFiles
   const upsertRes = await mcpPost(adminGrant.url, adminGrant.token, {
     jsonrpc: "2.0", id: 13, method: "tools/call",
     params: {
       name: "team_upsert_agent",
       arguments: {
+        id: adminAgent.id,
         name: "动效导演",
-        roleTitle: "Motion Director",
         description: "纯代码动效视频生成与剪辑专家",
         systemPrompt: "遵循 motion-video-director 技能规范交付 MP4 与工程源码。",
         appearance: {
@@ -564,6 +620,7 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
     },
   });
   const provisioned = JSON.parse(upsertRes.json.result.content[0].text);
+  assert.equal(provisioned.agent.id, adminAgent.id);
   assert.equal(provisioned.agent.name, "动效导演");
   assert.equal(provisioned.agent.avatar.color, "#f08a24");
   assert.equal(provisioned.agent.avatar.mofli?.skin?.colors?.body, "#f08a24");
@@ -575,12 +632,12 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.deepEqual(provisioned.agent.skillIds, ["motion-video-director"]);
   assert.deepEqual(provisioned.agent.extensionIds, ["keyline.calculator"]);
   assert.deepEqual(provisioned.agent.mcpPolicy.serverIds, ["ffmpeg-helper"]);
-  assert.equal(provisioned.agent.mcpPolicy.partnerAdmin, false);
+  assert.equal(provisioned.agent.mcpPolicy.partnerAdmin, true);
   const syncedCustomSkill = provisioned.syncedSkills.find((s) => s.id === "motion-video-director");
   assert.ok(syncedCustomSkill, "expected custom bound skill to be synced");
   assert.ok(existsSync(syncedCustomSkill.path));
   assert.ok(provisioned.syncedSkills.some((s) => s.id === "keyline-micro-tools"), "expected universal built-in skills to sync automatically");
-  assert.equal(provisioned.syncedSkills.some((s) => s.id === "keyline-partner-admin"), false, "non-admin specialist should not receive admin-only built-in skill");
+  assert.ok(provisioned.syncedSkills.some((s) => s.id === "keyline-partner-admin"), "admin partner should receive admin built-in skill");
   assert.equal(provisioned.seededFiles.length, 1);
   assert.equal(readFileSync(provisioned.seededFiles[0].path, "utf8"), "export const FPS = 30;\n");
   assert.equal(provisioned.chatLink, `keyline://agent/${provisioned.agent.id}`);
@@ -589,27 +646,7 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.ok(provisioned.cardSnippet.includes(provisioned.agent.id));
   assert.ok(matterChangedCount >= 3);
 
-  // Creating another new partner without explicit appearance still auto-designs a distinct non-monochrome color & material
-  const autoRes = await mcpPost(adminGrant.url, adminGrant.token, {
-    jsonrpc: "2.0", id: 1301, method: "tools/call",
-    params: {
-      name: "team_upsert_agent",
-      arguments: {
-        name: "superun 运维工程师",
-        roleTitle: "SRE Engineer",
-        description: "负责集群监控、部署与告警排查",
-        systemPrompt: "保障本组织线上服务稳定与快速排障。",
-      },
-    },
-  });
-  const autoProvisioned = JSON.parse(autoRes.json.result.content[0].text);
-  assert.ok(autoProvisioned.agent.avatar.mofli, "expected auto-designed Mofli config");
-  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.colors.body, "#20231f");
-  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.colors.body, "#f08a24");
-  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.variants?.material, "matte");
-  assert.notEqual(autoProvisioned.agent.avatar.mofli.skin.variants?.material, "vinyl");
-
-  // team_list_agents exposes teammates' color & material so designers avoid colliding
+  // Calling team_upsert_agent without id in v32 updates the org's sole primary partner in-place (never spawns a second agent)
   const rosterRes = await mcpPost(adminGrant.url, adminGrant.token, {
     jsonrpc: "2.0", id: 1302, method: "tools/call",
     params: { name: "team_list_agents", arguments: {} },
@@ -660,6 +697,22 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
   assert.equal(restyled.agent.avatar.mofli?.skin?.colors?.body, "#2fbfa0");
   assert.equal(restyled.agent.avatar.mofli?.skin?.variants?.material, "ceramic");
   assert.ok(restyled.agent.avatar.mofli?.attachments?.some((a) => a.type === "beret"));
+
+  // Omitting id updates the sole primary partner in-place and keeps active agent count at 1
+  const inPlaceRes = await mcpPost(adminGrant.url, adminGrant.token, {
+    jsonrpc: "2.0", id: 1301, method: "tools/call",
+    params: {
+      name: "team_upsert_agent",
+      arguments: {
+        name: "动效导演",
+        description: "更新后的简介",
+        systemPrompt: "更新后的说明。",
+      },
+    },
+  });
+  const inPlace = JSON.parse(inPlaceRes.json.result.content[0].text);
+  assert.equal(inPlace.agent.id, adminAgent.id);
+  assert.equal(store.workspace.listAgents(false, org.id).length, 1);
 
   // Creating a brand-new partner without required fields still fails clearly
   const missingCreateRes = await mcpPost(adminGrant.url, adminGrant.token, {
@@ -892,20 +945,15 @@ test("any specialist partner in foreground chat can launch a background Matter v
   onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "视频工作室" });
-  const lead = store.workspace.upsertAgent({
-    orgId: org.id,
-    name: "幕僚长",
-    description: "统筹全局",
-  });
   const motionDirector = store.workspace.upsertAgent({
     orgId: org.id,
     name: "动效导演",
     description: "纯代码动效与视频剪辑",
   });
-  assert.equal(Boolean(motionDirector.isSecretary), false);
 
+  const soloOrg = store.workspace.upsertOrganization({ name: "独立画师空间" });
   const soloSpecialist = store.workspace.upsertAgent({
-    orgId: org.id,
+    orgId: soloOrg.id,
     name: "独立画师",
     description: "独立出图",
     mcpPolicy: { team: false },
@@ -971,7 +1019,7 @@ test("any specialist partner in foreground chat can launch a background Matter v
   assert.equal(created.ownerChatLink, `keyline://agent/${motionDirector.id}`);
   assert.equal(createdTasks.length, 1);
 
-  // 3. Explicit delegation to another partner also works
+  // 3. Alias secretary_create_matter also creates a background Matter on the primary partner
   const delegatedRes = await mcpPost(fgGrant.url, fgGrant.token, {
     jsonrpc: "2.0", id: 3, method: "tools/call",
     params: {
@@ -979,17 +1027,17 @@ test("any specialist partner in foreground chat can launch a background Matter v
       arguments: {
         title: "规划季度内容日历",
         brief: "整理未来 12 周视频选题与排期。",
-        ownerAgentId: lead.id,
       },
     },
   });
   const delegated = JSON.parse(delegatedRes.json.result.content[0].text);
-  assert.equal(delegated.ownerAgentId, lead.id);
+  assert.equal(delegated.ownerAgentId, motionDirector.id);
 
-  // 4. Even a partner with team=false can start a background Matter for itself (cannot delegate to others)
+  // 4. Even a partner with team=false can start a background Matter for itself
+  const soloDmChannel = store.workspace.ensureAgentDirectChannel(soloSpecialist);
   const soloGrant = await bridge.issueToken({
     runId: fgRun.id,
-    channelId: dmChannel.id,
+    channelId: soloDmChannel.id,
     agentId: soloSpecialist.id,
     role: "worker",
     agent: soloSpecialist,
@@ -1003,7 +1051,6 @@ test("any specialist partner in foreground chat can launch a background Matter v
       arguments: {
         title: "绘制封面图",
         brief: "生成 3 版频道封面方案",
-        ownerAgentId: lead.id,
       },
     },
   });
@@ -1027,14 +1074,16 @@ test("any specialist partner in foreground chat can launch a background Matter v
   })).json.result.tools.map((x) => x.name);
   assert.equal(bgTools.includes("matter_create"), false);
 
+  const reference = formatWorkbenchReference("wref_c3d381b1-0a47-449b-9894-497c302dcc73", "分镜");
+  const privateText = "对照附件里的分镜顺序制作竖版片头\n\n" + reference;
   const partnerChat = store.begin({
     requestId: "private-chat-handoff",
-    text: "对照附件里的分镜顺序制作竖版片头",
+    text: privateText,
     channelId: dmChannel.id,
     agentId: motionDirector.id,
     attachments: [{ name: "shot-list.txt", mimeType: "text/plain", base64: Buffer.from("原始分镜").toString("base64") }],
     connection: { provider: "compatible", model: "x", apiKey: null },
-  }, "对照附件里的分镜顺序制作竖版片头");
+  }, privateText);
   const scopedGrant = await bridge.issueToken({
     runId: partnerChat.id,
     channelId: dmChannel.id,
@@ -1059,12 +1108,12 @@ test("any specialist partner in foreground chat can launch a background Matter v
   assert.match(rejection.json.error.message, /无权调用/);
   const otherOrg = store.workspace.upsertOrganization({ name: "另一空间" });
   const otherPartner = store.workspace.upsertAgent({ orgId: otherOrg.id, name: "其他伙伴" });
-  const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件" };
-  const forbidden = await call(8, "matter_create", { ...args, ownerAgentId: otherPartner.id });
-  assert.match(forbidden.json.error.message, /工作区/);
-  const received = await call(9, "matter_create", args);
+  const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件\n\n" + reference };
+  // In v32 single-partner mode, passing a foreign ownerAgentId never leaks cross-org; it always routes to this workspace's primary partner.
+  const received = await call(8, "matter_create", { ...args, ownerAgentId: otherPartner.id });
   const handoff = JSON.parse(received.json.result.content[0].text);
   assert.equal(handoff.ownerAgentId, motionDirector.id);
+  assert.notEqual(handoff.ownerAgentId, otherPartner.id);
   assert.equal(handoff.taskLink, `keyline://task/${handoff.matterId}`);
   const task = store.background.task(handoff.matterId);
   assert.equal(task.sourceRunId, partnerChat.id);
@@ -1072,6 +1121,7 @@ test("any specialist partner in foreground chat can launch a background Matter v
   assert.deepEqual(task.attachmentIds, partnerChat.artifacts.map(({ id }) => id));
   assert.match(task.text, /对照附件里的分镜顺序制作竖版片头/);
   assert.match(task.text, /交付 MP4 和可编辑文件/);
+  assert.doesNotMatch(task.text, /工作台引用|wref_/);
   assert.equal(task.executionSafetyMode, "workspace_write");
   assert.equal(task.runtimeProviderId, "rt:test");
   const repeated = await call(10, "matter_create", args);

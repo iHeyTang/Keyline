@@ -249,6 +249,25 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
   });
   assert.equal(stayClosed.nextOpen, false);
 
+  // Open wiki stays open across project tasks and falls back to overview on unassigned tasks
+  const stayWiki = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: true,
+    activeExtensionId: "wiki",
+  });
+  assert.equal(stayWiki.nextOpen, true);
+  assert.equal(stayWiki.nextExtensionId, "wiki");
+
+  const leaveWikiForUnassigned = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: null,
+    sidebarOpen: true,
+    activeExtensionId: "wiki",
+  });
+  assert.equal(leaveWikiForUnassigned.nextOpen, true);
+  assert.equal(leaveWikiForUnassigned.nextExtensionId, "overview");
+
   // Explicit reveal request opens sidebar to requested extension even if previously closed
   const revealFiles = resolveSidebarTransitionOnMatterSwitch({
     prevProjectId: "proj-a",
@@ -259,6 +278,16 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
   });
   assert.equal(revealFiles.nextOpen, true);
   assert.equal(revealFiles.nextExtensionId, "files");
+
+  const revealWiki = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: false,
+    activeExtensionId: "overview",
+    explicitOpenExtension: "wiki",
+  });
+  assert.equal(revealWiki.nextOpen, true);
+  assert.equal(revealWiki.nextExtensionId, "wiki");
 });
 
 test("formatHeaderFolderTail formats long folder paths cleanly", () => {
@@ -273,19 +302,35 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WorkspaceBottomDrawer.tsx"), "utf8");
 
-  // MatterXrayView uses DeskHeaderActionBar, renders plugin desk.header actions, and derives Wiki from matterProject
+  // MatterXrayView uses DeskHeaderActionBar, renders plugin desk.header actions, and hosts project Wiki in the right sidebar
   assert.match(xraySrc, /<DeskHeaderActionBar/);
   assert.match(xraySrc, /buildPluginDeskHeaderActionDescriptors\(\s*workspacePlugins\.headerActions/);
-  assert.match(xraySrc, /if \(currentHeaderProj && onToggleProjectWiki\)/);
-  assert.match(xraySrc, /<ProjectWikiHeaderButton/);
-  // Redundant Docs (N) button removed from topbar; project breadcrumb sits on the left and lifecycle actions sit above the composer
+  assert.doesNotMatch(xraySrc, /<ProjectWikiHeaderButton/);
+  assert.match(xraySrc, /useConversationWikiExtension\(/);
+  assert.match(xraySrc, /hasWikiButton:\s*false/);
+  // Redundant Docs (N) button and task management overflow menu removed from topbar;
+  // project breadcrumb sits on the left and lifecycle actions sit above the composer
   assert.doesNotMatch(xraySrc, /id:\s*"matter\.docs"/);
   assert.match(xraySrc, /className="pp-header-project-crumb"/);
   assert.match(xraySrc, /className="pp-composer-top-rail"/);
   assert.match(xraySrc, /className="pp-composer-lifecycle-actions"/);
-  assert.match(xraySrc, /id:\s*"matter\.project"[\s\S]*?visibility:\s*"menu_only"/);
-  assert.match(xraySrc, /id:\s*"matter\.shelve"[\s\S]*?visibility:\s*"menu_only"/);
-  assert.match(xraySrc, /id:\s*"matter\.complete"[\s\S]*?visibility:\s*"menu_only"/);
+  for (const removedId of [
+    "matter.rename",
+    "matter.project",
+    "matter.owner",
+    "matter.shelve",
+    "matter.resume",
+    "matter.edit_waiting",
+    "matter.reopen",
+    "matter.complete",
+    "matter.restart",
+    "matter.terminate",
+    "matter.delete",
+  ]) {
+    assert.doesNotMatch(xraySrc, new RegExp(`id:\\s*"${removedId.replace(".", "\\.")}"`));
+  }
+  assert.doesNotMatch(xraySrc, /id:\s*`matter\.retry_runtime\./);
+  assert.match(xraySrc, /id:\s*"matter\.share"/);
 
   // Switching matterId never collapses an open sidebar
   const matterSwitchMatch = xraySrc.match(
@@ -294,18 +339,16 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.ok(matterSwitchMatch, "Expected matterId switch effect using resolveSidebarTransitionOnMatterSwitch");
   assert.doesNotMatch(matterSwitchMatch[0], /taskSidebar\.setOpen\(false\)/);
 
-  // Both TasksView (global Tasks + Project Tasks) and AutomationsWorkspaceView support in-place Wiki
+  // Non-task Space stages in TasksView retain in-place Wiki; Automations is peer-level to Spaces and never embeds Space Wiki
   assert.match(viewsSrc, /resolveStageContextProject\(/);
   assert.match(viewsSrc, /if \(wikiActive && wikiStageProject\) return \{ kind: "wiki", project: wikiStageProject \};/);
-  assert.match(viewsSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
-  assert.match(autoSrc, /<ProjectWikiView/);
-  assert.match(autoSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
-  assert.match(autoSrc, /<ProjectWikiHeaderButton/);
+  assert.doesNotMatch(autoSrc, /<ProjectWikiView/);
+  assert.doesNotMatch(autoSrc, /<ProjectWikiHeaderButton/);
 
-  // AgentWorkspaceWindow lifts task sidebar session state (collapsed by default) so sidebar survives task/wiki switches
-  assert.match(workspaceSrc, /const \[taskSidebarOpen, setTaskSidebarOpen\] = useState\(false\);/);
-  assert.match(workspaceSrc, /sidebarOpen=\{taskSidebarOpen\}/);
-  assert.match(workspaceSrc, /sidebarExtensionId=\{taskSidebarExtensionId\}/);
+  // Each task's sidebar survives workspace and wiki switches independently.
+  assert.match(workspaceSrc, /workbench\.taskSidebars\.get\(matterId\) \?\? defaultTaskSidebar/);
+  assert.match(workspaceSrc, /sidebarOpen=\{!embedded && taskSidebar\.open\}/);
+  assert.match(workspaceSrc, /sidebarExtensionId=\{taskSidebar\.extensionId\}/);
 
   // WorkspaceBottomDrawer tracks request settlement to avoid flashing stale plugin badges/panels on task switch
   assert.match(drawerSrc, /const isSettled = state\.key === contextKey;/);
@@ -401,6 +444,42 @@ test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium,
   assert.equal(simpleTask512.showStatusPill, true);
   assert.equal(simpleTask512.showMembers, true);
   assert.equal(simpleTask512.hasFoldedSummary, false);
+
+  // Typical desktop task with inline Share button keeps Share inline in wide and medium without spawning `⋮`,
+  // and only folds Share into narrow overflow when space is genuinely exhausted
+  const desktopShareTask = {
+    sideOpen: true,
+    hasLeadingControl: true,
+    hasProjectCrumb: true,
+    hasStatusPill: true,
+    memberCount: 1,
+    hasLedgerChip: false,
+    pluginBadgeCount: 0,
+    pluginActionCount: 0,
+    hasShareButton: true,
+    hasWikiButton: false,
+  };
+  const desktopWide = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 760 });
+  assert.equal(desktopWide.density, "wide");
+  assert.equal(desktopWide.showShareInline, true);
+  assert.equal(desktopWide.hasFoldedSummary, false);
+
+  const desktopMedium = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 560 });
+  assert.equal(desktopMedium.density, "medium");
+  assert.equal(desktopMedium.compactMembers, true);
+  assert.equal(desktopMedium.showShareInline, true);
+  assert.equal(desktopMedium.hasFoldedSummary, false);
+
+  const desktopNarrow = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 480 });
+  assert.equal(desktopNarrow.density, "narrow");
+  assert.equal(desktopNarrow.showShareInline, false);
+  assert.equal(desktopNarrow.showProjectCrumb, true);
+
+  const desktopNarrowCrumb = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 440 });
+  assert.equal(desktopNarrowCrumb.density, "narrow");
+  assert.equal(desktopNarrowCrumb.showShareInline, false);
+  assert.equal(desktopNarrowCrumb.showProjectCrumb, false);
+  assert.equal(desktopNarrowCrumb.hasFoldedSummary, true);
 });
 
 test("header overlap guardrails clip horizontal overflow safely without clipping ext-switcher menu and cap plugin badges", () => {

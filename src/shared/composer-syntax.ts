@@ -1,3 +1,4 @@
+import { withoutWorkbenchReference } from "../../packages/agent/workbench-reference.ts";
 import { parseBrowserReference, type BrowserReference } from "../../packages/agent/browser/references.ts";
 import { agentNamePinyinKeys, type MentionableAgent } from "../../packages/agent/agent-mention.ts";
 import {
@@ -112,19 +113,19 @@ function resolveExactPartnerToken(
   const pool = active.length > 0 ? active : agents;
 
   const exactName = pool.find((a) => {
-    const n = a.name.trim().toLowerCase();
+    const n = (a.name ?? "").trim().toLowerCase();
     return n === token || (compact && normalizeCompact(n) === compact);
   });
   if (exactName) return exactName;
 
   if (compact) {
-    const exactFull = pool.find((a) => agentNamePinyinKeys(a.name).full.includes(compact));
+    const exactFull = pool.find((a) => agentNamePinyinKeys(a.name ?? "").full.includes(compact));
     if (exactFull) return exactFull;
-    const exactInitials = pool.find((a) => agentNamePinyinKeys(a.name).initials.includes(compact));
+    const exactInitials = pool.find((a) => agentNamePinyinKeys(a.name ?? "").initials.includes(compact));
     if (exactInitials) return exactInitials;
   }
 
-  return pool.find((a) => a.slug.trim().toLowerCase() === token);
+  return pool.find((a) => (a.slug ?? "").trim().toLowerCase() === token);
 }
 
 interface PartnerCandidate {
@@ -165,12 +166,12 @@ export function tokenizeComposerSyntax(
   const seenPartnerKeys = new Set<string>();
   const orderedAgents = [...agents].sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)));
   for (const agent of orderedAgents) {
-    const name = agent.name.trim();
+    const name = (agent.name ?? "").trim();
     if (name && !seenPartnerKeys.has(`n:${name.toLowerCase()}`)) {
       seenPartnerKeys.add(`n:${name.toLowerCase()}`);
       partnerCandidates.push({ key: name, keyLower: name.toLowerCase(), agent, isActive: !agent.archived });
     }
-    const slug = agent.slug.trim();
+    const slug = (agent.slug ?? "").trim();
     if (slug && slug.toLowerCase() !== name.toLowerCase() && !seenPartnerKeys.has(`s:${slug.toLowerCase()}`)) {
       seenPartnerKeys.add(`s:${slug.toLowerCase()}`);
       partnerCandidates.push({ key: slug, keyLower: slug.toLowerCase(), agent, isActive: !agent.archived });
@@ -463,6 +464,7 @@ export function browserReferenceName(ref: BrowserReference) {
 }
 
 export function splitBrowserReferences(text: string) {
+  text = withoutWorkbenchReference(text);
   const refs: BrowserReference[] = [];
   if (!text.includes("bref_")) return { body: text, refs };
   const body = text.split("\n").filter((line) => {
@@ -474,6 +476,7 @@ export function splitBrowserReferences(text: string) {
 }
 
 export function copyableBrowserText(text: string) {
+  text = withoutWorkbenchReference(text);
   const { body, refs } = splitBrowserReferences(text);
   if (!refs.length) return text;
   return [body, ...refs.map((ref) => "@" + browserReferenceName(ref) + " (" + ref.host + ")")].filter(Boolean).join("\n");
@@ -527,6 +530,7 @@ function parseDirectiveLine(line: string): UserBubbleDirective[] | null {
  * crisp chips alongside syntax-highlighted body prose.
  */
 export function parseUserBubbleContent(text: string): ParsedUserBubbleContent {
+  text = withoutWorkbenchReference(text);
   if (!text) return { directives: [], body: "" };
   const lines = text.split("\n");
   const directives: UserBubbleDirective[] = [];

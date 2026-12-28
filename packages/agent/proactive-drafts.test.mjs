@@ -51,10 +51,11 @@ test("a project standard is a non-sending shortcut unless local library sharing 
   await assert.rejects(save({ kind: "skill", scope: "library", shareConfirmed: true }), /已有/);
 });
 
-test("partner is not created by opening, editing or failed trial, requires confirmation and has no bindings", async t => {
-  const { preview, save, store, orgId, body } = fixture(t);
+test("partner draft preview/edit never creates a second partner and saving is guarded by single-partner mode", async t => {
+  const { preview, save, store, orgId } = fixture(t);
   const partner = { kind: "partner" };
   const before = store.workspace.listAgents(false, orgId).length;
+  assert.equal(before, 1);
   const ctx = await preview({ ...partner, action: "context" });
   assert.ok(ctx.avatar);
   const patch = await preview({ ...partner, action: "edit", change: "改名为成本专员" });
@@ -62,15 +63,8 @@ test("partner is not created by opening, editing or failed trial, requires confi
   await assert.rejects(save(partner), /名片/);
   await assert.rejects(preview({ ...partner, runtimeProviderId: "missing", sample: "样例" }), /执行引擎/);
   assert.equal(before, store.workspace.listAgents(false, orgId).length);
-  const { id } = await save({ ...partner, ...patch, confirmed: true });
-  const agent = store.workspace.getAgent(id);
-  assert.equal(agent.name, "成本专员");
-  assert.equal(agent.systemPrompt, body);
-  assert.equal(agent.memoryMode, "private_only");
-  assert.deepEqual(agent.skillIds, []);
-  assert.deepEqual(agent.extensionIds, []);
-  assert.equal(agent.mcpPolicy.partnerAdmin, false);
-  await assert.rejects(save({ ...partner, ...patch, confirmed: true }), /已有/);
+  await assert.rejects(save({ ...partner, ...patch, confirmed: true }), /唯一一位总伙伴/);
+  assert.equal(store.workspace.listAgents(false, orgId).length, before);
 });
 
 test("folder preview only matches visible files in the selected folder; save stays paused", async t => {

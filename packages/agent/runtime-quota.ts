@@ -1,4 +1,4 @@
-import { spawnRuntime, execRuntimeFile } from "./runtime-command.ts";
+import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -61,6 +61,8 @@ export interface PersistedProviderStreamState {
   updatedAt?: number;
   codexAccess?: { access: CodexQuotaAccess; checkedAt: number; resetsAt?: number };
   rateLimitAlert?: RuntimeRateLimitAlert;
+  /** Model-scoped rate-limit alerts keyed by trimmed lowercase model ID. */
+  rateLimitAlertsByModel?: Record<string, RuntimeRateLimitAlert>;
 }
 
 export interface PersistedRuntimeQuotaState {
@@ -856,13 +858,15 @@ function probeGenericRuntimePlan(
       };
     }
     const settings = readJsonFileSafe(join(homeDir, ".qwen", "settings.json"));
-    const authType = String(settings?.authType ?? asRecord(settings?.security)?.authType ?? "").toLowerCase();
-    if (authType.includes("qwen-oauth") || authType.includes("oauth") || existsSync(join(homeDir, ".qwen", "oauth_creds.json"))) {
+    const security = asRecord(settings?.security);
+    const authType = String(asRecord(security?.auth)?.selectedType ?? settings?.authType ?? security?.authType ?? "").toLowerCase();
+    // Legacy OAuth files can remain after the free allowance was discontinued.
+    if (authType === "qwen-subscription") {
       return {
         coverage: "official_plan",
         source: "本机配置检测",
-        billingMode: "free",
-        planLabel: "Qwen OAuth 免费额度",
+        billingMode: "subscription",
+        planLabel: "Qwen 订阅",
       };
     }
     if (authType.includes("openai")) {
@@ -936,8 +940,7 @@ function probeGenericRuntimePlan(
     if (env.MOONSHOT_API_KEY?.trim() || env.KIMI_API_KEY?.trim()) {
       return { coverage: "official_plan", source: "环境变量检测", billingMode: "api_key", planLabel: "Moonshot API 按量" };
     }
-    const kimiHome = env.KIMI_CODE_HOME?.trim() || join(homeDir, ".kimi");
-    if (existsSync(kimiHome)) {
+    if (authInfo?.status === "authenticated") {
       return { coverage: "official_plan", source: "本机配置检测", billingMode: "subscription", planLabel: "Kimi 账号 / API" };
     }
   }
@@ -1021,28 +1024,68 @@ function runExecFileQuiet(
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execRuntimeFile(
-      executable,
-      [...args],
-      { timeout: timeoutMs, env, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const exitCode = error && typeof (error as { code?: unknown }).code === "number"
-          ? (error as { code: number }).code
-          : error ? 1 : 0;
-        resolveRun({ code: exitCode, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-      },
-    );
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    const maxBytes = 2 * 1024 * 1024;
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnRuntime(executable, [...args], {
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      resolveRun({ code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    try { child.stdin.end(); } catch { /* ignore */ }
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({ code, stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      killChildQuietly(child);
+      finish(1);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < maxBytes) stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      if (stderr.length < maxBytes) stderr += String(chunk);
+    });
+    child.on("error", (error) => {
+      if (!stderr) stderr = error.message;
+      finish(1);
+    });
+    child.on("close", (code) => {
+      finish(code ?? 0);
+    });
   });
 }
 
 function killChildQuietly(child: ChildProcessWithoutNullStreams): void {
-  try {
-    if (!child.killed) child.kill("SIGTERM");
-  } catch { /* ignore */ }
-  setTimeout(() => {
+  const signalTarget = (sig: NodeJS.Signals) => {
+    if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+      try {
+        process.kill(-child.pid, sig);
+        return;
+      } catch { /* fallback to direct child */ }
+    }
     try {
-      if (!child.killed && child.exitCode === null) child.kill("SIGKILL");
+      child.kill(sig);
     } catch { /* ignore */ }
+  };
+  if (child.exitCode === null && child.signalCode === null) {
+    signalTarget("SIGTERM");
+  }
+  setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      signalTarget("SIGKILL");
+    }
   }, 400).unref();
 }
 
@@ -1058,6 +1101,7 @@ function probeCodexAppServer(
       child = spawnRuntime(executable, ["app-server"], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
       });
     } catch {
       resolveProbe(null);
@@ -1137,7 +1181,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.4.2" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.5.0" }, capabilities: null },
     });
   });
 }
@@ -1151,13 +1195,71 @@ function activeStreamWindows(state: PersistedProviderStreamState | undefined, no
   });
 }
 
+function isAlertActive(alert: RuntimeRateLimitAlert | undefined, now: number): alert is RuntimeRateLimitAlert {
+  if (!alert) return false;
+  if (alert.resetsAt !== undefined) {
+    return alert.resetsAt > now;
+  }
+  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS;
+}
+
+function normalizeModelAlertKey(model?: string | null): string {
+  return typeof model === "string" ? model.trim().toLowerCase() : "";
+}
+
 function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, now: number): RuntimeRateLimitAlert | undefined {
   const alert = state?.rateLimitAlert;
-  if (!alert) return undefined;
-  if (alert.resetsAt !== undefined) {
-    return alert.resetsAt > now ? alert : undefined;
+  return isAlertActive(alert, now) ? alert : undefined;
+}
+
+function activeModelRateLimitAlert(
+  state: PersistedProviderStreamState | undefined,
+  model: string | undefined,
+  now: number,
+): RuntimeRateLimitAlert | undefined {
+  const key = normalizeModelAlertKey(model);
+  if (!key || !state?.rateLimitAlertsByModel) return undefined;
+  const alert = state.rateLimitAlertsByModel[key];
+  return isAlertActive(alert, now) ? alert : undefined;
+}
+
+function latestActiveModelRateLimitAlert(
+  state: PersistedProviderStreamState | undefined,
+  now: number,
+): { modelKey: string; alert: RuntimeRateLimitAlert } | undefined {
+  const map = state?.rateLimitAlertsByModel;
+  if (!map) return undefined;
+  let latest: { modelKey: string; alert: RuntimeRateLimitAlert } | undefined;
+  for (const [modelKey, alert] of Object.entries(map)) {
+    if (!isAlertActive(alert, now)) continue;
+    if (!latest || alert.detectedAt > latest.alert.detectedAt) {
+      latest = { modelKey, alert };
+    }
   }
-  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS ? alert : undefined;
+  return latest;
+}
+
+export function matchQuotaWindowsForModel(
+  model: string | undefined,
+  windows: readonly RuntimeQuotaWindow[],
+): RuntimeQuotaWindow[] {
+  const cleanModel = model?.trim().toLowerCase();
+  if (!cleanModel || windows.length === 0) return [...windows];
+  if (!windows.some((win) => Boolean(win.group?.trim()))) return [...windows];
+  const matched = windows.filter((win) => {
+    const group = win.group?.trim().toLowerCase() ?? "";
+    if (!group) return false;
+    if (group.includes("gemini") && /gemini/.test(cleanModel)) return true;
+    if (
+      (group.includes("claude") || group.includes("gpt"))
+      && /(?:claude|sonnet|opus|haiku|gpt|o1|o3|o4|openai|codex)/.test(cleanModel)
+    ) {
+      return true;
+    }
+    const tokens = group.split(/[\s/·,_-]+/).filter((token) => token.length >= 2);
+    return tokens.some((token) => cleanModel.includes(token));
+  });
+  return matched.length > 0 ? matched : [...windows];
 }
 
 function readCodexAccess(
@@ -1172,10 +1274,21 @@ function readCodexAccess(
   return access && (access.resetsAt ?? access.checkedAt + ttl) > now ? access : undefined;
 }
 
-function quotaAlert(state: PersistedProviderStreamState | undefined, now: number, creditsAvailable: boolean): RuntimeRateLimitAlert | undefined {
-  const alert = activeRateLimitAlert(state, now);
+function quotaAlert(
+  state: PersistedProviderStreamState | undefined,
+  now: number,
+  creditsAvailable: boolean,
+  model?: string,
+): RuntimeRateLimitAlert | undefined {
+  const globalAlert = activeRateLimitAlert(state, now);
   // Older Codex notifications recorded a synthetic alert for ordinary allowance exhaustion.
-  return creditsAvailable && alert?.message === STREAM_LIMIT_MESSAGE ? undefined : alert;
+  const effectiveGlobal = creditsAvailable && globalAlert?.message === STREAM_LIMIT_MESSAGE ? undefined : globalAlert;
+  if (effectiveGlobal) return effectiveGlobal;
+  if (model?.trim()) {
+    return activeModelRateLimitAlert(state, model, now);
+  }
+  const latest = latestActiveModelRateLimitAlert(state, now);
+  return latest ? { ...latest.alert, message: `[${latest.modelKey}] ${latest.alert.message}` } : undefined;
 }
 
 export class RuntimeQuotaService {
@@ -1279,23 +1392,54 @@ export class RuntimeQuotaService {
     providerId: string,
     alert: RuntimeRateLimitAlert,
     fallbackCooldownMs?: number,
+    options?: { model?: string },
   ): void {
     const existing = this.streamStateByProvider.get(providerId) ?? {};
     const normalizedAlert: RuntimeRateLimitAlert = !alert.resetsAt && typeof fallbackCooldownMs === "number" && fallbackCooldownMs > 0
       ? { ...alert, resetsAt: alert.detectedAt + fallbackCooldownMs }
       : alert;
-    this.streamStateByProvider.set(providerId, {
-      ...existing,
-      rateLimitAlert: normalizedAlert,
-    });
+    const modelKey = normalizeModelAlertKey(options?.model);
+    if (modelKey) {
+      const now = this.nowFn();
+      const nextByModel: Record<string, RuntimeRateLimitAlert> = {};
+      for (const [k, existingAlert] of Object.entries(existing.rateLimitAlertsByModel ?? {})) {
+        if (isAlertActive(existingAlert, now)) nextByModel[k] = existingAlert;
+      }
+      nextByModel[modelKey] = normalizedAlert;
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        rateLimitAlertsByModel: nextByModel,
+      });
+    } else {
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        rateLimitAlert: normalizedAlert,
+      });
+    }
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
   }
 
-  clearRateLimitAlert(providerId: string): void {
+  clearRateLimitAlert(providerId: string, options?: { model?: string }): void {
     const existing = this.streamStateByProvider.get(providerId);
-    if (!existing?.rateLimitAlert && !existing?.limitReached) return;
-    const { rateLimitAlert: _removed, limitReached: _limit, ...rest } = existing;
+    if (!existing) return;
+    const modelKey = normalizeModelAlertKey(options?.model);
+    if (modelKey) {
+      const hasModelAlert = Boolean(existing.rateLimitAlertsByModel?.[modelKey]);
+      if (!hasModelAlert && !existing.rateLimitAlert && !existing.limitReached) return;
+      const { rateLimitAlert: _removed, limitReached: _limit, rateLimitAlertsByModel, ...rest } = existing;
+      const nextByModel = rateLimitAlertsByModel ? { ...rateLimitAlertsByModel } : undefined;
+      if (nextByModel) delete nextByModel[modelKey];
+      this.streamStateByProvider.set(providerId, {
+        ...rest,
+        ...(nextByModel && Object.keys(nextByModel).length > 0 ? { rateLimitAlertsByModel: nextByModel } : {}),
+      });
+      this.snapshotCache.delete(providerId);
+      this.persistStreamState();
+      return;
+    }
+    if (!existing.rateLimitAlert && !existing.limitReached && !existing.rateLimitAlertsByModel) return;
+    const { rateLimitAlert: _removed, limitReached: _limit, rateLimitAlertsByModel: _models, ...rest } = existing;
     this.streamStateByProvider.set(providerId, rest);
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
@@ -1320,7 +1464,7 @@ export class RuntimeQuotaService {
    * pre-flight failover decisions. Uses live cached snapshots + persisted stream
    * rate-limit alerts without spawning external CLI probes.
    */
-  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn()): RuntimeQuickHealth {
+  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn(), model?: string): RuntimeQuickHealth {
     if (!provider) {
       return {
         providerId: "",
@@ -1343,7 +1487,7 @@ export class RuntimeQuotaService {
     const codexObservation = readCodexAccess(cached, streamState, now);
     const codexAccess = codexObservation?.access;
     const creditsAvailable = codexAccess === "credits";
-    const alert = quotaAlert(streamState, now, creditsAvailable);
+    const alert = quotaAlert(streamState, now, creditsAvailable, model);
     const streamWindows = activeStreamWindows(streamState, now);
     const cachedWindows = cached?.windows.filter((window) =>
       window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
@@ -1351,13 +1495,14 @@ export class RuntimeQuotaService {
     const useCodexProbeWindows = cached?.preset === "codex" && cachedWindows.length > 0
       && cached.checkedAt >= (streamState?.updatedAt ?? 0);
     const mergedWindows = useCodexProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
+    const scopedWindows = matchQuotaWindowsForModel(model, mergedWindows);
     const cachedLimitWithoutWindow = cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
 
     let maxUsedPercent: number | undefined;
     let earliestReset = alert?.resetsAt ?? codexObservation?.resetsAt;
     let limitWindow: RuntimeQuotaWindow | undefined;
     let otherWindowUsedPercent: number | null = null;
-    for (const win of mergedWindows) {
+    for (const win of scopedWindows) {
       if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
         maxUsedPercent = maxUsedPercent === undefined ? win.usedPercent : Math.max(maxUsedPercent, win.usedPercent);
       }
@@ -1631,8 +1776,59 @@ export class RuntimeQuotaService {
     const now = this.nowFn();
     const localUsageMap = options.localUsageMap ?? this.getLocalUsageByProvider(now);
     const cached = this.snapshotCache.get(provider.id);
-    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS
-        && (provider.id !== KEYLINE_RUNTIME_ID || !cached.windows.some(w => w.resetsAt !== undefined && w.resetsAt <= now))) {
+    const cachedWindowExpired = Boolean(cached?.windows.some(w => w.resetsAt !== undefined && w.resetsAt <= now));
+    const keylineWindowExpired = provider.id === KEYLINE_RUNTIME_ID && cachedWindowExpired;
+    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS && !keylineWindowExpired) {
+      return this.hydrateSnapshot(cached, localUsageMap, now);
+    }
+
+    const startProbe = () => {
+      const existing = this.inflightProbes.get(provider.id);
+      if (!options.force && existing) return existing;
+      const hardTimeoutMs = Math.max(AGY_USAGE_TIMEOUT_MS, CODEX_APP_SERVER_TIMEOUT_MS) + 5_000;
+      let hardTimer: NodeJS.Timeout | undefined;
+      const fallbackSnapshot = (): RuntimeQuotaSnapshot => {
+        const entry = findRuntimeCatalogEntry(provider);
+        const preset = provider.preset ?? entry?.preset;
+        const localUsage = localUsageMap[provider.id] ?? emptyLocalUsageSummary(provider.id);
+        return this.hydrateSnapshot(cached ?? {
+          providerId: provider.id,
+          ...(preset ? { preset } : {}),
+          coverage: "local_only",
+          source: "Keyline 本地用量统计",
+          billingMode: "unknown",
+          windows: [],
+          ...(entry?.usagePageUrl ? { usagePageUrl: entry.usagePageUrl } : {}),
+          note: "额度探测超时，已保留本地统计并稍后重试",
+          localUsage,
+          checkedAt: this.nowFn(),
+        }, localUsageMap, this.nowFn());
+      };
+      const probePromise = Promise.race([
+        this.probeSingleProvider(provider, localUsageMap),
+        new Promise<RuntimeQuotaSnapshot>((resolve) => {
+          hardTimer = setTimeout(() => resolve(fallbackSnapshot()), hardTimeoutMs);
+          hardTimer.unref?.();
+        }),
+      ])
+        .then((snapshot) => {
+          this.snapshotCache.set(provider.id, snapshot);
+          return snapshot;
+        })
+        .finally(() => {
+          if (hardTimer) clearTimeout(hardTimer);
+          if (this.inflightProbes.get(provider.id) === probePromise) {
+            this.inflightProbes.delete(provider.id);
+          }
+        });
+      this.inflightProbes.set(provider.id, probePromise);
+      return probePromise;
+    };
+
+    // Stale-while-revalidate: return cached snapshot immediately while refreshing in background
+    // so UI/Dynamic Island never stall 5–12s waiting on external CLI probes (unless a reset window already expired).
+    if (!options.force && cached && !cachedWindowExpired) {
+      void startProbe().catch(() => {});
       return this.hydrateSnapshot(cached, localUsageMap, now);
     }
 
@@ -1642,19 +1838,7 @@ export class RuntimeQuotaService {
       return this.hydrateSnapshot(resolved, localUsageMap, this.nowFn());
     }
 
-    const probePromise = this.probeSingleProvider(provider, localUsageMap)
-      .then((snapshot) => {
-        this.snapshotCache.set(provider.id, snapshot);
-        return snapshot;
-      })
-      .finally(() => {
-        if (this.inflightProbes.get(provider.id) === probePromise) {
-          this.inflightProbes.delete(provider.id);
-        }
-      });
-
-    this.inflightProbes.set(provider.id, probePromise);
-    return probePromise;
+    return startProbe();
   }
 
   async getQuotaStatuses(

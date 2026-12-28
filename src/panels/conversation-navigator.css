@@ -123,3 +123,19 @@
   justify-content: center;
   margin-block: 4px 16px;
 }
+
+.pp-task-thread-stream {
+  /* Scroll anchoring is managed by the measured message window. */
+  overflow-anchor: none;
+}
+
+.pp-virtual-thread {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+}
+
+.pp-virtual-thread > [data-space-before="true"] {
+  padding-block-start: 18px;
+}

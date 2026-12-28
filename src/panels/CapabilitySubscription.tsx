@@ -21,20 +21,16 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
   const showNotice = useNotice();
   const latest = useRef(0);
 
-  const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2], receipt?: string) => {
+  const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2]) => {
     const request = ++latest.current;
     setWaiting(true);
     setConfirm(undefined);
     setError("");
     showNotice("");
     try {
-      const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op, receipt);
+      const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op);
       if (request !== latest.current) return;
       setStatus(next);
-      if (op === "replay") {
-        showNotice(tr("已重新排队。同步时将回读订阅源，已处理的记录自动去重。",
-          "Requeued. Sync to read from the source again. Processed items are deduplicated."));
-      }
       if (op === "verify") {
         if (verificationToken) {
           // The one-time secret must not enter React state, DOM, logs or persistent storage.
@@ -86,23 +82,6 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
               {status.usesSigningKey ? tr("复制签名密钥", "Copy signing key") : tr("获取并复制验证码", "Get and copy verification code")}
             </button>
           )}
-          {status.enabled && status.supportsHistory && <>
-            <button type="button" disabled={waiting} onClick={() => void update("history")}>
-              {tr("查看近七天的投递记录", "View deliveries from the past seven days")}
-            </button>
-            {status.history && <div style={{ maxHeight: 240, overflowY: "auto" }}>
-              {!status.history.length && <small>{tr("暂无投递记录", "No deliveries yet")}</small>}
-              {status.history.map(item => <div key={item.receipt} className="kl-cap-row">
-                <small>
-                  {formatDateTime(item.receivedAt)} · {item.acknowledged ? tr("已接收", "Received") : tr("待接收", "Pending")}
-                  {" · "}{tr("尝试 {n} 次 · 重投 {replays} 次", "{n} attempts · {replays} replays", {n:item.attempts, replays:item.replays})}
-                </small>
-                {item.acknowledged && <button type="button" disabled={waiting} onClick={() => void update("replay", item.receipt)}>
-                  {tr("重新接收", "Replay")}
-                </button>}
-              </div>)}
-            </div>}
-          </>}
           <p>{tr("待处理 {pending} · 失败 {failed}", "Pending {pending} · Failed {failed}", { pending: status.pending, failed: status.failed })}
             {status.lastSyncAt ? " · " + formatDateTime(status.lastSyncAt) : ""}
           </p>
@@ -112,7 +91,7 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
       {confirm ? (
         <>
           <p>{confirm === "enable"
-            ? tr("启用后，第三方的变更通知将经过 Keyline 云端接收。需先登录云端。", "Requires sign-in. Keyline Cloud will receive change notifications from this service.")
+            ? tr("启用后，第三方的签名通知仅在电脑在线时由 Keyline 云端实时转发，服务端不留存事件内容；离线期间由本机轮询自动补齐。", "Requires sign-in. Keyline Cloud forwards signed notifications live while this computer is online without storing events. Local polling catches up after offline periods.")
             : tr("确定删除这个账号的云端订阅和回调地址？", "Delete this account’s cloud subscription and webhook URL?")}</p>
           <div className="kl-cap-row">
             <button type="button" disabled={waiting} onClick={() => setConfirm(undefined)}>{tr("取消", "Cancel")}</button>

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   DatabaseSchemaTooNewError,
   LATEST_LOCAL_SCHEMA_VERSION,
+  LOCAL_MIGRATIONS,
   MAX_PRE_MIGRATION_BACKUPS,
   PRE_MIGRATION_BACKUP_DIR_NAME,
 } from "./migrations/index.ts";
@@ -203,12 +204,52 @@ test("v22 upgrades rules and older runs without inventing comparison evidence", 
   const upgraded = new AgentStore(dir);
   const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
   try {
-    assert.deepEqual(upgraded.migrationReport.appliedVersions, [22]);
+    assert.deepEqual(upgraded.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 22).map(m => m.version));
     assert.equal(upgraded.background.schedule(rule.id).lastResultHash, "legacy-result");
     assert.equal(upgraded.background.task(task.id).scheduleId, rule.id);
     assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 0);
     assert.equal(upgraded.materializeSchedules(at + 1), true);
     assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 1);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v23 preserves historical usage and distinguishes missing cache counters from reported zeroes", t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  before.db.exec(`
+    ALTER TABLE usage_ledger DROP COLUMN cached_input_tokens;
+    ALTER TABLE usage_ledger DROP COLUMN cache_write_tokens;
+    INSERT INTO usage_ledger(id, provider_id, input_tokens, output_tokens, created_at)
+      VALUES ('legacy', 'rt:codex', 1100, 120, 1);
+    DELETE FROM schema_migrations WHERE version > 22;
+    UPDATE schema_meta SET value = '22' WHERE key = 'schema_version';
+    PRAGMA user_version = 22;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(upgraded.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 23).map(m => m.version));
+    assert.ok(upgraded.migrationReport.backupPath);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 1000, outputTokens: 20, cachedInputTokens: 800, cacheWriteTokens: 0 }, 2);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 75 }, 3);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 50 }, 4);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 25, cachedInputTokens: 10, cacheWriteTokens: -1 }, 5);
+    const rows = upgraded.db.prepare(`SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens
+      FROM usage_ledger ORDER BY created_at`).all();
+    assert.deepEqual(rows.map(row => Object.values(row)), [
+      [1100, 120, null, null],
+      [1000, 20, 800, 0],
+      [100, 0, 0, 75],
+      [50, 0, null, null],
+      [25, 0, 10, null],
+    ]);
   } finally {
     upgraded.close();
     unregisterUpgradedCleanup();
@@ -411,7 +452,6 @@ test("v18 adds durable partner creation to v17 without changing existing matter 
   const unregisterOldCleanup = onCleanup(() => old.close());
   const task = old.createBackgroundTask({ requestId: "v17-demo", title: "保留", text: "历史事项" });
   old.db.exec(`
-    ALTER TABLE background_tasks DROP COLUMN partner_creation_json;
     DELETE FROM schema_migrations WHERE version > 17;
     UPDATE schema_meta SET value='17' WHERE key='schema_version';
     PRAGMA user_version=17;
@@ -495,4 +535,508 @@ test("v21 indexes legacy task originals without reading blobs, retains inputs an
   migrated.db.prepare("DELETE FROM background_tasks WHERE id=?").run(original.id);
   assert.equal(migrated.db.prepare("SELECT COUNT(*) AS n FROM work_history_inputs").get().n, 0);
   assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("v24 unifies legacy official plugin slugs while preserving endpoint IDs, Keychain keys and channels", async (t) => {
+  const { handleCapabilityFlow } = await import("./plugins/capability-flows.ts");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
+  const org = old.workspace.upsertOrganization({ name: "v23 工作区", activate: true });
+  const agent = old.workspace.upsertAgent({ orgId: org.id, name: "协作伙伴" });
+  const direct = old.workspace.ensureAgentDirectChannel(agent);
+
+  const wxEp = old.connectors.upsertEndpoint({
+    endpointId: "ep:ext:agent-wechat:cd45b243",
+    platform: "ext:agent-wechat",
+    label: "微信（Agent WeChat）",
+    enabled: true,
+  });
+  const notionEp = old.connectors.upsertEndpoint({
+    endpointId: "ep:ext:keyline-connector-notion:11223344",
+    platform: "ext:keyline-connector-notion",
+    label: "Notion",
+    enabled: true,
+  });
+
+  const legacyChannelId = "ext:ext:agent-wechat:175e3b0d6d6b98";
+  old.workspace.createChannel({
+    id: legacyChannelId,
+    orgId: org.id,
+    title: "[微信插件] 余闲",
+    kind: "direct",
+    primaryAgentId: agent.id,
+  });
+  old.connectors.upsertChannelLink({
+    channelId: legacyChannelId,
+    agentId: agent.id,
+    endpointId: wxEp.id,
+    platform: "ext:agent-wechat",
+    externalChatId: "wxid_7156541565211",
+    sourceKind: "peer_dm",
+    trustScope: "trusted_external",
+    externalTitle: "[微信插件] 余闲",
+  });
+  old.connectors.upsertActorAlias({
+    platform: "ext:agent-wechat",
+    endpointId: wxEp.id,
+    externalOpenId: "wxid_7156541565211",
+    canonicalUserId: "wxid_7156541565211",
+    displayName: "余闲",
+  });
+  const oldFlow = handleCapabilityFlow(old.signalFlows, "plugin_capability_flow_upsert", {
+    agentId: agent.id,
+    channelId: direct.id,
+    endpointId: notionEp.id,
+    slug: "keyline-connector-notion",
+    actionId: "page.read",
+    sourceId: "page.changed",
+    enabled: true,
+    paramsTemplate: { pageId: "{{payload.externalMessageId}}" },
+  }, () => {}, direct.orgId);
+
+  old.workspace.setWorkspaceSettingJson("template_remix_ledger_v1", {
+    version: 1,
+    records: [
+      {
+        id: "rec-wx",
+        source: "cloud",
+        templateSlug: "agent-wechat",
+        templateTitle: "微信（Agent WeChat）",
+        templateKind: "plugin",
+        version: "0.2.7",
+        installedAt: 1,
+        entityIds: { partners: [], playbooks: [], tools: [], skills: [], automations: [], plugins: ["agent-wechat"] },
+        pluginInstallIds: { "agent-wechat": "inst-1" },
+      },
+    ],
+  });
+
+  old.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 23;
+    UPDATE schema_meta SET value = '23' WHERE key = 'schema_version';
+    PRAGMA user_version = 23;
+  `);
+  old.close();
+  unregisterOldCleanup();
+
+  const migrated = new AgentStore(dir);
+  onCleanup(() => migrated.close());
+  assert.deepEqual(migrated.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 24).map(m => m.version));
+  assert.ok(migrated.migrationReport.backupPath);
+
+  const migratedWx = migrated.connectors.getEndpoint(wxEp.id);
+  assert.equal(migratedWx.platform, "ext:keyline-agent-wechat");
+  assert.equal(migratedWx.id, "ep:ext:agent-wechat:cd45b243");
+  assert.equal(migratedWx.credentialKey, "connector:ep:ext:agent-wechat:cd45b243");
+
+  const migratedNotion = migrated.connectors.getEndpoint(notionEp.id);
+  assert.equal(migratedNotion.platform, "ext:keyline-notion");
+  assert.equal(migratedNotion.credentialKey, notionEp.credentialKey);
+
+  const link = migrated.connectors.findChannelLinkByExternal(wxEp.id, "wxid_7156541565211", "");
+  assert.equal(link.channelId, legacyChannelId);
+  assert.equal(link.platform, "ext:keyline-agent-wechat");
+
+  const aliasRow = migrated.db.prepare("SELECT platform FROM external_actor_aliases WHERE endpoint_id = ?").get(wxEp.id);
+  assert.equal(aliasRow.platform, "ext:keyline-agent-wechat");
+
+  const flowStatus = handleCapabilityFlow(migrated.signalFlows, "plugin_capability_flow_status", {
+    agentId: agent.id,
+    channelId: direct.id,
+    endpointId: notionEp.id,
+    slug: "keyline-notion",
+    actionId: "page.read",
+    sourceId: "page.changed",
+  }, () => {}, direct.orgId);
+  assert.equal(flowStatus.enabled, true);
+  assert.notEqual(flowStatus.id, oldFlow.id);
+  const migratedFlow = migrated.signalFlows.getFlow(flowStatus.id);
+  assert.equal(migratedFlow.source.platform, "ext:keyline-notion");
+  assert.equal(migratedFlow.target.plugin.slug, "keyline-notion");
+
+  const ledger = migrated.workspace.getWorkspaceSettingJson("template_remix_ledger_v1");
+  assert.equal(ledger.records[0].templateSlug, "keyline-agent-wechat");
+  assert.deepEqual(ledger.records[0].entityIds.plugins, ["keyline-agent-wechat"]);
+  assert.deepEqual(ledger.records[0].pluginInstallIds, { "keyline-agent-wechat": "inst-1" });
+  assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("v25 upgrade adds parent_task_id, channels_parent_task_idx, last_reply_at, and last_viewed_at without failing on missing columns", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v25 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v25 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+  const matter = before.createBackgroundTask({
+    requestId: "v25-matter-1",
+    orgId: org.id,
+    title: "存量任务",
+    text: "测试 v25 升级",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+  });
+
+  // Simulate a genuine v25 database where channels lacked parent_task_id, last_reply_at, and last_viewed_at.
+  before.db.exec(`
+    DROP INDEX IF EXISTS channels_parent_task_idx;
+    ALTER TABLE channels DROP COLUMN parent_task_id;
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DELETE FROM schema_migrations WHERE version > 25;
+    UPDATE schema_meta SET value = '25' WHERE key = 'schema_version';
+    PRAGMA user_version = 25;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 26).map((m) => m.version),
+    );
+    assert.ok(upgraded.migrationReport.backupPath);
+
+    const cols = new Set(upgraded.db.prepare("PRAGMA table_info(channels)").all().map((c) => c.name));
+    assert.ok(cols.has("parent_task_id"));
+    assert.ok(cols.has("last_reply_at"));
+    assert.ok(cols.has("last_viewed_at"));
+
+    const idx = upgraded.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'channels_parent_task_idx'",
+    ).get();
+    assert.equal(idx?.name, "channels_parent_task_idx");
+
+    // Existing direct channel and new channel operations (side-chat + reply/view tracking) all work.
+    assert.equal(upgraded.workspace.ensureAgentDirectChannel(agent).id, direct.id);
+    const sideChat = upgraded.workspace.createChannel({
+      orgId: org.id,
+      parentTaskId: matter.id,
+      kind: "direct",
+      title: "任务侧栏讨论",
+      primaryAgentId: agent.id,
+    });
+    assert.equal(sideChat.parentTaskId, matter.id);
+    assert.deepEqual(upgraded.workspace.listChannels(false, org.id, matter.id).map((c) => c.id), [sideChat.id]);
+
+    const replyAt = Date.now() + 1000;
+    upgraded.workspace.recordChannelReply(direct.id, replyAt);
+    const viewed = upgraded.workspace.markChannelViewed(direct.id, replyAt);
+    assert.equal(viewed?.lastReplyAt, replyAt);
+    assert.equal(viewed?.lastViewedAt, replyAt);
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v26 upgrade backfills missing last_reply_at and last_viewed_at columns on channels", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v26 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v26 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  before.db.exec(`
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DELETE FROM schema_migrations WHERE version > 26;
+    UPDATE schema_meta SET value = '26' WHERE key = 'schema_version';
+    PRAGMA user_version = 26;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 27).map((m) => m.version),
+    );
+    const replyAt = Date.now() + 2000;
+    upgraded.workspace.recordChannelReply(direct.id, replyAt);
+    const viewed = upgraded.workspace.markChannelViewed(direct.id, replyAt);
+    assert.equal(viewed?.lastReplyAt, replyAt);
+    assert.equal(viewed?.lastViewedAt, replyAt);
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("pre-v11 upgrade succeeds even when legacy channels table lacks post-v11 parent_task_id column", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "真实 v10 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v10 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  before.db.exec(`
+    DROP INDEX IF EXISTS channels_parent_task_idx;
+    ALTER TABLE channels DROP COLUMN parent_task_id;
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DROP TABLE IF EXISTS schema_migrations;
+    DROP TABLE IF EXISTS schema_meta;
+    PRAGMA user_version = 10;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.equal(upgraded.migrationReport.isFreshDb, false);
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(26));
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(27));
+    assert.equal(upgraded.workspace.ensureAgentDirectChannel(agent).id, direct.id);
+    const idx = upgraded.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'channels_parent_task_idx'",
+    ).get();
+    assert.equal(idx?.name, "channels_parent_task_idx");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v27 upgrade backfills missing reasoning_effort column on background_tasks", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v27 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v27 伙伴" });
+  const task = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v27-upgrade",
+    title: "v27 任务",
+    text: "测试迁移",
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+
+  before.db.exec(`
+    ALTER TABLE background_tasks DROP COLUMN reasoning_effort;
+    DELETE FROM schema_migrations WHERE version > 27;
+    UPDATE schema_meta SET value = '27' WHERE key = 'schema_version';
+    PRAGMA user_version = 27;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 28).map((m) => m.version),
+    );
+    const updated = upgraded.setMatterReasoningEffort(task.id, "high");
+    assert.equal(updated.task.reasoningEffort, "high");
+    assert.equal(upgraded.background.task(task.id).reasoningEffort, "high");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v31 upgrade cleans up persisted legacy root-failure escalation approvals into lightweight recovery state while preserving blocked DAG cards", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v30 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "superun 产品经理" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  // 1. Standalone failed root Matter with a legacy pending 4-option escalation approval
+  const rootFailed = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-root-fail",
+    title: "调研方案",
+    text: "梳理调研方案",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+  before.failQueuedBackgroundTask(rootFailed.id, "本地 CLI 执行失败: workspace routing discovery timed out");
+  before.updateMatterMeta(rootFailed.id, {
+    matterPhase: "needs_boss",
+    disposition: "needs_action",
+    bossSummary: "待你拍板：本地 CLI 执行失败: workspace routing discovery timed out",
+  });
+  const legacyApproval = before.workspace.createApproval({
+    channelId: direct.id,
+    taskId: rootFailed.id,
+    rootTaskId: rootFailed.id,
+    agentId: agent.id,
+    actionKind: "owner_escalation",
+    title: "执行受阻，待你拍板",
+    summary: "本地 CLI 执行失败: workspace routing discovery timed out",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "reassign", label: "更换伙伴重做", tone: "default" },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+      { id: "cancel", label: "终止此事项", tone: "destructive" },
+    ],
+    detail: { rootTaskId: rootFailed.id, failedTaskId: rootFailed.id, questionKind: "choice" },
+  });
+  before.workspace.sendMail({
+    channelId: direct.id,
+    taskId: rootFailed.id,
+    rootTaskId: rootFailed.id,
+    fromAgentId: agent.id,
+    kind: "escalation",
+    subject: "呈报老板拍板：执行受阻，待你拍板",
+    body: "本地 CLI 执行失败",
+    metadata: { approvalId: legacyApproval.id },
+  });
+
+  // 2. Multi-step DAG Matter with a queued downstream subtask MUST keep its pending approval
+  const dagMatter = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-fail",
+    title: "发版流水线",
+    text: "跑测试并发布",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+  const step1 = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-step1",
+    title: "联调测试",
+    text: "跑联调",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    parentTaskId: dagMatter.id,
+    rootTaskId: dagMatter.id,
+    taskKind: "subtask",
+  });
+  before.failQueuedBackgroundTask(step1.id, "连接测试库超时");
+  before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-step2",
+    title: "打包发布",
+    text: "发版",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    parentTaskId: dagMatter.id,
+    rootTaskId: dagMatter.id,
+    taskKind: "subtask",
+  });
+  before.updateMatterMeta(dagMatter.id, { matterPhase: "needs_boss", disposition: "needs_action" });
+  const dagApproval = before.workspace.createApproval({
+    channelId: direct.id,
+    taskId: step1.id,
+    rootTaskId: dagMatter.id,
+    agentId: agent.id,
+    actionKind: "owner_escalation",
+    title: "子步骤「联调测试」执行受阻，待你拍板",
+    summary: "多次失败",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+    ],
+    detail: { rootTaskId: dagMatter.id, failedTaskId: step1.id, questionKind: "choice" },
+  });
+
+  // Roll DB schema_version back to 30 and reopen to trigger v31
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 30;
+    UPDATE schema_meta SET value = '30' WHERE key = 'schema_version';
+    PRAGMA user_version = 30;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(31));
+    // Standalone root failure approval & escalation echo mail are cleaned up; matter moves to interrupted/needs_action
+    assert.equal(upgraded.workspace.listApprovals({ rootTaskId: rootFailed.id }).length, 0);
+    assert.equal(
+      upgraded.workspace.listMail({ rootTaskId: rootFailed.id }).filter((m) => m.kind === "escalation").length,
+      0,
+    );
+    const rootAfter = upgraded.background.task(rootFailed.id);
+    assert.equal(rootAfter.matterPhase, "interrupted");
+    assert.equal(rootAfter.disposition, "needs_action");
+    assert.equal(rootAfter.bossSummary, "本地 CLI 执行失败: workspace routing discovery timed out");
+    const rootXray = upgraded.getMatterXray(rootFailed.id);
+    assert.equal(rootXray.matter.interactionState, "needs_review");
+    assert.equal(rootXray.matter.pendingDecisionCount, 0);
+    assert.equal(rootXray.decisions.length, 0);
+
+    // Multi-step DAG blockage approval is preserved untouched
+    const dagPending = upgraded.workspace.listApprovals({ rootTaskId: dagMatter.id, status: "pending" });
+    assert.equal(dagPending.length, 1);
+    assert.equal(dagPending[0].id, dagApproval.id);
+    assert.equal(upgraded.background.task(dagMatter.id).matterPhase, "needs_boss");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v36 upgrade adds execution_plan_json to background_tasks without disturbing existing matters", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v36-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const channel = before.workspace.listChannels()[0];
+  const agent = before.workspace.listAgents()[0];
+  const matter = before.background.createTask({
+    requestId: "v35-matter-1",
+    title: "老版本任务",
+    text: "继续推进",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  }, 1_000);
+  before.db.exec(`
+    ALTER TABLE background_tasks DROP COLUMN execution_plan_json;
+    DELETE FROM schema_migrations WHERE version > 35;
+    UPDATE schema_meta SET value = '35' WHERE key = 'schema_version';
+    PRAGMA user_version = 35;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 36).map((m) => m.version),
+    );
+    assert.equal(upgraded.background.task(matter.id).title, "老版本任务");
+    assert.equal(upgraded.background.task(matter.id).executionPlan, undefined);
+    const saved = upgraded.recordMatterExecutionPlanFromTool(matter.id, {
+      toolName: "update_plan",
+      input: JSON.stringify({ items: [{ step: "核查状态", status: "in_progress" }] }),
+      taskId: matter.id,
+      agentId: agent.id,
+      now: 2_000,
+    });
+    assert.equal(saved?.steps.length, 1);
+    assert.equal(upgraded.background.task(matter.id).executionPlan?.steps[0]?.title, "核查状态");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
 });

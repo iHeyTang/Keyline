@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   resolveConversationSidebarTools,
   resolveToolInternalLinkDestination,
 } from "./conversation-tool-routing.ts";
+import { filterTools } from "./tool-search.ts";
 
 const PROJECT_KEYLINE = {
   id: "proj:keyline",
@@ -218,7 +224,7 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
   );
 });
 
-test("task projects do not create sidebar tools and only explicit links open a tool", () => {
+test("conversations without the task picker only expose explicitly selected tools", () => {
   const tools = [
     makeTool({ projectId: PROJECT_KEYLINE.id, scopeMode: "project" }),
     makeTool({ id: "other", slug: "other", scopeMode: "project_bound" }),
@@ -234,6 +240,81 @@ test("task projects do not create sidebar tools and only explicit links open a t
         { activeTool: tool, enabledTools: [tool] });
     }
   }
+});
+
+test("the task picker lists enabled tools but never selects one implicitly", () => {
+  const daily = makeTool({ id: "tool:ga", slug: "superun-daily", title: "Superun GA 日报" });
+  const disabled = makeTool({ id: "tool:off", slug: "off", enabled: false });
+  const other = makeTool({ projectId: PROJECT_OTHER.id, scopeMode: "project" });
+  const tools = [daily, disabled, other];
+  const resolve = (selectedToolId, registry = tools) => resolveConversationSidebarTools({
+    tools: registry, selectedToolId, taskPicker: true,
+  });
+  for (const selected of [null, "", disabled.id, disabled.slug, "removed"]) {
+    assert.deepEqual(resolve(selected), { activeTool: null, enabledTools: [daily, other] });
+  }
+  assert.deepEqual(resolve(null, [daily]), { activeTool: null, enabledTools: [daily] });
+  assert.deepEqual(resolve(daily.id, [disabled]), { activeTool: null, enabledTools: [] });
+  assert.deepEqual(resolve(daily.slug), { activeTool: daily, enabledTools: [daily, other] });
+  assert.deepEqual(resolve(other.id), { activeTool: other, enabledTools: [daily, other] });
+});
+
+test("the task picker and tool workspace share title, keyword and identifier search", () => {
+  const daily = makeTool({
+    id: "tool:stats-ga", slug: "platform-report", title: "Superun GA 日报",
+    description: "查看注册渠道与活跃用户", keywords: ["analytics", "增长"],
+  });
+  const tools = [makeTool({}), daily];
+  for (const query of ["  Superun ga ", "日报", "活跃", "增长", "ANALYTICS", "platform", "tool:stats"]) {
+    assert.deepEqual(filterTools(tools, query), [daily]);
+  }
+  assert.deepEqual(filterTools(tools, "  "), tools);
+  assert.deepEqual(filterTools(tools, "missing"), []);
+});
+
+test("the permanent task tools tab renders a picker, a selected tool or an empty state without changing partner chats", async () => {
+  const require = createRequire(import.meta.url);
+  const result = await build({
+    entryPoints: [join(import.meta.dirname, "ConversationToolsExtension.tsx")],
+    bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
+    loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".woff2": "empty" },
+    plugins: [{
+      name: "ssr-tools",
+      setup(ctx) {
+        ctx.onResolve({ filter: /^(react|react\/jsx-runtime|react-dom)$/ }, ({ path }) => ({
+          path: pathToFileURL(require.resolve(path)).href, external: true,
+        }));
+      },
+    }],
+  });
+  const { useConversationToolsExtension } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64"));
+  const daily = makeTool({ id: "tool:ga", slug: "superun-daily", title: "Superun GA 日报" });
+  const disabled = makeTool({ enabled: false });
+  function Sidebar(props) {
+    const { extension } = useConversationToolsExtension({
+      tools: [daily, disabled], selectedToolId: null,
+      onSelectToolId: () => assert.fail("render must not select a tool"),
+      onOpenGlobalTools() {}, onReferenceToolView() {}, ...props,
+    });
+    const ctx = { open: true, active: true, usesExternalHeader: true };
+    return React.createElement(React.Fragment, null, extension?.renderHeaderActions?.(ctx), extension?.renderContent(ctx));
+  }
+  const render = (props) => renderToStaticMarkup(React.createElement(Sidebar, props));
+  const taskPickerScope = "task:demo";
+  assert.equal(render({}), "");
+  const picker = render({ taskPickerScope });
+  assert.match(picker, /搜索工具|Search tools/);
+  assert.match(picker, /Superun GA 日报/);
+  assert.doesNotMatch(picker, /下载统计|pp-task-tool-promote|引用当前视图/);
+  assert.match(render({ taskPickerScope, tools: [disabled] }), /暂无已启用的工具|No enabled tools/);
+  const selected = render({ taskPickerScope, selectedToolId: daily.id });
+  assert.match(selected, /pp-task-tool-switch/);
+  assert.match(selected, /在工具工作台打开|Open in tool workspace/);
+  assert.match(selected, /引用当前视图|Reference current view/);
+  assert.doesNotMatch(selected, /pp-task-tool-picker/);
+  const partner = render({ selectedToolId: daily.id });
+  assert.match(partner, /pp-ws-tools-single-title/);
+  assert.doesNotMatch(partner, /pp-task-tool-/);
 });
 
 test("no project chooser or project toolbox is offered for micro-tools", () => {

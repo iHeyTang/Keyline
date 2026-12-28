@@ -1,4 +1,4 @@
-import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getPluginExtensionByPlatform } from "./plugins/plugin-extensions.ts";
 import { getDynamicPlatformMetadata } from "./connectors/types.ts";
 import {
   boundText,
@@ -133,7 +133,6 @@ export function buildPartnerCapabilityMap(
 
     out[agent.id] = {
       agentId: agent.id,
-      ...(agent.roleTitle?.trim() ? { roleTitle: agent.roleTitle.trim() } : {}),
       skills,
       mcpServers: mcpNames,
       connectors: connectorsByAgent.get(agent.id) ?? [],
@@ -181,7 +180,7 @@ export function formatPartnerRosterLine(
     `id: ${agent.id}`,
     `@${agent.slug}${selfTag}`,
   ];
-  const roleTitle = capability?.roleTitle || agent.roleTitle?.trim();
+  const roleTitle = capability?.roleTitle?.trim();
   if (roleTitle) metaParts.push(`职衔: ${roleTitle}`);
   if (!options?.stableForSystemPrompt) {
     const rtTag = formatRuntimeHealthTag(capability?.runtimeHealth);
@@ -209,7 +208,7 @@ export function formatPartnerRosterLine(
     const connText = capability.connectors
       .slice(0, 4)
       .map((c) => {
-        const p = connectorProviders.find(p => p.meta.platform === c.platform)?.meta.shortName ?? getDynamicPlatformMetadata(c.platform)?.shortName ?? c.platform;
+        const p = getPluginExtensionByPlatform(c.platform)?.connectorMetas[0]?.shortName ?? getDynamicPlatformMetadata(c.platform)?.shortName ?? c.platform;
         const m = c.modes.map((mode) => MODE_LABELS[mode] ?? mode).join("/");
         const base = m ? `${p}(${m})` : p;
         const details: string[] = [];

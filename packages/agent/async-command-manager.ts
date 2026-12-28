@@ -19,6 +19,11 @@ import {
 import { join, resolve } from "node:path";
 import { boundText, errorMessage, type ActiveAsyncCommandSummary } from "./protocol.ts";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
+import {
+  isMacOsSandboxAvailable,
+  wrapCommandWithOsSandbox,
+  type MacOsSeatbeltProfileOptions,
+} from "./os-sandbox.ts";
 
 export type AsyncCommandStatus =
   | "running"
@@ -30,6 +35,7 @@ export type AsyncCommandStatus =
 
 export interface AsyncCommandStartInput {
   restrictedEnv?: boolean;
+  osSandbox?: MacOsSeatbeltProfileOptions & { enabled?: boolean };
   command: string;
   label?: string;
   cwd: string;
@@ -71,6 +77,8 @@ export interface AsyncCommandJobSnapshot {
   wakeTriggered: boolean;
   wakeAcknowledged: boolean;
   reattached?: boolean;
+  sandboxed?: boolean;
+  sandboxEngine?: "macos_seatbelt" | "none";
 }
 
 interface PersistedAsyncCommandJob {
@@ -129,6 +137,9 @@ interface AsyncCommandJobInternal {
   wakeAcknowledged: boolean;
   suppressWakeup: boolean;
   reattached: boolean;
+  sandboxed?: boolean;
+  sandboxEngine?: "macos_seatbelt" | "none";
+  sandboxCleanup?: () => void;
   child?: ChildProcess;
   logStream?: WriteStream;
   timer?: ReturnType<typeof setTimeout>;
@@ -330,7 +341,7 @@ export function buildAsyncCommandWakeupPrompt(job: AsyncCommandJobSnapshot): str
   } else {
     sections.push("（命令未产生标准输出或错误输出。）");
   }
-  sections.push("请直接基于本次命令结果继续推进后续步骤并向用户汇报进展；如还有新的长耗时命令需要等待，可再次调用 `async_command_start` 后结束本轮。");
+  sections.push("请直接基于本次命令结果继续推进后续步骤：若还有新的长耗时命令需要等待，调用 `async_command_start` 后只需用一句话简述当前进展与正在执行的任务即可结束本轮（无需展开长篇阶段汇报）；若全部完成，请直接输出自包含的最终交付结论与关键验收信息（不要只写「见上条汇报」）。");
   return sections.join("\n\n");
 }
 
@@ -468,6 +479,9 @@ export class AsyncCommandManager {
     const useDirectPosixFile = process.platform !== "win32";
     let child: ChildProcess;
     let logStream: WriteStream | undefined;
+    let sandboxed = false;
+    let sandboxEngine: "macos_seatbelt" | "none" = "none";
+    let sandboxCleanup: (() => void) | undefined;
 
     if (useDirectPosixFile) {
       const shell = resolvePosixShell();
@@ -475,13 +489,27 @@ export class AsyncCommandManager {
       // Run user command in a child shell so `exit N` still lets the wrapper record the exit marker atomically,
       // and redirect stdout/stderr directly to the log file fd so daemon restarts never trigger SIGPIPE.
       const wrapper = `"$1" -c "$2"\n__k_ec=$?\nprintf '{"exitCode":%d,"finishedAt":%s000}\\n' "$__k_ec" "$(date +%s)" > "$3" 2>/dev/null && mv -f "$3" "$4" 2>/dev/null\nexit "$__k_ec"`;
+      const rawArgs = ["-c", wrapper, "--", shell, command, exitTmpPath, exitPath];
+      const wrapped = input.osSandbox && input.osSandbox.enabled !== false && isMacOsSandboxAvailable()
+        ? wrapCommandWithOsSandbox(shell, rawArgs, {
+            ...input.osSandbox,
+            allowedWriteDirs: [...(input.osSandbox.allowedWriteDirs ?? []), this.logDir],
+            profileDir: join(this.logDir, ".sandbox-profiles"),
+          })
+        : { command: shell, args: rawArgs, active: false, engine: "none" as const, cleanup: () => {} };
+      sandboxed = wrapped.active;
+      sandboxEngine = wrapped.engine;
+      sandboxCleanup = wrapped.cleanup;
       try {
-        child = spawn(shell, ["-c", wrapper, "--", shell, command, exitTmpPath, exitPath], {
+        child = spawn(wrapped.command, wrapped.args, {
           cwd,
           env,
           detached: true,
           stdio: ["ignore", logFd, logFd],
         });
+      } catch (err) {
+        wrapped.cleanup();
+        throw err;
       } finally {
         closeSync(logFd);
       }
@@ -527,6 +555,9 @@ export class AsyncCommandManager {
       wakeAcknowledged: false,
       suppressWakeup: false,
       reattached: false,
+      sandboxed,
+      sandboxEngine,
+      ...(sandboxCleanup ? { sandboxCleanup } : {}),
       child,
       logStream,
       finalized: false,
@@ -817,20 +848,42 @@ export class AsyncCommandManager {
     job.pollTimer.unref?.();
   }
 
+  private shouldAcknowledge(
+    job: AsyncCommandJobInternal,
+    opts?: {
+      acknowledgeByRunId?: string;
+      acknowledgeScope?: { rootTaskId?: string; agentId?: string };
+    },
+  ): boolean {
+    if (job.status === "running" || job.wakeTriggered) return false;
+    if (opts?.acknowledgeByRunId && opts.acknowledgeByRunId === job.runId) {
+      return true;
+    }
+    if (
+      opts?.acknowledgeScope?.rootTaskId
+      && opts.acknowledgeScope.agentId
+      && job.agentId === opts.acknowledgeScope.agentId
+      && (job.rootTaskId === opts.acknowledgeScope.rootTaskId || job.taskId === opts.acknowledgeScope.rootTaskId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   getStatus(
     jobId: string,
-    opts?: { tailChars?: number; acknowledgeByRunId?: string },
+    opts?: {
+      tailChars?: number;
+      acknowledgeByRunId?: string;
+      acknowledgeScope?: { rootTaskId?: string; agentId?: string };
+    },
   ): AsyncCommandJobSnapshot | undefined {
     const job = this.jobs.get(jobId);
     if (!job) return undefined;
-    // If the originating run inspects an already-finished job before its wakeup fired,
-    // mark acknowledged so we don't fire a redundant duplicate wakeup turn.
-    if (
-      opts?.acknowledgeByRunId
-      && opts.acknowledgeByRunId === job.runId
-      && job.status !== "running"
-      && !job.wakeTriggered
-    ) {
+    // If the originating run (or an active follow-up run by the same partner on the same Matter)
+    // inspects an already-finished job before its wakeup fires, mark acknowledged so we don't
+    // enqueue a redundant duplicate wakeup turn.
+    if (this.shouldAcknowledge(job, opts)) {
       job.wakeAcknowledged = true;
     }
     return this.toSnapshot(job, opts?.tailChars ?? DEFAULT_TAIL_CHARS);
@@ -841,6 +894,8 @@ export class AsyncCommandManager {
     channelId?: string;
     onlyRunning?: boolean;
     tailChars?: number;
+    acknowledgeByRunId?: string;
+    acknowledgeScope?: { rootTaskId?: string; agentId?: string };
   }): AsyncCommandJobSnapshot[] {
     const tailChars = filter?.tailChars ?? 600;
     const result: AsyncCommandJobSnapshot[] = [];
@@ -850,6 +905,9 @@ export class AsyncCommandManager {
         if (job.rootTaskId !== filter.rootTaskId && job.taskId !== filter.rootTaskId) continue;
       } else if (filter?.channelId) {
         if (job.channelId !== filter.channelId) continue;
+      }
+      if (this.shouldAcknowledge(job, filter)) {
+        job.wakeAcknowledged = true;
       }
       result.push(this.toSnapshot(job, tailChars));
     }
@@ -865,12 +923,12 @@ export class AsyncCommandManager {
     return false;
   }
 
-  listActiveForMatter(rootTaskId: string): Array<{ jobId: string; runId: string; label: string; startedAt: number }> {
-    const active: Array<{ jobId: string; runId: string; label: string; startedAt: number }> = [];
+  listActiveForMatter(rootTaskId: string) {
+    const active: Pick<AsyncCommandJobSnapshot, "jobId" | "runId" | "taskId" | "label" | "startedAt">[] = [];
     for (const job of this.jobs.values()) {
       if (job.status !== "running" || !job.wakeOnComplete) continue;
       if (job.rootTaskId === rootTaskId || job.taskId === rootTaskId) {
-        active.push({ jobId: job.jobId, runId: job.runId, label: job.label, startedAt: job.startedAt });
+        active.push({ jobId: job.jobId, runId: job.runId, taskId: job.taskId, label: job.label, startedAt: job.startedAt });
       }
     }
     return active.sort((a, b) => a.startedAt - b.startedAt);
@@ -1038,6 +1096,10 @@ export class AsyncCommandManager {
       job.pollTimer = undefined;
     }
     job.child = undefined;
+    if (job.sandboxCleanup) {
+      try { job.sandboxCleanup(); } catch { /* ignore */ }
+      job.sandboxCleanup = undefined;
+    }
 
     if (job.usesDirectLogFile) {
       const disk = readDiskLogTail(job.logPath);
@@ -1134,6 +1196,7 @@ export class AsyncCommandManager {
       wakeTriggered: job.wakeTriggered,
       wakeAcknowledged: job.wakeAcknowledged,
       ...(job.reattached ? { reattached: true } : {}),
+      ...(job.sandboxed ? { sandboxed: true, sandboxEngine: job.sandboxEngine ?? "macos_seatbelt" } : {}),
     };
   }
 }

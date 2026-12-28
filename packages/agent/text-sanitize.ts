@@ -5,10 +5,12 @@ import {
   isSafeA2UIHref,
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
+  resolveA2UIChildren,
   resolveA2UIValue,
   resolveActionContext,
   type A2UIComponent,
   type A2UIKeyValueItem,
+  type A2UIMenuItem,
   type A2UISurfaceState,
   type A2UITimelineItem,
   type A2UIToolEmbedSpec,
@@ -250,53 +252,77 @@ function summarizeA2UISurfaceToMarkdown(
   const nextStepLabels: string[] = [];
   const dm = surface.dataModel;
 
-  const visit = (nodeId: string, visited: Set<string>) => {
-    if (visited.has(nodeId)) return;
+  const visit = (nodeId: string, visited: Set<string>, scopePath?: string) => {
+    const visitKey = `${nodeId}@${scopePath ?? ""}`;
+    if (visited.has(visitKey) || visited.size > 40) return;
     const comp: A2UIComponent | undefined = surface.components[nodeId];
     if (!comp) return;
-    if (comp.visible !== undefined && !resolveA2UIValue<boolean>(comp.visible, dm)) return;
+    if (comp.visible !== undefined && !resolveA2UIValue<boolean>(comp.visible, dm, scopePath)) return;
     const nextVisited = new Set(visited);
-    nextVisited.add(nodeId);
+    nextVisited.add(visitKey);
 
     switch (comp.type) {
       case "Column":
-        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
+      case "Grid":
+        for (const child of resolveA2UIChildren(comp.children, dm, scopePath)) {
+          visit(child.componentId, nextVisited, child.scopePath);
+        }
         break;
+      case "Drawer": {
+        if (!resolveA2UIValue<boolean>(comp.open, dm, scopePath)) break;
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        if (title) lines.push(`**${title}**`);
+        for (const child of resolveA2UIChildren(comp.children, dm, scopePath)) {
+          visit(child.componentId, nextVisited, child.scopePath);
+        }
+        break;
+      }
       case "Row": {
         const inlineParts: string[] = [];
-        const restIds: string[] = [];
-        for (const cid of Array.isArray(comp.children) ? comp.children : []) {
-          const child = surface.components[cid];
+        const restChildren: Array<{ componentId: string; scopePath?: string }> = [];
+        for (const childRef of resolveA2UIChildren(comp.children, dm, scopePath)) {
+          const child = surface.components[childRef.componentId];
           if (child?.type === "Text") {
-            const t = (coerceA2UIText(resolveA2UIValue(child.text, dm)) ?? "").trim();
+            const t = (coerceA2UIText(resolveA2UIValue(child.text, dm, childRef.scopePath)) ?? "").trim();
             if (t) inlineParts.push(t);
           } else if (child?.type === "Badge") {
-            const b = coerceA2UIBadge(resolveA2UIValue(child.label, dm), resolveA2UIValue(child.tone, dm)).label ?? "";
+            const b = coerceA2UIBadge(
+              resolveA2UIValue(child.label, dm, childRef.scopePath),
+              resolveA2UIValue(child.tone, dm, childRef.scopePath),
+            ).label ?? "";
             if (b) inlineParts.push(`[${b}]`);
           } else {
-            restIds.push(cid);
+            restChildren.push(childRef);
           }
         }
         if (inlineParts.length > 0) lines.push(`**${inlineParts.join(" · ")}**`);
-        for (const cid of restIds) visit(cid, nextVisited);
+        for (const childRef of restChildren) visit(childRef.componentId, nextVisited, childRef.scopePath);
         break;
       }
       case "Card": {
-        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
-        const badge = coerceA2UIBadge(resolveA2UIValue(comp.badge, dm), resolveA2UIValue(comp.badgeTone, dm)).label ?? "";
-        const sub = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        const badge = coerceA2UIBadge(
+          resolveA2UIValue(comp.badge, dm, scopePath),
+          resolveA2UIValue(comp.badgeTone, dm, scopePath),
+        ).label ?? "";
+        const sub = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm, scopePath)) ?? "").trim();
         if (title || badge) {
           lines.push(`**${[title, badge ? `[${badge}]` : ""].filter(Boolean).join(" ")}**`);
         }
         if (sub) lines.push(sub);
-        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
+        for (const child of resolveA2UIChildren(comp.children, dm, scopePath)) {
+          visit(child.componentId, nextVisited, child.scopePath);
+        }
         break;
       }
       case "Collapsible": {
-        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
-        const badge = coerceA2UIBadge(resolveA2UIValue(comp.badge, dm), resolveA2UIValue(comp.badgeTone, dm)).label ?? "";
-        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm)) ?? "").trim();
-        const rawCode = comp.code !== undefined ? resolveA2UIValue<unknown>(comp.code, dm) : undefined;
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        const badge = coerceA2UIBadge(
+          resolveA2UIValue(comp.badge, dm, scopePath),
+          resolveA2UIValue(comp.badgeTone, dm, scopePath),
+        ).label ?? "";
+        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm, scopePath)) ?? "").trim();
+        const rawCode = comp.code !== undefined ? resolveA2UIValue<unknown>(comp.code, dm, scopePath) : undefined;
         const code = rawCode === undefined || rawCode === null
           ? ""
           : typeof rawCode === "string"
@@ -324,12 +350,14 @@ function summarizeA2UISurfaceToMarkdown(
         if (code) {
           lines.push(formatMarkdownCodeFence(code, comp.language));
         }
-        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
+        for (const child of resolveA2UIChildren(comp.children, dm, scopePath)) {
+          visit(child.componentId, nextVisited, child.scopePath);
+        }
         break;
       }
       case "CodeBlock": {
-        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
-        const rawCode = resolveA2UIValue<unknown>(comp.code, dm);
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        const rawCode = resolveA2UIValue<unknown>(comp.code, dm, scopePath);
         const code = typeof rawCode === "string"
           ? rawCode.trim()
           : rawCode && typeof rawCode === "object"
@@ -340,40 +368,42 @@ function summarizeA2UISurfaceToMarkdown(
         break;
       }
       case "Text": {
-        const t = (coerceA2UIText(resolveA2UIValue(comp.text, dm)) ?? "").trim();
+        const t = (coerceA2UIText(resolveA2UIValue(comp.text, dm, scopePath)) ?? "").trim();
         if (t) lines.push(t);
         break;
       }
       case "Callout": {
-        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
-        const msg = (coerceA2UIText(resolveA2UIValue(comp.message, dm)) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        const msg = (coerceA2UIText(resolveA2UIValue(comp.message, dm, scopePath)) ?? "").trim();
         if (title || msg) lines.push(`> ${title ? `**${title}**：` : ""}${msg}`);
         break;
       }
       case "KeyValue": {
-        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
-        const subtitle = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) ?? "").trim();
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) ?? "").trim();
+        const subtitle = (coerceA2UIText(resolveA2UIValue(comp.subtitle, dm, scopePath)) ?? "").trim();
         if (title) {
           lines.push(`**${title}**${subtitle ? `（${subtitle}）` : ""}`);
         } else if (subtitle) {
           lines.push(subtitle);
         }
-        const rawItems = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm);
+        const rawItems = resolveA2UIValue<A2UIKeyValueItem[]>(comp.items, dm, scopePath);
         const items = Array.isArray(rawItems) ? rawItems : [];
         for (const item of items) {
           if (!item || typeof item !== "object") continue;
           const label = (coerceA2UIText(item.label) ?? "").trim();
           const value = (coerceA2UIText(item.value) ?? "").trim();
+          const trendText = (coerceA2UIText(item.trend) ?? "").trim();
           const noteText = (coerceA2UIText(item.note) ?? "").trim();
+          const trend = trendText ? ` ${trendText}` : "";
           const note = noteText ? `（${noteText}）` : "";
           if (label || value) {
-            lines.push(`- **${label}**：${value}${note}`);
+            lines.push(`- **${label}**：${value}${trend}${note}`);
           }
         }
         break;
       }
       case "Timeline": {
-        const rawItems = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm);
+        const rawItems = resolveA2UIValue<A2UITimelineItem[]>(comp.items, dm, scopePath);
         const items = Array.isArray(rawItems) ? rawItems : [];
         for (const item of items) {
           if (!item || typeof item !== "object") continue;
@@ -386,9 +416,10 @@ function summarizeA2UISurfaceToMarkdown(
         break;
       }
       case "Table": {
-        const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
+        const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm, scopePath);
         const rows = Array.isArray(rawRows) ? rawRows : [];
-        const columns = Array.isArray(comp.columns) ? comp.columns : [];
+        const rawCols = resolveA2UIValue(comp.columns, dm, scopePath);
+        const columns = Array.isArray(rawCols) ? rawCols : [];
         if (columns.length > 0 && rows.length > 0) {
           const cellText = (raw: unknown): string => (coerceA2UIText(raw) ?? "").replace(/\|/g, "\\|").trim();
           lines.push(`| ${columns.map((c) => coerceA2UIText(c.label) ?? c.key).join(" | ")} |`);
@@ -401,16 +432,24 @@ function summarizeA2UISurfaceToMarkdown(
         break;
       }
       case "Markdown": {
-        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm)) ?? "").trim();
+        const content = (coerceA2UIText(resolveA2UIValue(comp.content, dm, scopePath)) ?? "").trim();
         if (content) lines.push(content);
         break;
       }
       case "Button": {
-        const label = (coerceA2UIText(resolveA2UIValue(comp.label, dm)) ?? "").trim();
+        const label = (coerceA2UIText(resolveA2UIValue(comp.label, dm, scopePath)) ?? "").trim();
+        const rawMenu = resolveA2UIValue<A2UIMenuItem[]>(comp.menu, dm, scopePath);
+        if (Array.isArray(rawMenu) && rawMenu.length > 0) {
+          for (const item of rawMenu) {
+            const itemLabel = (coerceA2UIText(item?.label) ?? "").trim();
+            if (itemLabel) nextStepLabels.push(itemLabel);
+          }
+          break;
+        }
         const name = typeof comp.action?.name === "string" ? comp.action.name.trim().toLowerCase() : "";
         if (!name) break;
         if (name === "open_link" || name === "open_url" || name === "open") {
-          const ctx = resolveActionContext(comp.action.context, dm);
+          const ctx = resolveActionContext(comp.action?.context, dm, scopePath);
           const href = isSafeA2UIHref(ctx.href ?? ctx.url);
           if (href && /^https?:\/\//i.test(href)) {
             lines.push(`- [${label || href}](${href})`);
@@ -425,8 +464,8 @@ function summarizeA2UISurfaceToMarkdown(
           {
             toolId: comp.toolId,
             ...(comp.embedId ? { embedId: comp.embedId } : {}),
-            ...(comp.title !== undefined ? { title: coerceA2UIText(resolveA2UIValue(comp.title, dm)) } : {}),
-            ...(comp.subtitle !== undefined ? { subtitle: coerceA2UIText(resolveA2UIValue(comp.subtitle, dm)) } : {}),
+            ...(comp.title !== undefined ? { title: coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath)) } : {}),
+            ...(comp.subtitle !== undefined ? { subtitle: coerceA2UIText(resolveA2UIValue(comp.subtitle, dm, scopePath)) } : {}),
             ...(comp.projectId ? { projectId: comp.projectId } : {}),
             ...(comp.input ? { input: comp.input } : {}),
             ...(comp.summary ? { summary: comp.summary } : {}),

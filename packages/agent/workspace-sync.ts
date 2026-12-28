@@ -61,7 +61,6 @@ import {
   DEFAULT_SYNC_SUBDIR,
   detectSyncProviderEnvironments,
   NUTSTORE_WEBDAV_DEFAULT_URL,
-  type KeylineCloudDriverTransport,
   type SyncConnectionTestResult,
   type SyncEnvironmentDetection,
   type SyncNutstoreTransport,
@@ -84,6 +83,7 @@ import {
   type BackupV2Counts,
   type FullBackupRestoreResult,
   type WorkspaceBackupV2IdMaps,
+  buildSyncedAgentRuntimeOverride,
 } from "./workspace-backup-v2.ts";
 
 const BACKUP_SYNC_SETTING_KEY = "backup_sync_config";
@@ -167,7 +167,7 @@ export interface WorkspaceBackupSyncConfig {
   includeToolData: boolean;
   /** Legacy compatibility field mirrored with `provider` / `selfHostedTransport`. */
   syncMode: WorkspaceSyncMode;
-  /** Unified multi-cloud provider slot (4 active BYO channels + reserved `keyline_cloud`). */
+  /** Unified multi-cloud provider slot (4 active BYO channels). */
   provider: SyncProviderId;
   nutstoreTransport: SyncNutstoreTransport;
   selfHostedTransport: SyncSelfHostedTransport;
@@ -179,7 +179,7 @@ export interface WorkspaceBackupSyncConfig {
   gitRepoDir?: string;
   gitRemoteUrl?: string;
   gitBranch: string;
-  /** Reserved server endpoint for future Official Keyline Cloud (`keyline_cloud`). */
+  /** Keyline Cloud server URL for remote access and account login. */
   cloudServerUrl?: string;
   conflictMode: BackupConflictMode;
   deviceId: string;
@@ -236,7 +236,6 @@ export interface SyncRuntimeOptions {
   vaultPassphrase?: string;
   getVaultPassphrase?: () => Promise<string | null>;
   secretCallbacks?: BackupSecretVaultCallbacks;
-  cloudTransport?: KeylineCloudDriverTransport;
   fetchImpl?: typeof fetch;
   forcePull?: boolean;
   driverOverride?: SyncStorageDriver;
@@ -301,11 +300,19 @@ export const DEFAULT_BACKUP_SYNC_CONFIG: WorkspaceBackupSyncConfig = {
 };
 
 function defaultHostDeviceName(): string {
+  const envName = process.env.KEYLINE_DEVICE_NAME?.trim();
+  if (envName) return envName.slice(0, 48);
   try {
     const raw = hostname().trim().replace(/\.local$/i, "");
     if (raw) return raw.slice(0, 48);
   } catch { /* ignore */ }
-  return process.platform === "darwin" ? "Mac" : process.platform === "win32" ? "Windows PC" : "Keyline 设备";
+  return process.platform === "darwin"
+    ? "Mac"
+    : process.platform === "win32"
+      ? "Windows PC"
+      : process.platform === "linux"
+        ? "Linux Server"
+        : "Keyline 设备";
 }
 
 export function getOrCreateSyncDeviceIdentity(store: AgentStore): SyncDeviceIdentity {
@@ -337,9 +344,11 @@ function inferProviderFromLegacy(saved?: Partial<WorkspaceBackupSyncConfig>): Sy
     || saved?.provider === "nutstore"
     || saved?.provider === "dropbox"
     || saved?.provider === "self_hosted"
-    || saved?.provider === "keyline_cloud"
   ) {
     return saved.provider;
+  }
+  if ((saved as { provider?: string } | undefined)?.provider === "keyline_cloud") {
+    return "none";
   }
   if (saved?.syncMode === "git") return "self_hosted";
   if (saved?.syncMode === "folder") {
@@ -357,7 +366,7 @@ function deriveLegacySyncMode(
   nutstoreTransport: SyncNutstoreTransport,
   selfHostedTransport: SyncSelfHostedTransport,
 ): WorkspaceSyncMode {
-  if (provider === "none" || provider === "keyline_cloud") return "none";
+  if (provider === "none") return "none";
   if (provider === "icloud" || provider === "dropbox") return "folder";
   if (provider === "nutstore") return nutstoreTransport === "folder" ? "folder" : "folder";
   return selfHostedTransport === "git" ? "git" : "folder";
@@ -418,16 +427,17 @@ export function updateBackupSyncConfig(
     || patch.provider === "nutstore"
     || patch.provider === "dropbox"
     || patch.provider === "self_hosted"
-    || patch.provider === "keyline_cloud"
   ) {
     nextProvider = patch.provider;
+  } else if ((patch as { provider?: string }).provider === "keyline_cloud") {
+    nextProvider = "none";
   } else if (patch.syncMode === "none") {
     nextProvider = "none";
   } else if (patch.syncMode === "git") {
     nextProvider = "self_hosted";
     nextSelfHostedTransport = "git";
   } else if (patch.syncMode === "folder") {
-    if (current.provider === "none" || current.provider === "keyline_cloud" || current.selfHostedTransport === "git") {
+    if (current.provider === "none" || current.selfHostedTransport === "git") {
       nextProvider = inferProviderFromLegacy({
         syncMode: "folder",
         syncFolderPath: patch.syncFolderPath ?? current.syncFolderPath,
@@ -956,8 +966,6 @@ async function resolveDriverForConfig(
     gitRepoDir: cfg.gitRepoDir,
     gitRemoteUrl: cfg.gitRemoteUrl,
     gitBranch: cfg.gitBranch,
-    cloudServerUrl: cfg.cloudServerUrl,
-    cloudTransport: opts?.cloudTransport,
     fetchImpl: opts?.fetchImpl,
   });
 }
@@ -1178,7 +1186,7 @@ function ensureConflictPlaceholderProvider(store: AgentStore, providerId?: strin
   const cleanId = providerId.trim();
   const lower = cleanId.toLowerCase();
   const presetGuess = (
-    ["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+    ["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
   ).find((p) => lower === p || lower.includes(p));
   try {
     const created = store.workspace.upsertProvider({
@@ -1253,6 +1261,7 @@ export function resolveWorkspaceSyncConflict(
       const existing = store.workspace.listAgents(true).find((a) => a.id === conflict.entityId)
         ?? store.workspace.listAgents(true).find((a) => a.name === String(p.name ?? ""));
       const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
+      const syncedOverride = buildSyncedAgentRuntimeOverride(p, existing?.runtimeOverride);
       store.workspace.upsertAgent({
         ...(existing ? { id: existing.id } : {}),
         ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
@@ -1261,17 +1270,15 @@ export function resolveWorkspaceSyncConflict(
         ...(typeof p.description === "string" ? { description: p.description } : {}),
         systemPrompt: String(p.systemPrompt ?? existing?.systemPrompt ?? ""),
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
+        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
         ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
         ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
         ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
         ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
         ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
         ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
-        ...(p.contextRules ? { contextRules: p.contextRules as AgentProfile["contextRules"] } : {}),
         ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
         ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
-        ...(typeof p.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: p.monthlyBudgetUsd } : {}),
       });
     } else if (conflict.entityType === "project") {
       const existing = store.workspace.listProjects(true).find((proj) => proj.id === conflict.entityId)
@@ -1304,7 +1311,6 @@ export function resolveWorkspaceSyncConflict(
         kind: (p.kind as QuickAction["kind"]) ?? existing?.kind ?? "agent_prompt",
         ...(typeof p.slashSlug === "string" ? { slashSlug: p.slashSlug } : {}),
         defaultMode: (p.defaultMode as QuickAction["defaultMode"]) ?? existing?.defaultMode ?? "chat",
-        ...(existing?.agentId ? { agentId: existing.agentId } : {}),
         promptTemplate: String(p.promptTemplate ?? ""),
         autoSend: Boolean(p.autoSend),
         showInLauncher: Boolean(p.showInLauncher),
@@ -1386,36 +1392,11 @@ export function resolveWorkspaceSyncConflict(
     message = `已采用「${conflict.sourceDeviceName}」的版本更新「${conflict.entityName}」。`;
   } else {
     // keep_both: preserve local original AND materialize remote as a cleanly named copy
-    if (!conflict.canKeepBoth) {
+    if (!conflict.canKeepBoth || conflict.entityType === "agent") {
       throw new Error("该类型实体因标识唯一暂不支持双份共存，请选择「保留本机」或「采用远端」。");
     }
     const p = conflict.remotePayload;
-    if (conflict.entityType === "agent") {
-      const existingNames = new Set(store.workspace.listAgents(true).map((a) => a.name));
-      let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
-      let idx = 2;
-      while (existingNames.has(copyName)) {
-        copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag} ${idx}）`;
-        idx += 1;
-      }
-      const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
-      store.workspace.upsertAgent({
-        ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        name: copyName,
-        ...(typeof p.roleTitle === "string" ? { roleTitle: p.roleTitle } : {}),
-        ...(typeof p.description === "string" ? { description: p.description } : {}),
-        systemPrompt: String(p.systemPrompt ?? ""),
-        ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
-        ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
-        ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
-        ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
-        ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
-        ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
-        ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
-        ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
-      });
-    } else if (conflict.entityType === "project") {
+    if (conflict.entityType === "project") {
       const existingNames = new Set(store.workspace.listProjects(true).map((proj) => proj.name));
       let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
       let idx = 2;
@@ -1571,8 +1552,7 @@ function filterShardByTombstones(
 
 /**
  * Multi-Cloud Sharded Incremental Sync Engine:
- * - Supports iCloud, Nutstore (WebDAV / folder), Dropbox, Self-Hosted (WebDAV / folder / Git),
- *   plus the reserved `keyline_cloud` driver slot.
+ * - Supports iCloud, Nutstore (WebDAV / folder), Dropbox, and Self-Hosted (WebDAV / folder / Git).
  * - Writes strictly under `devices/<deviceId>/` so concurrent devices never overwrite each other.
  * - Content-hash (SHA-256) diffing skips unchanged files, keeping Nutstore free-tier traffic minimal.
  * - Syncs B-tier matters/conversations/documents, deletion tombstones, optional E2EE secrets vault,

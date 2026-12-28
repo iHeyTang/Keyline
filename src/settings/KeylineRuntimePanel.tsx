@@ -1,16 +1,18 @@
 import type { ReactNode } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
+import { formatMediaKindLabel, type MediaCatalogSnapshot, type OfficialMediaKind } from "../../packages/agent/media-provenance.ts";
 import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { weeklyResetLabel } from "../shared/ai-allowance";
-import { useI18n } from "../shared/i18n";
+import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
+import { formatDateTime, useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
-export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, resetText, refreshIcon }: {
+export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy, onRefresh, resetText, refreshIcon }: {
   provider: RuntimeProviderRecord;
   quota?: RuntimeQuotaSnapshot;
   auth?: RuntimeAuthStateInfo;
+  mediaCatalog?: MediaCatalogSnapshot | null;
   busy: boolean;
   onRefresh: () => Promise<void>;
   resetText: string;
@@ -18,13 +20,43 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
 }) {
   const { tr } = useI18n();
   const ready = provider.available && auth?.status !== "unauthenticated";
+  const enabledMediaKinds: OfficialMediaKind[] = mediaCatalog?.available
+    ? ([
+        mediaCatalog.images.enabled ? "image" : null,
+        mediaCatalog.videos.enabled ? "video" : null,
+        mediaCatalog.music.enabled ? "music" : null,
+        mediaCatalog.speech.enabled ? "speech" : null,
+      ].filter((k): k is OfficialMediaKind => k !== null))
+    : [];
   const live = ready && quota?.coverage === "live_quota";
   const tokens = live ? quota.windows.find(win => win.id === "weekly-tokens" || win.id === "daily-tokens") : undefined;
+  const prepaid = live ? quota.prepaid : undefined;
   const weekly = tokens?.id === "weekly-tokens";
   const requests = live ? quota.todayModelRequests : undefined;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
   const refreshLabel = tr("刷新额度", "Refresh quota");
+  const exhausted = prepaid
+    ? prepaid.balanceTokens === 0
+    : tokens?.remaining === 0;
+  const bonusDetail = prepaid && prepaid.bonusCny > 0
+    ? prepaid.paidCny > 0
+      ? prepaid.nextBonusExpiresAt
+        ? tr("充值 {paid} · 赠送 {bonus}（{time} 到期）", "Paid {paid} · Bonus {bonus} (expires {time})", {
+          paid: formatCny(prepaid.paidCny),
+          bonus: formatCny(prepaid.bonusCny),
+          time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+        })
+        : tr("充值 {paid} · 赠送 {bonus}", "Paid {paid} · Bonus {bonus}", {
+          paid: formatCny(prepaid.paidCny),
+          bonus: formatCny(prepaid.bonusCny),
+        })
+      : prepaid.nextBonusExpiresAt
+        ? tr("赠送额度 · {time} 到期", "Bonus · Expires {time}", {
+          time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+        })
+        : tr("赠送额度", "Bonus credit")
+    : null;
   return (
     <div className="rt-installed-row rt-ai-panel">
       <div className="rt-installed-main">
@@ -32,6 +64,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
         <div className="rt-installed-title-line">
           <span className="rt-installed-name">{provider.name}</span>
           <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
+          {ready && enabledMediaKinds.length > 0 && (
+            <span className="rt-badge" data-tone="muted">
+              {enabledMediaKinds.map((k) => formatMediaKindLabel(k, tr)).join(" · ")}
+            </span>
+          )}
           <Tooltip content={keylineAiDisclosure()} placement="up" renderAnchor={props => (
             <button {...props} type="button" className="rt-quota-icon-btn" aria-label={keylineAiDisclosure()}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
@@ -39,7 +76,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
               </svg>
             </button>
           )} />
-          {tokens?.remaining === 0 && <span className="rt-badge" data-tone="warn">{tr("额度已用完", "Limit reached")}</span>}
+          {exhausted && (
+            <span className="rt-badge" data-tone="warn">
+              {prepaid ? tr("余额不足", "Low balance") : tr("额度已用完", "Limit reached")}
+            </span>
+          )}
         </div>
         {!ready
           ? <KeylineAiAccess compact provider={provider} auth={auth} refreshing={busy} onRefresh={onRefresh} />
@@ -51,7 +92,17 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
               )} />
             </div>}
       </div>
-      {tokens ? (
+      {prepaid ? (
+        <div className="rt-ai-balance">
+          <div className="rt-ai-balance-head">
+            <span className="rt-ai-balance-label">{tr("余额", "Balance")}</span>
+            {bonusDetail && <span className="rt-ai-balance-meta">{bonusDetail}</span>}
+          </div>
+          <strong className="rt-ai-balance-value" data-tone={exhausted ? "danger" : "ok"}>
+            {formatCny(prepaid.balanceCny)}
+          </strong>
+        </div>
+      ) : tokens ? (
         <div className="rt-quota-strip">
           <div className="rt-quota-head">
             <span className="rt-quota-head-label">{tr("剩余额度", "Remaining quota")}</span>
@@ -70,10 +121,16 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
       ) : ready && <span className="rt-installed-meta">{busy ? tr("正在读取额度…", "Loading quota…") : tr("额度暂不可用", "Quota unavailable")}</span>}
       {ready && quota?.rateLimitAlert && !quota.limitReached && <div className="rt-quota-alert">{quota.rateLimitAlert.message}</div>}
       {local && (ready || local.monthRuns > 0 || local.todayRuns > 0) && (
-        <div className="rt-quota-metrics rt-ai-runs">
-          <span className="rt-metric-k">{tr("本机运行", "Local runs")}</span>
-          <span>{tr("今日 {n} 次", "Today {n}", { n: count(local.todayRuns) })}</span>
-          <span>{tr("本月 {n} 次", "This month {n}", { n: count(local.monthRuns) })}</span>
+        <div className="rt-quota-footer rt-ai-footer">
+          <div className="rt-quota-metrics rt-ai-runs">
+            <span className="rt-metric-k rt-ai-runs-label">{tr("本机运行", "Local runs")}</span>
+            <span className="rt-metric-item">
+              <span className="rt-metric-v">{tr("今日 {n} 次", "Today {n}", { n: count(local.todayRuns) })}</span>
+            </span>
+            <span className="rt-metric-item">
+              <span className="rt-metric-v">{tr("本月 {n} 次", "This month {n}", { n: count(local.monthRuns) })}</span>
+            </span>
+          </div>
           {requests != null && (
             <span className="rt-ai-requests" title={tr("一次运行可能请求模型多次。", "One run may make multiple model requests.")}>
               {tr("今日模型请求 {n} 次", "Model requests today {n}", { n: count(requests) })}

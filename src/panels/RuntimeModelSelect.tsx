@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
+  ReasoningEffortLevel,
   RuntimeModelCatalog,
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+import {
+  clampReasoningEffortForModel,
+  formatDefaultReasoningEffortLabel,
+  formatReasoningEffortLabel,
+  providerSupportsReasoningEffort,
+  readProviderReasoningEffort,
+  resolveModelReasoningEffortSpec,
+  type ModelReasoningEffortSpec,
+} from "../../packages/agent/reasoning-effort.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
@@ -26,6 +36,11 @@ import { tr, useI18n } from "../shared/i18n";
 
 const catalogCache = new Map<string, RuntimeModelCatalog>();
 
+// These model lists can change when the user signs in without a CLI upgrade.
+function hasAccountScopedModels(provider?: RuntimeProviderRecord): boolean {
+  return isKeylineRuntime(provider) || findRuntimeCatalogEntry(provider)?.preset === "codebuddy";
+}
+
 function cacheKeyFor(provider: RuntimeProviderRecord): string {
   return `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
 }
@@ -43,6 +58,11 @@ function catalogSourceSubtitle(
   }
   if (!catalog) return tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…");
   const count = catalog.models.length;
+  if (catalog.note && findRuntimeCatalogEntry(provider)?.preset === "codebuddy") {
+    return tr(catalog.note, count
+      ? "Showing local models. Refresh after signing in to WorkBuddy to check your account’s models."
+      : "Couldn’t load WorkBuddy models. Refresh, use the default, or enter a model ID.");
+  }
   if (catalog.source === "live_cli") {
     return tr(
       "来自本机 {provider} 实时检测 · 共 {count} 个可用模型",
@@ -75,6 +95,8 @@ function RuntimeModelChoices({
   catalog,
   loading,
   loadFailed,
+  allowDefault = true,
+  excludedModelIds,
   onRefresh,
   onSelect,
   onCommit,
@@ -84,6 +106,8 @@ function RuntimeModelChoices({
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
   loadFailed: boolean;
+  allowDefault?: boolean;
+  excludedModelIds?: readonly string[];
   onRefresh: () => void;
   onSelect: (modelId: string) => void;
   onCommit: (modelId: string) => void;
@@ -98,9 +122,18 @@ function RuntimeModelChoices({
   }, []);
 
   const builtin = isKeylineRuntime(provider);
-  const models: RuntimeModelOption[] = catalog?.providerId === provider.id ? catalog.models : [];
+  const excludedSet = useMemo(
+    () => new Set((excludedModelIds ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean)),
+    [excludedModelIds],
+  );
+  const models: RuntimeModelOption[] = useMemo(() => {
+    const raw = catalog?.providerId === provider.id ? catalog.models : [];
+    if (excludedSet.size === 0) return raw;
+    return raw.filter((m) => !excludedSet.has(m.id.trim().toLowerCase()));
+  }, [catalog, provider.id, excludedSet]);
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
+  const queryExcluded = Boolean(normalizedQuery && excludedSet.has(normalizedQuery));
 
   const filteredModels = useMemo(() => {
     if (!normalizedQuery) return models;
@@ -152,7 +185,7 @@ function RuntimeModelChoices({
               if (e.key !== "Enter") return;
               e.preventDefault();
               const target = runtimeModelFromSearch(provider, filteredModels, trimmedQuery);
-              if (target) onCommit(target);
+              if (target && !excludedSet.has(target.trim().toLowerCase())) onCommit(target);
             }}
           />
           {query && (
@@ -201,7 +234,7 @@ function RuntimeModelChoices({
       {subtitle && <div className="pp-em-model-caption" title={subtitle}>{subtitle}</div>}
 
       <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
-        {!trimmedQuery && !defaultUnavailable && (
+        {allowDefault && !trimmedQuery && !defaultUnavailable && (
           <button
             type="button"
             role="option"
@@ -252,7 +285,9 @@ function RuntimeModelChoices({
         {filteredModels.map((model) => {
           const isSelected = selectedId === model.id;
           const showIdTag = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
-          const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
+          const isDefaultTag = catalog?.configuredDefault
+            ? catalog.configuredDefault === model.id
+            : Boolean(model.isDefault);
           return (
             <button
               key={model.id}
@@ -283,7 +318,7 @@ function RuntimeModelChoices({
           );
         })}
 
-        {!builtin && trimmedQuery && !exactMatch && (
+        {!builtin && trimmedQuery && !exactMatch && !queryExcluded && (
           <button
             type="button"
             role="option"
@@ -328,13 +363,13 @@ function compactEngineVersion(raw?: string): string {
   return match ? `v${match[1]}` : raw.trim().slice(0, 18);
 }
 
-function useRuntimeModelCatalog(
+export function useRuntimeModelCatalog(
   provider: RuntimeProviderRecord | undefined,
 ) {
   const builtin = isKeylineRuntime(provider);
-  // The cloud catalog is scoped to the signed-in account and can change independently of the CLI version.
+  const accountScoped = hasAccountScopedModels(provider);
   const enabled = provider && isExternalRuntimeProvider(provider) && (!builtin || provider.available);
-  const cacheKey = provider && enabled && !builtin ? cacheKeyFor(provider) : undefined;
+  const cacheKey = provider && enabled && !accountScoped ? cacheKeyFor(provider) : undefined;
   const providerId = enabled ? provider.id : undefined;
   const [catalog, setCatalog] = useState<RuntimeModelCatalog | null>(() => (
     cacheKey ? catalogCache.get(cacheKey) ?? null : null
@@ -371,7 +406,7 @@ function useRuntimeModelCatalog(
     });
   }, [providerId, cacheKey, builtin]);
 
-  const checkedAt = builtin ? provider?.lastCheckedAt : undefined;
+  const checkedAt = accountScoped ? provider?.lastCheckedAt : undefined;
   useEffect(() => {
     fetchCatalog(false);
     return () => { requestSeq.current++; };
@@ -385,6 +420,9 @@ export function RuntimeModelSelect({
   value,
   onChange,
   onStaleModel,
+  allowDefault = true,
+  excludedModelIds,
+  emptyLabel,
   trailingAction,
   statusHint,
   statusTone,
@@ -393,6 +431,9 @@ export function RuntimeModelSelect({
   value: string;
   onChange: (modelId: string) => void;
   onStaleModel?: (id: string | null) => void;
+  allowDefault?: boolean;
+  excludedModelIds?: readonly string[];
+  emptyLabel?: string;
   trailingAction?: ReactNode;
   statusHint?: string;
   statusTone?: "ready" | "warn";
@@ -402,7 +443,10 @@ export function RuntimeModelSelect({
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(provider);
 
   const builtin = isKeylineRuntime(provider);
-  const { id: selectedId, label: activeText, stale } = runtimeModelChoice(provider, catalog, value);
+  const { id: selectedId, label: resolvedText, stale } = runtimeModelChoice(provider, catalog, value);
+  const activeText = !selectedId && !allowDefault
+    ? (emptyLabel ?? tr("请选择具体模型", "Select a specific model"))
+    : resolvedText;
 
   useEffect(() => {
     if (catalog?.models.length) onStaleModel?.(stale ? selectedId : null);
@@ -411,11 +455,16 @@ export function RuntimeModelSelect({
   if (!provider || !isExternalRuntimeProvider(provider) || (builtin && !provider.available)) return null;
 
   const select = (id: string) => {
+    if (!allowDefault && !id.trim()) return;
     if (runtimeModelChoice(provider, catalog, id).invalid) return;
     onChange(id);
     setOpen(false);
   };
-  const modelCount = catalog?.models.length ?? 0;
+  const excludedCount = (excludedModelIds ?? []).length;
+  const availableModels = excludedCount > 0 && catalog?.models
+    ? catalog.models.filter((m) => !excludedModelIds!.some((ex) => ex.trim().toLowerCase() === m.id.trim().toLowerCase()))
+    : (catalog?.models ?? []);
+  const modelCount = availableModels.length;
   const metaBadge = loading && modelCount === 0
     ? tr("加载中…", "Loading…")
     : modelCount > 0
@@ -435,7 +484,7 @@ export function RuntimeModelSelect({
             : tr("点击选择 {provider} 使用的模型", "Click to select model for {provider}", { provider: providerDisplayLabel(provider) })
         }
         onClick={() => {
-          if (builtin && !loading) fetchCatalog(true);
+          if (hasAccountScopedModels(provider) && !loading) fetchCatalog(true);
           setOpen(true);
         }}
       >
@@ -473,6 +522,8 @@ export function RuntimeModelSelect({
               catalog={catalog}
               loading={loading}
               loadFailed={loadFailed}
+              allowDefault={allowDefault}
+              excludedModelIds={excludedModelIds}
               onRefresh={() => fetchCatalog(true)}
               onSelect={select}
               onCommit={select}
@@ -484,11 +535,39 @@ export function RuntimeModelSelect({
   );
 }
 
+export interface RuntimeEngineModelExtras {
+  reasoningEffort?: ReasoningEffortLevel | "";
+}
+
+function buildEffortSelectOptions(params: {
+  spec: ModelReasoningEffortSpec;
+  engineEffort?: ReasoningEffortLevel;
+  locale: "zh" | "en";
+}): Array<{ value: ReasoningEffortLevel | ""; label: string; description?: string }> {
+  const { spec, engineEffort, locale } = params;
+  const defaultLabel = formatDefaultReasoningEffortLabel({
+    engineEffort,
+    modelDefaultEffort: spec.defaultEffort,
+    scope: "partner",
+    locale,
+  });
+  return [
+    { value: "", label: defaultLabel },
+    ...spec.supported.map((level) => ({
+      value: level,
+      label: formatReasoningEffortLabel(level, locale),
+      ...(spec.descriptions?.[level] ? { description: spec.descriptions[level] } : {}),
+    })),
+  ];
+}
+
 function RuntimeEngineModelModal({
   open,
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
+  showReasoningControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
@@ -499,13 +578,21 @@ function RuntimeEngineModelModal({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
+  showReasoningControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onApply: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onApply: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onClose: () => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
     [providers],
@@ -515,6 +602,7 @@ function RuntimeEngineModelModal({
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
   }));
+  const [pendingEffort, setPendingEffort] = useState<ReasoningEffortLevel | "">(reasoningEffort);
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -532,7 +620,8 @@ function RuntimeEngineModelModal({
     setPendingProviderId(initialId);
     setPendingPinned(pinProviderSlot);
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
-  }, [open, providerId, modelId, pinProviderSlot, externalProviders, pendingProviderId]);
+    setPendingEffort(reasoningEffort);
+  }, [open, providerId, modelId, reasoningEffort, pinProviderSlot, externalProviders, pendingProviderId]);
 
   const engineGroups = useMemo(() => {
     const groups = groupRuntimeProvidersByEngine(externalProviders);
@@ -565,20 +654,45 @@ function RuntimeEngineModelModal({
   const builtin = isKeylineRuntime(pendingProvider);
   const { label: previewModelText, invalid } = runtimeModelChoice(pendingProvider, catalog, pendingModel);
 
+  const pendingEffortSpec = useMemo(() => {
+    if (!pendingProvider) return { supported: [] };
+    return resolveModelReasoningEffortSpec({
+      provider: pendingProvider,
+      modelId: pendingModel || undefined,
+      catalog,
+    });
+  }, [pendingProvider, pendingModel, catalog]);
+
+  const effectivePendingEffort: ReasoningEffortLevel | "" = useMemo(() => {
+    if (!pendingEffort) return "";
+    return clampReasoningEffortForModel(pendingEffort, pendingEffortSpec.supported) ?? "";
+  }, [pendingEffort, pendingEffortSpec.supported]);
+
   const setPendingModel = (nextModel: string) => {
     if (!pendingProvider) return;
     setModelByProvider((prev) => ({ ...prev, [pendingProvider.id]: nextModel }));
   };
 
   const commitSelection = (overrideModel?: string) => {
-    const choice = runtimeModelChoice(pendingProvider, catalog, overrideModel ?? pendingModel);
+    const targetRawModel = overrideModel ?? pendingModel;
+    const choice = runtimeModelChoice(pendingProvider, catalog, targetRawModel);
     if (!pendingProvider || (builtin && !pendingProvider.available) || choice.invalid) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
     const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
     const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
     const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
     const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
-    onApply(targetId, choice.id, nextPinned);
+    const commitSpec = resolveModelReasoningEffortSpec({
+      provider: pendingProvider,
+      modelId: choice.id || undefined,
+      catalog,
+    });
+    const nextEffort = !pendingEffort
+      ? ""
+      : (clampReasoningEffortForModel(pendingEffort, commitSpec.supported) ?? "");
+    onApply(targetId, choice.id, nextPinned, {
+      ...(showReasoningControl ? { reasoningEffort: nextEffort } : {}),
+    });
     onClose();
   };
 
@@ -595,6 +709,16 @@ function RuntimeEngineModelModal({
     return providerDisplayLabel(pendingProvider);
   })();
 
+  const pendingEngineEffort = readProviderReasoningEffort(pendingProvider);
+  const effortOptions = buildEffortSelectOptions({
+    spec: pendingEffortSpec,
+    engineEffort: pendingEngineEffort,
+    locale: shortLocale,
+  });
+  const footerAxisSuffix = showReasoningControl && pendingEffortSpec.supported.length > 0 && effectivePendingEffort
+    ? tr(" · 思考：{level}", " · Reasoning: {level}", { level: formatReasoningEffortLabel(effectivePendingEffort, shortLocale) })
+    : "";
+
   return (
     <Modal
       open
@@ -603,13 +727,13 @@ function RuntimeEngineModelModal({
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
-          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}`}>
+          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}${footerAxisSuffix}`}>
             <span className="pp-em-footer-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={pendingProvider} size={13} />
             </span>
             <span className="pp-em-footer-engine">{pendingEngineLabel}</span>
             <span className="pp-em-footer-sep" aria-hidden="true">·</span>
-            <span className="pp-em-footer-model">{previewModelText}</span>
+            <span className="pp-em-footer-model">{`${previewModelText}${footerAxisSuffix}`}</span>
           </div>
           <div className="pp-em-footer-actions">
             <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
@@ -774,17 +898,55 @@ function RuntimeEngineModelModal({
             <KeylineAiAccess provider={pendingProvider} onRefresh={() => onDiscoverCli?.()} refreshing={probingCli} />
           )}
           {(!builtin || pendingProvider.available) && (
-            <RuntimeModelChoices
-              key={pendingProvider.id}
-              provider={pendingProvider}
-              value={pendingModel}
-              catalog={catalog}
-              loading={loading}
-              loadFailed={loadFailed}
-              onRefresh={() => fetchCatalog(true)}
-              onSelect={setPendingModel}
-              onCommit={commitSelection}
-            />
+            <>
+              <RuntimeModelChoices
+                key={pendingProvider.id}
+                provider={pendingProvider}
+                value={pendingModel}
+                catalog={catalog}
+                loading={loading}
+                loadFailed={loadFailed}
+                onRefresh={() => fetchCatalog(true)}
+                onSelect={setPendingModel}
+                onCommit={commitSelection}
+              />
+              {showReasoningControl && providerSupportsReasoningEffort(pendingProvider) && (
+                <div className="pp-em-axis-bar">
+                  {pendingEffortSpec.supported.length > 0 ? (
+                    <>
+                      <div className="pp-em-axis-copy">
+                        <span className="pp-em-axis-label">{tr("思考深度", "Reasoning Effort")}</span>
+                        <span className="pp-em-axis-hint">
+                          {tr("默认沿用模型原生设置", "Uses the model's native default")}
+                        </span>
+                      </div>
+                      <CapsuleSelect
+                        className="pp-set-select pp-em-axis-select"
+                        variant="compact"
+                        aria-label={tr("思考深度", "Reasoning Effort")}
+                        selectedLabel={effortOptions.find((o) => o.value === effectivePendingEffort)?.label ?? effortOptions[0]!.label}
+                        value={effectivePendingEffort}
+                        onChange={(e) => setPendingEffort(e.target.value as ReasoningEffortLevel | "")}
+                      >
+                        {effortOptions.map((opt) => (
+                          <option
+                            key={opt.value || "default"}
+                            value={opt.value}
+                            data-description={opt.description}
+                          >
+                            {opt.label}
+                          </option>
+                        ))}
+                      </CapsuleSelect>
+                    </>
+                  ) : (
+                    <span className="pp-em-axis-muted">
+                      {tr("当前所选模型不支持独立调节思考深度", "Independent reasoning effort is not supported by the selected model")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -796,6 +958,8 @@ export function RuntimeEngineModelField({
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
+  showReasoningControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
@@ -805,13 +969,21 @@ export function RuntimeEngineModelField({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
+  showReasoningControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onChange: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onStaleModel?: (id: string | null) => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const [open, setOpen] = useState(false);
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
@@ -830,7 +1002,7 @@ export function RuntimeEngineModelField({
     [engineGroups, selectedProvider?.id],
   );
   const builtin = isKeylineRuntime(selectedProvider);
-  const { catalog } = useRuntimeModelCatalog(open && builtin ? undefined : selectedProvider);
+  const { catalog } = useRuntimeModelCatalog(open && hasAccountScopedModels(selectedProvider) ? undefined : selectedProvider);
   const choice = runtimeModelChoice(selectedProvider, catalog, modelId);
   useEffect(() => {
     if (catalog?.models.length) onStaleModel?.(choice.stale ? choice.id : null);
@@ -868,8 +1040,21 @@ export function RuntimeEngineModelField({
 
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
   const ver = selectedProvider && !builtin ? compactEngineVersion(selectedProvider.detectedVersion) : "";
+  const selectedEffortSpec: ModelReasoningEffortSpec = selectedProvider
+    ? resolveModelReasoningEffortSpec({
+        provider: selectedProvider,
+        modelId: choice.id || undefined,
+        catalog,
+      })
+    : { supported: [] };
+  const effectiveEffort: ReasoningEffortLevel | "" = reasoningEffort
+    ? (clampReasoningEffortForModel(reasoningEffort, selectedEffortSpec.supported) ?? "")
+    : "";
+  const effortSummarySuffix = showReasoningControl && effectiveEffort
+    ? tr(" · 思考：{level}", " · Reasoning: {level}", { level: formatReasoningEffortLabel(effectiveEffort, shortLocale) })
+    : "";
   const modelText = selectedProvider
-    ? choice.label
+    ? `${choice.label}${effortSummarySuffix}`
     : tr("选择执行引擎与模型", "Choose a runtime and model");
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
@@ -953,6 +1138,8 @@ export function RuntimeEngineModelField({
           providers={externalProviders}
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
+          reasoningEffort={effectiveEffort}
+          showReasoningControl={showReasoningControl}
           pinProviderSlot={pinProviderSlot}
           probingCli={probingCli}
           onDiscoverCli={onDiscoverCli}

@@ -8,20 +8,17 @@ import {
   type ConnectorPlatform,
   type ConnectorPlatformMeta,
   type ConnectorSidecarSource,
-  type ExternalConnectorPlatform,
   type PluginConnectorContribution,
 } from "./types.ts";
 
-
-
 export function getBuiltinPlatformMeta(platform: BuiltinConnectorPlatform): ConnectorPlatformMeta {
-  return BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(p=>p.platform===platform)!;
+  return BUILTIN_CONNECTOR_PLATFORM_CATALOG.find((p) => p.platform === platform)!;
 }
 
 export function buildExternalPlatformMeta(
   manifest: KeylinePluginManifest,
   connector: PluginConnectorContribution,
-  platform: ExternalConnectorPlatform,
+  platform: ConnectorPlatform,
   iconDataUrl?: string,
   sidecarInstalled?: boolean,
   sidecarSource?: ConnectorSidecarSource,
@@ -43,6 +40,8 @@ export function buildExternalPlatformMeta(
     badges.push(caps.ingestion.includes("push_ws") ? "长连接" : "定时拉取");
   }
 
+  const isReservedOfficialPlatform = !platform.startsWith("ext:");
+
   return {
     platform,
     name: manifest.name,
@@ -51,9 +50,19 @@ export function buildExternalPlatformMeta(
     tagline: manifest.tagline,
     capabilities: badges.slice(0, 4),
     role: connector.role,
-    canSendProactive: connector.role === "im_chat" && caps.outbound.canSendProactive,
+    canSendProactive: connector.canSendProactive ?? (connector.role === "im_chat" && caps.outbound.canSendProactive),
+    ...(connector.pushAliases?.length ? { pushAliases: connector.pushAliases } : {}),
+    ...(connector.channelAliases?.length ? { channelAliases: connector.channelAliases } : {}),
+    ...(connector.legacyConfigSecrets?.length ? { legacyConfigSecrets: connector.legacyConfigSecrets } : {}),
+    ...(connector.defaultPushTarget ? { defaultPushTarget: connector.defaultPushTarget } : {}),
+    ...(connector.verifySendsMessage !== undefined ? { verifySendsMessage: connector.verifySendsMessage } : {}),
+    ...(connector.identityField ? { identityField: connector.identityField } : {}),
+    ...(connector.typingIndicator !== undefined ? { typingIndicator: connector.typingIndicator } : {}),
+    ...(connector.shortQrPoll !== undefined ? { shortQrPoll: connector.shortQrPoll } : {}),
     identities: caps.identities,
     isBuiltin: false,
+    ...(manifest.contributes.connectorUi ? { hasConnectorUi: true } : {}),
+    ...(isReservedOfficialPlatform ? { legacyFlatConfig: true } : {}),
     ...(iconDataUrl ? { iconDataUrl } : {}),
     supportsQrOnboarding,
     supportsRemoteApproval,

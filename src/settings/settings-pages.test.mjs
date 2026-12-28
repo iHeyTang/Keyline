@@ -13,7 +13,7 @@ const { outputFiles } = await build({
       'export { NotificationsPreferences } from "./NotificationsPreferences";',
       'export { GeneralPreferences } from "./GeneralPreferences";',
       'export { ShortcutPreferences } from "./ShortcutPreferences";',
-      'export { AccountSettings } from "./AccountSettings";',
+      'export { AccountSettings, loadAccountCloudStatus } from "./AccountSettings";',
       'export { RuntimeEngineFailoverModal } from "./RuntimeEngineFailoverModal";',
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
     ].join("\n"),
@@ -27,7 +27,7 @@ const { outputFiles } = await build({
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
-const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings } = module.exports;
+const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -35,8 +35,9 @@ test("backup model pickers follow engine keys, support old policies and respect 
     name: preset,
     provider: { id: `rt:${preset}`, name: preset, kind: "cli_process", preset, available: preset !== "keyline" },
   }));
+  const mainProvider = { id: "rt:agy", name: "Antigravity", kind: "cli_process", preset: "agy", available: true };
   const render = (backupModels) => renderToStaticMarkup(createElement(module.exports.RuntimeEngineFailoverModal, {
-    choices, engineName: "Antigravity", quotaReadable: true,
+    choices, engineKey: "preset:agy", engineName: "Antigravity", mainProvider, quotaReadable: true,
     policy: { backupEngineKeys: ["preset:claude", "preset:codex", "preset:keyline"], reservePercent: 10, backupModels },
   }));
   const original = render();
@@ -45,6 +46,44 @@ test("backup model pickers follow engine keys, support old policies and respect 
   const saved = render({ "preset:codex": "codex-model", "preset:claude": "claude-model" });
   assert.match(saved, /1\. claude[\s\S]*claude-model[\s\S]*2\. codex[\s\S]*codex-model/);
   assert.equal(saved.match(/class="pp-model-picker-trigger"/g)?.length, 2);
+
+  // Unified multi-rule policy with specific source models, same-engine backup model, and multiple models on same backup engine
+  const multiRuleHtml = renderToStaticMarkup(createElement(module.exports.RuntimeEngineFailoverModal, {
+    choices, engineKey: "preset:agy", engineName: "Antigravity", mainProvider, quotaReadable: true,
+    policy: {
+      backupEngineKeys: ["preset:codex"],
+      reservePercent: 20,
+      rules: [
+        {
+          id: "claude-group",
+          sourceModels: ["claude-opus-4-6", "claude-sonnet-4-6"],
+          backups: [
+            { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+            { engineKey: "preset:codex", model: "gpt-5.4" },
+            { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+          ],
+          reservePercent: 20,
+        },
+        {
+          id: "gemini-group",
+          sourceModels: ["gemini-2.5-pro"],
+          backups: [
+            { engineKey: "preset:agy", model: "gemini-2.5-flash" },
+          ],
+          reservePercent: 15,
+        },
+      ],
+    },
+  }));
+  assert.match(multiRuleHtml, /Antigravity（当前引擎）|Antigravity \(Current Engine\)/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="ungrouped"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:claude-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:gemini-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="new-group"/);
+  assert.match(multiRuleHtml, /claude-opus-4-6[\s\S]*claude-sonnet-4-6/);
+  assert.match(multiRuleHtml, /1\.[\s\S]*Antigravity[\s\S]*gemini-2\.5-pro[\s\S]*2\.[\s\S]*codex[\s\S]*gpt-5\.4[\s\S]*3\.[\s\S]*codex[\s\S]*gpt-5\.4-mini/);
+  assert.match(multiRuleHtml, /gemini-2\.5-flash/);
+  assert.equal(multiRuleHtml.match(/class="pp-model-picker-trigger"/g)?.length, 4);
 });
 
 test("general settings exposes startup, send behavior, language, updates, and logs before native status arrives", () => {
@@ -87,6 +126,9 @@ test("pet and island retain display controls and link to notification settings w
     assert.match(html, /当前隐藏|On · (Desktop Pet|Dynamic Island) hidden/);
     assert.doesNotMatch(html, /id="(desktop-pet-bubble-notifications|desktop-notifications-enabled|dynamic-island-alerts)"|测试通知|Send Test/);
   }
+  const islandHtml = renderToStaticMarkup(createElement(DynamicIslandSettings, { onOpenNotifications() {} }));
+  assert.ok(islandHtml.includes('id="dynamic-island-quota-engine"'));
+  assert.match(islandHtml, /自动跟随主力引擎|Auto-follow active engine/);
 });
 
 test("notifications provides one test action and unique destinations for all alert settings", () => {
@@ -101,10 +143,92 @@ test("notifications provides one test action and unique destinations for all ale
   }
 });
 
-test("account promotes access to the original device and backup keeps sync behind explicit navigation", () => {
-  const guest = renderToStaticMarkup(createElement(AccountSettings));
+test("account waits for snapshot before rendering guest prompt, and renders signed-in or guest state from initial snapshot", async () => {
+  const baseStatus = {
+    signedIn: false,
+    serverUrl: "https://keyline.iheytang.com",
+    defaultServerUrl: "https://keyline.iheytang.com",
+    deviceId: "dev-1",
+    deviceName: "MacBook Pro",
+    platform: "darwin",
+    arch: "arm64",
+    user: null,
+    wsStatus: "disconnected",
+    devices: [],
+    remotePendingApprovals: [],
+    oauthProviders: [],
+  };
+
+  // Before cloud status resolves, AccountSettings must show loading state instead of the guest login card.
+  const loading = renderToStaticMarkup(createElement(AccountSettings));
+  assert.match(loading, /正在读取 Keyline 账号|Loading Keyline Account/);
+  assert.doesNotMatch(loading, /登录 \/ 注册 Keyline 账号|Sign In \/ Sign Up|登录 Keyline|Sign in to Keyline/);
+
+  // Explicit signed-out snapshot renders the guest card promoting access to the original device without legacy sync copy.
+  const guest = renderToStaticMarkup(createElement(AccountSettings, { initialCloudStatus: baseStatus }));
+  assert.match(guest, /登录 \/ 注册 Keyline 账号|Sign In \/ Sign Up/);
   assert.match(guest, /我的设备|My Devices/);
   assert.doesNotMatch(guest, /云同步|Cloud Sync|双向同步|two-way sync/i);
+
+  // Explicit signed-in snapshot renders account details immediately without loading or guest fallback.
+  const signedIn = renderToStaticMarkup(createElement(AccountSettings, {
+    initialCloudStatus: {
+      ...baseStatus,
+      signedIn: true,
+      wsStatus: "connected",
+      user: { id: "u-1", email: "alex@example.test", displayName: "Alex", plan: "free", region: "cn" },
+    },
+  }));
+  assert.match(signedIn, /Alex/);
+  assert.match(signedIn, /alex@example\.test/);
+  assert.doesNotMatch(signedIn, /登录 \/ 注册 Keyline 账号|Sign In \/ Sign Up|正在读取 Keyline 账号|Loading Keyline Account/);
+
+  // Two-phase loader fetches the local snapshot first when empty, then refreshes meta/devices.
+  const calls = [];
+  const applied = [];
+  await loadAccountCloudStatus({
+    hasSnapshot: () => false,
+    fetchStatus: async (args) => {
+      calls.push(args ?? null);
+      return args?.refreshDevices
+        ? { ...baseStatus, signedIn: true, wsStatus: "connected" }
+        : { ...baseStatus, signedIn: true, wsStatus: "connecting" };
+    },
+    onSnapshot: (status, source) => {
+      applied.push({ source, wsStatus: status.wsStatus });
+      return true;
+    },
+  });
+  assert.deepEqual(calls, [null, { refreshMeta: true, refreshDevices: true }]);
+  assert.deepEqual(applied, [
+    { source: "local", wsStatus: "connecting" },
+    { source: "refresh", wsStatus: "connected" },
+  ]);
+
+  // When a snapshot is already available (e.g. from parent state), skip the extra local fetch and refresh in background.
+  const seededCalls = [];
+  await loadAccountCloudStatus({
+    hasSnapshot: () => true,
+    fetchStatus: async (args) => {
+      seededCalls.push(args ?? null);
+      return { ...baseStatus, signedIn: true };
+    },
+    onSnapshot: () => true,
+  });
+  assert.deepEqual(seededCalls, [{ refreshMeta: true, refreshDevices: true }]);
+
+  // When onSnapshot returns false (unmounted / superseded), abort before starting the network refresh.
+  const abortedCalls = [];
+  await loadAccountCloudStatus({
+    hasSnapshot: () => false,
+    fetchStatus: async (args) => {
+      abortedCalls.push(args ?? null);
+      return baseStatus;
+    },
+    onSnapshot: () => false,
+  });
+  assert.deepEqual(abortedCalls, [null]);
+
   const page = target => renderToStaticMarkup(createElement(BackupAndDeeplinkPreferences, {location: {page: "backup", target}}));
   const backup = page();
   assert.ok(backup.indexOf("backup-manual") < backup.indexOf("backup-auto"));

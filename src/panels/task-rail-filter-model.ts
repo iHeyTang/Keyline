@@ -12,8 +12,10 @@ export interface TaskRailFilterAgentLike {
   name: string;
 }
 
+export type TaskRailSourceFilter = "all" | "manual" | "automated";
+
 export interface TaskRailFilterChip {
-  id: "project" | "agent";
+  id: "project" | "agent" | "source";
   label: string;
   color?: string;
   title?: string;
@@ -22,11 +24,12 @@ export interface TaskRailFilterChip {
 export function countActiveTaskRailFilters(
   projectFilter: string,
   agentFilter: string,
-  options?: { ignoreProject?: boolean },
+  options?: { ignoreProject?: boolean; sourceFilter?: TaskRailSourceFilter },
 ): number {
   let count = 0;
   if (!options?.ignoreProject && projectFilter && projectFilter !== "all") count += 1;
   if (agentFilter && agentFilter !== "all") count += 1;
+  if (options?.sourceFilter && options.sourceFilter !== "all") count += 1;
   return count;
 }
 
@@ -38,12 +41,14 @@ export function toggleTaskRailFilterValue(currentValue: string, nextValue: strin
 export function buildTaskRailFilterChips({
   projectFilter,
   agentFilter,
+  sourceFilter = "all",
   selectedProject,
   activeFilterAgent,
   hideProjectChip = false,
 }: {
   projectFilter: string;
   agentFilter: string;
+  sourceFilter?: TaskRailSourceFilter;
   selectedProject?: TaskRailFilterProjectLike | null;
   activeFilterAgent?: TaskRailFilterAgentLike | null;
   hideProjectChip?: boolean;
@@ -74,6 +79,20 @@ export function buildTaskRailFilterChips({
       id: "agent",
       label: activeFilterAgent.name,
       title: tr("伙伴 · {name}", "Partner · {name}", { name: activeFilterAgent.name }),
+    });
+  }
+
+  if (sourceFilter === "manual") {
+    chips.push({
+      id: "source",
+      label: tr("手动任务", "Manual tasks"),
+      title: tr("仅显示手动发起与已接管的任务", "Show only manual and followed-up tasks"),
+    });
+  } else if (sourceFilter === "automated") {
+    chips.push({
+      id: "source",
+      label: tr("定时与自动化", "Scheduled & Automated"),
+      title: tr("仅显示定时与自动化触发的任务", "Show only scheduled and automated tasks"),
     });
   }
 

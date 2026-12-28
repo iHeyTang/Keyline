@@ -1,11 +1,12 @@
-import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getDeclaredMicroToolHostApiSpecs, getDeclaredMicroToolRequiredArgs } from "./plugins/plugin-extensions.ts";
 
 // Pass data only. The same wrappers are used in headless tools and A2UI.
 function providerMethods() {
-  return connectorProviders.flatMap(provider =>
-    (provider.microTools?.methods ?? []).map(({method}) => ({
-      method, keys: provider.microToolArgs?.[method] ?? [],
-    })));
+  const argsByMethod = new Map(getDeclaredMicroToolRequiredArgs());
+  return getDeclaredMicroToolHostApiSpecs().map(({ method }) => ({
+    method,
+    keys: argsByMethod.get(method) ?? [],
+  }));
 }
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -26,11 +27,19 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { applyA2UIMessages, normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UISurfaceState, type A2UIUserAction } from "./a2ui.ts";
+import {
+  A2UI_HOST_EFFECT_REQUIRED_PERMISSION,
+  validateA2UIResponse,
+  type A2UIValidationIssue,
+  type A2UIValidationReport,
+} from "./a2ui-catalog.ts";
 import { parseMaterialInput, type MaterialInput } from "./material-input.ts";
 import { parseToolRecommendation, type ToolRecommendation } from "./tool-recommendation.ts";
 import { assertAppVersionCompatible } from "./version-compat.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
+import { resolveExecutable } from "./runtime-adapter.ts";
+import { spawnRuntime } from "./runtime-command.ts";
 import {
   buildChecksumsDocument,
   createZipArchive,
@@ -236,21 +245,53 @@ const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 const FORBIDDEN_EXEC_COMMANDS = new Set([
   "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
-  "cmd", "cmd.exe", "powershell", "pwsh",
+  "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
   "sudo", "su", "doas", "osascript", "eval", "exec",
 ]);
+
+function normalizeExecCommandName(cmd: string): string {
+  return cmd.trim().toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/i, "");
+}
 
 const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
 const ALLOWED_TRIGGER_INTENTS = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
 
-const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = {
-  pick_data_source: "keyline:sources:read",
-  host_clipboard_read: "clipboard:read",
-  host_sample_color: "system:color-sampler",
-  host_decode_qr: "system:qr-decode",
-  host_search_files: "system:files-search",
-  host_open_path: "system:files-open",
-};
+const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = A2UI_HOST_EFFECT_REQUIRED_PERMISSION;
+
+function validateA2UITestRun(
+  initRes: A2UIResponse,
+  actionResult: A2UIResponse | undefined,
+  pushedUpdates: readonly A2UIResponse[],
+  declaredPermissions: ReadonlySet<string>,
+): A2UIValidationReport {
+  const errors: A2UIValidationIssue[] = [];
+  const warnings: A2UIValidationIssue[] = [];
+  let surface: A2UISurfaceState | null = null;
+
+  const inspect = (res: A2UIResponse, prefix: string) => {
+    const existingIds = surface ? new Set(Object.keys(surface.components)) : undefined;
+    const report = validateA2UIResponse(res, {
+      scope: "panel",
+      declaredPermissions,
+      existingComponentIds: existingIds,
+    });
+    for (const issue of report.errors) {
+      errors.push({ ...issue, path: `${prefix}.${issue.path}` });
+    }
+    for (const issue of report.warnings) {
+      warnings.push({ ...issue, path: `${prefix}.${issue.path}` });
+    }
+    surface = applyA2UIMessages(surface, res.messages);
+  };
+
+  inspect(initRes, "init");
+  if (actionResult) inspect(actionResult, "action");
+  for (let i = 0; i < pushedUpdates.length; i += 1) {
+    inspect(pushedUpdates[i]!, `update[${i}]`);
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}
 
 export function filterPermittedA2UIEffects(
   effects: readonly A2UIEffect[] | undefined,
@@ -375,7 +416,7 @@ function validateExecPolicy(raw: unknown): MicroToolExecPolicy | undefined {
       if (!SAFE_COMMAND_NAME_RE.test(cmd)) {
         throw new Error(`manifest.exec.commands 仅支持纯命令名，不允许路径或参数：${cmd}`);
       }
-      if (FORBIDDEN_EXEC_COMMANDS.has(cmd.toLowerCase())) {
+      if (FORBIDDEN_EXEC_COMMANDS.has(normalizeExecCommandName(cmd))) {
         throw new Error(`安全策略禁止在 exec.commands 中直接声明通用 Shell 或提权命令：${cmd}（请改用包内脚本并在 exec.scripts 中声明）。`);
       }
       if (!commands.includes(cmd)) commands.push(cmd);
@@ -1315,6 +1356,7 @@ function supportsNodePermission(nodePath: string): Promise<boolean> {
     const probe = spawn(nodePath, ["--permission", "-e", "process.exit(0)"], {
       env: { NODE_NO_WARNINGS: "1" },
       stdio: "ignore",
+      windowsHide: true,
     });
     const timer = setTimeout(() => {
       probe.kill("SIGKILL");
@@ -1558,10 +1600,10 @@ async function executeWhitelistedToolCommand(params: {
       spawnArgs = argvTail;
     }
   } else if (policy.commands?.includes(target)) {
-    if (!SAFE_COMMAND_NAME_RE.test(target) || FORBIDDEN_EXEC_COMMANDS.has(target.toLowerCase())) {
+    if (!SAFE_COMMAND_NAME_RE.test(target) || FORBIDDEN_EXEC_COMMANDS.has(normalizeExecCommandName(target))) {
       throw new Error(`安全策略拒绝执行命令：${target}`);
     }
-    spawnCommand = target;
+    spawnCommand = process.platform === "win32" ? (resolveExecutable(target) ?? target) : target;
     spawnArgs = argvTail;
   } else {
     throw new Error(`执行被拒绝：「${target}」未在 manifest.json 的 exec 白名单中声明。`);
@@ -1632,12 +1674,18 @@ async function executeWhitelistedToolCommand(params: {
       : "localhost_only",
   });
   return new Promise<MicroToolExecResult>((resolveExec, rejectExec) => {
-    const child = spawn(sandbox.command, sandbox.args, {
-      cwd: execCwd,
-      env,
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnRuntime(sandbox.command, sandbox.args, {
+        cwd: execCwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      sandbox.cleanup();
+      rejectExec(new Error(`无法执行命令「${target}」：${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -2240,6 +2288,7 @@ export async function runMicroToolSandbox(
       cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     const stderrChunks: Buffer[] = [];
@@ -2428,7 +2477,7 @@ export async function testMicroToolDraft(options: {
   waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
   hostApiBridge?: MicroToolHostApiBridge;
-}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[] }> {
+}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[]; validation?: A2UIValidationReport }> {
   const isA2UI = options.ui === "a2ui" || (
     options.ui !== "schema"
     && /\bexport\s+(?:async\s+)?function\s+init\b|\bexport\s+const\s+init\b/.test(options.code)
@@ -2504,6 +2553,12 @@ export async function testMicroToolDraft(options: {
         if (waitMs > 0) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
+        const validation = validateA2UITestRun(
+          initRes,
+          actionResult,
+          pushedUpdates,
+          new Set(manifest.permissions),
+        );
         return {
           output: {
             ok: true,
@@ -2511,11 +2566,14 @@ export async function testMicroToolDraft(options: {
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
             ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
+            ...(validation.errors.length > 0 ? { validationErrors: validation.errors.length } : {}),
+            ...(validation.warnings.length > 0 ? { validationWarnings: validation.warnings.length } : {}),
           },
           artifacts: [],
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
           ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
+          validation,
           durationMs: Date.now() - started,
         };
       } finally {
@@ -2555,6 +2613,7 @@ export async function testMicroToolPackageDir(options: {
   a2ui?: A2UIResponse;
   actionResult?: A2UIResponse;
   pushedUpdates?: A2UIResponse[];
+  validation?: A2UIValidationReport;
 }> {
   const trimmed = options.sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
@@ -2640,6 +2699,12 @@ export async function testMicroToolPackageDir(options: {
         if (waitMs > 0) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
+        const validation = validateA2UITestRun(
+          initRes,
+          actionResult,
+          pushedUpdates,
+          new Set(manifest.permissions),
+        );
         return {
           output: {
             ok: true,
@@ -2647,6 +2712,8 @@ export async function testMicroToolPackageDir(options: {
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
             ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
+            ...(validation.errors.length > 0 ? { validationErrors: validation.errors.length } : {}),
+            ...(validation.warnings.length > 0 ? { validationWarnings: validation.warnings.length } : {}),
           },
           artifacts: [],
           manifest,
@@ -2654,6 +2721,7 @@ export async function testMicroToolPackageDir(options: {
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
           ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
+          validation,
           durationMs: Date.now() - started,
         };
       } finally {
@@ -3049,6 +3117,7 @@ export class MicroToolA2UISessionManager {
       cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     const sessionId = randomUUID();

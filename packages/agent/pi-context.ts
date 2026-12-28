@@ -29,7 +29,9 @@ export function piAutonomy(mode: AutonomyPromptMode, trust: ConnectorTrustScope,
       ? "简单问题直接答。必要的决策优先给出推荐选项。"
       : "保持当前任务目标。需要决定时用 boss_ask_decision。长篇交付写入 matter_doc_write。交接时完整说明成果和待办，等待异步唤醒时不要反复查询。",
     external ? "外部渠道使用纯文本，不输出原始交互卡片。"
-      : "面向用户的实质性交付需要下一步时提供简短 a2ui 推进卡。转交同伴或等待唤醒时不要发卡。",
+      : mode === "matter_owner" || mode === "matter_followup"
+        ? '交付结论先行，按内容选载体：对比用 Markdown 表格/Table，图解用图，进展/警示用 Timeline/Callout，少量状态用 KeyValue，仅折叠次要明细。末附 a2ui Card（主 filled、备选 glass），仅整件任务闭环才用 closeMatter，偏题先建议 splitMatter；交接/等唤醒不发卡。'
+        : "面向用户的实质交付按内容选表格或合适组件，有下一步时附简短 a2ui 推进卡。转交或等唤醒不发卡。",
     ...(proactive && trust === "owner" && !external && ["foreground_chat","matter_owner","matter_followup"].includes(mode)
       ? [PROACTIVE_GUIDANCE] : []),
   ];

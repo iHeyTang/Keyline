@@ -1,0 +1,751 @@
+/* ============================================================================
+   Conversation-Stream Interactive Markdown Table
+   - Smooth horizontal scrolling without mid-word crushing (min-width: 100%)
+   - Column width drag-resizing (pointer + keyboard) with full-height seam guide
+   - Expandable native Top-Layer lightbox modal with 80%-160% lossless zoom
+   - Self-contained CSS token fallbacks for desktop workspace, launcher, wiki & share.html
+   ============================================================================ */
+
+.agent-markdown-table {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.agent-md-table-frame {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--pp-hairline-strong, var(--glass-separator, rgb(15 23 42 / 11%)));
+  border-radius: 9px;
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas, #ffffff));
+  overflow: hidden;
+}
+
+/* Floating top-right frosted action pill (hidden at rest, reveals on hover/focus) */
+.agent-md-table-floating-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-hairline-strong, var(--glass-separator, rgb(15 23 42 / 11%)));
+  background: color-mix(in srgb, var(--pp-paper-bg, var(--keyline-surface-canvas, #ffffff)) 86%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 8%), 0 0.5px 1px rgb(15 23 42 / 5%);
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-1px);
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-md-table-floating-actions {
+    background: color-mix(in srgb, var(--pp-surface-control, #2a2a2e) 86%, transparent);
+    border-color: rgb(255 255 255 / 14%);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 34%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .agent-md-table-floating-actions,
+.kl-share-shell[data-preview-appearance="dark"] .agent-md-table-floating-actions {
+  background: color-mix(in srgb, var(--pp-surface-control, #2a2a2e) 86%, transparent);
+  border-color: rgb(255 255 255 / 14%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 34%);
+}
+
+:root .kl-share-shell[data-preview-appearance="light"] .agent-md-table-floating-actions,
+:root[data-keyline-appearance] .kl-share-shell[data-preview-appearance="light"] .agent-md-table-floating-actions {
+  background: rgb(255 255 255 / 88%);
+  border-color: rgb(0 0 0 / 10%);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 8%), 0 0.5px 1px rgb(15 23 42 / 5%);
+}
+
+.agent-md-table-frame:hover .agent-md-table-floating-actions,
+.agent-md-table-frame:has(:focus-visible) .agent-md-table-floating-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+/* Touch / coarse-pointer devices have no hover: keep a subtle corner icon accessible */
+@media (hover: none), (pointer: coarse) {
+  .agent-md-table-floating-actions {
+    opacity: 0.76;
+    pointer-events: auto;
+    transform: none;
+  }
+
+  .agent-md-table-frame:focus-within .agent-md-table-floating-actions,
+  .agent-md-table-floating-actions:active {
+    opacity: 1;
+  }
+}
+
+/* Always step aside while actively dragging a column divider */
+.agent-markdown-table[data-resizing="true"] > .agent-md-table-frame > .agent-md-table-floating-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Never pop floating table controls during in-stream share multi-select */
+.kl-share-sel-body .agent-md-table-floating-actions {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-md-table-floating-actions {
+    transition: none;
+    transform: none;
+  }
+}
+
+.agent-md-table-reset-btn,
+.agent-md-table-expand-btn {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--keyline-text-secondary, var(--glass-secondary, #686a70));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agent-md-table-reset-btn {
+  padding: 0 6px;
+}
+
+.agent-md-table-expand-btn {
+  width: 22px;
+  padding: 0;
+}
+
+.agent-md-table-reset-btn > svg,
+.agent-md-table-expand-btn > svg {
+  flex: none;
+  opacity: 0.85;
+}
+
+.agent-md-table-reset-btn:hover,
+.agent-md-table-expand-btn:hover {
+  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(15 23 42 / 6%)));
+  color: var(--keyline-text-primary, var(--glass-label, inherit));
+}
+
+.agent-md-table-reset-btn:hover > svg,
+.agent-md-table-expand-btn:hover > svg,
+.agent-md-table-reset-btn:focus-visible > svg,
+.agent-md-table-expand-btn:focus-visible > svg {
+  opacity: 1;
+}
+
+.agent-md-table-reset-btn:focus-visible,
+.agent-md-table-expand-btn:focus-visible {
+  background-color: var(--keyline-state-focus, color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent));
+  color: var(--keyline-text-primary, var(--glass-label, inherit));
+}
+
+/* Scroller wrapper + subtle horizontal overflow edge cues */
+.agent-md-table-scroller-wrap {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.agent-md-table-scroller-wrap::before,
+.agent-md-table-scroller-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+  transition: opacity 130ms ease;
+}
+
+.agent-md-table-scroller-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, rgb(15 23 42 / 7%), transparent);
+}
+
+.agent-md-table-scroller-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, rgb(15 23 42 / 7%), transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-md-table-scroller-wrap::before {
+    background: linear-gradient(to right, rgb(0 0 0 / 34%), transparent);
+  }
+  :root:not([data-keyline-appearance="light"]) .agent-md-table-scroller-wrap::after {
+    background: linear-gradient(to left, rgb(0 0 0 / 34%), transparent);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .agent-md-table-scroller-wrap::before,
+.kl-share-shell[data-preview-appearance="dark"] .agent-md-table-scroller-wrap::before {
+  background: linear-gradient(to right, rgb(0 0 0 / 34%), transparent);
+}
+
+:root[data-keyline-appearance="dark"] .agent-md-table-scroller-wrap::after,
+.kl-share-shell[data-preview-appearance="dark"] .agent-md-table-scroller-wrap::after {
+  background: linear-gradient(to left, rgb(0 0 0 / 34%), transparent);
+}
+
+:root .kl-share-shell[data-preview-appearance="light"] .agent-md-table-scroller-wrap::before {
+  background: linear-gradient(to right, rgb(15 23 42 / 7%), transparent);
+}
+
+:root .kl-share-shell[data-preview-appearance="light"] .agent-md-table-scroller-wrap::after {
+  background: linear-gradient(to left, rgb(15 23 42 / 7%), transparent);
+}
+
+.agent-md-table-frame[data-can-scroll-left="true"] .agent-md-table-scroller-wrap::before {
+  opacity: 1;
+}
+
+.agent-md-table-frame[data-can-scroll-right="true"] .agent-md-table-scroller-wrap::after {
+  opacity: 1;
+}
+
+.agent-md-table-scroller {
+  overflow-x: auto;
+  overflow-y: visible;
+  max-width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--agent-scroll-thumb, rgb(113 113 122 / 40%)) transparent;
+}
+
+.agent-md-table-scroller::-webkit-scrollbar {
+  height: 7px;
+}
+
+.agent-md-table-scroller::-webkit-scrollbar-thumb {
+  border-radius: var(--keyline-radius-control, 6px);
+  background: var(--agent-scroll-thumb, rgb(113 113 122 / 40%));
+}
+
+.agent-md-table-canvas {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+
+/* Core table typography & cell sizing */
+.agent-markdown-table table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: var(--keyline-font-size-body, 13px);
+  line-height: 1.55;
+  color: var(--keyline-text-primary, inherit);
+}
+
+.agent-markdown-table :is(th, td) {
+  box-sizing: border-box;
+  padding: 8px 12px;
+  vertical-align: top;
+  /* Override inherited anywhere-wrapping so table auto-layout never breaks short words mid-letter */
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.agent-markdown-table th {
+  /* Prefer --pp-surface-subtle so scoped light ShareViewModal preview on dark host stays light */
+  background: var(--pp-surface-subtle, var(--agent-answer-fill, #f6f7f9));
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-secondary, var(--glass-secondary, #686a70));
+  text-align: start;
+  white-space: nowrap;
+}
+
+.agent-markdown-table td {
+  border-top: 1px solid var(--pp-hairline, var(--glass-separator, rgb(15 23 42 / 8%)));
+}
+
+.agent-markdown-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--pp-surface-subtle, var(--agent-answer-fill, #f6f7f9)) 52%, transparent);
+}
+
+/* Generous readable columns with sensible wrapping cap per cell before manual resize */
+.agent-markdown-table:not([data-resized="true"]) td {
+  max-width: 38ch;
+}
+
+/* Resized state: honor exact `<col>` widths without text bleeding into neighbors */
+.agent-markdown-table[data-resized="true"] :is(th, td) {
+  max-width: none;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.agent-markdown-table[data-resized="true"] :is(th, td) :is(a, code) {
+  overflow-wrap: anywhere;
+}
+
+.agent-markdown-table[data-resizing="true"],
+.agent-markdown-table[data-resizing="true"] * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* Full-height column resize handles */
+.agent-md-table-resizers {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.agent-md-table-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  pointer-events: auto;
+  touch-action: none;
+  outline: none;
+}
+
+/* Never intercept clicks/cursors during in-stream share multi-select */
+.kl-share-sel-body .agent-md-table-resizer {
+  pointer-events: none;
+}
+
+/* Whisper-faint column boundary tick inside thead so draggability is discoverable */
+.agent-md-table-resizer::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: calc(var(--md-table-head-height, 34px) / 2 - 7px);
+  width: 1px;
+  height: 14px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--pp-hairline-strong, var(--glass-separator, rgb(15 23 42 / 18%)));
+  opacity: 0.45;
+  transition: opacity 110ms ease, background-color 110ms ease;
+}
+
+.agent-md-table-frame:hover .agent-md-table-resizer::before,
+.agent-md-table-modal:hover .agent-md-table-resizer::before {
+  opacity: 0.85;
+}
+
+/* Crisp full-height accent seam guide on hover, keyboard focus, or active drag */
+.agent-md-table-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--keyline-accent, var(--system-accent, #2563eb));
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.agent-md-table-resizer:hover::before,
+.agent-md-table-resizer:focus-visible::before,
+.agent-md-table-resizer[data-active="true"]::before {
+  opacity: 0;
+}
+
+.agent-md-table-resizer:hover::after,
+.agent-md-table-resizer:focus-visible::after {
+  opacity: 0.72;
+}
+
+.agent-md-table-resizer[data-active="true"]::after {
+  opacity: 1;
+}
+
+/* ============================================================================
+   Expanded Table Top-Layer Modal (<dialog showModal()>)
+   Stacks cleanly above parent <dialog> modals (e.g. ShareViewModal preview)
+   ============================================================================ */
+
+.agent-md-table-modal-dialog {
+  --md-modal-paper: var(--pp-paper-bg, var(--keyline-surface-canvas, #ffffff));
+  --md-modal-subtle: var(--pp-surface-subtle, var(--agent-answer-fill, #f6f7f9));
+  --md-modal-hairline: var(--pp-hairline, var(--glass-separator, rgb(15 23 42 / 8%)));
+  --md-modal-hairline-strong: var(--pp-hairline-strong, var(--glass-separator, rgb(15 23 42 / 12%)));
+  --md-modal-ink: var(--keyline-text-primary, #18181b);
+  --md-modal-muted: var(--keyline-text-secondary, #686a70);
+  --md-modal-code-fill: var(--agent-inline-code-fill, rgb(15 23 42 / 6%));
+  --md-modal-backdrop-bg: rgb(15 23 42 / 42%);
+  --md-modal-hud-bg: rgb(255 255 255 / 92%);
+  --md-modal-hud-border: rgb(15 23 42 / 12%);
+  --md-modal-hud-shadow: 0 8px 24px rgb(15 23 42 / 16%), 0 1px 3px rgb(15 23 42 / 8%);
+  --keyline-state-focus: rgb(36 38 43 / 15%);
+
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: 100vw;
+  max-height: 100vh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: clamp(12px, 3vw, 28px);
+  border: 0;
+  box-sizing: border-box;
+  background: transparent;
+  overflow: hidden;
+  color-scheme: light;
+}
+
+.agent-md-table-modal-dialog[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.agent-md-table-modal-dialog:focus,
+.agent-md-table-modal-dialog:focus-visible {
+  outline: none;
+}
+
+.agent-md-table-modal-dialog::backdrop {
+  background: var(--md-modal-backdrop-bg);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: agent-md-table-backdrop-in 140ms ease-out;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-md-table-modal-dialog {
+    color-scheme: dark;
+    --md-modal-paper: #1c1c1e;
+    --md-modal-subtle: #26262a;
+    --md-modal-hairline: rgb(255 255 255 / 7%);
+    --md-modal-hairline-strong: rgb(255 255 255 / 12%);
+    --md-modal-ink: #f2f2f5;
+    --md-modal-muted: #a4a4ac;
+    --md-modal-code-fill: rgb(255 255 255 / 9%);
+    --md-modal-backdrop-bg: rgb(0 0 0 / 64%);
+    --md-modal-hud-bg: rgb(32 32 36 / 90%);
+    --md-modal-hud-border: rgb(255 255 255 / 14%);
+    --md-modal-hud-shadow: 0 10px 28px rgb(0 0 0 / 50%), 0 1px 3px rgb(0 0 0 / 28%);
+    --pp-paper-bg: #1c1c1e;
+    --pp-surface-subtle: #26262a;
+    --pp-hairline: rgb(255 255 255 / 7%);
+    --pp-hairline-strong: rgb(255 255 255 / 12%);
+    --pp-row-hover: rgb(255 255 255 / 6%);
+    --agent-answer-fill: #26262a;
+    --agent-inline-code-fill: rgb(255 255 255 / 9%);
+    --keyline-text-primary: #f2f2f5;
+    --keyline-text-secondary: #a4a4ac;
+    --keyline-state-focus: rgb(242 242 245 / 20%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .agent-md-table-modal-dialog,
+:root .agent-md-table-modal-dialog[data-preview-appearance="dark"],
+:root[data-keyline-appearance] .agent-md-table-modal-dialog[data-preview-appearance="dark"] {
+  color-scheme: dark;
+  --md-modal-paper: #1c1c1e;
+  --md-modal-subtle: #26262a;
+  --md-modal-hairline: rgb(255 255 255 / 7%);
+  --md-modal-hairline-strong: rgb(255 255 255 / 12%);
+  --md-modal-ink: #f2f2f5;
+  --md-modal-muted: #a4a4ac;
+  --md-modal-code-fill: rgb(255 255 255 / 9%);
+  --md-modal-backdrop-bg: rgb(0 0 0 / 64%);
+  --md-modal-hud-bg: rgb(32 32 36 / 90%);
+  --md-modal-hud-border: rgb(255 255 255 / 14%);
+  --md-modal-hud-shadow: 0 10px 28px rgb(0 0 0 / 50%), 0 1px 3px rgb(0 0 0 / 28%);
+  --pp-paper-bg: #1c1c1e;
+  --pp-surface-subtle: #26262a;
+  --pp-hairline: rgb(255 255 255 / 7%);
+  --pp-hairline-strong: rgb(255 255 255 / 12%);
+  --pp-row-hover: rgb(255 255 255 / 6%);
+  --agent-answer-fill: #26262a;
+  --agent-inline-code-fill: rgb(255 255 255 / 9%);
+  --keyline-text-primary: #f2f2f5;
+  --keyline-text-secondary: #a4a4ac;
+  --keyline-state-focus: rgb(242 242 245 / 20%);
+}
+
+/* Explicit light preview override beats dark host specificity */
+:root .agent-md-table-modal-dialog[data-preview-appearance="light"],
+:root[data-keyline-appearance] .agent-md-table-modal-dialog[data-preview-appearance="light"] {
+  color-scheme: light;
+  --md-modal-paper: #ffffff;
+  --md-modal-subtle: #f6f7f9;
+  --md-modal-hairline: rgb(0 0 0 / 6%);
+  --md-modal-hairline-strong: rgb(0 0 0 / 10%);
+  --md-modal-ink: #24262b;
+  --md-modal-muted: #686a70;
+  --md-modal-code-fill: rgb(15 23 42 / 6%);
+  --md-modal-backdrop-bg: rgb(15 23 42 / 42%);
+  --md-modal-hud-bg: rgb(255 255 255 / 92%);
+  --md-modal-hud-border: rgb(0 0 0 / 10%);
+  --md-modal-hud-shadow: 0 8px 24px rgb(15 23 42 / 16%), 0 1px 3px rgb(15 23 42 / 8%);
+  --pp-paper-bg: #ffffff;
+  --pp-surface-subtle: #f7f7f8;
+  --pp-hairline: rgb(0 0 0 / 6%);
+  --pp-hairline-strong: rgb(0 0 0 / 10%);
+  --pp-row-hover: rgb(0 0 0 / 4%);
+  --agent-answer-fill: #f6f7f9;
+  --agent-inline-code-fill: rgb(15 23 42 / 6%);
+  --keyline-text-primary: #24262b;
+  --keyline-text-secondary: #686a70;
+  --keyline-state-focus: rgb(36 38 43 / 15%);
+}
+
+@keyframes agent-md-table-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes agent-md-table-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.agent-md-table-modal-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  width: min(94vw, 1520px);
+  max-height: min(100%, 90vh, 980px);
+  min-width: 0;
+  pointer-events: none;
+}
+
+.agent-md-table-modal-hud {
+  flex: none;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--md-modal-hud-border);
+  background: var(--md-modal-hud-bg);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--md-modal-ink);
+  font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+  box-shadow: var(--md-modal-hud-shadow);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: agent-md-table-modal-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-md-table-modal-hud-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--md-modal-hairline-strong);
+}
+
+.agent-md-table-modal-hud .agent-md-table-reset-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--md-modal-muted);
+}
+
+.agent-md-table-modal-hud .agent-md-table-reset-btn:hover,
+.agent-md-table-modal-hud .agent-md-table-reset-btn:focus-visible {
+  color: var(--md-modal-ink);
+}
+
+.agent-md-table-modal {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  pointer-events: auto;
+  border-radius: 14px;
+  border: 1px solid var(--md-modal-hairline-strong);
+  background: var(--md-modal-paper);
+  color: var(--md-modal-ink);
+  font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+  box-shadow: 0 22px 60px rgb(0 0 0 / 22%), 0 4px 16px rgb(0 0 0 / 8%);
+  overflow: hidden;
+  animation: agent-md-table-modal-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-md-table-modal-dialog::backdrop,
+  .agent-md-table-modal-hud,
+  .agent-md-table-modal {
+    animation: none;
+  }
+}
+
+.agent-md-table-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.agent-md-table-zoom-btn,
+.agent-md-table-zoom-value {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-modal-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agent-md-table-zoom-btn {
+  width: 24px;
+  font-size: 14px;
+}
+
+.agent-md-table-zoom-value {
+  min-width: 42px;
+  padding: 0 5px;
+}
+
+.agent-md-table-zoom-btn:hover:not(:disabled),
+.agent-md-table-zoom-value:hover {
+  background: var(--pp-row-hover, rgb(15 23 42 / 5%));
+  color: var(--md-modal-ink);
+}
+
+.agent-md-table-zoom-btn:focus-visible:not(:disabled),
+.agent-md-table-zoom-value:focus-visible {
+  background-color: var(--keyline-state-focus, color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent));
+  color: var(--md-modal-ink);
+}
+
+.agent-md-table-zoom-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.agent-md-table-modal-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-modal-muted);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.agent-md-table-modal-close:hover {
+  background: var(--pp-row-hover, rgb(15 23 42 / 6%));
+  color: var(--md-modal-ink);
+}
+
+.agent-md-table-modal-close:focus-visible {
+  background-color: var(--keyline-state-focus, color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent));
+  color: var(--md-modal-ink);
+}
+
+.agent-md-table-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--agent-scroll-thumb, rgb(113 113 122 / 40%)) transparent;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.agent-md-table-modal-body table {
+  font-size: calc(var(--keyline-font-size-body, 13px) * var(--md-table-zoom, 1));
+  line-height: 1.58;
+}
+
+.agent-md-table-modal-body :is(th, td) {
+  padding: calc(9px * var(--md-table-zoom, 1)) calc(14px * var(--md-table-zoom, 1));
+}
+
+.agent-md-table-modal-body th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  font-size: calc(12px * var(--md-table-zoom, 1));
+  background: var(--md-modal-subtle);
+  box-shadow: inset 0 -1px 0 var(--md-modal-hairline);
+}
+
+.agent-md-table-modal-body:not([data-resized="true"]) td {
+  max-width: 56ch;
+}
+
+.agent-md-table-modal-body strong {
+  font-weight: 620;
+}
+
+.agent-md-table-modal-body .agent-markdown-link {
+  color: var(--md-modal-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.agent-md-table-modal-dialog .agent-md-table-modal-body :not(pre) > code {
+  padding: 0.12em 0.34em;
+  border-radius: 4px;
+  background: var(--md-modal-code-fill);
+  font: 0.88em var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}

@@ -1,6 +1,15 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { McpToolDescriptor } from "./mcp/types.ts";
 import { boundText, errorMessage } from "./protocol.ts";
+import {
+  boundMediaAwareToolPayload,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import type { RuntimeLaunchRequest, RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import {
   buildRuntimePermissionOptions,
@@ -13,9 +22,81 @@ import { piBudget } from "./pi-policy.ts";
 import { unpackToolResult, type ToolResponse } from "./pi-tool-result.ts";
 
 const DISCOVER = "keyline_find_tools";
-const GATEWAY = new Set(["keyline_toolset_help", "keyline_toolset_read", "keyline_toolset_exec"]);
-const MAX_INITIAL_BYTES = 6_000;
+const MAX_INITIAL_BYTES = 8_500;
 const MAX_RESULT_BYTES = 10_240;
+const MAX_FRESH_SEED_TOOLS = 6;
+const MAX_DISCOVERED_TOOLS = 24;
+
+// Deterministic session-stable core native tools exposed in Zone 1 whenever authorized in the catalog.
+// Keeping this prefix independent of prompt text preserves KV prompt cache across turns.
+const CORE_BASE_NATIVE_TOOLS = new Set([
+  "keyline_toolset_help",
+  "keyline_toolset_read",
+  "keyline_toolset_exec",
+  "read_file",
+  "glob",
+  "grep",
+  "edit_file",
+  "apply_patch",
+  "shell",
+  "update_plan",
+  "project_list_files",
+  "project_read_file",
+  "project_write_file",
+  "workbench_context_read",
+]);
+
+export interface PiToolsLoadOptions {
+  hasRecentFiles?: boolean;
+  /** When true, restores `pinnedTools` monotonically without re-ranking by prompt regex. */
+  resumed?: boolean;
+  /** Monotonically ordered non-base tool names previously exposed in this session. */
+  pinnedTools?: readonly string[];
+}
+
+// Only provably read-only, non-image, non-approval native tools may run concurrently in a tool batch.
+// Every mutating, approval-gated, image-returning, handoff, or unknown tool runs sequentially.
+const PARALLEL_SAFE_NATIVE_TOOLS = new Set([
+  "read_file",
+  "glob",
+  "grep",
+  "update_plan",
+  "project_list_files",
+  "project_read_file",
+  "read_document",
+  "memory_search",
+  "skill_read",
+  "project_wiki_list",
+  "project_wiki_read",
+  "project_wiki_history",
+  "artifact_list",
+  "artifact_read",
+  "team_list_agents",
+  "team_get_task",
+  "project_list",
+  "keyline_list_tools",
+  "keyline_list_plugins",
+  "external_mcp_list",
+  "async_command_status",
+  "wakeup_watch_list",
+]);
+
+const CODE_READ_HOSTED = new Set(["read_file", "glob", "grep", "update_plan"]);
+const WRITE_HOSTED = new Set([
+  "edit_file",
+  "apply_patch",
+  "shell",
+  "external_mcp_list",
+  "external_mcp_call",
+  "project_list_files",
+  "project_read_file",
+  "project_write_file",
+  "keyline_generate_image",
+  "keyline_generate_video",
+  "keyline_generate_music",
+  "keyline_generate_speech",
+  "keyline_get_media_job",
+]);
 
 const DENIED = "该工具操作未获授权，已停止执行。";
 
@@ -50,10 +131,16 @@ async function rpc<T>(endpoint: RuntimeMcpEndpoint, signal: AbortSignal, method:
 // Native descriptions are English. Pick common Chinese intents locally instead
 // of paying for a separate model request to identify a tool.
 const INTENTS = new Map<string, RegExp>([
+  ["read_file", /文件|读取|查看|源码|代码|仓库|修复|调试|重构|实现|补丁|排查|bug|fix|debug|read_file|tsconfig|package\.json/i],
+  ["edit_file", /修改|编辑|修复|实现|编写|重构|补丁|代码|源码|bug|fix|edit_file/i],
+  ["apply_patch", /修改|编辑|修复|实现|重构|补丁|多文件|代码|源码|patch|apply_patch|refactor/i],
+  ["glob", /文件|目录|查找|列出|源码|代码|仓库|项目|结构|glob|find/i],
+  ["grep", /搜索|检索|查找|定位|引用|调用|源码|代码|仓库|报错|grep|search/i],
+  ["update_plan", /计划|步骤|重构|实现|排查|多文件|方案|plan/i],
   ["project_list_files", /文件|修复|代码|仓库|项目|issue/],
   ["project_read_file", /文件|修复|代码|仓库|项目|issue/],
   ["project_write_file", /修改|修复|代码|仓库|项目|issue/],
-  ["shell", /shell|命令|终端|脚本|编[译码]|构建|代码|运行|测试|仓库|修复|\b(?:cli|git|gh|node|npm|python3?|bash|pwd|ls)\b/],
+  ["shell", /shell|命令|终端|脚本|编[译码]|构建|代码|运行|测试|仓库|修复|\b(?:cli|git|gh|node|npm|python3?|bash|pwd|ls|cargo|pytest|tsc)\b/i],
   ["external_mcp_list", /mcp|外部工具|已挂载/],
   ["external_mcp_call", /mcp|外部工具|已挂载/],
   ["edit_document", /修改|更改|修订|替换|改成|改为|改一下|编辑文档|edit_document|replace/],
@@ -62,6 +149,11 @@ const INTENTS = new Map<string, RegExp>([
   ["read_document", /附件|读取|查看|核对|提取|文档|表格|报告|docx|pdf|pptx|xlsx|csv/],
   ["organize_files", /打包|整理文件|整理附件|归类|压缩包|转换|zip/],
   ["view_image", /截图|图片|看图|裁剪|识图|图像|放大/],
+  ["keyline_generate_image", /seedream|nano.?banana|gpt.?image|生图|出图|画一张|绘制|(?:生成|创作|制作).{0,32}(?:图|海报|插画|图标|icon)|generate.{0,32}image/i],
+  ["keyline_generate_video", /seedance|kling|可灵|omni|视频|短片|动画|(?:生成|创作|制作).{0,32}(?:视频|短片|mv|宣传片)|generate.{0,32}video/i],
+  ["keyline_generate_music", /seed.?audio|mureka|音乐|配乐|歌曲|bgm|伴奏|作曲|(?:生成|创作|制作).{0,32}(?:音乐|配乐|歌曲|曲子|bgm)|generate.{0,32}(?:music|song)/i],
+  ["keyline_generate_speech", /tts|语音|配音|旁白|朗读|读出来|播报|豆包语音|(?:生成|合成).{0,32}(?:语音|配音|旁白|音频)|text.?to.?speech|generate.{0,32}(?:speech|voice)/i],
+  ["keyline_get_media_job", /(?:视频|音乐|歌曲|配乐|媒体).{0,12}(?:进度|状态|结果|任务)|media_job|(?:video|music).{0,12}status/i],
   ["browser_open", /浏览器|网站|网页|https?:/],
   ["browser_snapshot", /浏览器|网站|网页|https?:|页面|快照/],
   ["browser_screenshot", /网页截图|浏览器截图|截屏|截图/],
@@ -75,6 +167,7 @@ const INTENTS = new Map<string, RegExp>([
   ["keyline_run_tool", /小工具|微工具/],
   ["team_list_agents", /伙伴|团队成员/],
   ["project_wiki_read", /资料库|项目文档/],
+  ["workbench_context_read", /wref_/],
   ["artifact_list", /附件|上传的文件/],
   ["artifact_read", /附件|上传的文件/],
 ]);
@@ -95,13 +188,137 @@ function signature(name: string, input: unknown): string {
   return name + ":" + payload;
 }
 
+function boundTextTail(text: string, bytes: number): string {
+  const encoded = Buffer.from(text, "utf8");
+  if (encoded.byteLength <= bytes) return text;
+  const start = Math.max(0, encoded.byteLength - Math.max(0, bytes - 3));
+  return "…" + encoded.subarray(start).toString("utf8").replace(/^\uFFFD+/, "");
+}
+
+function tryParseJsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeSpillFileName(toolCallId: string, toolName: string): string {
+  const cleanId = toolCallId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+  const cleanTool = toolName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
+  const hash = createHash("sha256").update(`${toolName}:${toolCallId}`).digest("hex").slice(0, 8);
+  return `${cleanId || cleanTool || "tool"}-${hash}.txt`;
+}
+
+const PI_SPILL_TTL_MS = 24 * 60 * 60 * 1000;
+const PI_SPILL_PRUNE_INTERVAL_MS = 10 * 60 * 1000;
+const lastPiSpillPruneAt = new Map<string, number>();
+
+function pruneStaleToolSpills(dir: string): void {
+  const now = Date.now();
+  const last = lastPiSpillPruneAt.get(dir) ?? 0;
+  if (now - last < PI_SPILL_PRUNE_INTERVAL_MS) return;
+  lastPiSpillPruneAt.set(dir, now);
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".txt")) continue;
+      const full = join(dir, entry);
+      try {
+        const st = statSync(full);
+        if (st.isFile() && now - st.mtimeMs > PI_SPILL_TTL_MS) {
+          unlinkSync(full);
+        }
+      } catch {
+        // Ignore individual file errors
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+function spillToolOutputToDisk(
+  safeText: string,
+  toolCallId: string,
+  toolName: string,
+  request: RuntimeLaunchRequest,
+): string | undefined {
+  const fileName = safeSpillFileName(toolCallId, toolName);
+  const runKey = (request.runId || "default").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "default";
+  const candidateDirs: string[] = [];
+  // Spill strictly into private Keyline runtime/state directories; NEVER write into user `request.cwd`!
+  if (typeof request.taskDir === "string" && request.taskDir.trim() && existsSync(request.taskDir)) {
+    candidateDirs.push(join(request.taskDir, "tool-outputs"));
+    const stateRoot = dirname(dirname(request.taskDir));
+    if (stateRoot && existsSync(stateRoot)) {
+      const privateStateOut = join(stateRoot, "tool-outputs", runKey);
+      if (!candidateDirs.includes(privateStateOut)) candidateDirs.push(privateStateOut);
+    }
+  }
+  candidateDirs.push(join(tmpdir(), "keyline-tool-outputs", runKey));
+
+  for (const dir of candidateDirs) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      pruneStaleToolSpills(dir);
+      const filePath = join(dir, fileName);
+      writeFileSync(filePath, safeText, { encoding: "utf8", mode: 0o600 });
+      return filePath;
+    } catch {
+      // Try next writable directory
+    }
+  }
+  return undefined;
+}
+
+function clampAndSpillToolOutput(
+  safeText: string,
+  maxBytes: number,
+  toolCallId: string,
+  toolName: string,
+  request: RuntimeLaunchRequest,
+): string {
+  const alreadySpilledByBridge = safeText.includes("[Full output saved to ") || safeText.includes('"_spillPath":');
+  const totalBytes = Buffer.byteLength(safeText);
+  if (totalBytes <= maxBytes) return safeText;
+  // Avoid double-clamping and double-spilling outputs already spilled by `mcp-bridge`.
+  if (alreadySpilledByBridge) {
+    const existingSpillMatch = /Full output saved to ([^;\]]+)|"_spillPath":"([^"]+)"/.exec(safeText);
+    const existingSpillPath = existingSpillMatch?.[1] ?? existingSpillMatch?.[2];
+    const footer = existingSpillPath
+      ? `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已保存至 ${existingSpillPath}，可按需分段读取。]`
+      : `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已在桥接层落盘。]`;
+    const bodyBudget = Math.max(256, maxBytes - Buffer.byteLength(footer));
+    return `${boundText(safeText, bodyBudget)}${footer}`;
+  }
+  const spillPath = spillToolOutputToDisk(safeText, toolCallId, toolName, request);
+  const footer = spillPath
+    ? `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已保存至 ${spillPath}，可按需分段读取。]`
+    : `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。如需更多，请缩小范围或分页读取。]`;
+  const footerBytes = Buffer.byteLength(footer);
+  const divider = "\n... [省略中间输出] ...\n";
+  const dividerBytes = Buffer.byteLength(divider);
+  const bodyBudget = Math.max(256, maxBytes - footerBytes);
+  if (bodyBudget > dividerBytes + 512) {
+    const usable = bodyBudget - dividerBytes;
+    const headBudget = Math.floor(usable * 0.72);
+    const tailBudget = Math.max(0, usable - headBudget);
+    const head = boundText(safeText, headBudget);
+    const tail = boundTextTail(safeText, tailBudget);
+    return `${head}${divider}${tail}${footer}`;
+  }
+  return `${boundText(safeText, bodyBudget)}${footer}`;
+}
+
 function approvalDenied(text: string, failed: boolean): boolean {
   if (failed) return /用户(?:已)?(?:拒绝|未批准|取消)|主人(?:已)?拒绝|user (?:denied|rejected)/i.test(text);
-  try {
-    const result = JSON.parse(text);
-    return result?.approved === false || result?.status === "rejected"
-      || (typeof result?.message === "string" && /用户(?:已)?(?:拒绝|未批准|取消)/.test(result.message));
-  } catch { return false; }
+  const result = tryParseJsonObject(text);
+  if (!result) return false;
+  return result.approved === false || result.status === "rejected"
+    || (typeof result.message === "string" && /用户(?:已)?(?:拒绝|未批准|取消)/.test(result.message));
 }
 
 export class PiTools {
@@ -114,72 +331,142 @@ export class PiTools {
   readonly deliveries = new Map<string, string>();
   private readonly changedAt = new Map<string, number>();
   private changes = 0;
+  private batchDenied = false;
   stopped?: string;
   handoff?: string;
+
+  resetBatchDenial() {
+    this.batchDenied = false;
+  }
 
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
   private readonly timer: PauseableTimeout;
+  private readonly onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void;
 
-  constructor(request: RuntimeLaunchRequest, signal: AbortSignal, timer: PauseableTimeout) {
+  constructor(
+    request: RuntimeLaunchRequest,
+    signal: AbortSignal,
+    timer: PauseableTimeout,
+    onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void,
+  ) {
     this.request = request;
     this.limit = piBudget(request).tools;
     this.signal = signal;
     this.timer = timer;
+    this.onValidatedToolStart = onValidatedToolStart;
   }
 
-  async load(hasRecentFiles = false) {
+  async load(options: boolean | PiToolsLoadOptions = false) {
+    const opts: PiToolsLoadOptions = typeof options === "boolean" ? { hasRecentFiles: options } : options;
     const { mcpEndpoint, prompt, quickMode } = this.request;
     if (!mcpEndpoint || quickMode) return;
     const { tools } = await rpc<{ tools: McpToolDescriptor[] }>(mcpEndpoint, this.signal, "tools/list");
-    const query = [prompt, ...this.request.attachments.map(a => a.name.split(".").pop())].join(" ").toLowerCase();
     for (const tool of tools) {
       if (tool.name === DISCOVER || !/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name) || !tool.inputSchema) continue;
       this.catalog.set(tool.name, tool);
     }
-    // Keep the native, permission-filtered gateway available. Add direct matches
-    // without sending every plugin's full schema on every model request.
-    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|纪要|简报|幻灯片|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
+
+    // Zone 1: strictly deterministic core base tool set ordered consistently independent of prompt text.
+    if (this.catalog.size <= 7) {
+      const allSorted = [...this.catalog.values()].sort((a, b) => a.name.localeCompare(b.name));
+      for (const tool of allSorted) {
+        this.initial.push(this.wrap(tool));
+      }
+      return;
+    }
+
+    const baseNames = new Set<string>();
+    const coreTools: McpToolDescriptor[] = [];
+    for (const tool of this.catalog.values()) {
+      const isCore = Boolean(tool.annotations) && (
+        CORE_BASE_NATIVE_TOOLS.has(tool.name)
+        || (Boolean(this.request.privateChatTaskRouting) && tool.name === "matter_create")
+      );
+      if (isCore) {
+        baseNames.add(tool.name);
+        coreTools.push(tool);
+      }
+    }
+    coreTools.sort((a, b) => a.name.localeCompare(b.name));
+    for (const tool of coreTools) {
+      this.initial.push(this.wrap(tool));
+    }
+
+    const deferredNames = [...this.catalog.keys()]
+      .filter((name) => !baseNames.has(name))
+      .sort((a, b) => a.localeCompare(b));
+    if (deferredNames.length > 0) {
+      this.initial.push(this.findTool(deferredNames));
+    }
+
+    // Zone 2: monotonically appended tools.
+    // On resumed turns, restore prior session tools in exact order without re-ranking by prompt regex
+    // so the KV prompt cache prefix stays valid across turns.
+    if (opts.resumed) {
+      for (const name of opts.pinnedTools ?? []) {
+        if (baseNames.has(name) || this.discovered.has(name)) continue;
+        const descriptor = this.catalog.get(name);
+        if (!descriptor) continue;
+        if (this.discovered.size >= MAX_DISCOVERED_TOOLS) break;
+        this.discovered.set(name, this.wrap(descriptor));
+      }
+      if (opts.hasRecentFiles && !baseNames.has("read_document") && !this.discovered.has("read_document")) {
+        const readDoc = this.catalog.get("read_document");
+        if (readDoc && this.discovered.size < MAX_DISCOVERED_TOOLS) {
+          this.discovered.set("read_document", this.wrap(readDoc));
+        }
+      }
+      return;
+    }
+
+    // Fresh session Turn 1 only: seed high-confidence direct matches AFTER Zone 1 so first-turn
+    // specialized tasks (media, tabular, plugin, desk handoff) avoid an extra discovery round-trip
+    // while keeping Zone 1 byte-identical across prompts.
+    if (deferredNames.length === 0) return;
+    const query = [prompt, ...this.request.attachments.map(a => a.name.split(".").pop())].join(" ").toLowerCase();
     const tabular = this.request.attachments.some(a => /\.(xlsx|csv|tsv|json)$/i.test(a.name))
       && /汇总|筛选|分组|统计|排序/.test(query) && !/ppt|docx|pdf|word|多表|图表/.test(query);
-    const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
-    // The foreground desk can require a tracked handoff for formal work.
-    // Make its schema visible before the first call, not after a failed guess.
-    const handoff = this.request.privateChatTaskRouting || (this.request.piForegroundDesk && !tabular
-      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query));
-    // With only inline source material the writer verifies its own output.
-    // Leave the reader discoverable for further inspection or recovery.
-    const inlineDraft = !hasRecentFiles && !this.request.attachments.length
-      && /生成|创建|制作|整理|写成|撰写|做成|create_document/.test(query)
-      && !/附件|读取|回读|查看|提取|检查内容|核对内容|对照|对比|修改|修订|read_document/.test(query)
-      && this.catalog.get("create_document")?.annotations && INTENTS.get("create_document")!.test(query);
-    const ranked = [...this.catalog.values()].map(tool => ({
-      tool, score: handoff && tool.name === "matter_create" && tool.annotations ? 100
-        : GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
-    })).sort((a, b) => b.score - a.score);
+    const handoff = Boolean(this.request.piForegroundDesk) && !tabular
+      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query);
+    const ranked = deferredNames
+      .map((name) => this.catalog.get(name)!)
+      .map((tool) => ({
+        tool,
+        score: handoff && tool.name === "matter_create" && tool.annotations ? 100 : rank(tool, query),
+      }))
+      .filter(({ tool, score }) => {
+        if (score <= 0) return false;
+        if (tabular && ["create_document", "read_document"].includes(tool.name)
+          && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
+
     let remaining = MAX_INITIAL_BYTES;
-    const deferred: string[] = [];
     for (const { tool, score } of ranked) {
+      if (this.discovered.size >= MAX_FRESH_SEED_TOOLS) break;
       const size = Buffer.byteLength(JSON.stringify(tool));
-      // analyze_data can export a verified workbook itself. Defer the general
-      // writer and reader until the model explicitly asks for custom layout.
-      const defer = (inlineDraft && tool.name === "read_document") ||
-        (tabular && ["create_document", "read_document"].includes(tool.name)
-          && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations);
-      const full = this.initial.length >= 7 || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
-      if (defer || (GATEWAY.has(tool.name) ? canDeferGateway : full)) {
-        deferred.push(tool.name);
-        continue;
-      }
-      this.initial.push(this.wrap(tool));
+      if (size > remaining && score < 50) continue;
+      this.discovered.set(tool.name, this.wrap(tool));
       remaining -= size;
     }
-    if (deferred.length) this.initial.push(this.findTool(deferred));
-    this.initial.sort((a, b) => a.name.localeCompare(b.name));
+    if (opts.hasRecentFiles && !baseNames.has("read_document") && !this.discovered.has("read_document")) {
+      const readDoc = this.catalog.get("read_document");
+      if (readDoc && this.discovered.size < MAX_DISCOVERED_TOOLS) {
+        this.discovered.set("read_document", this.wrap(readDoc));
+      }
+    }
   }
 
   hasNative(name: string) {
     return !!this.catalog.get(name)?.annotations;
+  }
+
+  discoveredNames(): string[] {
+    return [...this.discovered.keys()];
   }
 
   current() {
@@ -187,34 +474,60 @@ export class PiTools {
   }
 
   private findTool(names: string[]): AgentTool {
+    const sortedNames = [...names].sort((a, b) => a.localeCompare(b));
     return {
       name: DISCOVER, label: "查找工具",
-      description: "按名称或关键词加载最多 4 个已授权工具，下轮可直接调用。可选工具含 " + boundText(names.sort().join(", "), 1_500),
+      executionMode: "sequential",
+      description: "按名称或关键词加载最多 4 个已授权工具，下轮可直接调用。可选工具含 " + boundText(sortedNames.join(", "), 1_500),
       parameters: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 256 } }, required: ["query"], additionalProperties: false },
       execute: async (_, args) => {
         const query = String((args as { query: string }).query).trim().toLowerCase();
-        const selected = names.map(name => this.catalog.get(name)!)
+        const selected = sortedNames.map(name => this.catalog.get(name)!)
           .map(tool => ({ tool, score: rank(tool, query) }))
-          .filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 4);
+          .filter(item => item.score > 0)
+          .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
+          .slice(0, 4);
+        const newlyLoaded: string[] = [];
+        const alreadyLoaded: string[] = [];
         for (const { tool } of selected) {
-          this.discovered.delete(tool.name);
+          if (this.discovered.has(tool.name)) {
+            alreadyLoaded.push(tool.name);
+            continue;
+          }
+          if (this.discovered.size >= MAX_DISCOVERED_TOOLS) break;
           this.discovered.set(tool.name, this.wrap(tool));
+          newlyLoaded.push(tool.name);
         }
-        while (this.discovered.size > 6) this.discovered.delete(this.discovered.keys().next().value!);
-        return textResult(selected.length
-          ? "已加载 " + selected.map(({ tool }) => tool.name).join(", ")
-          : "没有匹配项。请换用简短关键词，或查看 keyline_toolset_help 可用的工具包。");
+        if (newlyLoaded.length || alreadyLoaded.length) {
+          const parts: string[] = [];
+          if (newlyLoaded.length) parts.push("已加载 " + newlyLoaded.join(", "));
+          if (alreadyLoaded.length) parts.push("此前已加载（可直接调用） " + alreadyLoaded.join(", "));
+          return textResult(parts.join("；"));
+        }
+        const alreadyBase = this.initial
+          .filter((tool) => tool.name !== DISCOVER)
+          .map((tool) => this.catalog.get(tool.name))
+          .filter((tool): tool is McpToolDescriptor => Boolean(tool && rank(tool, query) > 0))
+          .map((tool) => tool.name)
+          .slice(0, 4);
+        if (alreadyBase.length) {
+          return textResult("以下工具已在当前可用列表中，可直接调用：" + alreadyBase.join(", "));
+        }
+        return textResult("没有匹配项。请换用简短关键词，或查看 keyline_toolset_help 可用的工具包。");
       },
     };
   }
 
   private wrap(tool: McpToolDescriptor): AgentTool {
+    const parallelSafe = Boolean(tool.annotations?.readOnlyHint) && PARALLEL_SAFE_NATIVE_TOOLS.has(tool.name);
     return {
       name: tool.name, label: tool.name, description: boundText(tool.description, 750),
       parameters: tool.inputSchema,
-      execute: async (_, args) => {
+      ...(parallelSafe ? {} : { executionMode: "sequential" as const }),
+      execute: async (toolCallId, args) => {
         this.signal.throwIfAborted();
         if (this.stopped) return textResult(this.stopped, true);
+        this.onValidatedToolStart?.(toolCallId, tool.name, args);
         const endpoint = this.request.mcpEndpoint!;
         let text: string;
         let failed: boolean;
@@ -232,7 +545,7 @@ export class PiTools {
           if (!failed && tool.annotations) {
             if ((actual === "matter_create" || actual === "secretary_create_matter")
                 && this.request.piForegroundDesk && !this.request.sessionTaskScope) {
-              const receipt = JSON.parse(text);
+              const receipt = tryParseJsonObject(text);
               if (typeof receipt?.matterId === "string" && receipt.matterId.trim()
                   && typeof receipt.ownerAgentId === "string" && receipt.ownerAgentId.trim()
                   && (receipt.matterPhase === "planning" || receipt.reused === true) && receipt.ok !== false) {
@@ -245,16 +558,28 @@ export class PiTools {
                 }
               }
             }
+            if (actual === "shell" || actual === "async_command_start" || actual === "external_mcp_call"
+                || actual === "edit_file" || actual === "apply_patch") {
+              // Host commands, code edits and mounted MCP calls carry their own outcome
+              // inside a successful local JSON-RPC response.
+              const parsed = tryParseJsonObject(text);
+              if (parsed ? parsed.ok === false : /^\{\s*"ok"\s*:\s*false\b/.test(text)) failed = true;
+            }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
-              const receipt = JSON.parse(text);
-              if (receipt?.ok === false) failed = true;
+              const receipt = tryParseJsonObject(text);
+              const okFalse = receipt ? receipt.ok === false : /^\{\s*"ok"\s*:\s*false\b/.test(text);
+              if (okFalse) failed = true;
               else this.changes++;
-              if (receipt?.verification && receipt.verification.textFound !== true)
+              const verification = receipt?.verification as Record<string, unknown> | undefined;
+              if (verification && verification.textFound !== true)
                 text += "\n尚未确认结果，请重新读取快照。不要重复提交。";
             }
             if (["create_document", "edit_document", "organize_files", "analyze_data"].includes(actual)) {
-              const out = JSON.parse(text);
-              if (out.savedAndChecked && out.artifact?.id) this.deliveries.set(out.artifact.id, out.artifact.name);
+              const out = tryParseJsonObject(text);
+              const artifact = out?.artifact as Record<string, unknown> | undefined;
+              if (out?.savedAndChecked && typeof artifact?.id === "string" && typeof artifact?.name === "string") {
+                this.deliveries.set(artifact.id, artifact.name);
+              }
             }
           }
         } catch (err) {
@@ -263,12 +588,18 @@ export class PiTools {
           failed = true;
         }
         if (approvalDenied(text, failed)) {
-          this.stopped = DENIED;
-          return textResult(DENIED, true);
+          // Do not terminate the entire run on host/user denial; only skip remaining calls in
+          // the same stale batch and hand the actual redacted denial feedback back to the model.
+          this.batchDenied = true;
+          failed = true;
         }
+        const actualForCap = tool.annotations && /^keyline_toolset_(exec|read)$/.test(tool.name)
+          ? String((args as Record<string, unknown>).tool ?? tool.name)
+          : tool.name;
         const safe = redact(text, endpoint.token);
-        const clipped = boundText(safe, MAX_RESULT_BYTES);
-        const output = textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+        const output = isMediaToolName(actualForCap)
+          ? textResult(boundMediaAwareToolPayload(actualForCap, safe, MAX_RESULT_BYTES, MEDIA_TOOL_MAX_PAYLOAD_BYTES), failed)
+          : textResult(clampAndSpillToolOutput(safe, MAX_RESULT_BYTES, toolCallId, actualForCap, this.request), failed);
         output.content.push(...images);
         return output;
       },
@@ -279,6 +610,12 @@ export class PiTools {
     this.signal.throwIfAborted();
     if (this.handoff) return { block: true, terminate: true, reason: "已交接后台，跳过重复的前台操作。" };
     if (this.stopped) return this.block(this.stopped);
+    if (this.batchDenied) {
+      return {
+        block: true,
+        reason: "同批次前序工具未获授权，已跳过本次后续调用；请结合前序拒绝反馈重新决定下一步。",
+      };
+    }
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;
     const actual = gateway ? String(gateway.tool) : name;
@@ -292,28 +629,52 @@ export class PiTools {
     }
     const count = (this.repeats.get(key) ?? 0) + 1;
     this.repeats.set(key, count);
-    if (++this.calls > this.limit || count > (scroll ? 8 : 2)) {
+    if (++this.calls > this.limit || count > ((scroll || name === "keyline_get_media_job") ? 8 : 2)) {
       return this.block("已停止重复或过多的工具调用，请缩小任务范围后继续。");
     }
     if (name === DISCOVER) return;
     const tool = this.catalog.get(name);
-    if (!tool) return this.block(DENIED);
+    if (!tool) return this.deny(`当前安全策略已拒绝工具「${name}」：该工具未在本轮授权目录中。请先查询可用工具或改用其他方式。`);
     const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
     // These built-ins apply the live grant and action-specific approvals in the host.
     // Never authorize a plugin or external tool based on its name alone.
-    const hosted = tool.annotations && ["shell", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name);
-    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) return this.block(DENIED);
-    const decision = hosted ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
+    const codeReadHosted = tool.annotations && CODE_READ_HOSTED.has(name);
+    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许直接访问本地工作区。请改用允许的方式或向用户说明限制。`);
+    }
+    const hosted = tool.annotations && WRITE_HOSTED.has(name);
+    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止写操作或外部命令。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许该写操作。请改用允许的方式或向用户说明限制。`);
+    }
+    const decision = (hosted || codeReadHosted) ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
-    if (decision?.decision === "reject") return this.block(DENIED);
+    if (decision?.decision === "reject") {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」，未执行。请勿重复该调用，自行决定改用替代方案或向用户说明限制。`);
+    }
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
-    if (count > 1 && !read && !scroll && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
+    const mediaReplay = (
+      name === "keyline_generate_image"
+      || name === "keyline_generate_video"
+      || name === "keyline_generate_music"
+      || name === "keyline_generate_speech"
+      || name === "keyline_get_media_job"
+    ) && tool.annotations?.idempotentHint;
+    if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
-    if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
+    if (mode === "readonly") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`);
+    }
+    if (!this.request.onPermissionRequest) {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前运行环境不支持交互式审批。请改用免审批方式或向用户说明限制。`);
+    }
     this.timer.pause();
     try {
       const result = await this.request.onPermissionRequest({
@@ -321,12 +682,22 @@ export class PiTools {
         options: buildRuntimePermissionOptions({ allowSession: false }),
         detail: { engine: "Keyline AI", toolName: name, toolInput: boundText(redact(JSON.stringify(args), this.request.mcpEndpoint?.token), 4_000) },
       });
-      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) return this.block(DENIED);
+      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) {
+        const note = typeof result === "object" && typeof result?.note === "string" ? result.note.trim() : "";
+        return this.deny(note
+          ? `用户已拒绝工具「${name}」的执行请求（用户附言：${boundText(note, 500)}）。请勿重复发起该操作，结合用户要求调整方案或向用户说明。`
+          : `用户已拒绝工具「${name}」的执行请求，未执行。请勿重复发起该操作，自行决定改用其他方式或向用户说明。`);
+      }
     } catch {
-      return this.block(DENIED);
+      return this.deny(`${DENIED} 请改用其他方式或向用户说明。`);
     } finally {
       this.timer.resume();
     }
+  }
+
+  private deny(reason: string) {
+    this.batchDenied = true;
+    return { block: true, reason };
   }
 
   private block(reason: string) {

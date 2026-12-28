@@ -9,12 +9,24 @@ import {
   shortenHomePath,
 } from "./runtime-install-presentation.ts";
 
-test("shortenHomePath collapses macOS and Linux home directories to ~", () => {
+test("shortenHomePath collapses macOS, Linux, and Windows home directories to ~", () => {
   assert.equal(
     shortenHomePath("/Users/zhangdehui/.nvm/versions/node/v22.21.1/bin/codex"),
     "~/.nvm/versions/node/v22.21.1/bin/codex",
   );
   assert.equal(shortenHomePath("/home/alice/.local/bin/claude"), "~/.local/bin/claude");
+  assert.equal(
+    shortenHomePath("C:\\Users\\Alice\\AppData\\Roaming\\npm\\codex.cmd"),
+    "~\\AppData\\Roaming\\npm\\codex.cmd",
+  );
+  assert.equal(
+    shortenHomePath("D:/Users/bob/.local/bin/claude.exe"),
+    "~/.local/bin/claude.exe",
+  );
+  assert.equal(
+    shortenHomePath("C:\\Program Files\\nodejs\\node.exe"),
+    "C:\\Program Files\\nodejs\\node.exe",
+  );
   assert.equal(shortenHomePath("/opt/homebrew/bin/gemini"), "/opt/homebrew/bin/gemini");
   assert.equal(shortenHomePath(""), "");
 });

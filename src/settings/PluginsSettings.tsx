@@ -12,9 +12,17 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from "react";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
+import { osCredentialStoreInline, osCredentialStoreShort } from "../shared/platform-copy";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
+import {
+  extractMinAppVersion,
+  formatMinAppVersionLabel,
+  satisfiesVersionRequirement,
+} from "../../packages/agent/version-compat.ts";
 import type {
+  ConnectorPlatform,
   ExternalConnectorPlatform,
   KeylinePluginImportPreview,
   KeylinePluginPermission,
@@ -318,8 +326,9 @@ function getCapabilityOverview(tr: TrFn): ReadonlyArray<{
       title: tr("外部连接器扩展", "External Connector Extensions"),
       badge: tr("外部连接器", "Connector"),
       description: tr(
-        "扩展更多第三方 IM 与协作通道，支持受控托管后台服务，凭据仅加密写入系统钥匙串。",
-        "Add third-party IM and collaboration channels with managed background services; credentials are stored encrypted only in your system Keychain.",
+        "扩展更多第三方 IM 与协作通道，支持受控托管后台服务，凭据仅加密写入{store}。",
+        "Add third-party IM and collaboration channels with managed background services; credentials are stored encrypted only in your {store}.",
+        { store: osCredentialStoreInline() },
       ),
     },
   ];
@@ -410,7 +419,7 @@ export function PluginsSettings({
   onUpdatePlugin,
   onSharePlugin,
 }: {
-  onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
+  onConnectPlatform?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
   focusPluginSlug?: string;
   onConsumeFocusPlugin?: () => void;
@@ -917,6 +926,10 @@ export function PluginsSettings({
                   : null;
                 const primaryConnectorPlatform = plugin.connectorPlatforms?.[0];
                 const iconSrc = plugin.iconDataUrl || makeExtensionMonogramSvg(plugin.manifest.shortName || plugin.manifest.name);
+                const pluginMinAppVersion = extractMinAppVersion({
+                  minAppVersion: plugin.manifest.minAppVersion,
+                  enginesKeyline: plugin.manifest.engines?.keyline,
+                });
                 const hasError = Boolean(plugin.lastError || plugin.sidecar?.lastError);
                 const liveState = !plugin.enabled
                   ? "offline"
@@ -1030,6 +1043,14 @@ export function PluginsSettings({
 
                     <div className="kplugin-item-meta">
                       <span className="kplugin-chip is-mono">{plugin.slug}</span>
+                      {pluginMinAppVersion && (
+                        <span
+                          className="kplugin-chip is-mono"
+                          data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, pluginMinAppVersion) ? "warn" : undefined}
+                        >
+                          {formatMinAppVersionLabel(pluginMinAppVersion)}
+                        </span>
+                      )}
                       {tags.map((t) => (
                         <span key={t} className="kplugin-chip">{t}</span>
                       ))}
@@ -1212,6 +1233,10 @@ export function PluginsSettings({
             ? tr("插件包 (.kplugin)", "Package (.kplugin)")
             : tr("本地开发目录", "Local Dev Folder");
           const contribTags = summarizePreviewContributions(importPreview.contributionSummary, tr);
+          const importMinAppVersion = extractMinAppVersion({
+            minAppVersion: importPreview.minAppVersion,
+            enginesKeyline: importPreview.enginesKeyline,
+          });
           const iconSrc = importPreview.iconDataUrl || makeExtensionMonogramSvg(importPreview.shortName || importPreview.name);
           return (
             <div className="kplugin-review-body">
@@ -1245,6 +1270,14 @@ export function PluginsSettings({
                   <div className="kplugin-review-tags">
                     <span className="kplugin-review-tag">{formatLabel}</span>
                     <span className="kplugin-review-tag">{importPreview.category}</span>
+                    {importMinAppVersion && (
+                      <span
+                        className="kplugin-review-tag"
+                        data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, importMinAppVersion) ? "warn" : undefined}
+                      >
+                        {formatMinAppVersionLabel(importMinAppVersion)}
+                      </span>
+                    )}
                     {importPreview.checksumVerified && (
                       <span className="kplugin-review-tag" data-tone="ok">{tr("SHA-256 校验通过", "SHA-256 Verified")}</span>
                     )}
@@ -1282,9 +1315,9 @@ export function PluginsSettings({
                     : tr("版本回退提醒", "Version Downgrade Notice");
                 const calloutCopy = importVerState === "upgrade"
                   ? tr(
-                      "将从 v{from} 升级到 v{to}。既有配置、钥匙串凭据与隔离数据目录将保留。",
-                      "Upgrading from v{from} to v{to}. Existing settings, Keychain credentials, and isolated data remain intact.",
-                      { from: importPreview.existingVersion, to: importPreview.version },
+                      "将从 v{from} 升级到 v{to}。既有配置、{store}凭据与隔离数据目录将保留。",
+                      "Upgrading from v{from} to v{to}. Existing settings, {store} credentials, and isolated data remain intact.",
+                      { from: importPreview.existingVersion, to: importPreview.version, store: osCredentialStoreShort() },
                     )
                   : importVerState === "up_to_date"
                     ? tr(
@@ -1371,9 +1404,9 @@ export function PluginsSettings({
 
               <div className="kplugin-review-footnote">
                 {isEn ? (
-                  <>Plugins run in an isolated subprocess host. Persistent data is stored in <code>plugins-data/{importPreview.slug}</code>, and connector credentials are encrypted in the system Keychain.</>
+                  <>Plugins run in an isolated subprocess host. Persistent data is stored in <code>plugins-data/{importPreview.slug}</code>, and connector credentials are encrypted in the {osCredentialStoreInline()}.</>
                 ) : (
-                  <>插件运行于独立子进程宿主，持久化数据隔离托管在 <code>plugins-data/{importPreview.slug}</code>，外部连接凭据仅加密写入系统钥匙串。</>
+                  <>插件运行于独立子进程宿主，持久化数据隔离托管在 <code>plugins-data/{importPreview.slug}</code>，外部连接凭据仅加密写入{osCredentialStoreInline()}。</>
                 )}
               </div>
             </div>
@@ -1416,6 +1449,10 @@ export function PluginsSettings({
           const cleanedMarkdown = detailReadme.markdown
             ? stripLeadingDuplicateTitle(detailReadme.markdown, m.name)
             : null;
+          const detailMinAppVersion = extractMinAppVersion({
+            minAppVersion: m.minAppVersion,
+            enginesKeyline: m.engines?.keyline,
+          });
 
           return (
             <div className="kl-pd-shell">
@@ -1895,6 +1932,17 @@ export function PluginsSettings({
                         <span className="kl-pd-spec-key">{tr("标识", "Slug")}</span>
                         <span className="kl-pd-spec-val"><code>{detailPlugin.slug}</code></span>
                       </div>
+                      {detailMinAppVersion && (
+                        <div className="kl-pd-spec-row">
+                          <span className="kl-pd-spec-key">{tr("最低版本", "Min Keyline")}</span>
+                          <span
+                            className="kl-pd-spec-val"
+                            data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, detailMinAppVersion) ? "warn" : undefined}
+                          >
+                            <code>{formatMinAppVersionLabel(detailMinAppVersion)}</code>
+                          </span>
+                        </div>
+                      )}
                       <div className="kl-pd-spec-row">
                         <span className="kl-pd-spec-key">{tr("运行模式", "Runtime")}</span>
                         <span className="kl-pd-spec-val">

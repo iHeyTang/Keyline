@@ -22,10 +22,11 @@ import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
 import { DesktopReferences } from "./DesktopReferences";
 import { ComposerMaterialTools } from "./ComposerMaterialTools";
-import { AgentTopicGlyph } from "./AgentGlyph";
+import { AgentBrainGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { ReviewQueueDock } from "./ReviewQueueDock";
+import { formatQuotePreviewText } from "../shared/conversation-selection-quote";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
@@ -59,6 +60,12 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { browserReferenceName, tokenizeComposerSyntax } from "../shared/composer-syntax";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import { tr, useI18n } from "../shared/i18n";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
@@ -163,11 +170,12 @@ type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "clipboa
 
 interface QuickClipboardItem {
   id: string;
-  kind: "text" | "image";
+  kind: "text" | "image" | "files";
   text?: string;
   width?: number;
   height?: number;
   imageBase64?: string;
+  files?: { name: string; mime: string; size: number }[];
 }
 
 type PaletteItem =
@@ -181,7 +189,7 @@ type PaletteItem =
   | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem }
   | { kind: "browser_tab"; key: string; group: string; tab: BrowserTabSnapshot };
 
-const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "upload", "attach", "file", "image"];
+const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "视频", "upload", "attach", "file", "image", "video"];
 
 function matchesUploadQuery(rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
@@ -285,6 +293,29 @@ function DocGlyph({ isPlan }: { isPlan: boolean }) {
   );
 }
 
+function WikiBookGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+      <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+    </svg>
+  );
+}
+
+function WorkbenchContextGlyph({ kind }: { kind: string }) {
+  switch (kind) {
+    case "tools": return <WorkHistoryIcon kind="tool" />;
+    case "files": return <FileGlyph isDir={false} />;
+    case "wiki": return <WikiBookGlyph />;
+    case "browser": return <span>@</span>;
+    case "overview": return <DocGlyph isPlan />;
+    case "tasks": return <SlashCommandIcon id="task" />;
+    case "memory": return <AgentBrainGlyph />;
+    case "partners": return <WorkHistoryIcon kind="partner" />;
+    default: return <DocGlyph isPlan={false} />;
+  }
+}
+
 function SkillSparkleGlyph() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -326,6 +357,7 @@ export interface AgentComposerSubmitOptions {
 export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
+  workbenchContext,
   browserScopeId,
   currentAgentId,
   returnOrgId,
@@ -367,6 +399,8 @@ export const AgentComposer = memo(function AgentComposer({
 }: {
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
+  /** Supplied by the workbench, independent of the saved draft and send eligibility. */
+  workbenchContext?: { label: string; kind: string; disabled?: boolean; onRemove: () => void };
   browserScopeId?: string;
   currentAgentId?: string;
   returnOrgId?: string;
@@ -410,6 +444,7 @@ export const AgentComposer = memo(function AgentComposer({
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const [expandedQuoteIds, setExpandedQuoteIds] = useState<Record<string, boolean>>({});
   const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
   onPreviewOpenChangeRef.current = onPreviewOpenChange;
   const activeBrowserScope = useRef(browserScopeId);
@@ -474,7 +509,7 @@ export const AgentComposer = memo(function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
-  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId));
+  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId || workbenchContext));
 
   const canSend =
     available
@@ -485,7 +520,8 @@ export const AgentComposer = memo(function AgentComposer({
       || draft.attachments.length
       || draft.command?.allowEmptyBody
       || (draft.skills?.length ?? 0) > 0
-      || (draft.contextRefs?.length ?? 0) > 0,
+      || (draft.contextRefs?.length ?? 0) > 0
+      || (draft.quotes?.length ?? 0) > 0,
     );
 
   const activeTrigger = useMemo(() => {
@@ -632,16 +668,33 @@ export const AgentComposer = memo(function AgentComposer({
     const delay = activeQuery.length === 0 ? 0 : 120;
     const timer = window.setTimeout(() => {
       void Promise.all([
-        invoke<{ sequence: number; kind: "text" | "image" | "empty"; text?: string; imageWidth?: number; imageHeight?: number; imageBase64?: string }>("launcher_clipboard_preview").catch(() => null),
+        invoke<{
+          sequence: number;
+          kind: "text" | "image" | "files" | "empty";
+          text?: string;
+          imageWidth?: number;
+          imageHeight?: number;
+          imageBase64?: string;
+          files?: { name: string; mime: string; size: number }[];
+        }>("launcher_clipboard_preview").catch(() => null),
         invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", { method: "browser_status", args: {} }).catch(() => null),
       ]).then(([clip, browserSnap]) => {
         if (!active) return;
+        const qNorm = activeQuery.trim().toLocaleLowerCase();
         const matchingText = clip?.kind === "text" && clip.text
-          && clip.text.toLocaleLowerCase().includes(activeQuery.trim().toLocaleLowerCase());
-        setQuickClipboard(clip && (matchingText || (clip.kind === "image" && clip.imageBase64 && !activeQuery.trim()))
+          && clip.text.toLocaleLowerCase().includes(qNorm);
+        const matchingFiles = clip?.kind === "files" && (clip.files?.length ?? 0) > 0
+          && (!qNorm || clip.files!.some((f) => f.name.toLocaleLowerCase().includes(qNorm)));
+        const matchingImage = clip?.kind === "image" && Boolean(clip.imageBase64) && !qNorm;
+        setQuickClipboard(clip && (matchingText || matchingImage || matchingFiles)
           && clip.kind !== "empty" ? [{
-            id: String(clip.sequence), kind: clip.kind, text: clip.text, width: clip.imageWidth,
-            height: clip.imageHeight, imageBase64: clip.imageBase64,
+            id: String(clip.sequence),
+            kind: clip.kind,
+            text: clip.text,
+            width: clip.imageWidth,
+            height: clip.imageHeight,
+            imageBase64: clip.imageBase64,
+            files: clip.files,
           }] : []);
         const liveTabs = (browserSnap?.tabs ?? []).filter((t) => /^https?:\/\//i.test(t.url));
         setBrowserTabs(liveTabs);
@@ -1129,6 +1182,34 @@ export const AgentComposer = memo(function AgentComposer({
           })
           .catch(() => setError(tr("无法读取剪贴板图片记录。", "Unable to read clipboard image.")));
         focusCaret(nextCaret);
+        return;
+      }
+      if (item.clip.kind === "files") {
+        const { nextText, nextCaret } = applyTextInsertion("");
+        setCaret(nextCaret);
+        onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+        const remaining = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length);
+        void invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit: remaining })
+          .then((res) => {
+            if (res.status === "files" && res.files.length > 0) {
+              setError("");
+              onDraftChange((current) => addAgentDraftInput(
+                current,
+                "",
+                res.files.map((f) => ({
+                  id: f.id,
+                  contextId: f.contextId,
+                  name: f.name,
+                  type: f.mime,
+                  size: f.size,
+                })),
+              ));
+            } else if (res.status === "error") {
+              setError(res.message);
+            }
+          })
+          .catch(() => setError(tr("无法读取剪贴板文件。", "Unable to read clipboard files.")));
+        focusCaret(nextCaret);
       }
       return;
     }
@@ -1386,7 +1467,9 @@ export const AgentComposer = memo(function AgentComposer({
                   ? tr("选择快捷指令或技能", "Choose a quick action or skill")
                   : paletteMode === "$"
                     ? tr("选择要调用的技能", "Choose a skill to invoke")
-                    : tr("引用伙伴、工作区文件或文档", "Reference a partner, workspace file, or document")
+                    : mentionAgents.length > 0
+                      ? tr("引用伙伴、工作区文件或文档", "Reference a partner, workspace file, or document")
+                      : tr("引用工作区文件或文档", "Reference a workspace file or document")
             }
           >
             {paletteMode === "plus" && (
@@ -1400,7 +1483,11 @@ export const AgentComposer = memo(function AgentComposer({
                   type="text"
                   className="agent-cmd-search-input"
                   value={plusQuery}
-                  placeholder={tr("搜索工作区文件、伙伴、技能或指令…", "Search workspace files, partners, skills, or actions...")}
+                  placeholder={
+                    mentionAgents.length > 0
+                      ? tr("搜索工作区文件、伙伴、技能或指令…", "Search workspace files, partners, skills, or actions...")
+                      : tr("搜索工作区文件、文档、技能或指令…", "Search workspace files, docs, skills, or actions...")
+                  }
                   onChange={(event) => setPlusQuery(event.target.value)}
                   onCompositionStart={plusIme.onCompositionStart}
                   onCompositionEnd={plusIme.onCompositionEnd}
@@ -1493,6 +1580,40 @@ export const AgentComposer = memo(function AgentComposer({
             </div>
 
             <div className="agent-cmd-list" ref={listRef}>
+              {workbenchContext && paletteMode === "plus" && !activeQuery && activeTab === "all" && (
+                <button
+                  type="button"
+                  className="agent-cmd-item"
+                  data-context-kind={workbenchContext.kind}
+                  title={workbenchContext.label}
+                  aria-label={workbenchContext.disabled
+                    ? tr("恢复上下文 {name}", "Restore context {name}", { name: workbenchContext.label })
+                    : tr("移除上下文 {name}", "Remove context {name}", { name: workbenchContext.label })}
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => {
+                    workbenchContext.onRemove();
+                    setPlusPickerOpen(false);
+                    composer.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <span className="agent-cmd-glyph" aria-hidden="true">
+                    <WorkbenchContextGlyph kind={workbenchContext.kind} />
+                  </span>
+                  <span className="agent-cmd-copy">
+                    <span className="agent-cmd-name">
+                      {tr("当前上下文 · {name}", "Current context · {name}", { name: workbenchContext.label })}
+                    </span>
+                    <span className="agent-cmd-sub">
+                      {workbenchContext.disabled
+                        ? tr("本次不附带引用", "Omitted from this message")
+                        : tr("AI 可按需读取，本次可移除", "AI can read on demand. Remove for this message.")}
+                    </span>
+                  </span>
+                  <span className="agent-cmd-tag">
+                    {workbenchContext.disabled ? tr("恢复", "Restore") : tr("移除", "Remove")}
+                  </span>
+                </button>
+              )}
               {paletteMode === "plus" && !activeQuery && (activeTab === "all" || activeTab === "file") && (
                 <DesktopReferences
                   key={JSON.stringify([returnOrgId, browserScopeId])}
@@ -1700,19 +1821,35 @@ export const AgentComposer = memo(function AgentComposer({
                         {item.kind === "clipboard" && (
                           <>
                             <span className="agent-cmd-glyph" data-kind="file" aria-hidden="true">
-                              {item.clip.kind === "image" ? "🖼" : "📋"}
+                              {item.clip.kind === "image"
+                                ? "🖼"
+                                : item.clip.kind === "files"
+                                  ? (item.clip.files?.some((f) => f.mime.startsWith("video/")) ? "🎬" : "📎")
+                                  : "📋"}
                             </span>
                             <span className="agent-cmd-copy">
                               <span className="agent-cmd-title-row">
                                 <span className="agent-cmd-name">
                                   {item.clip.kind === "image"
                                     ? `${tr("剪贴板图片", "Clipboard image")}${item.clip.width && item.clip.height ? ` (${item.clip.width}×${item.clip.height})` : ""}`
-                                    : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || tr("剪贴板文本", "Clipboard text"))}
+                                    : item.clip.kind === "files"
+                                      ? ((item.clip.files?.length ?? 0) > 1
+                                          ? tr("{first} 等 {count} 个文件", "{first} and {count} files", {
+                                              first: item.clip.files![0]!.name,
+                                              count: item.clip.files!.length,
+                                            })
+                                          : (item.clip.files?.[0]?.name || tr("剪贴板文件", "Clipboard file")))
+                                      : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || tr("剪贴板文本", "Clipboard text"))}
                                 </span>
                               </span>
                               {item.clip.kind === "text" && item.clip.text && (
                                 <span className="agent-cmd-sub">
                                   {item.clip.text.replace(/\s+/g, " ").trim().slice(0, 80)}
+                                </span>
+                              )}
+                              {item.clip.kind === "files" && item.clip.files && item.clip.files.length > 0 && (
+                                <span className="agent-cmd-sub">
+                                  {tr("从剪贴板直接添加为附件", "Attach directly from clipboard")}
                                 </span>
                               )}
                             </span>
@@ -1789,6 +1926,70 @@ export const AgentComposer = memo(function AgentComposer({
                 ? tr("回复新话题", "Replying to new topic")
                 : tr("回复「{recipient}」", 'Replying to "{recipient}"', { recipient })}
             </span>
+          </div>
+        )}
+
+        {(draft.quotes?.length ?? 0) > 0 && (
+          <div className="agent-draft-quotes" aria-label={tr("已引用的对话片段", "Quoted excerpts")}>
+            {draft.quotes!.map((quote) => {
+              const expanded = Boolean(expandedQuoteIds[quote.id]);
+              return (
+                <div
+                  key={quote.id}
+                  className="agent-draft-quote"
+                  data-expanded={expanded || undefined}
+                >
+                  <button
+                    type="button"
+                    className="agent-draft-quote-toggle"
+                    aria-expanded={expanded}
+                    title={quote.text}
+                    onClick={() =>
+                      setExpandedQuoteIds((prev) => ({ ...prev, [quote.id]: !prev[quote.id] }))
+                    }
+                  >
+                    <span className="agent-draft-quote-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M4.2 3.2v4.6a2.8 2.8 0 0 0 2.8 2.8h5.2" />
+                        <path d="m9.6 8 2.6 2.6-2.6 2.6" />
+                      </svg>
+                    </span>
+                    <span className="agent-draft-quote-content">
+                      {quote.sourceLabel && (
+                        <span className="agent-draft-quote-source">{quote.sourceLabel}</span>
+                      )}
+                      <span className="agent-draft-quote-text">
+                        {expanded ? quote.text : formatQuotePreviewText(quote.text)}
+                      </span>
+                    </span>
+                  </button>
+                  <Tooltip content={tr("移除引用", "Remove quote")} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="agent-draft-quote-remove"
+                      disabled={pending}
+                      aria-label={tr("移除引用", "Remove quote")}
+                      onClick={() => {
+                        setExpandedQuoteIds((prev) => {
+                          if (!(quote.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[quote.id];
+                          return next;
+                        });
+                        onDraftChange((current) => ({
+                          ...current,
+                          quotes: (current.quotes ?? []).filter((item) => item.id !== quote.id),
+                          requestId: crypto.randomUUID(),
+                        }));
+                      }}
+                    >
+                      ×
+                    </button>
+                  )} />
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -1998,10 +2199,9 @@ export const AgentComposer = memo(function AgentComposer({
               onDraftChange(current=>({...addAgentDraftInput(current,text,[]),attachments,requestId:crypto.randomUUID()}));
             }}
             question={draft.text}
-            suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length)}
+            suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length && !draft.quotes?.length)}
             mentionIds={mentionAgents.map(a => a.id)}
             currentAgentId={currentAgentId}
-            projectAgentId={projects.find(p => p.id === activeProjectId)?.defaultAgentId}
             onMention={name => {
               const text = "@" + name + " " + draft.text;
               onDraftChange(current => ({ ...current, text, requestId: crypto.randomUUID() }));
@@ -2080,7 +2280,54 @@ export const AgentComposer = memo(function AgentComposer({
               setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
             }}
             onPaste={(event) => {
-              if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
+              if (pending || picking) return;
+              const domFiles = getClipboardFiles(event.clipboardData);
+              if (!isTauri()) {
+                if (domFiles.length > 0) {
+                  event.preventDefault();
+                  addFiles(domFiles);
+                }
+                return;
+              }
+              event.preventDefault();
+              const targetEl = event.currentTarget;
+              const plainText = event.clipboardData.getData("text/plain");
+              const remaining = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length);
+              void resolvePastedContent({
+                isTauri: true,
+                limit: remaining,
+                domFiles,
+                plainText,
+                readNativeClipboardFiles: (limit) =>
+                  invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+              }).then((outcome) => {
+                if (outcome.kind === "native_files") {
+                  setError("");
+                  onDraftChange((current) => addAgentDraftInput(
+                    current,
+                    "",
+                    outcome.files.map((f) => ({
+                      id: f.id,
+                      contextId: f.contextId,
+                      name: f.name,
+                      type: f.mime,
+                      size: f.size,
+                    })),
+                  ));
+                } else if (outcome.kind === "error") {
+                  setError(outcome.message);
+                } else if (outcome.kind === "dom_files") {
+                  addFiles(outcome.files);
+                } else if (outcome.kind === "text") {
+                  insertPlainTextIntoEditable(targetEl, outcome.text, (nextText, nextCaret) => {
+                    setCaret(nextCaret);
+                    setDismissedKey(null);
+                    setPlusPickerOpen(false);
+                    onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+                    focusCaret(nextCaret);
+                  });
+                }
+              });
             }}
             onCompositionStart={() => {
               setIsComposing(true);

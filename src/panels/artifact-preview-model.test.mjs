@@ -10,6 +10,7 @@ import {
   clampArchiveSplitSize,
   computeArchiveSidebarInitialHeight,
   computeInlineMediaLayout,
+  computeMediaGalleryRows,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   formatArtifactDetails,
@@ -18,9 +19,11 @@ import {
   isLikelyUtf8Text,
   parseDelimitedTable,
   parseZipDirectory,
+  partitionArtifactGallerySegments,
   pickSmartVideoPreviewTime,
   resolvePreviewTextForCopy,
   shouldPreviewArtifactInSidebar,
+  supportsNativeVideoPoster,
   MAX_FULL_TEXT_COPY_BYTES,
 } from "./artifact-preview-model.ts";
 
@@ -182,6 +185,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 208,
     aspectRatio: "1080 / 1920",
     exactFit: false,
+    fit: "contain",
   });
 
   // 3:4 portrait video (1080x1440) -> 156x208 exact fit
@@ -192,6 +196,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 208,
     aspectRatio: "1080 / 1440",
     exactFit: true,
+    fit: "exact",
   });
 
   // 16:9 landscape video (1920x1080) -> 288x162 exact fit
@@ -202,6 +207,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 162,
     aspectRatio: "1920 / 1080",
     exactFit: true,
+    fit: "exact",
   });
 
   // 1:1 square video -> 184x184 exact fit
@@ -212,6 +218,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 184,
     aspectRatio: "1080 / 1080",
     exactFit: true,
+    fit: "exact",
   });
 
   // Ultra-tall 9:21 video caps height at 208 and keeps minimum card width
@@ -220,21 +227,50 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
   assert.equal(ultraTall.stageWidth, 89);
   assert.equal(ultraTall.stageHeight, 208);
   assert.equal(ultraTall.exactFit, false);
+  assert.equal(ultraTall.fit, "contain");
 
-  // Compact image bounds
+  // Single images share the 228px max height and [0.56, 3.6] ratio clamp with cover fallback
   assert.deepEqual(computeInlineMediaLayout(1920, 1080, "image"), {
-    cardWidth: 272,
-    stageWidth: 272,
-    stageHeight: 153,
+    cardWidth: 405,
+    stageWidth: 405,
+    stageHeight: 228,
     aspectRatio: "1920 / 1080",
     exactFit: true,
+    fit: "exact",
   });
   assert.deepEqual(computeInlineMediaLayout(1080, 1920, "image"), {
-    cardWidth: 148,
-    stageWidth: 110,
-    stageHeight: 196,
+    cardWidth: 128,
+    stageWidth: 128,
+    stageHeight: 228,
     aspectRatio: "1080 / 1920",
-    exactFit: false,
+    exactFit: true,
+    fit: "exact",
+  });
+  assert.deepEqual(computeInlineMediaLayout(2880, 900, "image"), {
+    cardWidth: 480,
+    stageWidth: 480,
+    stageHeight: 150,
+    aspectRatio: "2880 / 900",
+    exactFit: true,
+    fit: "exact",
+  });
+  // Ultra-tall full-page capture clamps to 0.56 with top-aligned cover crop
+  assert.deepEqual(computeInlineMediaLayout(1280, 5000, "image"), {
+    cardWidth: 128,
+    stageWidth: 128,
+    stageHeight: 228,
+    aspectRatio: "0.56",
+    exactFit: true,
+    fit: "cover-top",
+  });
+  // Ultra-wide ribbon clamps to 3.6 with centered cover crop
+  assert.deepEqual(computeInlineMediaLayout(4000, 400, "image"), {
+    cardWidth: 480,
+    stageWidth: 480,
+    stageHeight: 133,
+    aspectRatio: "3.6",
+    exactFit: true,
+    fit: "cover-center",
   });
 
   // Invalid dimensions
@@ -469,4 +505,154 @@ test("FilePreviewCore and ArchiveExplorerView wire one-click copy actions for pl
 
   assert.match(artifactCss, /\.agent-file-copy-btn\[data-copied="true"\]/);
   assert.match(artifactCss, /\.agent-zip-copy-btn\b/);
+});
+
+test("supportsNativeVideoPoster is enabled only on macOS Tauri runtimes", () => {
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "MacIntel", true), true);
+  assert.equal(supportsNativeVideoPoster("clip.mov", "MacARM64", true), true);
+  assert.equal(supportsNativeVideoPoster("demo.webm", "MacIntel", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "Win32", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "Linux x86_64", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "MacIntel", false), false);
+});
+
+test("computeMediaGalleryRows aligns mixed wide, desktop, and mobile screenshots into equal-height rows", () => {
+  // Mirrors a real 5-shot deliverable: stitched comparison + 3 desktop screenshots + 1 mobile shot
+  const fiveMixed = computeMediaGalleryRows([
+    { id: "diff", kind: "image", width: 2880, height: 900 },
+    { id: "desk-1", kind: "image", width: 1440, height: 900 },
+    { id: "desk-2", kind: "image", width: 1440, height: 900 },
+    { id: "desk-3", kind: "image", width: 1440, height: 900 },
+    { id: "mobile", kind: "image", width: 390, height: 520 },
+  ], 704);
+
+  assert.equal(fiveMixed.length, 2);
+  assert.deepEqual(fiveMixed[0].items.map((item) => item.id), ["diff", "desk-1"]);
+  assert.deepEqual(fiveMixed[1].items.map((item) => item.id), ["desk-2", "desk-3", "mobile"]);
+
+  for (const row of fiveMixed) {
+    assert.equal(row.justified, true);
+    assert.ok(row.height >= 124 && row.height <= 228, `unexpected row height ${row.height}`);
+    const totalWidth = row.items.reduce((sum, tile) => sum + tile.width, 0) + 8 * (row.items.length - 1);
+    assert.equal(totalWidth, 704);
+    for (const tile of row.items) {
+      assert.equal(tile.height, row.height);
+      assert.equal(tile.fit, "exact");
+    }
+  }
+
+  // Narrow sidebar container reflows the same 5 screenshots cleanly without crushing the stitched diff
+  const narrow = computeMediaGalleryRows([
+    { id: "diff", kind: "image", width: 2880, height: 900 },
+    { id: "desk-1", kind: "image", width: 1440, height: 900 },
+    { id: "desk-2", kind: "image", width: 1440, height: 900 },
+    { id: "desk-3", kind: "image", width: 1440, height: 900 },
+    { id: "mobile", kind: "image", width: 390, height: 520 },
+  ], 420);
+  assert.equal(narrow.length, 3);
+  assert.deepEqual(narrow[0].items.map((item) => item.id), ["diff"]);
+  assert.deepEqual(narrow[1].items.map((item) => item.id), ["desk-1", "desk-2"]);
+  assert.deepEqual(narrow[2].items.map((item) => item.id), ["desk-3", "mobile"]);
+  for (const row of narrow) {
+    const totalWidth = row.items.reduce((sum, tile) => sum + tile.width, 0) + 8 * (row.items.length - 1);
+    assert.equal(totalWidth, 420);
+  }
+});
+
+test("computeMediaGalleryRows avoids orphan rows, caps portrait rows, and clamps extreme ratios gracefully", () => {
+  // 4 identical 16:10 screenshots choose symmetrical 2+2 rather than 3+1 orphan
+  const fourDesk = computeMediaGalleryRows(
+    [1, 2, 3, 4].map((idx) => ({ id: `d${idx}`, kind: "image", width: 1440, height: 900 })),
+    704,
+  );
+  assert.deepEqual(fourDesk.map((r) => r.items.length), [2, 2]);
+  assert.equal(fourDesk[0].height, fourDesk[1].height);
+
+  // 2 narrow 9:16 mobile screenshots do NOT stretch to 600px tall; they stay compact and left-aligned
+  const twoPortraits = computeMediaGalleryRows([
+    { id: "p1", kind: "image", width: 1080, height: 1920 },
+    { id: "p2", kind: "image", width: 1080, height: 1920 },
+  ], 704);
+  assert.equal(twoPortraits.length, 1);
+  assert.equal(twoPortraits[0].justified, false);
+  assert.equal(twoPortraits[0].height, 180);
+  assert.equal(twoPortraits[0].items[0].height, twoPortraits[0].items[1].height);
+  assert.equal(twoPortraits[0].items[0].fit, "exact");
+
+  // Extreme full-page capture and ultra-wide strip clamp safely without sliver collapse
+  const extremes = computeMediaGalleryRows([
+    { id: "fullpage", kind: "image", width: 1280, height: 5000 },
+    { id: "ribbon", kind: "image", width: 4800, height: 400 },
+    { id: "portrait-video", kind: "video", width: 1080, height: 1920 },
+  ], 704);
+  const byId = new Map(extremes.flatMap((row) => row.items).map((tile) => [tile.id, tile]));
+  assert.equal(byId.get("fullpage")?.fit, "cover-top");
+  assert.ok((byId.get("fullpage")?.width ?? 0) >= 84);
+  assert.equal(byId.get("ribbon")?.fit, "cover-center");
+  assert.ok((byId.get("ribbon")?.height ?? 0) >= 124);
+  assert.equal(byId.get("portrait-video")?.fit, "contain");
+  assert.ok((byId.get("portrait-video")?.width ?? 0) >= 100);
+
+  // Unloaded items still produce clean equal-height rows
+  const unloaded = computeMediaGalleryRows([
+    { id: "u1", kind: "image", width: null, height: null },
+    { id: "u2", kind: "video", width: null, height: null },
+  ], 704);
+  assert.equal(unloaded.length, 1);
+  assert.equal(unloaded[0].items[0].height, unloaded[0].items[1].height);
+});
+
+test("partitionArtifactGallerySegments groups consecutive visual runs while preserving order for files and audio", () => {
+  const artifacts = [
+    { name: "shot-1.png", mimeType: "image/png" },
+    { name: "demo.mp4", mimeType: "video/mp4" },
+    { name: "report.pdf", mimeType: "application/pdf" },
+    { name: "solo.png", mimeType: "image/png" },
+    { name: "voice.mp3", mimeType: "audio/mpeg" },
+    { name: "a.jpg", mimeType: "image/jpeg" },
+    { name: "b.webp", mimeType: "image/webp" },
+  ];
+  const segments = partitionArtifactGallerySegments(artifacts);
+  assert.equal(segments.length, 5);
+  assert.equal(segments[0].type, "gallery");
+  assert.deepEqual(segments[0].items.map((x) => x.artifact.name), ["shot-1.png", "demo.mp4"]);
+  assert.equal(segments[1].type, "single");
+  assert.equal(segments[1].artifact.name, "report.pdf");
+  assert.equal(segments[2].type, "single");
+  assert.equal(segments[2].artifact.name, "solo.png");
+  assert.equal(segments[3].type, "single");
+  assert.equal(segments[3].artifact.name, "voice.mp3");
+  assert.equal(segments[4].type, "gallery");
+  assert.deepEqual(segments[4].items.map((x) => x.artifact.name), ["a.jpg", "b.webp"]);
+
+  // Disabled inlineMedia keeps everything as single file cards
+  const disabled = partitionArtifactGallerySegments(artifacts, false);
+  assert.equal(disabled.length, artifacts.length);
+  assert.ok(disabled.every((seg) => seg.type === "single"));
+});
+
+test("AgentArtifactList and gallery CSS wire justified equal-height multi-media rows across chat and matter surfaces", () => {
+  const previewSrc = readFileSync(new URL("./AgentArtifactPreview.tsx", import.meta.url), "utf8");
+  const agentCss = readFileSync(new URL("./agent.css", import.meta.url), "utf8");
+  const artifactCss = readFileSync(new URL("./agent-artifact.css", import.meta.url), "utf8");
+  const chatTurnSrc = readFileSync(new URL("./ChatTurnRow.tsx", import.meta.url), "utf8");
+  const matterSrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const inboxSrc = readFileSync(new URL("./InboxView.tsx", import.meta.url), "utf8");
+  const autoRowSrc = readFileSync(new URL("./AutonomousWorkGroupRow.tsx", import.meta.url), "utf8");
+
+  assert.match(previewSrc, /export function AgentArtifactList\b/);
+  assert.match(previewSrc, /computeMediaGalleryRows/);
+  assert.match(previewSrc, /partitionArtifactGallerySegments/);
+  assert.match(previewSrc, /data-gallery-tile=/);
+  assert.match(previewSrc, /data-gallery-fit=/);
+  assert.match(previewSrc, /data-media-fit=/);
+
+  assert.match(agentCss, /\.agent-artifacts\s*>\s*\.agent-media-gallery\s*\{[^}]*flex:\s*0\s+0\s+100%/s);
+  assert.match(artifactCss, /\.agent-media-card\[data-gallery-tile="true"\]/);
+  assert.match(artifactCss, /\[data-media-fit="cover-top"\][^}]*object-position:\s*top center/s);
+
+  assert.match(chatTurnSrc, /<AgentArtifactList\b/);
+  assert.match(matterSrc, /<AgentArtifactList\b/);
+  assert.match(inboxSrc, /<AgentArtifactList\b/);
+  assert.match(autoRowSrc, /<AgentArtifactList\b/);
 });

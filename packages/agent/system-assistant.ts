@@ -1,5 +1,5 @@
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
-import type { BudgetRoutingPolicy } from "./budget-router.ts";
+import { getProviderSlotMeta } from "./runtime-pool.ts";
 import {
   DEFAULT_AGENT_ID,
   type AgentProfile,
@@ -122,19 +122,24 @@ export function resolveSystemAssistantRuntime(params: {
   settings: SystemAssistantSettings;
   providers: readonly RuntimeProviderRecord[];
   agents?: readonly AgentProfile[];
-  budgetPolicy?: BudgetRoutingPolicy;
   preferredAgentId?: string;
+  /**
+   * When true (used by active approval safety review / explanation / adaptive curation),
+   * pure Keyline AI users with no external CLI can fall back to `rt:keyline` when signed in.
+   * Passive background titles, summaries, and wiki curation leave this false by default.
+   */
+  allowKeylineFallback?: boolean;
 }): ResolvedSystemAssistantRuntimeResult {
-  // Background titles, summaries and reviews must never silently opt in to cloud usage.
-  const availableProviders = params.providers.filter((p) => p.available &&
-    (p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id));
-  if (availableProviders.length === 0) {
-    return {
-      provider: null,
-      agent: null,
-      summary: { source: "none" },
-    };
-  }
+  const enabledProviders = params.providers.filter((p) =>
+    p.available
+    && getProviderSlotMeta(p).poolRole !== "disabled");
+  const keylineFallback = params.allowKeylineFallback === true
+    ? enabledProviders.find((p) => p.id === KEYLINE_RUNTIME_ID)
+    : undefined;
+  // Background titles, summaries and reviews must never silently opt in to cloud usage
+  // or pick runtime slots explicitly marked as disabled in the runtime pool.
+  const availableProviders = enabledProviders.filter((p) =>
+    p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id);
   const byId = new Map(availableProviders.map((p) => [p.id, p]));
 
   const finish = (
@@ -158,6 +163,21 @@ export function resolveSystemAssistantRuntime(params: {
     };
   };
 
+  if (availableProviders.length === 0) {
+    if (keylineFallback) {
+      const agents = params.agents ?? [];
+      const boundToKeyline = (params.preferredAgentId
+        && agents.some((a) => a.id === params.preferredAgentId && a.runtimeProviderId === KEYLINE_RUNTIME_ID))
+        || agents.some((a) => a.runtimeProviderId === KEYLINE_RUNTIME_ID);
+      return finish(keylineFallback, boundToKeyline ? "active_agent" : "first_available");
+    }
+    return {
+      provider: null,
+      agent: null,
+      summary: { source: "none" },
+    };
+  }
+
   // 1. Explicit software-level configured provider (+ optional explicit model)
   if (params.settings.providerId) {
     const configured = byId.get(params.settings.providerId);
@@ -166,19 +186,7 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 2. Economy provider from budget routing policy (if configured and available)
-  if (params.budgetPolicy?.economyProviderId) {
-    const economy = byId.get(params.budgetPolicy.economyProviderId);
-    if (economy) {
-      const presetKey = (economy.preset ?? "").toLowerCase();
-      const econModel = params.budgetPolicy.tieredRoutingEnabled && presetKey
-        ? params.budgetPolicy.economyModelByPreset[presetKey]
-        : undefined;
-      return finish(economy, "economy_policy", econModel);
-    }
-  }
-
-  // 3. Optional caller-preferred agent (only when user has not explicitly configured a global auxiliary provider)
+  // 2. Optional caller-preferred agent (only when user has not explicitly configured a global auxiliary provider)
   const agents = params.agents ?? [];
   if (params.preferredAgentId) {
     const preferred = agents.find((a) => a.id === params.preferredAgentId);
@@ -190,7 +198,7 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 4. First available provider bound to an active organization agent
+  // 3. First available provider bound to an active organization agent
   for (const agent of agents) {
     const bound = byId.get(agent.runtimeProviderId);
     if (bound) {
@@ -198,6 +206,6 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 5. Fallback to first available external provider
+  // 4. Fallback to first available external provider
   return finish(availableProviders[0]!, "first_available");
 }

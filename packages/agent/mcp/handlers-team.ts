@@ -4,6 +4,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutWorkbenchReference } from "../workbench-reference.ts";
+import { findRuntimeCatalogEntry, runtimeEngineKey } from "../runtime-catalog.ts";
+import { normalizeReasoningEffort, type RuntimeProviderRecord } from "../protocol.ts";
 import { normalizeApprovalExternalUrl } from "../approval-links.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import {
@@ -61,7 +64,7 @@ import {
 } from "../skills.ts";
 import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage, isCustomDecisionOptionId,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
@@ -84,6 +87,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { normalizeMatterContextMode, normalizeMatterRelayIntent, resolveMatterRelayContextMode } from "../matter-relay.ts";
+import { currentHandoffMail, handoffReceipt } from "../handoff-brief.ts";
 import { capabilityToUnlockedToolsets } from "./toolset-registry.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
@@ -134,6 +138,58 @@ function mailAttachments(store: AgentStore, grant: McpRunGrant, input: {
     channelId: grant.channelId, sourceTaskId: input.taskId, fromAgentId: grant.agentId, toAgentId: input.toAgentId,
     artifactIds: input.artifactIds, autoWake: input.autoWake && Boolean(input.toAgentId),
   });
+}
+
+/** Refresh capabilities without replacing the turn's selected mode. A new read-only restriction always wins. */
+export function agentForCapabilityRefresh(current: AgentProfile, saved: AgentProfile): AgentProfile {
+  const mode = saved.executionSafetyMode === "readonly"
+    ? "readonly" : current.executionSafetyMode ?? saved.executionSafetyMode;
+  return mode === saved.executionSafetyMode ? saved : { ...saved, executionSafetyMode: mode };
+}
+
+function resolveTargetRuntimeProvider(
+  ws: import("../workspace-store.ts").WorkspaceStore,
+  rawTarget?: string,
+): RuntimeProviderRecord | undefined {
+  const clean = rawTarget?.trim();
+  if (!clean) return undefined;
+  const direct = ws.findProvider(clean);
+  if (direct) return direct;
+  const needle = clean.toLowerCase();
+  const aliasMap: Record<string, string> = {
+    agy: "antigravity",
+    "antigravity": "antigravity",
+    claude: "claude-code",
+    "claude-code": "claude-code",
+    "claude code": "claude-code",
+    codex: "codex",
+    opencode: "opencode",
+    gemini: "gemini",
+    keyline: "keyline-ai",
+    "keyline-ai": "keyline-ai",
+    "keyline ai": "keyline-ai",
+  };
+  const canonicalNeedle = aliasMap[needle] ?? needle;
+  const candidates = ws.listProviders().filter((p) => {
+    const key = runtimeEngineKey(p).toLowerCase();
+    const preset = (p.preset ?? "").toLowerCase();
+    const cat = findRuntimeCatalogEntry(p);
+    const catId = (cat?.id ?? "").toLowerCase();
+    const shortName = (cat?.shortName ?? "").toLowerCase();
+    const name = p.name.toLowerCase();
+    return (
+      key === canonicalNeedle
+      || preset === canonicalNeedle
+      || catId === canonicalNeedle
+      || shortName === canonicalNeedle
+      || name === canonicalNeedle
+      || key === needle
+      || preset === needle
+      || shortName === needle
+      || name.includes(needle)
+    );
+  });
+  return candidates.find((p) => p.available) ?? candidates[0];
 }
 
 export async function handleTeamMcpTool(
@@ -241,25 +297,19 @@ export async function handleTeamMcpTool(
       case "team_list_agents": {
         const channel = ws.getChannel(grant.channelId);
         const loads = ctx.callbacks.listRunningAgentCounts();
-        const rawEntries = channel.kind === "team" && channel.members?.length
-          ? channel.members.map((member) => ({ profile: ws.getAgent(member.agentId), role: member.role }))
-          : ws.listAgents(false, grant.agent.orgId).map((profile) => ({ profile, role: "worker" }));
+        const rawEntries = ws.listAgents(false, grant.agent.orgId).map((profile) => ({ profile, role: "partner" }));
         const capabilities = ctx.callbacks.getPartnerCapabilities?.(rawEntries.map((item) => item.profile)) ?? {};
         const formatAgentRow = (profile: AgentProfile, role: string) => {
           const effectiveMofli = profile.avatar?.mofli ?? designDistinctPartnerAppearance({
             id: profile.id,
             name: profile.name,
-            roleTitle: profile.roleTitle,
             description: profile.description,
-            isSecretary: profile.isSecretary,
           }).mofli;
           const appearance = describePartnerAppearance(effectiveMofli);
           const cap = capabilities[profile.id];
           return {
             id: profile.id, slug: profile.slug, name: profile.name,
-            ...(profile.roleTitle ? { roleTitle: profile.roleTitle } : {}),
             description: profile.description, role,
-            isSecretary: Boolean(profile.isSecretary),
             canManagePartners: Boolean(profile.mcpPolicy?.partnerAdmin),
             ...(cap?.skills.length ? { skills: cap.skills } : {}),
             ...(cap?.mcpServers.length ? { mcpServers: cap.mcpServers } : {}),
@@ -285,19 +335,18 @@ export async function handleTeamMcpTool(
         const text = String(args.text ?? "").trim();
         if (!title || !text) throw new Error("任务标题和内容不能为空。");
         const channel = ws.getChannel(grant.channelId);
-        const assigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
-          ? args.assigneeAgentId.trim() : grant.agentId;
-        ws.getAgent(assigneeAgentId);
-        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+        const assigneeAgentId = ws.resolveAgent(
+          typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim() ? args.assigneeAgentId.trim() : grant.agentId,
+          channel.orgId ?? grant.agent.orgId,
+        ).id;
+        const rawReviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
           ? args.reviewerAgentId.trim() : undefined;
-        if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+        const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
         const task = ctx.store.createBackgroundTask({
           requestId: `mcp:${grant.runId}:${randomBytes(6).toString("hex")}`,
           title, text,
           channelId: grant.channelId,
-          creatorAgentId: grant.agentId,
           assigneeAgentId,
-          reviewerAgentId,
           parentTaskId: grant.taskId,
           workspaceMode: typeof args.workspaceMode === "string"
             ? args.workspaceMode as "shared" | "isolated_dir" | "git_worktree" : undefined,
@@ -345,6 +394,24 @@ export async function handleTeamMcpTool(
       }
 
       case "team_read_mail": {
+        if (args.currentHandoff !== undefined && typeof args.currentHandoff !== "boolean") {
+          throw new Error("currentHandoff 必须为布尔值。");
+        }
+        if (args.currentHandoff === true) {
+          const mail = currentHandoffMail(ws, grant);
+          if (!mail) throw new Error("当前步骤没有可读取的交接原文。");
+          // Limit a page even with escaped control characters in a 10 KiB tool result.
+          const pages = mail.body.match(/[\s\S]{1,1400}/gu) ?? [];
+          const page = args.page ?? 1;
+          if (typeof page !== "number" || !Number.isInteger(page) || page < 1 || page > pages.length) {
+            throw new Error("交接原文页码无效。");
+          }
+          return {
+            messages: [{ id: mail.id, body: pages[page - 1] }], page, pages: pages.length,
+            ...(page < pages.length ? { nextPage: page + 1 } : {}),
+          };
+        }
+        if (args.page !== undefined) throw new Error("仅支持按页读取当前交接原文，请传 currentHandoff: true。");
         const messages = ws.listMail({
           channelId: grant.channelId,
           toAgentId: grant.agentId,
@@ -378,13 +445,13 @@ export async function handleTeamMcpTool(
         }
         const requestId = routing ? `chat-matter:${grant.runId}` : `matter:${grant.runId}:${randomBytes(6).toString("hex")}`;
         const receipt = (matter: ReturnType<AgentStore["createBackgroundTask"]>, reused = false) => {
-          const owner = ws.getAgent(matter.ownerAgentId ?? matter.assigneeAgentId ?? grant.agentId);
+          const owner = ws.resolveAgent(matter.assigneeAgentId ?? grant.agentId, matter.orgId ?? grant.agent.orgId);
           return {
             matterId: matter.id,
             title: matter.title,
             ownerAgentId: owner.id,
             ownerName: owner.name,
-            collaboratorIds: matter.collaboratorIds ?? [],
+            collaboratorIds: [] as string[],
             matterPhase: matter.matterPhase,
             taskLink: `keyline://task/${matter.id}`,
             ownerChatLink: `keyline://agent/${owner.id}`,
@@ -395,38 +462,16 @@ export async function handleTeamMcpTool(
           const existing = ctx.store.findBackgroundRequest(requestId);
           if (existing) return receipt(existing, true);
         }
-        const title = String(args.title ?? "").trim();
-        const brief = String(args.brief ?? "").trim();
+        // A private chat reference is scoped to that turn. Do not copy it into a new task,
+        // even when the model repeats the original message in its brief.
+        const title = withoutWorkbenchReference(String(args.title ?? "").trim());
+        const brief = withoutWorkbenchReference(String(args.brief ?? "").trim());
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
         const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
         const orgId = channel?.orgId ?? grant.agent.orgId;
         const agents = ws.listAgents(false, orgId);
-        const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
-          ? args.ownerAgentId.trim() : undefined;
-        let ownerAgent: AgentProfile | undefined;
-        if (!canDelegateTeam) {
-          ownerAgent = grant.agent;
-        } else if (requestedOwner) {
-          ownerAgent = ws.getAgent(requestedOwner);
-        } else if (routing || !grant.agent.isSecretary) {
-          // A specialist chatting directly with the user owns the task by default unless explicitly delegating.
-          ownerAgent = grant.agent;
-        } else if (agents.length > 0) {
-          const capabilities = ctx.callbacks.getPartnerCapabilities?.(agents);
-          ownerAgent = selectBestOwnerLocally(
-            agents,
-            title,
-            brief,
-            ctx.callbacks.listRunningAgentCounts(),
-            capabilities,
-          ).owner;
-        } else {
-          ownerAgent = agents.find((a) => a.id === DEFAULT_SECRETARY_AGENT_ID) ?? grant.agent;
-        }
-        const collaboratorIds = canDelegateTeam && Array.isArray(args.collaboratorAgentIds)
-          ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== ownerAgent!.id))]
-          : [];
-        for (const cid of collaboratorIds) ws.getAgent(cid);
+        const ownerAgent: AgentProfile = ws.findPrimaryPartner(orgId) ?? grant.agent;
+        const collaboratorIds: string[] = [];
         if (routing && [ownerAgent.id, ...collaboratorIds].some(id => !agents.some(agent =>
           agent.id === id && agent.orgId === orgId && !agent.archived))) {
           throw new Error("任务负责人和协作者必须属于当前工作区且未归档。");
@@ -442,7 +487,7 @@ export async function handleTeamMcpTool(
             resolvedProjectId = foundProject.id;
           }
         }
-        const sourceText = source?.text.trim();
+        const sourceText = source && withoutWorkbenchReference(source.text.trim());
         const briefBudget = MAX_TEXT_BYTES - Buffer.byteLength(sourceText ?? "");
         const text = sourceText
           ? sourceText + (sourceText !== brief && briefBudget > 4 ? boundText(`\n\n【任务补充说明】\n${brief}`, briefBudget) : "")
@@ -459,10 +504,7 @@ export async function handleTeamMcpTool(
           ...(routing?.executionSafetyMode ? { executionSafetyMode: routing.executionSafetyMode } : {}),
           ...(routing?.runtimeProviderId && ownerAgent.id === grant.agentId ? { runtimeProviderId: routing.runtimeProviderId } : {}),
           channelId: grant.channelId,
-          creatorAgentId: grant.agentId,
           assigneeAgentId: ownerAgent.id,
-          ownerAgentId: ownerAgent.id,
-          collaboratorIds,
           taskKind: "matter",
           matterPhase: "planning",
           bossSummary,
@@ -482,6 +524,7 @@ export async function handleTeamMcpTool(
         return receipt(matter);
       }
 
+      case "task_plan_steps":
       case "team_plan_subtasks": {
         const currentTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
@@ -493,33 +536,63 @@ export async function handleTeamMcpTool(
         if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
         const channel = ws.getChannel(grant.channelId);
         const keyToTaskId = new Map<string, string>();
-        const created: { key: string; taskId: string; title: string; assigneeAgentId: string; dependsOn: string[] }[] = [];
+        const created: {
+          key: string;
+          taskId: string;
+          title: string;
+          assigneeAgentId: string;
+          runtimeProviderId?: string;
+          runtimeModel?: string;
+          dependsOn: string[];
+        }[] = [];
 
         for (const step of steps) {
           const key = String(step.key ?? "").trim();
           const title = String(step.title ?? "").trim();
           const text = String(step.text ?? "").trim();
           if (!key || !title || !text) throw new Error("每个子步骤必须包含 key、title 和 text。");
-          const assigneeAgentId = typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim()
-            ? step.assigneeAgentId.trim() : grant.agentId;
-          ws.getAgent(assigneeAgentId);
-          const reviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
+          const assigneeAgentId = ws.resolveAgent(
+            typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim() ? step.assigneeAgentId.trim() : grant.agentId,
+            matter.orgId ?? grant.agent?.orgId,
+          ).id;
+          const rawReviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
             ? step.reviewerAgentId.trim() : undefined;
-          if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+          const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
+          const rawStepProvider = typeof step.runtimeProviderId === "string" && step.runtimeProviderId.trim()
+            ? step.runtimeProviderId.trim()
+            : (typeof step.targetEngine === "string" && step.targetEngine.trim() ? step.targetEngine.trim() : undefined);
+          const resolvedStepProvider = rawStepProvider ? resolveTargetRuntimeProvider(ws, rawStepProvider) : undefined;
+          if (rawStepProvider && !resolvedStepProvider) {
+            throw new Error(`找不到步骤「${title}」指定的执行引擎「${rawStepProvider}」。`);
+          }
+          const stepModel = typeof step.runtimeModel === "string" && step.runtimeModel.trim()
+            ? step.runtimeModel.trim()
+            : (typeof step.model === "string" && step.model.trim() ? step.model.trim() : undefined);
+          const stepEffort = normalizeReasoningEffort(step.reasoningEffort);
           const sub = ctx.store.createBackgroundTask({
             ...(matter.orgId ? { orgId: matter.orgId } : {}),
             ...(matter.projectId ? { projectId: matter.projectId } : {}),
             requestId: `plan:${rootTaskId}:${key}:${randomBytes(4).toString("hex")}`,
             title, text,
             channelId: grant.channelId,
-            creatorAgentId: grant.agentId,
             assigneeAgentId,
-            reviewerAgentId,
             parentTaskId: matter.id,
             rootTaskId: matter.id,
             taskKind: "subtask",
             workspaceMode: matter.workspacePath ? (matter.workspaceMode ?? "shared") : "shared",
             ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
+            ...(stepModel ? { runtimeModel: stepModel } : {}),
+            ...(stepEffort ? { reasoningEffort: stepEffort } : {}),
+            ...(resolvedStepProvider || stepModel || stepEffort
+              ? {
+                  runtimeRoutingMeta: {
+                    source: "handoff",
+                    ...(grant.runtimeProviderId ? { fromProviderId: grant.runtimeProviderId } : {}),
+                    decidedAt: Date.now(),
+                  },
+                }
+              : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
             priority: typeof step.priority === "number" ? step.priority : 0,
           });
@@ -533,9 +606,22 @@ export async function handleTeamMcpTool(
             kind: "delegate",
             subject: `分工子任务：${title}`,
             body: text,
-            metadata: { stepKey: key, reviewerAgentId },
+            metadata: {
+              stepKey: key,
+              reviewerAgentId,
+              ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
+              ...(stepModel ? { runtimeModel: stepModel } : {}),
+            },
           });
-          created.push({ key, taskId: sub.id, title, assigneeAgentId, dependsOn: [] });
+          created.push({
+            key,
+            taskId: sub.id,
+            title,
+            assigneeAgentId,
+            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
+            ...(stepModel ? { runtimeModel: stepModel } : {}),
+            dependsOn: [],
+          });
         }
 
         for (let i = 0; i < steps.length; i++) {
@@ -550,46 +636,65 @@ export async function handleTeamMcpTool(
           }
         }
 
-        const collaboratorSet = new Set(matter.collaboratorIds ?? []);
-        for (const item of created) {
-          if (item.assigneeAgentId && item.assigneeAgentId !== matter.ownerAgentId) {
-            collaboratorSet.add(item.assigneeAgentId);
-          }
-        }
-        for (const step of steps) {
-          if (typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim() && step.reviewerAgentId.trim() !== matter.ownerAgentId) {
-            collaboratorSet.add(step.reviewerAgentId.trim());
-          }
-        }
-
         ctx.store.recomputeMatterProgress(matter.id);
         ctx.store.updateMatterMeta(matter.id, {
           matterPhase: "running",
-          ...(collaboratorSet.size > 0 ? { collaboratorIds: [...collaboratorSet] } : {}),
           bossSummary: typeof args.bossSummary === "string" && args.bossSummary.trim()
             ? boundText(args.bossSummary.trim(), 180)
-            : `已拆解为 ${created.length} 项步骤并启动协作`,
+            : `已拆解为 ${created.length} 项步骤并启动推进`,
         });
         ctx.callbacks.onTaskCreated(created[0]!.taskId, grant.channelId);
         return { rootTaskId: matter.id, created };
       }
 
+      case "engine_handoff":
       case "team_handoff": {
-        const toAgentId = String(args.toAgentId ?? "").trim();
         const subject = String(args.subject ?? "").trim();
         const summary = String(args.summary ?? "").trim();
-        if (!toAgentId || !subject || !summary) throw new Error("交接对象、主题与摘要不能为空。");
+        const rawTargetEngine = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? args.runtimeProviderId.trim()
+          : (typeof args.targetEngine === "string" && args.targetEngine.trim() ? args.targetEngine.trim() : "");
+        const rawToAgentId = typeof args.toAgentId === "string" ? args.toAgentId.trim() : "";
+        if ((!rawTargetEngine && !rawToAgentId) || !subject || !summary) {
+          throw new Error("交接目标引擎（或伙伴）、主题与摘要不能为空。");
+        }
+        const toAgentId = rawToAgentId || grant.agentId;
         const targetAgent = ws.getAgent(toAgentId);
         if (targetAgent.archived) {
           throw new Error(`目标伙伴「${targetAgent.name}」已归档，无法接收交接。`);
         }
+        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
+        const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : (currentTask?.rootTaskId ?? currentTask?.id ?? grant.rootTaskId);
+        const currentProviderId = grant.runtimeProviderId
+          ?? currentTask?.runtimeProviderId
+          ?? grant.agent?.runtimeProviderId
+          ?? ws.findAgent(grant.agentId)?.runtimeProviderId;
+        const targetProvider = rawTargetEngine ? resolveTargetRuntimeProvider(ws, rawTargetEngine) : undefined;
+        if (rawTargetEngine && !targetProvider) {
+          throw new Error(`找不到指定的执行引擎「${rawTargetEngine}」，请从本机已就绪引擎中选择。`);
+        }
+        if (targetProvider && !targetProvider.available) {
+          throw new Error(`目标执行引擎「${targetProvider.name}」当前未就绪，无法接力。`);
+        }
+        const toProviderId = targetProvider?.id;
+        const toModel = typeof args.model === "string" && args.model.trim()
+          ? args.model.trim()
+          : (typeof args.runtimeModel === "string" && args.runtimeModel.trim() ? args.runtimeModel.trim() : undefined);
+        const toReasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
         const intent = normalizeMatterRelayIntent(args.intent);
         const contextMode = normalizeMatterContextMode(args.contextMode);
         const freshContext = typeof args.freshContext === "boolean" ? args.freshContext : undefined;
-        if (toAgentId === grant.agentId && resolveMatterRelayContextMode({
+        const isCrossEngineSameAgent = Boolean(
+          toAgentId === grant.agentId && toProviderId && toProviderId !== currentProviderId,
+        );
+        const isSelfSameEngine = toAgentId === grant.agentId && !isCrossEngineSameAgent;
+        if (isSelfSameEngine && resolveMatterRelayContextMode({
           explicitContextMode: contextMode, explicitFreshContext: freshContext, intent, selfHandoff: true,
         }) !== "clean") {
-          throw new Error("不能把球传给自己。请直接继续，确需新会话时可指定 contextMode='clean'。");
+          throw new Error("目标引擎与当前引擎相同，不能把球传给自己。请指定其他已就绪引擎，确需新会话时可指定 contextMode='clean'。");
         }
         const returnToAgentId = typeof args.returnToAgentId === "string" && args.returnToAgentId.trim()
           ? args.returnToAgentId.trim()
@@ -600,11 +705,19 @@ export async function handleTeamMcpTool(
             throw new Error(`指定的回传伙伴「${returnAgent.name}」已归档，无法自动回传。`);
           }
         }
-        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
-        const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
-        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
-          ? args.rootTaskId.trim()
-          : (currentTask?.rootTaskId ?? currentTask?.id ?? grant.rootTaskId);
+        const rawReturnProvider = typeof args.returnToProviderId === "string" && args.returnToProviderId.trim()
+          ? args.returnToProviderId.trim()
+          : (typeof args.returnToEngine === "string" && args.returnToEngine.trim()
+            ? args.returnToEngine.trim()
+            : (args.autoReturn === true ? currentProviderId : undefined));
+        const resolvedReturnProvider = rawReturnProvider ? resolveTargetRuntimeProvider(ws, rawReturnProvider) : undefined;
+        const returnToProviderId = resolvedReturnProvider?.id;
+        const returnToModel = returnToProviderId && returnToProviderId === currentProviderId
+          ? (grant.runtimeModel ?? currentTask?.runtimeModel)
+          : undefined;
+        const returnToReasoningEffort = returnToProviderId && returnToProviderId === currentProviderId
+          ? currentTask?.reasoningEffort
+          : undefined;
         const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
         const artifactIds = Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [];
         const autoWake = args.autoWake === undefined ? Boolean(rootTaskId) : args.autoWake === true;
@@ -622,7 +735,7 @@ export async function handleTeamMcpTool(
 
         if (rootTaskId && ctx.callbacks.onMatterHandoff) {
           if (artifactIds.length) assertAttachmentGrant(ctx.store, grant, rootTaskId);
-          return ctx.callbacks.onMatterHandoff({
+          const result = await ctx.callbacks.onMatterHandoff({
             channelId: grant.channelId,
             rootTaskId,
             ...(taskId ? { sourceTaskId: taskId } : {}),
@@ -630,6 +743,10 @@ export async function handleTeamMcpTool(
             ...(transferOwnership ? { transferOwnership } : {}),
             fromAgentId: grant.agentId,
             toAgentId,
+            ...(currentProviderId ? { fromProviderId: currentProviderId } : {}),
+            ...(toProviderId ? { toProviderId } : {}),
+            ...(toModel ? { toModel } : {}),
+            ...(toReasoningEffort ? { toReasoningEffort } : {}),
             subject,
             summary,
             ...(nextAction ? { nextAction } : {}),
@@ -637,9 +754,13 @@ export async function handleTeamMcpTool(
             ...(contextMode ? { contextMode } : {}),
             ...(freshContext !== undefined ? { freshContext } : {}),
             ...(returnToAgentId ? { returnToAgentId } : {}),
+            ...(returnToProviderId ? { returnToProviderId } : {}),
+            ...(returnToModel ? { returnToModel } : {}),
+            ...(returnToReasoningEffort ? { returnToReasoningEffort } : {}),
             ...(artifactIds.length > 0 ? { artifactIds } : {}),
             autoWake,
           });
+          return handoffReceipt(result);
         }
 
         const mail = ws.sendMail({
@@ -657,6 +778,10 @@ export async function handleTeamMcpTool(
             relayIntent: intent,
             ...(freshContext !== undefined ? { freshContext } : {}),
             ...(returnToAgentId ? { returnToAgentId } : {}),
+            ...(currentProviderId ? { relayFromProviderId: currentProviderId } : {}),
+            ...(toProviderId ? { relayToProviderId: toProviderId } : {}),
+            ...(toModel ? { relayToModel: toModel } : {}),
+            ...(returnToProviderId ? { returnToProviderId } : {}),
           },
           hopCount: 1,
         });
@@ -800,7 +925,7 @@ export async function handleTeamMcpTool(
         const options = normalizedOptions.length > 0 ? normalizedOptions : undefined;
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
         const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
-          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 600)
           : undefined;
         const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
         const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
@@ -868,7 +993,7 @@ export async function handleTeamMcpTool(
         }
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
         const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
-          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 600)
           : undefined;
         const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
         const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
@@ -897,13 +1022,17 @@ export async function handleTeamMcpTool(
             },
             abortSignal,
           );
-          const chosenOpt = decision.chosenOptionId
+          const isCustomInput = isCustomDecisionOptionId(decision.chosenOptionId);
+          const chosenOpt = !isCustomInput && decision.chosenOptionId
             ? options.find((o) => o.id === decision.chosenOptionId)
             : undefined;
           return {
             status: decision.status,
             ...(decision.chosenOptionId ? { chosenOptionId: decision.chosenOptionId } : {}),
-            chosenLabel: chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用"),
+            ...(isCustomInput ? { customInput: true } : {}),
+            chosenLabel: isCustomInput
+              ? "自定义指示"
+              : (chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用")),
             ...(decision.note ? { note: decision.note } : {}),
             ...(decision.rememberedPreference ? { rememberedPreference: decision.rememberedPreference } : {}),
           };
@@ -1043,7 +1172,7 @@ export async function handleTeamMcpTool(
             "1password", "bitwarden", "keepass", "keepassxc", "keyline",
           ]);
           if (lowerSvc.startsWith("com.apple.") || lowerSvc.startsWith("apple.") || lowerSvc.startsWith("dev.keyline") || reserved.has(lowerSvc)) {
-            throw new Error("安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。");
+            throw new Error(`安全策略禁止通过通用盲填写入系统保留或浏览器敏感${process.platform === "darwin" ? "钥匙串" : "凭据"}项。`);
           }
           if (fields.length !== 1) {
             throw new Error("targetKind='keychain_generic' 仅支持录入单个密码/令牌字段。");
@@ -1365,16 +1494,23 @@ export async function handleTeamMcpTool(
           };
         }
 
+        // The approval card can outlive changes to the partner or the run.
+        ctx.assertActiveGrant(grant);
+        const current = ws.findAgent(grant.agentId);
+        if (!current || current.archived || current.orgId !== latestAgent.orgId) {
+          throw new Error("伙伴已不可用，本次权限申请已失效。");
+        }
         const nextPolicy: AgentMcpPolicy = {
-          ...latestAgent.mcpPolicy,
+          ...current.mcpPolicy,
           ...(capability === "extensions" ? { extensions: true } : {}),
           ...(capability === "partner_admin" ? { partnerAdmin: true } : {}),
           ...(capability === "team" ? { team: true } : {}),
           ...(capability === "memory_write" ? { memoryWrite: true } : {}),
         };
-        let nextExtensionIds = [...latestAgent.extensionIds];
+        let nextExtensionIds = [...current.extensionIds];
         if (capability === "extensions") {
           if (isSpecificToolWhitelistUpgrade && requestedToolRef) {
+            if (current.mcpPolicy.extensions === false) throw new Error("扩展权限已关闭，请重新申请。");
             const addId = resolvedTool?.id ?? requestedToolRef;
             if (!nextExtensionIds.includes("*") && !nextExtensionIds.includes(addId)) {
               nextExtensionIds = [...nextExtensionIds, addId];
@@ -1385,34 +1521,13 @@ export async function handleTeamMcpTool(
         }
 
         const persistedAgent = ws.upsertAgent({
-          id: latestAgent.id,
-          orgId: latestAgent.orgId,
-          slug: latestAgent.slug,
-          name: latestAgent.name,
-          roleTitle: latestAgent.roleTitle,
-          description: latestAgent.description,
-          avatar: latestAgent.avatar,
-          runtimeProviderId: latestAgent.runtimeProviderId,
-          runtimeOverride: latestAgent.runtimeOverride,
-          systemPrompt: latestAgent.systemPrompt,
-          workspacePolicy: latestAgent.workspacePolicy,
-          defaultCwd: latestAgent.defaultCwd,
-          executionSafetyMode: latestAgent.executionSafetyMode,
-          skillIds: latestAgent.skillIds,
+          ...current,
           extensionIds: nextExtensionIds,
           mcpPolicy: nextPolicy,
-          contextRules: latestAgent.contextRules,
-          memoryMode: latestAgent.memoryMode,
-          maxConcurrency: latestAgent.maxConcurrency,
-          isSecretary: latestAgent.isSecretary,
-          monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
-          sortOrder: latestAgent.sortOrder,
         });
         ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
         // Direct handler callers may not have an entry in the live token map.
-        grant.agent = grant.agent.executionSafetyMode === "readonly"
-          ? { ...persistedAgent, executionSafetyMode: "readonly" }
-          : persistedAgent;
+        grant.agent = agentForCapabilityRefresh(grant.agent, persistedAgent);
         const autoUnlockSets = capabilityToUnlockedToolsets(capability);
         if (autoUnlockSets.length > 0) {
           grant.unlockedToolsets ??= new Set();
@@ -1454,7 +1569,9 @@ export async function handleTeamMcpTool(
 
       case "team_upsert_agent": {
         const existingId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
-        const existing = existingId ? ws.getAgent(existingId) : undefined;
+        const existing = existingId
+          ? (ws.findAgent(existingId) ?? ws.findPrimaryPartner(grant.agent.orgId))
+          : undefined;
         if (existing && grant.agent.orgId && existing.orgId && existing.orgId !== grant.agent.orgId) {
           throw new Error("不能跨组织修改其他组织的伙伴配置。");
         }
@@ -1561,9 +1678,6 @@ export async function handleTeamMcpTool(
           ...(mcpServerIds !== undefined ? { serverIds: mcpServerIds } : {}),
         };
 
-        const roleTitle = typeof args.roleTitle === "string" && args.roleTitle.trim()
-          ? args.roleTitle.trim()
-          : existing?.roleTitle;
         const requestedAppearance = normalizePartnerAppearanceSpec(args.appearance);
         const existingPalette = ws
           .listAgents(false, grant.agent.orgId)
@@ -1572,9 +1686,7 @@ export async function handleTeamMcpTool(
             const mofli = a.avatar?.mofli ?? designDistinctPartnerAppearance({
               id: a.id,
               name: a.name,
-              roleTitle: a.roleTitle,
               description: a.description,
-              isSecretary: a.isSecretary,
             }).mofli;
             return extractMofliPaletteUsage(mofli, a.name);
           })
@@ -1584,7 +1696,6 @@ export async function handleTeamMcpTool(
         if (!existing) {
           const autoDesigned = designDistinctPartnerAppearance({
             name,
-            roleTitle,
             description,
             existingPalette,
           });
@@ -1607,9 +1718,7 @@ export async function handleTeamMcpTool(
           const baseMofli = existing.avatar?.mofli ?? designDistinctPartnerAppearance({
             id: existing.id,
             name: existing.name,
-            roleTitle: existing.roleTitle,
             description: existing.description,
-            isSecretary: existing.isSecretary,
             existingPalette,
           }).mofli;
           const nextMofli = compilePartnerAppearance(requestedAppearance, baseMofli);
@@ -1634,20 +1743,17 @@ export async function handleTeamMcpTool(
           ? args.memoryMode
           : existing?.memoryMode;
 
+        const targetPrimary = existing ?? ws.findPrimaryPartner(grant.agent.orgId);
         const upsertInput: AgentProfileInput = {
-          ...(existing ? {
-            id: existing.id,
-            slug: existing.slug,
-            ...(existing.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
-            ...(existing.executionSafetyMode ? { executionSafetyMode: existing.executionSafetyMode } : {}),
-            ...(existing.monthlyBudgetUsd !== undefined ? { monthlyBudgetUsd: existing.monthlyBudgetUsd } : {}),
-            ...(existing.contextRules ? { contextRules: existing.contextRules } : {}),
-            maxConcurrency: existing.maxConcurrency,
+          ...(targetPrimary ? {
+            id: targetPrimary.id,
+            slug: targetPrimary.slug,
+            ...(targetPrimary.executionSafetyMode ? { executionSafetyMode: targetPrimary.executionSafetyMode } : {}),
+            maxConcurrency: targetPrimary.maxConcurrency,
           } : {}),
           ...(nextAvatar ? { avatar: nextAvatar } : {}),
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           name,
-          ...(roleTitle ? { roleTitle } : {}),
           description,
           systemPrompt,
           runtimeProviderId,
@@ -1704,7 +1810,6 @@ export async function handleTeamMcpTool(
             type: "partner",
             agentId: saved.id,
             name: saved.name,
-            ...(saved.roleTitle ? { role: saved.roleTitle } : {}),
             summary: saved.description,
             actionLabel: `与${saved.name}对话`,
           }),

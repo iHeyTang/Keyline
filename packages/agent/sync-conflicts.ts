@@ -147,7 +147,11 @@ export function canonicalAgentProjection(agent: {
   systemPrompt?: string;
   runtimeProviderId?: string;
   runtimeModel?: string;
-  runtimeOverride?: { model?: string };
+  runtimeReasoningEffort?: string;
+  runtimeOverride?: {
+    model?: string;
+    reasoningEffort?: string;
+  };
   workspacePolicy?: unknown;
   executionSafetyMode?: string;
   memoryMode?: string;
@@ -158,6 +162,7 @@ export function canonicalAgentProjection(agent: {
   extensionIds?: string[];
   monthlyBudgetUsd?: number;
 }): Record<string, unknown> {
+  const runtimeReasoningEffort = normStr(agent.runtimeReasoningEffort ?? agent.runtimeOverride?.reasoningEffort);
   return {
     name: normStr(agent.name),
     roleTitle: normStr(agent.roleTitle),
@@ -165,6 +170,7 @@ export function canonicalAgentProjection(agent: {
     systemPrompt: normStr(agent.systemPrompt),
     runtimeProviderId: normStr(agent.runtimeProviderId),
     runtimeModel: normStr(agent.runtimeModel ?? agent.runtimeOverride?.model),
+    ...(runtimeReasoningEffort ? { runtimeReasoningEffort } : {}),
     workspacePolicy: agent.workspacePolicy ?? null,
     executionSafetyMode: normStr(agent.executionSafetyMode),
     memoryMode: normStr(agent.memoryMode),

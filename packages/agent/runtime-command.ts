@@ -2,14 +2,20 @@ import {
   execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams,
   type ExecFileException, type ExecFileOptions, type SpawnOptions, type SpawnOptionsWithoutStdio,
 } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { win32 } from "node:path";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, sep, win32 } from "node:path";
 import { localRuntimePath } from "./windows-path.ts";
 
 interface CommandPlan {
   executable: string;
   args: string[];
   windowsVerbatimArguments?: boolean;
+}
+
+let managedNpmBinDirs: readonly string[] = [];
+
+export function setManagedNpmBinDirs(dirs: readonly string[]): void {
+  managedNpmBinDirs = dirs;
 }
 
 function isFile(path: string): boolean {
@@ -31,7 +37,8 @@ export function windowsExecutable(path: string, fileExists = isFile): string | u
 // Resolve the Node entry point behind standard global and node_modules/.bin
 // launchers. Complex prompts and JSON must stay argv data, never cmd syntax.
 export function nodeShimTarget(executable: string, shim: string): string | undefined {
-  const match = /(?:^|\s)"(?:%dp0%|%~dp0)[\\/]?([^"\r\n%]+?\.[cm]?js)"\s+%\*\s*$/im.exec(shim);
+  // The CodeBuddy npm package uses an extensionless Node entry point.
+  const match = /(?:^|\s)"(?:%dp0%|%~dp0)[\\/]?([^"\r\n%]+?(?:\.[cm]?js|@tencent-ai[\\/]codebuddy-code[\\/]bin[\\/]codebuddy))"\s+%\*\s*$/im.exec(shim);
   if (!match || !/\bnode(?:\.exe)?\b/i.test(shim)) return;
   return win32.resolve(win32.dirname(executable), match[1]);
 }
@@ -51,6 +58,37 @@ function resolveShimEntry(executable: string): string | undefined {
   const native = /^@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT \/b\n:start\nSETLOCAL\nCALL :find_dp0\n"%dp0%[\\/]([^"\n%]+\.exe)"[ \t]+%\*\s*$/i.exec(shim.replaceAll("\r\n", "\n"));
   const target = native ? win32.resolve(win32.dirname(executable), native[1]) : nodeShimTarget(executable, shim);
   return target && isFile(target) ? target : undefined;
+}
+
+export function managedNpmNodeEntry(executable: string): string | undefined {
+  if (process.platform === "win32") {
+    const entry = resolveShimEntry(localRuntimePath(executable));
+    return entry && !/\.exe$/i.test(entry) ? entry : undefined;
+  }
+  try {
+    const entry = realpathSync(executable);
+    const fromModules = relative(realpathSync(dirname(dirname(executable))), entry);
+    if (isAbsolute(fromModules) || fromModules === ".." || fromModules.startsWith(`..${sep}`)) return;
+    if (!isFile(entry)) return;
+    const fd = openSync(entry, "r");
+    try {
+      const header = Buffer.alloc(256);
+      const size = readSync(fd, header);
+      if (/^#![ \t]*(?:\S*\/env[ \t]+node|\S*\/node)[ \t]*\r?\n/.test(header.toString("utf8", 0, size))) return entry;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Preserve the original executable for non-Node and stale launchers.
+  }
+}
+
+export function managedNpmRuntimeCommand(executable: string, args: readonly string[]): CommandPlan | undefined {
+  if (!isAbsolute(executable)) return;
+  const dir = dirname(localRuntimePath(executable));
+  if (!managedNpmBinDirs.some(bin => relative(bin, dir) === "")) return;
+  const entry = managedNpmNodeEntry(executable);
+  if (entry) return { executable: process.execPath, args: [entry, ...args] };
 }
 
 export function windowsNodeCommand(command: string, args: readonly string[]): CommandPlan {
@@ -79,6 +117,8 @@ export function windowsBatchCommand(executable: string, args: readonly string[])
 }
 
 export function runtimeCommand(executable: string, args: readonly string[]): CommandPlan {
+  const managed = managedNpmRuntimeCommand(executable, args);
+  if (managed) return managed;
   if (process.platform !== "win32") return { executable, args: [...args] };
   const plan = windowsNodeCommand(executable, args);
   return /\.(cmd|bat)$/i.test(plan.executable) ? windowsBatchCommand(plan.executable, plan.args) : plan;

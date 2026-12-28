@@ -139,37 +139,8 @@ export function scoreAgentForTask(
     matchedSignals.push(trimmedName);
   }
 
-  // 2. Context rules (file extensions + specialty keywords)
-  const rules = agent.contextRules;
-  if (rules?.extensions?.length) {
-    let extHits = 0;
-    for (const ext of rules.extensions) {
-      const normalized = ext.toLowerCase();
-      if (normalized.length >= 2 && lower.includes(normalized)) {
-        extHits += 1;
-        seenTerms.add(normalized);
-        if (matchedSignals.length < 4) matchedSignals.push(normalized);
-      }
-    }
-    contextRuleHits += extHits;
-    score += Math.min(extHits, 4) * 16;
-  }
-  if (rules?.keywords?.length) {
-    let kwHits = 0;
-    for (const kw of rules.keywords) {
-      const normalized = kw.trim().toLowerCase();
-      if (normalized.length >= 2 && lower.includes(normalized)) {
-        kwHits += 1;
-        seenTerms.add(normalized);
-        if (matchedSignals.length < 4) matchedSignals.push(kw.trim());
-      }
-    }
-    contextRuleHits += kwHits;
-    score += Math.min(kwHits, 5) * 14;
-  }
-
-  // 3. Semantic lexical overlap with roleTitle, name, description, and systemPrompt (deduplicated across fields)
-  const roleOverlap = overlapScore(lower, taskTerms, `${agent.name} ${agent.roleTitle ?? ""}`, 8, seenTerms);
+  // 2. Semantic lexical overlap with name, description, and systemPrompt (deduplicated across fields)
+  const roleOverlap = overlapScore(lower, taskTerms, agent.name, 8, seenTerms);
   const descOverlap = overlapScore(lower, taskTerms, agent.description, 4, seenTerms);
   const promptOverlap = overlapScore(lower, taskTerms, agent.systemPrompt.slice(0, 400), 2, seenTerms);
   score += Math.min(roleOverlap, 48) + Math.min(descOverlap, 32) + Math.min(promptOverlap, 20);
@@ -281,10 +252,6 @@ function pickDefaultCoordinator(
     if (ha !== hb) return ha - hb;
     return (activeCounts[a.id] ?? 0) - (activeCounts[b.id] ?? 0);
   };
-  const secretaries = active.filter((a) => a.isSecretary);
-  if (secretaries.length > 0) {
-    return [...secretaries].sort(byHealthAndLoad)[0]!;
-  }
   const admins = active.filter((a) => a.mcpPolicy?.partnerAdmin);
   if (admins.length > 0) {
     return [...admins].sort(byHealthAndLoad)[0]!;
@@ -298,6 +265,7 @@ export function selectBestOwnerLocally(
   text: string,
   activeCounts: Record<string, number> = {},
   capabilitiesByAgent?: Record<string, PartnerCapabilityProfile>,
+  preferredAgentId?: string,
 ): TaskRoutingDecision {
   const active = agents.filter((a) => !a.archived);
   if (active.length === 0) {
@@ -327,9 +295,6 @@ export function selectBestOwnerLocally(
     const privileged = scored.filter((entry) => Boolean(entry.agent.mcpPolicy?.partnerAdmin));
     if (privileged.length > 0) {
       privileged.sort((a, b) => {
-        if (Boolean(b.agent.isSecretary) !== Boolean(a.agent.isSecretary)) {
-          return Number(Boolean(b.agent.isSecretary)) - Number(Boolean(a.agent.isSecretary));
-        }
         if (b.score !== a.score) return b.score - a.score;
         const loadA = activeCounts[a.agent.id] ?? 0;
         const loadB = activeCounts[b.agent.id] ?? 0;
@@ -348,10 +313,6 @@ export function selectBestOwnerLocally(
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    // On a zero/tie score, prefer secretary, then lower load, then stable creation order
-    if (Boolean(b.agent.isSecretary) !== Boolean(a.agent.isSecretary)) {
-      return Number(Boolean(b.agent.isSecretary)) - Number(Boolean(a.agent.isSecretary));
-    }
     const loadA = activeCounts[a.agent.id] ?? 0;
     const loadB = activeCounts[b.agent.id] ?? 0;
     if (loadA !== loadB) return loadA - loadB;
@@ -363,8 +324,19 @@ export function selectBestOwnerLocally(
   // Guard against incidental single-word false matches (e.g., routing generic code review
   // to a motion-video director just because its bio mentions "用纯代码编写动效").
   if (!hasStrongSpecialtyMatch(winner)) {
+    const preferred = preferredAgentId
+      ? active.find((a) => a.id === preferredAgentId)
+      : undefined;
+    if (preferred) {
+      return {
+        owner: preferred,
+        collaboratorIds: [],
+        reason: `已按项目默认分工交由「${preferred.name}」推进`,
+        method: "heuristic",
+      };
+    }
     const coordinator = pickDefaultCoordinator(active, activeCounts, capabilitiesByAgent);
-    const hasCoordinatorRole = Boolean(coordinator.isSecretary || coordinator.mcpPolicy?.partnerAdmin);
+    const hasCoordinatorRole = Boolean(coordinator.mcpPolicy?.partnerAdmin);
     return {
       owner: coordinator,
       collaboratorIds: [],
@@ -433,13 +405,10 @@ export async function selectTaskOwnerWithRunner(
       id: a.id,
       name: a.name,
       slug: a.slug,
-      roleTitle: a.roleTitle || undefined,
-      isSecretary: Boolean(a.isSecretary),
       canManagePartners: Boolean(a.mcpPolicy?.partnerAdmin),
       canDelegate: a.mcpPolicy?.team !== false,
       description: boundText(a.description, 240),
       instructionsExcerpt: a.systemPrompt ? boundText(a.systemPrompt, 280) : undefined,
-      keywords: a.contextRules?.keywords?.slice(0, 10),
       ...(cap?.skills.length ? { skills: cap.skills.slice(0, 8).map((s) => ({ name: s.name, description: s.description })) } : {}),
       ...(cap?.mcpServers.length ? { mcpServers: cap.mcpServers.slice(0, 6) } : {}),
       ...(cap?.connectors.length ? { connectors: cap.connectors.slice(0, 4) } : {}),

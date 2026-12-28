@@ -11,6 +11,7 @@ import {
 } from "react";
 import "./pinned-screenshot.css";
 import { useI18n } from "../shared/i18n";
+import { formatShortcutKey } from "../shared/platform-copy";
 
 export const PINNED_SHOT_PREFIX = "pinned-shot-";
 
@@ -268,7 +269,7 @@ export function PinnedScreenshotWindow() {
         <button
           type="button"
           className="pin-shot-btn"
-          title={tr("复制图片 (⌘C)", "Copy image (⌘C)")}
+          title={tr("复制图片 ({shortcut})", "Copy image ({shortcut})", { shortcut: formatShortcutKey("C") })}
           aria-label={tr("复制图片", "Copy image")}
           onClick={() => { void copyImage(); }}
         >
@@ -293,7 +294,7 @@ export function PinnedScreenshotWindow() {
         <button
           type="button"
           className="pin-shot-btn"
-          title={tr("保存 PNG (⌘S)", "Save PNG (⌘S)")}
+          title={tr("保存 PNG ({shortcut})", "Save PNG ({shortcut})", { shortcut: formatShortcutKey("S") })}
           aria-label={tr("保存 PNG", "Save PNG")}
           onClick={() => { void saveImage(); }}
         >

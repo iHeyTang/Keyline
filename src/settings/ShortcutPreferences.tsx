@@ -404,10 +404,15 @@ export function ShortcutPreferences() {
           <SettingsRow
             className="shortcut-settings-row"
             label={tr("浮窗闪派", "Quick Dispatch Launcher")}
-            tooltip={tr(
-              "在任意应用中随时唤出浮窗闪派；主窗口可直接从程序坞打开。",
-              "Summon the Quick Dispatch Launcher from any app; open the main window from the Dock.",
-            )}
+            tooltip={isMac
+              ? tr(
+                  "在任意应用中随时唤出浮窗闪派；主窗口可直接从程序坞打开。",
+                  "Summon the Quick Dispatch Launcher from any app; open the main window from the Dock.",
+                )
+              : tr(
+                  "在任意应用中随时唤出浮窗闪派；主窗口可直接从任务栏或系统托盘打开。",
+                  "Summon the Quick Dispatch Launcher from any app; open the main window from the taskbar or system tray.",
+                )}
             description={settings.fallback
               ? tr("当前使用备用快捷键。", "Currently using the fallback hotkey.")
               : !settings.ready
