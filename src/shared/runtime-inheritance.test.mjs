@@ -159,7 +159,7 @@ test("resolveRuntimeTriggerLabel shows only engine name in composers and full su
   );
 });
 
-test("buildRuntimeHoverSummary preserves full untruncated model, effort, source, and action hint", () => {
+test("buildRuntimeHoverSummary preserves full untruncated model, effort, and source without redundant hints", () => {
   assert.equal(resolveProviderDefaultModel(PROVIDERS[0]), "gpt-5.4");
   assert.equal(resolveProviderDefaultModel(PROVIDERS[2]), "");
 
@@ -178,9 +178,8 @@ test("buildRuntimeHoverSummary preserves full untruncated model, effort, source,
   assert.equal(agy.rows.length, 1);
   assert.equal(agy.rows[0]?.value, "gemini-4-neon-extended-xhigh-20261228");
   assert.equal(agy.rows[0]?.mono, true);
-  assert.equal(agy.hint, "点击切换引擎与模型");
 
-  // 2. Overridden engine with displayName + raw ID + reasoning effort + inherited default
+  // 2. Overridden engine shows displayName + raw ID + reasoning effort only (no redundant "默认" fallback row)
   const codexCustom = buildRuntimeHoverSummary({
     engineLabel: "Codex",
     effectiveModel: "gpt-5.4-codex",
@@ -196,10 +195,9 @@ test("buildRuntimeHoverSummary preserves full untruncated model, effort, source,
   assert.deepEqual(codexCustom.rows, [
     { id: "model", label: "模型", value: "GPT-5.4 Codex", secondary: "gpt-5.4-codex", mono: false },
     { id: "effort", label: "思考深度", value: "高" },
-    { id: "default", label: "默认", value: "跟随空间「Keyline」" },
   ]);
 
-  // 3. Engine default model fallback + default effort + disabled omits click hint
+  // 3. Engine default model fallback + default effort
   const claudeDefault = buildRuntimeHoverSummary({
     engineLabel: "Claude Code",
     effectiveModel: "",
@@ -209,14 +207,12 @@ test("buildRuntimeHoverSummary preserves full untruncated model, effort, source,
     isOverridden: false,
     scopeLabel: "this task",
     inheritedLabel: "Global default",
-    disabled: true,
     locale: "en",
   });
   assert.deepEqual(claudeDefault.rows, [
     { id: "model", label: "Model", value: "Engine default (claude-sonnet-4-6)", mono: false },
     { id: "effort", label: "Reasoning", value: "Default (Medium)" },
   ]);
-  assert.equal(claudeDefault.hint, undefined);
 });
 
 test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution, and review entry removal are wired across surfaces", () => {
@@ -292,6 +288,8 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(pickerSrc, /onFocus=\{\(\) => setCatalogRequested\(true\)\}/);
   assert.match(pickerSrc, /<Tooltip\b[\s\S]*className="pp-runtime-tooltip-anchor"/);
   assert.doesNotMatch(pickerSrc, /className="pp-runtime-trigger"[\s\S]{0,300}\btitle=/);
+  assert.doesNotMatch(pickerSrc, /pp-runtime-tooltip-hint/);
+  assert.doesNotMatch(tooltipCss, /pp-runtime-tooltip-hint/);
   assert.match(tooltipCss, /\.pp-runtime-picker\[data-open="true"\]\s*>\s*\.keyline-tooltip-anchor\.pp-runtime-tooltip-anchor\s*>\s*\.keyline-tooltip/);
   assert.match(shellCss, /\.pp-quick-task-chip\.keyline-capsule-select\s*>\s*:is\(\.keyline-select,\s*\.keyline-capsule-select-measure\)/);
   assert.match(pickerSrc, /className="pp-runtime-popover-body"/);

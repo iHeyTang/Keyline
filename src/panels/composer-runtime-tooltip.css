@@ -116,11 +116,3 @@
   font-weight: 400;
   overflow-wrap: anywhere;
 }
-
-.pp-runtime-tooltip-hint {
-  padding-top: 4px;
-  border-top: 1px solid var(--pp-hairline, var(--keyline-surface-border, color-mix(in srgb, currentColor 10%, transparent)));
-  font-size: 10.5px;
-  line-height: 1.35;
-  color: var(--keyline-text-secondary);
-}

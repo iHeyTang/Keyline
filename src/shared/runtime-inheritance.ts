@@ -183,7 +183,7 @@ export function resolveRuntimeTriggerLabel(params: {
 }
 
 export interface RuntimePickerHoverRow {
-  id: "model" | "effort" | "default";
+  id: "model" | "effort";
   label: string;
   value: string;
   secondary?: string;
@@ -195,7 +195,6 @@ export interface RuntimePickerHoverSummary {
   sourceLabel: string;
   isOverridden: boolean;
   rows: RuntimePickerHoverRow[];
-  hint?: string;
 }
 
 export function buildRuntimeHoverSummary(params: {
@@ -210,7 +209,6 @@ export function buildRuntimeHoverSummary(params: {
   isOverridden: boolean;
   scopeLabel: string;
   inheritedLabel: string;
-  disabled?: boolean;
   locale: "zh" | "en";
 }): RuntimePickerHoverSummary {
   const isEn = params.locale === "en";
@@ -267,23 +265,10 @@ export function buildRuntimeHoverSummary(params: {
     });
   }
 
-  if (params.isOverridden && inheritedLabel) {
-    rows.push({
-      id: "default",
-      label: isEn ? "Default" : "默认",
-      value: inheritedLabel,
-    });
-  }
-
-  const hint = params.disabled
-    ? undefined
-    : (isEn ? "Click to switch runtime & model" : "点击切换引擎与模型");
-
   return {
     engineLabel,
     sourceLabel,
     isOverridden: params.isOverridden,
     rows,
-    ...(hint ? { hint } : {}),
   };
 }

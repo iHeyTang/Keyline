@@ -323,7 +323,6 @@ export function ComposerRuntimePicker({
     isOverridden: resolved.isOverridden,
     scopeLabel: resolvedScopeLabel,
     inheritedLabel,
-    disabled,
     locale: shortLocale,
   });
 
@@ -358,9 +357,6 @@ export function ComposerRuntimePicker({
           </span>
         ))}
       </span>
-      {hoverSummary.hint && (
-        <span className="pp-runtime-tooltip-hint">{hoverSummary.hint}</span>
-      )}
     </span>
   );
 
