@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { formatCompactModelLabel, resolveRuntimeInheritance } from "./runtime-inheritance.ts";
+import {
+  buildRuntimeHoverSummary,
+  formatCompactModelLabel,
+  resolveProviderDefaultModel,
+  resolveRuntimeInheritance,
+  resolveRuntimeTriggerLabel,
+} from "./runtime-inheritance.ts";
 import { selectActiveParallelSubtasks } from "./matter-review-learning.ts";
 
 const PROVIDERS = [
@@ -123,6 +129,96 @@ test("formatCompactModelLabel keeps long vendor-prefixed model names concise", (
   assert.equal(formatCompactModelLabel("models/gemini-2.5-pro", "Gemini 2.5 Pro"), "Gemini 2.5 Pro");
 });
 
+test("resolveRuntimeTriggerLabel shows only engine name in composers and full summary in fields", () => {
+  assert.equal(
+    resolveRuntimeTriggerLabel({
+      variant: "composer",
+      engineLabel: "Antigravity",
+      compactModel: "gemini-4-neon-xhigh",
+      effortLabel: "高",
+    }),
+    "Antigravity",
+  );
+  assert.equal(
+    resolveRuntimeTriggerLabel({
+      variant: "field",
+      engineLabel: "Antigravity",
+      compactModel: "gemini-4-neon-xhigh",
+      effortLabel: "",
+    }),
+    "Antigravity · gemini-4-neon-xhigh",
+  );
+  assert.equal(
+    resolveRuntimeTriggerLabel({
+      variant: "field",
+      engineLabel: "Codex",
+      compactModel: "gpt-5.4",
+      effortLabel: "高",
+    }),
+    "Codex · gpt-5.4 · 高",
+  );
+});
+
+test("buildRuntimeHoverSummary preserves full untruncated model, effort, source, and action hint", () => {
+  assert.equal(resolveProviderDefaultModel(PROVIDERS[0]), "gpt-5.4");
+  assert.equal(resolveProviderDefaultModel(PROVIDERS[2]), "");
+
+  // 1. Long model ID without independent reasoning effort (e.g. Antigravity)
+  const agy = buildRuntimeHoverSummary({
+    engineLabel: "Antigravity",
+    effectiveModel: "gemini-4-neon-extended-xhigh-20261228",
+    supportsEffort: false,
+    isOverridden: false,
+    scopeLabel: "当前任务",
+    inheritedLabel: "跟随全局默认",
+    locale: "zh",
+  });
+  assert.equal(agy.engineLabel, "Antigravity");
+  assert.equal(agy.sourceLabel, "跟随全局默认");
+  assert.equal(agy.rows.length, 1);
+  assert.equal(agy.rows[0]?.value, "gemini-4-neon-extended-xhigh-20261228");
+  assert.equal(agy.rows[0]?.mono, true);
+  assert.equal(agy.hint, "点击切换引擎与模型");
+
+  // 2. Overridden engine with displayName + raw ID + reasoning effort + inherited default
+  const codexCustom = buildRuntimeHoverSummary({
+    engineLabel: "Codex",
+    effectiveModel: "gpt-5.4-codex",
+    modelDisplayName: "GPT-5.4 Codex",
+    effectiveEffortLabel: "高",
+    supportsEffort: true,
+    isOverridden: true,
+    scopeLabel: "当前任务",
+    inheritedLabel: "跟随空间「Keyline」",
+    locale: "zh",
+  });
+  assert.equal(codexCustom.sourceLabel, "当前任务已指定");
+  assert.deepEqual(codexCustom.rows, [
+    { id: "model", label: "模型", value: "GPT-5.4 Codex", secondary: "gpt-5.4-codex", mono: false },
+    { id: "effort", label: "思考深度", value: "高" },
+    { id: "default", label: "默认", value: "跟随空间「Keyline」" },
+  ]);
+
+  // 3. Engine default model fallback + default effort + disabled omits click hint
+  const claudeDefault = buildRuntimeHoverSummary({
+    engineLabel: "Claude Code",
+    effectiveModel: "",
+    defaultModelHint: "claude-sonnet-4-6",
+    supportsEffort: true,
+    defaultEffortLabel: "Medium",
+    isOverridden: false,
+    scopeLabel: "this task",
+    inheritedLabel: "Global default",
+    disabled: true,
+    locale: "en",
+  });
+  assert.deepEqual(claudeDefault.rows, [
+    { id: "model", label: "Model", value: "Engine default (claude-sonnet-4-6)", mono: false },
+    { id: "effort", label: "Reasoning", value: "Default (Medium)" },
+  ]);
+  assert.equal(claudeDefault.hint, undefined);
+});
+
 test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution, and review entry removal are wired across surfaces", () => {
   const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
@@ -178,15 +274,23 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.doesNotMatch(mobileDetailSrc, /MobileIndependentVerifySheet/);
   assert.match(mobileDetailSrc, /MobileReviewVerdictBox/);
 
-  // ComposerRuntimePicker descender clipping, split left-right engine list, and narrow single-row footer invariants
+  // ComposerRuntimePicker descender clipping, split left-right engine list, engine-only trigger + hover tooltip, and narrow single-row footer invariants
   const pickerSrc = readFileSync(new URL("../panels/ComposerRuntimePicker.tsx", import.meta.url), "utf8");
+  const tooltipCss = readFileSync(new URL("../panels/composer-runtime-tooltip.css", import.meta.url), "utf8");
   const agentCss = readFileSync(new URL("../panels/agent.css", import.meta.url), "utf8");
   const railCss = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
+  const shellCss = readFileSync(new URL("../panels/styles/desk-shell.css", import.meta.url), "utf8");
   assert.match(agentCss, /\.agent-composer-footer\s*\{[^}]*flex-wrap:\s*nowrap/);
   assert.match(agentCss, /\.agent-composer-submit\s*\{[^}]*flex:\s*none/);
   assert.match(railCss, /\.pp-runtime-trigger\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-runtime-trigger-label\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-composer-leading-group\s*\{[^}]*flex:\s*1 1 0/);
+  assert.match(pickerSrc, /resolveRuntimeTriggerLabel\(/);
+  assert.match(pickerSrc, /buildRuntimeHoverSummary\(/);
+  assert.match(pickerSrc, /<Tooltip\b[\s\S]*className="pp-runtime-tooltip-anchor"/);
+  assert.doesNotMatch(pickerSrc, /className="pp-runtime-trigger"[\s\S]{0,300}\btitle=/);
+  assert.match(tooltipCss, /\.pp-runtime-picker\[data-open="true"\]\s*>\s*\.keyline-tooltip-anchor\.pp-runtime-tooltip-anchor\s*>\s*\.keyline-tooltip/);
+  assert.match(shellCss, /\.pp-quick-task-chip\.keyline-capsule-select\s*>\s*:is\(\.keyline-select,\s*\.keyline-capsule-select-measure\)/);
   assert.match(pickerSrc, /className="pp-runtime-popover-body"/);
   assert.match(pickerSrc, /className="pp-runtime-engine-pane"/);
   assert.match(pickerSrc, /className="pp-runtime-engine-list"/);

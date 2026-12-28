@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   ReasoningEffortLevel,
@@ -9,18 +10,23 @@ import {
   clampReasoningEffortForModel,
   formatReasoningEffortLabel,
   providerSupportsReasoningEffort,
+  readProviderReasoningEffort,
   resolveModelReasoningEffortSpec,
 } from "../../packages/agent/reasoning-effort.ts";
 import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { useI18n } from "../shared/i18n";
 import {
+  buildRuntimeHoverSummary,
   formatCompactModelLabel,
+  resolveProviderDefaultModel,
   resolveRuntimeInheritance,
+  resolveRuntimeTriggerLabel,
   type RuntimeSelectionValue,
 } from "../shared/runtime-inheritance";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { useRuntimeModelCatalog } from "./RuntimeModelSelect";
+import "./composer-runtime-tooltip.css";
 import {
   groupRuntimeProvidersByEngine,
   isExternalRuntimeProvider,
@@ -267,6 +273,7 @@ export function ComposerRuntimePicker({
     ? (clampReasoningEffortForModel(resolved.effectiveReasoningEffort, activeEffortSpec.supported) ?? "")
     : "";
 
+  const builtin = isKeylineRuntime(activeProvider);
   const engineLabel = compactEngineName(activeProvider) || tr("选择引擎", "Select engine");
   const modelMatch = models.find((m) => m.id === resolved.effectiveModel);
   const compactModel = resolved.effectiveModel
@@ -275,25 +282,77 @@ export function ComposerRuntimePicker({
   const effortShort = effectiveEffort
     ? formatReasoningEffortLabel(effectiveEffort, shortLocale)
     : "";
+  const providerDefaultEffort = supportsEffort
+    ? clampReasoningEffortForModel(readProviderReasoningEffort(activeProvider), activeEffortSpec.supported)
+    : undefined;
+  const providerDefaultEffortShort = providerDefaultEffort
+    ? formatReasoningEffortLabel(providerDefaultEffort, shortLocale)
+    : "";
 
-  const triggerParts = [engineLabel, compactModel, effortShort].filter(Boolean);
-  const triggerText = triggerParts.join(" · ");
+  const triggerText = resolveRuntimeTriggerLabel({
+    variant,
+    engineLabel,
+    compactModel,
+    effortLabel: effortShort,
+  });
 
   const inheritedLabel = resolved.inheritedSource === "space" && resolved.spaceName
     ? tr("跟随空间「{name}」", "Space: {name}", { name: resolved.spaceName })
     : tr("跟随全局默认", "Global default");
 
-  const tooltipTitle = resolved.isOverridden
-    ? tr(
-        "当前大脑：{current}（{scopeLabel}已指定 · 默认{inherited}）",
-        "Active brain: {current} (custom for {scopeLabel} · default: {inherited})",
-        { current: triggerText, scopeLabel: resolvedScopeLabel, inherited: inheritedLabel },
-      )
-    : tr(
-        "当前大脑：{current}（{inherited}）· 点击随时切换引擎与基模",
-        "Active brain: {current} ({inherited}) · Click to switch runtime & model",
-        { current: triggerText, inherited: inheritedLabel },
-      );
+  const defaultModelHint = activeChoice.defaultHint || resolveProviderDefaultModel(activeProvider);
+  const hoverSummary = buildRuntimeHoverSummary({
+    engineLabel,
+    effectiveModel: resolved.effectiveModel,
+    modelDisplayName: modelMatch?.displayName,
+    defaultModelHint,
+    hideModelId: builtin,
+    effectiveEffortLabel: effortShort,
+    defaultEffortLabel: providerDefaultEffortShort,
+    supportsEffort,
+    isOverridden: resolved.isOverridden,
+    scopeLabel: resolvedScopeLabel,
+    inheritedLabel,
+    disabled,
+    locale: shortLocale,
+  });
+
+  const tooltipContent = (
+    <span className="pp-runtime-tooltip-card">
+      <span className="pp-runtime-tooltip-head">
+        <span className="pp-runtime-tooltip-engine">
+          {activeProvider && (
+            <span className="pp-runtime-tooltip-engine-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={activeProvider} size={12} />
+            </span>
+          )}
+          <span>{hoverSummary.engineLabel}</span>
+        </span>
+        <span
+          className="pp-runtime-tooltip-source"
+          data-overridden={hoverSummary.isOverridden || undefined}
+        >
+          {hoverSummary.sourceLabel}
+        </span>
+      </span>
+      <span className="pp-runtime-tooltip-rows">
+        {hoverSummary.rows.map((row) => (
+          <span key={row.id} className="pp-runtime-tooltip-row">
+            <span className="pp-runtime-tooltip-key">{row.label}</span>
+            <span className="pp-runtime-tooltip-val" data-mono={row.mono || undefined}>
+              <span>{row.value}</span>
+              {row.secondary && (
+                <span className="pp-runtime-tooltip-sub">{row.secondary}</span>
+              )}
+            </span>
+          </span>
+        ))}
+      </span>
+      {hoverSummary.hint && (
+        <span className="pp-runtime-tooltip-hint">{hoverSummary.hint}</span>
+      )}
+    </span>
+  );
 
   const emitRuntimeChange = (next: {
     providerId: string;
@@ -373,47 +432,59 @@ export function ComposerRuntimePicker({
     setOpen(false);
   };
 
-  const builtin = isKeylineRuntime(activeProvider);
   const exactModelMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
 
   return (
-    <div className="pp-runtime-picker" data-variant={variant} ref={rootRef}>
-      <button
-        type="button"
-        className="pp-runtime-trigger"
-        data-open={open || undefined}
-        data-overridden={resolved.isOverridden || undefined}
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={tooltipTitle}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        {activeProvider && (
-          <span className="pp-runtime-trigger-icon" aria-hidden="true">
-            <RuntimeEngineIcon provider={activeProvider} size={13} />
-          </span>
+    <div
+      className="pp-runtime-picker"
+      data-variant={variant}
+      data-open={open || undefined}
+      ref={rootRef}
+    >
+      <Tooltip
+        className="pp-runtime-tooltip-anchor"
+        placement="up"
+        delay={180}
+        content={tooltipContent}
+        renderAnchor={(tooltipProps) => (
+          <button
+            {...tooltipProps}
+            type="button"
+            className="pp-runtime-trigger"
+            data-open={open || undefined}
+            data-overridden={resolved.isOverridden || undefined}
+            disabled={disabled}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setOpen((prev) => !prev)}
+          >
+            {activeProvider && (
+              <span className="pp-runtime-trigger-icon" aria-hidden="true">
+                <RuntimeEngineIcon provider={activeProvider} size={13} />
+              </span>
+            )}
+            <span className="pp-runtime-trigger-label">{triggerText}</span>
+            {resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
+            <svg
+              className="pp-safety-trigger-chevron"
+              width="11"
+              height="11"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
+            </svg>
+          </button>
         )}
-        <span className="pp-runtime-trigger-label">{triggerText}</span>
-        {resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
-        <svg
-          className="pp-safety-trigger-chevron"
-          width="11"
-          height="11"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
-        </svg>
-      </button>
+      />
 
       {open && (
         <div

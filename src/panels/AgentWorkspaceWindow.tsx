@@ -10554,6 +10554,7 @@ export function AgentWorkspaceWindow({
                     className="pp-quick-task-chip"
                     variant="compact"
                     aria-label={tr("所属项目", "Project")}
+                    title={selectedTaskProject?.name ?? (taskProjectId === "auto" ? tr("自动归类", "Auto-categorize") : tr("未分类", "Unassigned"))}
                     selectedLabel={selectedTaskProject?.name ?? (taskProjectId === "auto" ? tr("自动归类", "Auto-categorize") : tr("未分类", "Unassigned"))}
                     value={selectedTaskProject ? taskProjectId : (taskProjectId === "auto" ? "auto" : "")}
                     onChange={(e) => {
