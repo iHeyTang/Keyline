@@ -108,9 +108,38 @@ test("usage_analytics_summary counts reported cache reads and writes independent
   assert.equal(mixed.runs, 4);
   assert.equal(mixed.inputTokens, 1000);
   assert.equal(mixed.cachedInputTokens, 550);
+  assert.equal(mixed.cacheReadInputTokens, 900);
   assert.equal(mixed.cacheReadReportedRuns, 3);
   assert.equal(mixed.cacheWriteTokens, 50);
   assert.equal(mixed.cacheWriteReportedRuns, 2);
+
+  // Separate-accounting engines (AGY/Claude) include cache reads/writes in normalized input totals even when cached <= input
+  store.workspace.recordUsageLedger({
+    providerId: "rt:agy",
+    inputTokens: 195_454,
+    cachedInputTokens: 190_817,
+    cacheWriteTokens: 0,
+    outputTokens: 2_895,
+  }, now);
+  store.workspace.recordUsageLedger({
+    providerId: "rt:agy",
+    inputTokens: 88_451,
+    cachedInputTokens: 303_329,
+    cacheWriteTokens: 0,
+    outputTokens: 6_407,
+  }, now);
+  store.workspace.recordUsageLedger({
+    providerId: "rt:codex",
+    inputTokens: 100_000,
+    cachedInputTokens: 90_000,
+    cacheWriteTokens: 0,
+    outputTokens: 1_000,
+  }, now);
+  const withEngines = await summary(30);
+  const byProvider = Object.fromEntries(withEngines.byProvider.map((p) => [p.providerId, p]));
+  assert.equal(byProvider["rt:agy"].inputTokens, (195_454 + 190_817) + (88_451 + 303_329));
+  assert.equal(byProvider["rt:codex"].inputTokens, 100_000);
+  assert.equal(withEngines.totals.cacheReadInputTokens, 900 + 386_271 + 391_780 + 100_000);
 });
 
 test("workspace backup exports sanitized bundle (strips secrets) and restores cleanly into a fresh workspace", async () => {

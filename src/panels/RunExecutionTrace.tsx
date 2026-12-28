@@ -13,6 +13,7 @@ import {
   hasMeaningfulExecutionSteps,
   parseMediaToolStep,
   resolveNativeMediaEngineLabel,
+  resolveUsageBreakdown,
   stripAnsi,
   summarizeExecutionTrace,
   type ExecutionStep,
@@ -1331,14 +1332,14 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const usageLabel = useMemo(() => {
     const u = run.usage;
     if (!u) return "";
-    const total = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+    const total = resolveUsageBreakdown(u, provider?.preset ?? run.runtimeProviderId ?? (run.runtimeKind === "builtin_api" ? "keyline" : undefined)).effectiveTotalTokens;
     const parts: string[] = [];
     if (total > 0) parts.push(`${formatCompactTokens(total)} tok`);
     if (typeof u.costUsd === "number" && u.costUsd > 0) {
       parts.push(u.costUsd < 0.01 ? `$${u.costUsd.toFixed(4)}` : `$${u.costUsd.toFixed(2)}`);
     }
     return parts.join(" · ");
-  }, [run.usage]);
+  }, [run.usage, provider?.preset, run.runtimeProviderId, run.runtimeKind]);
 
   const effectiveRunForSummary = showLiveWorking
     ? (run.phase === "answer" ? { ...run, phase: "thinking" as const } : run)

@@ -9,6 +9,7 @@ import type {
 import {
   formatCompactTokens,
   formatElapsedDuration,
+  resolveUsageBreakdown,
 } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
 import { resolveFollowupTimelineStatus } from "./matter-queue-dock.ts";
@@ -316,7 +317,10 @@ function resolveRoundDurationMs(run: MatterRunSummary | undefined, nowMs: number
 
 function resolveRoundTokens(run: MatterRunSummary | undefined): number {
   if (!run?.usage) return 0;
-  return (run.usage.inputTokens ?? 0) + (run.usage.outputTokens ?? 0);
+  return resolveUsageBreakdown(
+    run.usage,
+    run.runtimeProviderId ?? ((run.runtimeKind as string | undefined) === "builtin_api" ? "keyline" : undefined),
+  ).effectiveTotalTokens;
 }
 
 function resolveRoundCostUsd(run: MatterRunSummary | undefined): number {

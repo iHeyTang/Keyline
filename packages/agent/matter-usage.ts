@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveUsageBreakdown } from "./execution-trace.ts";
 import {
   CROSS_TURN_RESUMABLE_APPROVAL_KINDS,
   type ApprovalActionKind,
@@ -19,6 +20,19 @@ type ApprovalRow = {
   resolvedAt: number | null;
 };
 type LedgerRow = {
+  runId: string | null;
+  agentId: string | null;
+  providerId: string | null;
+  providerPreset: string | null;
+  inputTokens: number;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
+  outputTokens: number;
+  duration: number;
+  end: number;
+};
+
+type NormalizedLedgerRow = {
   runId: string | null;
   agentId: string | null;
   providerId: string | null;
@@ -65,9 +79,27 @@ export function readMatterUsage(
       OR background_task_id IN (SELECT id FROM tree)
       OR foreground_task_id IN (SELECT id FROM tree)
       OR topic_id IN (SELECT id FROM tree)`).all(rootId, rootId, now) as RunRow[];
-  const ledger = db.prepare(`SELECT run_id AS runId, agent_id AS agentId, provider_id AS providerId,
-      input_tokens + output_tokens AS tokens, duration_ms AS duration, created_at AS end
-    FROM usage_ledger WHERE root_task_id = ? ORDER BY created_at, rowid`).all(rootId) as LedgerRow[];
+  const rawLedger = db.prepare(`SELECT u.run_id AS runId, u.agent_id AS agentId, u.provider_id AS providerId,
+      rp.preset AS providerPreset,
+      u.input_tokens AS inputTokens, u.cached_input_tokens AS cachedInputTokens,
+      u.cache_write_tokens AS cacheWriteTokens, u.output_tokens AS outputTokens,
+      u.duration_ms AS duration, u.created_at AS end
+    FROM usage_ledger u
+    LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+    WHERE u.root_task_id = ? ORDER BY u.created_at, u.rowid`).all(rootId) as LedgerRow[];
+  const ledger: NormalizedLedgerRow[] = rawLedger.map((row) => ({
+    runId: row.runId,
+    agentId: row.agentId,
+    providerId: row.providerId,
+    tokens: resolveUsageBreakdown({
+      inputTokens: row.inputTokens,
+      ...(row.cachedInputTokens !== null ? { cachedInputTokens: row.cachedInputTokens } : {}),
+      ...(row.cacheWriteTokens !== null ? { cacheWriteTokens: row.cacheWriteTokens } : {}),
+      outputTokens: row.outputTokens,
+    }, row.providerPreset ?? row.providerId ?? undefined).effectiveTotalTokens,
+    duration: row.duration,
+    end: row.end,
+  }));
   const approvals = db.prepare(`WITH tree AS (
       SELECT id FROM background_tasks WHERE id = ? OR root_task_id = ?
     )
@@ -103,7 +135,7 @@ export function readMatterUsage(
   }
 
   // Each ledger entry represents a whole run, not an increment. Older entries can lack a run ID.
-  const byRun = new Map<string | number, LedgerRow>();
+  const byRun = new Map<string | number, NormalizedLedgerRow>();
   for (const entry of ledger) {
     if (entry.runId && !entry.tokens && byRun.has(entry.runId)) continue;
     byRun.set(entry.runId ?? byRun.size, entry);
@@ -117,6 +149,18 @@ export function readMatterUsage(
   const activityByRun = missingActivityRunIds.length > 0
     ? readActivities(missingActivityRunIds)
     : new Map<string, { runtimeProviderId?: string; usage?: RunUsage }>();
+  const activityProviderIds = [...new Set(
+    [...activityByRun.values()].map((a) => a.runtimeProviderId).filter((id): id is string => Boolean(id)),
+  )];
+  const providerPresets = new Map<string, string>();
+  if (activityProviderIds.length > 0) {
+    const presetRows = db.prepare(
+      `SELECT id, preset FROM runtime_providers WHERE id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(activityProviderIds)) as { id: string; preset: string | null }[];
+    for (const row of presetRows) {
+      if (row.preset) providerPresets.set(row.id, row.preset);
+    }
+  }
 
   for (const run of runs) {
     const entry = byRun.get(run.id);
@@ -135,8 +179,15 @@ export function readMatterUsage(
 
     // Live runs have no ledger yet. Reuse the turn's cumulative snapshots, never add them together.
     const activity = entry?.tokens && entry.providerId ? undefined : activityByRun.get(run.id);
-    const tokens = entry?.tokens || ((activity?.usage?.inputTokens ?? 0) + (activity?.usage?.outputTokens ?? 0));
-    record(tokens, entry?.providerId || activity?.runtimeProviderId || "", entry?.agentId || run.agentId || "");
+    const activityProviderId = activity?.runtimeProviderId;
+    const activityTokens = activity?.usage
+      ? resolveUsageBreakdown(
+        activity.usage,
+        (activityProviderId ? providerPresets.get(activityProviderId) : undefined) ?? activityProviderId,
+      ).effectiveTotalTokens
+      : 0;
+    const tokens = entry?.tokens || activityTokens;
+    record(tokens, entry?.providerId || activityProviderId || "", entry?.agentId || run.agentId || "");
   }
   for (const entry of byRun.values()) {
     record(entry.tokens, entry.providerId ?? "", entry.agentId ?? "");

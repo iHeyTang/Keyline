@@ -12,7 +12,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
-import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
+import { formatCompactTokens, resolveUsageBreakdown } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
 
 export type TurnDetailsStatusTone = "done" | "accent" | "warn" | "error" | "muted";
@@ -200,23 +200,20 @@ function resolveModelLabel(input: TurnDetailsInput): { label: string; isFallback
   return { label: tr("引擎默认", "Runtime default"), isFallback: true };
 }
 
-function buildTokenSummary(usage: RunUsage | undefined, preset?: string): TurnDetailsTokenSummary {
+function buildTokenSummary(usage: RunUsage | undefined, presetOrProviderId?: string): TurnDetailsTokenSummary {
   if (!usage) {
     return { hasTokenUsage: false };
   }
 
-  const inputTokens = nonNegativeFinite(usage.inputTokens);
-  const outputTokens = nonNegativeFinite(usage.outputTokens);
-  const cachedInputTokens = nonNegativeFinite(usage.cachedInputTokens);
-  const cacheWriteTokens = nonNegativeFinite(usage.cacheWriteTokens);
-  const reasoningTokens = nonNegativeFinite(usage.reasoningTokens);
+  const breakdown = resolveUsageBreakdown(usage, presetOrProviderId);
   const costUsd = nonNegativeFinite(usage.costUsd);
 
-  const hasPositiveTokens = (inputTokens ?? 0) > 0
-    || (outputTokens ?? 0) > 0
-    || (cachedInputTokens ?? 0) > 0
-    || (cacheWriteTokens ?? 0) > 0
-    || (reasoningTokens ?? 0) > 0;
+  const hasPositiveTokens = (breakdown.totalInputTokens ?? 0) > 0
+    || (breakdown.outputTokens ?? 0) > 0
+    || (breakdown.cachedInputTokens ?? 0) > 0
+    || (breakdown.cacheWriteTokens ?? 0) > 0
+    || (breakdown.reasoningTokens ?? 0) > 0
+    || breakdown.effectiveTotalTokens > 0;
 
   const costLabel = costUsd !== undefined && costUsd > 0
     ? formatTurnCostUsd(costUsd)
@@ -229,40 +226,24 @@ function buildTokenSummary(usage: RunUsage | undefined, preset?: string): TurnDe
     };
   }
 
-  const inputVal = inputTokens ?? 0;
-  const outputVal = outputTokens ?? 0;
-  const cachedVal = cachedInputTokens ?? 0;
-  const cacheWriteVal = cacheWriteTokens ?? 0;
-
-  // OpenAI/Codex/Gemini report cachedInputTokens as a subset of inputTokens,
-  // whereas Anthropic reports cache_read/cache_creation separately from uncached input_tokens.
-  const separateCacheAccounting = preset === "claude" || cachedVal > inputVal;
-  const cacheIncluded = !separateCacheAccounting && (preset === "codex" || preset === "gemini" || preset === "keyline");
-  const effectiveTotal = separateCacheAccounting
-    ? inputVal + cachedVal + cacheWriteVal + outputVal
-    : inputVal + outputVal;
-
   let cachedInputLabel: string | undefined;
-  if (cachedInputTokens !== undefined) {
-    if (cacheIncluded && inputVal > 0) {
-      const pct = Math.min(100, Math.round((cachedVal / inputVal) * 100));
-      cachedInputLabel = `${formatExactTokens(cachedVal)} (${pct}%)`;
-    } else {
-      cachedInputLabel = formatExactTokens(cachedVal);
-    }
+  if (breakdown.cachedInputTokens !== undefined) {
+    cachedInputLabel = breakdown.cacheHitPercent !== undefined
+      ? `${formatExactTokens(breakdown.cachedInputTokens)} (${breakdown.cacheHitPercent}%)`
+      : formatExactTokens(breakdown.cachedInputTokens);
   }
 
   return {
     hasTokenUsage: true,
-    ...(inputTokens !== undefined ? { inputLabel: formatExactTokens(inputTokens) } : {}),
-    ...(outputTokens !== undefined ? { outputLabel: formatExactTokens(outputTokens) } : {}),
-    ...(effectiveTotal > 0 ? { totalCompactLabel: `${formatCompactTokens(effectiveTotal)} tok` } : {}),
+    ...(breakdown.totalInputTokens !== undefined ? { inputLabel: formatExactTokens(breakdown.totalInputTokens) } : {}),
+    ...(breakdown.outputTokens !== undefined ? { outputLabel: formatExactTokens(breakdown.outputTokens) } : {}),
+    ...(breakdown.effectiveTotalTokens > 0 ? { totalCompactLabel: `${formatCompactTokens(breakdown.effectiveTotalTokens)} tok` } : {}),
     ...(cachedInputLabel ? { cachedInputLabel } : {}),
-    ...(cacheIncluded && inputTokens !== undefined && cachedInputTokens !== undefined
-      ? { uncachedInputLabel: formatExactTokens(inputTokens - cachedInputTokens) } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteLabel: formatExactTokens(cacheWriteVal) } : {}),
-    ...(reasoningTokens !== undefined && reasoningTokens > 0
-      ? { reasoningLabel: formatExactTokens(reasoningTokens) }
+    ...(breakdown.uncachedInputTokens !== undefined
+      ? { uncachedInputLabel: formatExactTokens(breakdown.uncachedInputTokens) } : {}),
+    ...(breakdown.cacheWriteTokens !== undefined ? { cacheWriteLabel: formatExactTokens(breakdown.cacheWriteTokens) } : {}),
+    ...(breakdown.reasoningTokens !== undefined && breakdown.reasoningTokens > 0
+      ? { reasoningLabel: formatExactTokens(breakdown.reasoningTokens) }
       : {}),
     ...(costLabel ? { costLabel } : {}),
   };
@@ -340,7 +321,10 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
-    tokens: buildTokenSummary(input.usage, input.provider?.preset ?? (input.runtimeProviderId ?? input.provider?.id)?.split(":")[1]),
+    tokens: buildTokenSummary(
+      input.usage,
+      input.provider?.preset ?? input.runtimeProviderId ?? input.provider?.id ?? (input.runtimeKind === "builtin_api" ? "keyline" : undefined),
+    ),
   };
 }
 

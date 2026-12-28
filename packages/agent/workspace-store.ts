@@ -10,9 +10,32 @@ import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
 import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 
+const SEPARATE_CACHE_PRESETS_SQL = [...SEPARATE_CACHE_ACCOUNTING_PRESETS]
+  .map((preset) => `'${preset.replace(/'/g, "''")}'`)
+  .join(", ");
+
+const LEDGER_EFFECTIVE_INPUT_SQL = `(CASE
+  WHEN COALESCE(u.cached_input_tokens, 0) + COALESCE(u.cache_write_tokens, 0) > u.input_tokens
+    OR LOWER(COALESCE(
+      NULLIF(TRIM(rp.preset), ''),
+      CASE
+        WHEN u.provider_id LIKE 'rt:%' THEN
+          CASE
+            WHEN instr(substr(u.provider_id, 4), ':') > 0
+              THEN substr(substr(u.provider_id, 4), 1, instr(substr(u.provider_id, 4), ':') - 1)
+            ELSE substr(u.provider_id, 4)
+          END
+        ELSE ''
+      END
+    )) IN (${SEPARATE_CACHE_PRESETS_SQL})
+  THEN u.input_tokens + COALESCE(u.cached_input_tokens, 0) + COALESCE(u.cache_write_tokens, 0)
+  ELSE u.input_tokens
+END)`;
+
 const BUILTIN_TOOL_ORDER = new Map(BUILTIN_TOOL_SYNC_ITEMS.map((item, index) => [item.id, index]));
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
+import { SEPARATE_CACHE_ACCOUNTING_PRESETS } from "./execution-trace.ts";
 import { evictDeliveredSystemContextDigest } from "./runtime-adapter.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import { slugifyProjectName } from "./project-wiki.ts";
@@ -4266,13 +4289,15 @@ export class WorkspaceStore {
   }> {
     const d = new Date(now);
     const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-    const rows = this.db.prepare(`SELECT agent_id AS agentId,
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
+    const rows = this.db.prepare(`SELECT u.agent_id AS agentId,
+      COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+      COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd,
       COUNT(*) AS runCount
-      FROM usage_ledger WHERE agent_id IS NOT NULL AND created_at >= ?
-      GROUP BY agent_id`).all(monthStart) as {
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.agent_id IS NOT NULL AND u.created_at >= ?
+      GROUP BY u.agent_id`).all(monthStart) as {
       agentId: string; inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number;
     }[];
     const out: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> = {};
@@ -4303,19 +4328,20 @@ export class WorkspaceStore {
     const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
     const rows = this.db.prepare(`SELECT
-      provider_id AS providerId,
-      SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS todayRuns,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN input_tokens ELSE 0 END), 0) AS todayInputTokens,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN output_tokens ELSE 0 END), 0) AS todayOutputTokens,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_cost_usd ELSE 0 END), 0) AS todayEstimatedCostUsd,
-      SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS monthRuns,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN input_tokens ELSE 0 END), 0) AS monthInputTokens,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN output_tokens ELSE 0 END), 0) AS monthOutputTokens,
-      COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_cost_usd ELSE 0 END), 0) AS monthEstimatedCostUsd,
-      MAX(created_at) AS lastUsedAt
-      FROM usage_ledger
-      WHERE provider_id IS NOT NULL AND TRIM(provider_id) != ''
-      GROUP BY provider_id`).all(
+      u.provider_id AS providerId,
+      SUM(CASE WHEN u.created_at >= ? THEN 1 ELSE 0 END) AS todayRuns,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN ${LEDGER_EFFECTIVE_INPUT_SQL} ELSE 0 END), 0) AS todayInputTokens,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN u.output_tokens ELSE 0 END), 0) AS todayOutputTokens,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN u.estimated_cost_usd ELSE 0 END), 0) AS todayEstimatedCostUsd,
+      SUM(CASE WHEN u.created_at >= ? THEN 1 ELSE 0 END) AS monthRuns,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN ${LEDGER_EFFECTIVE_INPUT_SQL} ELSE 0 END), 0) AS monthInputTokens,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN u.output_tokens ELSE 0 END), 0) AS monthOutputTokens,
+      COALESCE(SUM(CASE WHEN u.created_at >= ? THEN u.estimated_cost_usd ELSE 0 END), 0) AS monthEstimatedCostUsd,
+      MAX(u.created_at) AS lastUsedAt
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.provider_id IS NOT NULL AND TRIM(u.provider_id) != ''
+      GROUP BY u.provider_id`).all(
       todayStart,
       todayStart,
       todayStart,
@@ -4372,6 +4398,7 @@ export class WorkspaceStore {
       runs: number;
       inputTokens: number;
       cachedInputTokens?: number;
+      cacheReadInputTokens?: number;
       cacheReadReportedRuns?: number;
       cacheWriteTokens?: number;
       cacheWriteReportedRuns?: number;
@@ -4424,17 +4451,20 @@ export class WorkspaceStore {
 
     const totalRow = this.db.prepare(`SELECT
       COUNT(*) AS runs,
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      SUM(cached_input_tokens) AS cachedInputTokens,
-      COUNT(cached_input_tokens) AS cacheReadReportedRuns,
-      SUM(cache_write_tokens) AS cacheWriteTokens,
-      COUNT(cache_write_tokens) AS cacheWriteReportedRuns,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
-      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
-      FROM usage_ledger WHERE created_at >= ?`).get(since) as {
+      COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+      SUM(u.cached_input_tokens) AS cachedInputTokens,
+      SUM(CASE WHEN u.cached_input_tokens IS NOT NULL THEN ${LEDGER_EFFECTIVE_INPUT_SQL} ELSE 0 END) AS cacheReadInputTokens,
+      COUNT(u.cached_input_tokens) AS cacheReadReportedRuns,
+      SUM(u.cache_write_tokens) AS cacheWriteTokens,
+      COUNT(u.cache_write_tokens) AS cacheWriteReportedRuns,
+      COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.created_at >= ?`).get(since) as {
       runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
-      cachedInputTokens: number | null; cacheReadReportedRuns: number;
+      cachedInputTokens: number | null; cacheReadInputTokens: number | null; cacheReadReportedRuns: number;
       cacheWriteTokens: number | null; cacheWriteReportedRuns: number;
     } | undefined;
 
@@ -4448,13 +4478,14 @@ export class WorkspaceStore {
     }
 
     const dayRows = this.db.prepare(`SELECT
-      strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS date,
+      strftime('%Y-%m-%d', u.created_at / 1000, 'unixepoch', 'localtime') AS date,
       COUNT(*) AS runs,
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd
-      FROM usage_ledger
-      WHERE created_at >= ?
+      COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+      COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.created_at >= ?
       GROUP BY date
       ORDER BY date ASC`).all(since) as {
       date: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
@@ -4470,13 +4501,14 @@ export class WorkspaceStore {
     }[] = [];
     if (clampedDays === 1) {
       const hourRows = this.db.prepare(`SELECT
-        strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch', 'localtime') AS hour,
+        strftime('%Y-%m-%d %H:00', u.created_at / 1000, 'unixepoch', 'localtime') AS hour,
         COUNT(*) AS runs,
-        COALESCE(SUM(input_tokens), 0) AS inputTokens,
-        COALESCE(SUM(output_tokens), 0) AS outputTokens,
-        COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd
-        FROM usage_ledger
-        WHERE created_at >= ?
+        COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+        COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+        COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
+        FROM usage_ledger u
+        LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+        WHERE u.created_at >= ?
         GROUP BY hour
         ORDER BY hour ASC`).all(since) as {
         hour: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
@@ -4501,29 +4533,31 @@ export class WorkspaceStore {
     }
 
     const providerRows = this.db.prepare(`SELECT
-      provider_id AS providerId,
+      u.provider_id AS providerId,
       COUNT(*) AS runs,
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
-      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
-      FROM usage_ledger
-      WHERE created_at >= ? AND provider_id IS NOT NULL AND TRIM(provider_id) != ''
-      GROUP BY provider_id
+      COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+      COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.created_at >= ? AND u.provider_id IS NOT NULL AND TRIM(u.provider_id) != ''
+      GROUP BY u.provider_id
       ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
       providerId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
     }[];
 
     const agentRows = this.db.prepare(`SELECT
-      agent_id AS agentId,
+      u.agent_id AS agentId,
       COUNT(*) AS runs,
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
-      COALESCE(SUM(duration_ms), 0) AS totalDurationMs
-      FROM usage_ledger
-      WHERE created_at >= ? AND agent_id IS NOT NULL AND TRIM(agent_id) != ''
-      GROUP BY agent_id
+      COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
+      COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd,
+      COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
+      FROM usage_ledger u
+      LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
+      WHERE u.created_at >= ? AND u.agent_id IS NOT NULL AND TRIM(u.agent_id) != ''
+      GROUP BY u.agent_id
       ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
       agentId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
     }[];
@@ -4535,10 +4569,11 @@ export class WorkspaceStore {
       projectRows = this.db.prepare(`SELECT
         COALESCE(bt.project_id, '__unassigned__') AS projectId,
         COUNT(*) AS runs,
-        COALESCE(SUM(u.input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
         COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
         COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
         FROM usage_ledger u
+        LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
         LEFT JOIN background_tasks bt ON bt.id = u.root_task_id
         WHERE u.created_at >= ?
         GROUP BY projectId
@@ -4555,6 +4590,8 @@ export class WorkspaceStore {
         inputTokens: Number(totalRow?.inputTokens ?? 0),
         ...(totalRow?.cachedInputTokens != null ? {
           cachedInputTokens: totalRow.cachedInputTokens,
+          ...(totalRow.cacheReadInputTokens != null && totalRow.cacheReadInputTokens > 0
+            ? { cacheReadInputTokens: Number(totalRow.cacheReadInputTokens) } : {}),
           cacheReadReportedRuns: totalRow.cacheReadReportedRuns,
         } : {}),
         ...(totalRow?.cacheWriteTokens != null ? {
