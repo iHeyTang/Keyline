@@ -103,12 +103,20 @@ export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpT
   const canWriteHost = authorized(grant);
   if (!canCodeRead && !canWriteHost) return [];
   const policy = grant.agent.mcpPolicy;
+  const hasExternalMcp = Boolean(
+    ctx.callbacks.resolvePiMcpServer
+    && (
+      ctx.store.workspace.resolveAgentMcpServers(grant.agent).length > 0
+      || policy.serverIds?.length
+      || policy.servers?.some(s => s.enabled !== false)
+    ),
+  );
   return [
     ...(canCodeRead ? codeReadTools : []),
     ...(canCodeRead && canWriteHost ? codeWriteTools : []),
     ...(canWriteHost && grant.piProjectEdit && grant.taskId && ctx.callbacks.canEditPiProject?.(grant.taskId, grant.cwd) ? projectFileTools : []),
     ...(canWriteHost && ctx.callbacks.asyncCommands ? [shell] : []),
-    ...(canWriteHost && ctx.callbacks.resolvePiMcpServer && (policy.serverIds?.length || policy.servers?.some(s => s.enabled !== false)) ? external : []),
+    ...(canWriteHost && hasExternalMcp ? external : []),
   ];
 }
 

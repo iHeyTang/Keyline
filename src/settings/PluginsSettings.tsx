@@ -1672,7 +1672,7 @@ export function PluginsSettings({
                   {detailTab === "capabilities" && (
                     <div className="kplugin-detail-caps">
                       {!!c.accounts?.length && (
-                        <p>{tr("在「设置 → 外部连接」连接账号。在伙伴设置中授权操作和管理配套技能。", "Connect accounts in Settings → Connections. Manage actions and included skills in partner settings.")}</p>
+                        <p>{tr("在「设置 → 外部连接」连接账号并管理操作授权，配套技能可在「设置 → 技能」中查看。", "Connect accounts and manage operation access in Settings → Connections, and view included skills in Settings → Skills.")}</p>
                       )}
                       {applicationGroups(tr).map(({ key, title }) => c[key]?.length ? (
                         <div key={key} className="kplugin-cap-group">

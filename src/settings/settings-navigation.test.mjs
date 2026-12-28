@@ -6,7 +6,7 @@ test("settings navigation keeps every page in one group in both languages", () =
   const expected = [
     ["partner", "general", "appearance", "shortcuts", "browser"],
     ["account", "services", "backup"],
-    ["runtimes", "usage", "skills", "plugins", "connections"],
+    ["runtimes", "usage", "skills", "plugins", "mcp", "connections"],
     ["context", "notifications", "dynamic-island", "desktop-pet"],
     ["permissions", "security"],
   ];
@@ -33,8 +33,9 @@ test("new and previous terms locate settings without changing the interface lang
     ["模型", "runtimes", "assistant-model"], ["审批", "notifications", "mobile-approval"],
     ["远程拍板", "notifications", "mobile-approval"], ["桌宠提醒", "notifications", "pet-alerts"],
     ["灵动岛通知", "notifications", "island-alerts"], ["通知权限", "permissions", "permission-notifications"],
-    ["安全 沙箱", "security", "sandbox"], ["能力插件", "plugins", undefined],
-    ["伙伴形象", "partner", "appearance"], ["记忆库", "partner", "workspace"], ["人设", "partner", "prompt"],
+    ["安全 沙箱", "security", "sandbox"], ["工作区隔离", "security", "execution"], ["能力插件", "plugins", undefined],
+    ["外部 mcp", "mcp", "mcp-servers"], ["消息频道与授权", "connections", "channels"],
+    ["伙伴形象", "partner", "appearance"], ["记忆库", "partner", "memory"], ["人设", "partner", "instructions"], ["专属提示词", "partner", "instructions"],
   ]) {
     for (const locale of ["zh-CN", "en-US"]) {
       const [match] = searchSettings(query, locale);
@@ -55,8 +56,16 @@ test("matching platforms keep separate destinations, including installed plugin 
   assert.equal(searchSettings("EXAMPLE account", "zh-CN", {connections: catalog})[0].target, "plugin-account:example");
 });
 
-test("legacy sync links open the advanced section and ordinary backups stay collapsed", () => {
+test("legacy sync and retired partner sub-section links redirect cleanly", () => {
   assert.deepEqual(resolveSettingsLocation({page: "sync"}), {page: "backup", target: "backup-sync"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "skills"}), {page: "skills"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "tools"}), {page: "mcp", target: "mcp-servers"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "connectors"}), {page: "connections", target: "channels"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "permissions"}), {page: "security", target: "execution"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "context"}), {page: "context"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "prompt"}), {page: "partner", target: "instructions"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "workspace"}), {page: "partner", target: "memory"});
+  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "general"}), {page: "partner", target: "appearance"});
   for (const location of [{page: "backup"}, {page: "backup", target: "backup-auto"}]) {
     assert.equal(resolveSettingsLocation(location), location);
   }

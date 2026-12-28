@@ -2757,10 +2757,9 @@ export class AgentEngine {
     } catch { /* non-fatal runtime skill sync */ }
   }
 
-  private syncAllAgentsForSkill(skillId?: string) {
+  private syncAllAgentsForSkill(_skillId?: string) {
     try {
       for (const agent of this.store.workspace.listAgents(false)) {
-        if (skillId && !agent.skillIds.includes(skillId)) continue;
         this.syncAgentPersistentSkills(agent);
       }
     } catch { /* non-fatal runtime skill sync */ }
@@ -22566,8 +22565,6 @@ export class AgentEngine {
   }
 
   private async saveMcpServerWithSecrets(input: McpServerInput): Promise<McpServerRecord> {
-    const rawEnv = input.env ?? {};
-    const rawHeaders = input.headers ?? {};
     const KEYCHAIN_PLACEHOLDER = "__keychain__";
 
     // First compute/save the record with redacted secret values if host keychain is available
@@ -22577,6 +22574,8 @@ export class AgentEngine {
       : (input.name ?? "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
     const existing = probeId ? this.store.workspace.findMcpServer(probeId) : undefined;
     const existingSecrets = existing ? await this.loadMcpServerSecrets(existing.id) : { env: {}, headers: {} };
+    const rawEnv = input.env !== undefined ? input.env : (existing?.env ?? {});
+    const rawHeaders = input.headers !== undefined ? input.headers : (existing?.headers ?? {});
 
     const mergedEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(rawEnv)) {

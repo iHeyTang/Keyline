@@ -743,8 +743,8 @@ export function SkillsManagerPanel({
           {mode === "global" && visibleSkills.length < 6 && (
             <span className="cap-guide-inline-hint">
               {tr(
-                "教给伙伴长期复用的专业规范（SKILL.md），遇到相关任务自动按需加载或用 `$` 点名调用。",
-                "Teach Partners reusable guidelines (SKILL.md) that load automatically for relevant tasks or on demand with `$`.",
+                "启用后的技能（SKILL.md）会立即对伙伴生效，遇到相关任务自动按需加载或用 `/` 点名调用。",
+                "Enabled skills (SKILL.md) activate immediately for your Partner—loaded automatically for relevant tasks or invoked with `/`.",
               )}
             </span>
           )}

@@ -16,6 +16,10 @@ const { outputFiles } = await build({
       'export { AccountSettings, loadAccountCloudStatus } from "./AccountSettings";',
       'export { RuntimeEngineFailoverModal } from "./RuntimeEngineFailoverModal";',
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
+      'export { default as McpServersSettings } from "./McpServersSettings";',
+      'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
+      'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
+      'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
@@ -28,6 +32,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, PartnerSettingsView, PartnerMemoryPanel } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -252,4 +257,68 @@ test("browser backups wait for an explicitly selected, online computer", () => {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
   }
+});
+
+test("single-partner settings render streamlined Partner, MCP, Memory, and Security execution boundary pages", () => {
+  const samplePartner = {
+    id: "agent:main",
+    orgId: "org:main",
+    slug: "main",
+    name: "Keyline",
+    description: "",
+    avatar: { icon: "sparkles" },
+    runtimeProviderId: "rt:codex",
+    runtimeOverride: { model: "gpt-5.4" },
+    systemPrompt: "结论先行。",
+    workspacePolicy: "isolated_dir",
+    skillIds: [],
+    extensionIds: ["*"],
+    mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: true },
+    memoryMode: "shared_global",
+    executionSafetyMode: "auto_approve",
+    maxConcurrency: 2,
+    isBuiltin: false,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const providers = [
+    { id: "rt:codex", name: "Codex CLI", kind: "cli_process", preset: "codex", available: true, config: { model: "gpt-5.4" } },
+  ];
+
+  // Streamlined single-page My Partner view
+  const partnerHtml = renderToStaticMarkup(createElement(PartnerSettingsView, {
+    inSettingsPage: true,
+    agents: [samplePartner],
+    providers,
+    onSaveAgent: async () => samplePartner,
+    onOpenRuntimeSettings() {},
+  }));
+  assert.match(partnerHtml, /data-settings-target="appearance"/);
+  assert.match(partnerHtml, /data-settings-target="instructions"/);
+  assert.match(partnerHtml, /data-settings-target="memory"/);
+  assert.match(partnerHtml, /自定义指令|Custom Instructions/);
+  assert.match(partnerHtml, /长期记忆|Long-Term Memory/);
+  assert.match(partnerHtml, /前往执行引擎设置修改|Change in Runtime Settings/);
+  assert.doesNotMatch(partnerHtml, /专属提示词|能力与安全档位|工作区与记忆|协作与权限|快捷呼出|移除伙伴|角色定位/);
+
+  // Unified single-partner memory panel has no partner-private vs global split
+  const memoryHtml = renderToStaticMarkup(createElement(PartnerMemoryPanel, { agent: samplePartner, compact: true }));
+  assert.doesNotMatch(memoryHtml, /伙伴专属|所有伙伴共享/);
+
+  // Global MCP Servers page
+  const mcpHtml = renderToStaticMarkup(createElement(McpServersSettings));
+  assert.match(mcpHtml, /data-settings-target="mcp-servers"/);
+  assert.match(mcpHtml, /MCP 服务|MCP Servers/);
+  assert.match(mcpHtml, /\+ 添加 MCP|\+ Add MCP/);
+
+  // Security & Audit Isolation tab hosts Workspace Isolation, Global Read-Only Lock, and Fallback Working Directory
+  const secHtml = renderToStaticMarkup(createElement(SecurityAuditSettings, {
+    destination: { target: "execution" },
+    primaryPartner: samplePartner,
+  }));
+  assert.match(secHtml, /data-settings-target="execution"/);
+  assert.match(secHtml, /id="sec-workspace-policy"/);
+  assert.match(secHtml, /id="sec-readonly-lock"/);
+  assert.match(secHtml, /无空间任务默认目录|Fallback Working Directory/);
 });

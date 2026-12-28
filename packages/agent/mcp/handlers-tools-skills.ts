@@ -1091,8 +1091,7 @@ export async function handleToolsAndSkillsMcpTool(
           fileCount: s.fileCount,
           resourceSummary: s.resourceSummary,
           files: s.files.map((f) => f.relativePath),
-          boundToSelf: selfSkills.has(s.id)
-            || (s.source === "builtin" && (!isBuiltinAdminOnlySkill(s.id) || isAdmin)),
+          boundToSelf: s.enabled && (s.source !== "builtin" || !isBuiltinAdminOnlySkill(s.id) || isAdmin),
           readable: Boolean(
             s.enabled
             && (s.source === "builtin" || isChiefOrAdmin || selfSkills.has(s.id) || explicitSkills.has(s.id)),
@@ -1377,7 +1376,6 @@ export async function handleToolsAndSkillsMcpTool(
 
 
       case "mcp_server_list": {
-        const selfIds = new Set(grant.agent.mcpPolicy.serverIds ?? []);
         const servers = ws.listMcpServers(args.enabledOnly === true).map((srv) => ({
           id: srv.id,
           name: srv.name,
@@ -1388,7 +1386,7 @@ export async function handleToolsAndSkillsMcpTool(
           envKeys: srv.envKeys,
           headerKeys: Object.keys(srv.headers ?? {}),
           enabled: srv.enabled,
-          boundToSelf: selfIds.has(srv.id),
+          boundToSelf: srv.enabled,
         }));
         return { servers };
       }
@@ -1419,7 +1417,6 @@ export async function handleToolsAndSkillsMcpTool(
         if (!id) throw new Error("请提供技能标识（id）。");
         const syncBoundWorkspacesForSkill = () => {
           for (const partner of ws.listAgents(false, grant.agent.orgId)) {
-            if (!partner.skillIds.includes(id)) continue;
             ctx.syncPartnerSkills(partner);
           }
         };
@@ -1483,9 +1480,8 @@ export async function handleToolsAndSkillsMcpTool(
             }
           }
         }
-        // Refresh managed read-only runtime skills for any active partner already binding this skill.
+        // Refresh managed read-only runtime skills for active workspace partners.
         for (const partner of ws.listAgents(false, grant.agent.orgId)) {
-          if (!partner.skillIds.includes(saved.id)) continue;
           ctx.syncPartnerSkills(partner);
         }
         ctx.callbacks.onMatterChanged?.(grant.channelId);

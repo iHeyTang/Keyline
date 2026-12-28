@@ -4210,15 +4210,14 @@ export class WorkspaceStore {
   }
 
   /**
-   * Resolve all active external MCP servers bound to an agent by joining its shared
-   * `mcpPolicy.serverIds` against `mcp_servers` (plus any inline `mcpPolicy.servers`).
+   * Resolve all active external MCP servers for the workspace partner:
+   * all globally enabled servers in `mcp_servers` (plus any enabled inline `mcpPolicy.servers`).
    */
   resolveAgentMcpServers(agent: Pick<AgentProfile, "mcpPolicy">): AgentMcpServerConfig[] {
     const seen = new Set<string>();
     const out: AgentMcpServerConfig[] = [];
-    for (const serverId of agent.mcpPolicy?.serverIds ?? []) {
-      const rec = this.findMcpServer(serverId);
-      if (!rec || !rec.enabled || seen.has(rec.id)) continue;
+    for (const rec of this.listMcpServers(true)) {
+      if (!rec.enabled || seen.has(rec.id)) continue;
       seen.add(rec.id);
       if (rec.transport === "stdio" && rec.command) {
         out.push({

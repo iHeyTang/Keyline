@@ -8972,20 +8972,28 @@ export function AgentWorkspaceWindow({
             location={settingsLocation}
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
+            primaryPartner={chiefAgent ?? activeAgents[0] ?? null}
+            onPartnerUpdated={() => { void loadBundle(); }}
+            onOpenChannel={(targetChannelId) => {
+              setPartnerConfigMode(null);
+              setChannelId(targetChannelId);
+              setSection("chat");
+            }}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
-              openPartnerConfig(agentId, { initialSection: "connectors" });
+              setSettingsPage("connections", "channels");
+              setSection("settings");
             } : undefined}
             partnerSettingsNode={(() => {
               const targetPartner = (partnerConfigMode?.mode === "edit"
                 ? activeAgents.find((a) => a.id === partnerConfigMode.agentId)
                 : undefined) ?? chiefAgent ?? activeAgents[0];
               const targetSectionFromLocation = settingsLocation.page === "partner" && settingsLocation.target
-                && (["general", "appearance", "prompt", "skills", "tools", "connectors", "permissions", "workspace", "context"] as const).includes(settingsLocation.target as PartnerSettingSectionId)
+                && (["appearance", "instructions", "memory", "general", "prompt", "workspace"] as readonly string[]).includes(settingsLocation.target)
                 ? (settingsLocation.target as PartnerSettingSectionId)
                 : undefined;
               const resolvedInitialSection = partnerConfigMode?.mode === "edit"
-                ? (partnerConfigMode.initialSection ?? targetSectionFromLocation ?? "general")
-                : (targetSectionFromLocation ?? "general");
+                ? (partnerConfigMode.initialSection ?? targetSectionFromLocation)
+                : targetSectionFromLocation;
               return (
                 <PartnerSettingsView
                   key={partnerConfigMode?.mode === "create" ? "settings:create" : `settings:edit:${targetPartner?.id ?? "none"}`}
@@ -11493,7 +11501,7 @@ export function AgentWorkspaceWindow({
             const targetAgent = (scopedAgentId ? agentsById.get(scopedAgentId) : undefined) ?? chiefAgent ?? activeAgents[0];
             if (!targetAgent) return;
             openPartnerConfig(targetAgent.id, {
-              initialSection: "workspace",
+              initialSection: "memory",
               focusTarget: "memory",
               initialMemoryFilter: isGlobal ? "global" : "partner",
             });
@@ -11966,7 +11974,7 @@ export function AgentWorkspaceWindow({
           onClose={() => setChiefPopoverOpen(false)}
           onOpenChiefMemory={() => {
             openPartnerConfig(chiefAgent.id, {
-              initialSection: "workspace",
+              initialSection: "memory",
               focusTarget: "memory",
               initialMemoryFilter: "global",
             });

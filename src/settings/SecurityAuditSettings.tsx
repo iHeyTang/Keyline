@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
+import type { AgentProfile, WorkspacePolicy } from "../../packages/agent/protocol.ts";
+import type { ExecutionBackendDescriptor } from "../../packages/agent/plugins/types.ts";
+import { revealInFileManagerLabel } from "../panels/runtime-provider-picker";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr as translate, useI18n } from "../shared/i18n";
 import { osCredentialStoreShort } from "../shared/platform-copy";
@@ -341,14 +344,48 @@ function compactSingleLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-export function SecurityAuditSettings({ destination }: { destination?: { target?: string } }) {
-  const { tr } = useI18n();
-  const [activeTab, setActiveTab] = useState<SecurityTabId>("approvals");
+function compactDisplayPath(fullPath: string): string {
+  const homePath = fullPath
+    .trim()
+    .replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
+    .replace(/^\/home\/[^/]+(?=\/|$)/, "~")
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, "~");
+  if (homePath.length <= 54) return homePath;
+  const sep = homePath.includes("\\") && !homePath.includes("/") ? "\\" : "/";
+  const parts = homePath.split(sep).filter((part, index) => index === 0 || part.length > 0);
+  if (parts.length <= 4) return homePath;
+  const head = parts[0] === "" ? `${sep}${parts[1] ?? ""}` : `${parts[0]}${sep}${parts[1] ?? ""}`;
+  return `${head}${sep}…${sep}${parts.slice(-2).join(sep)}`;
+}
+
+export function SecurityAuditSettings({
+  destination,
+  primaryPartner,
+  onPartnerUpdated,
+}: {
+  destination?: { target?: string };
+  primaryPartner?: AgentProfile | null;
+  onPartnerUpdated?: () => void;
+}) {
+  const { tr, locale } = useI18n();
+  const [activeTab, setActiveTab] = useState<SecurityTabId>(() => {
+    const tab = destination?.target;
+    if (tab === "execution" || tab === "sandbox") return "sandbox";
+    if (tab === "audit") return "audit";
+    return "approvals";
+  });
   useEffect(() => {
     const tab = destination?.target;
-    if (tab === "approvals" || tab === "sandbox" || tab === "audit") setActiveTab(tab);
+    if (tab === "execution" || tab === "sandbox") setActiveTab("sandbox");
+    else if (tab === "approvals" || tab === "audit") setActiveTab(tab);
   }, [destination]);
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
+  const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
+  const [partnerBackendId, setPartnerBackendId] = useState<string>("local");
+  const [workspaceDirInfo, setWorkspaceDirInfo] = useState<{ workspaceDir: string; personalWorkspaceDir?: string } | null>(null);
+  const [savingExecution, setSavingExecution] = useState(false);
+  const [pickingCwd, setPickingCwd] = useState(false);
+  const [revealingCwd, setRevealingCwd] = useState(false);
   const [adaptivePolicy, setAdaptivePolicy] = useState<AdaptiveApprovalPolicyView | null>(null);
   const [mcpGrants, setMcpGrants] = useState<McpElicitationGrantView[]>([]);
   const [commandGrants, setCommandGrants] = useState<RuntimeCommandGrantView[]>([]);
@@ -687,14 +724,122 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
     ? getRiskLabel(riskFilter, tr)
     : tr("全部风险", "All Risks");
 
+  useEffect(() => {
+    if (!primaryPartner?.id) {
+      setExecutionBackends([]);
+      setPartnerBackendId("local");
+      setWorkspaceDirInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      workspaceRpc<ExecutionBackendDescriptor[]>("execution_backends_list").catch(() => []),
+      workspaceRpc<{ backendId: string }>("execution_backend_binding_get", { agentId: primaryPartner.id }).catch(() => ({ backendId: "local" })),
+      workspaceRpc<{ workspaceDir: string; personalWorkspaceDir?: string }>("agent_workspace_info", { id: primaryPartner.id }).catch(() => null),
+    ]).then(([backends, binding, wsInfo]) => {
+      if (cancelled) return;
+      if (Array.isArray(backends)) setExecutionBackends(backends);
+      setPartnerBackendId(binding?.backendId || "local");
+      setWorkspaceDirInfo(wsInfo);
+    });
+    return () => { cancelled = true; };
+  }, [primaryPartner?.id, primaryPartner?.updatedAt, locale]);
+
+  const updatePartnerExecution = useCallback(async (patch: {
+    workspacePolicy?: WorkspacePolicy;
+    executionSafetyMode?: AgentProfile["executionSafetyMode"];
+    defaultCwd?: string;
+  }) => {
+    if (!primaryPartner || savingExecution) return;
+    setSavingExecution(true);
+    setError("");
+    try {
+      await workspaceRpc("agent_upsert", {
+        id: primaryPartner.id,
+        slug: primaryPartner.slug,
+        name: primaryPartner.name,
+        description: primaryPartner.description,
+        runtimeProviderId: primaryPartner.runtimeProviderId,
+        ...(primaryPartner.runtimeOverride ? { runtimeOverride: primaryPartner.runtimeOverride } : {}),
+        defaultCwd: patch.defaultCwd !== undefined ? patch.defaultCwd : (primaryPartner.defaultCwd ?? ""),
+        workspacePolicy: patch.workspacePolicy ?? primaryPartner.workspacePolicy,
+        executionSafetyMode: patch.executionSafetyMode ?? primaryPartner.executionSafetyMode ?? "auto_approve",
+        memoryMode: primaryPartner.memoryMode,
+        systemPrompt: primaryPartner.systemPrompt,
+        skillIds: primaryPartner.skillIds,
+        extensionIds: primaryPartner.extensionIds,
+        mcpPolicy: primaryPartner.mcpPolicy,
+        avatar: primaryPartner.avatar,
+        maxConcurrency: primaryPartner.maxConcurrency,
+      });
+      onPartnerUpdated?.();
+      showNotice(tr("执行边界设置已保存", "Execution boundary saved"));
+    } catch (err) {
+      setError(typeof err === "string" ? err : err instanceof Error ? err.message : tr("保存执行边界失败。", "Failed to save execution settings."));
+    } finally {
+      setSavingExecution(false);
+    }
+  }, [onPartnerUpdated, primaryPartner, savingExecution, setError, showNotice, tr]);
+
+  const handleChangeExecutionBackend = useCallback(async (backendId: string) => {
+    if (!primaryPartner) return;
+    setPartnerBackendId(backendId);
+    try {
+      await workspaceRpc("execution_backend_binding_set", {
+        scope: "partner",
+        targetId: primaryPartner.id,
+        backendId,
+      });
+      showNotice(tr("执行后端已更新", "Execution backend updated"));
+    } catch (err) {
+      setError(typeof err === "string" ? err : err instanceof Error ? err.message : tr("更新执行后端失败。", "Failed to update execution backend."));
+    }
+  }, [primaryPartner, setError, showNotice, tr]);
+
+  const handlePickDefaultCwd = useCallback(async () => {
+    if (pickingCwd) return;
+    setPickingCwd(true);
+    try {
+      const picked = await invoke<string | null>("agent_pick_directory", {
+        title: tr("选择默认兜底工作目录", "Select Fallback Working Directory"),
+      });
+      if (picked && picked.trim()) {
+        await updatePartnerExecution({ defaultCwd: picked.trim() });
+      }
+    } catch (err) {
+      setError(typeof err === "string" ? err : err instanceof Error ? err.message : tr("选择目录失败。", "Failed to pick folder."));
+    } finally {
+      setPickingCwd(false);
+    }
+  }, [pickingCwd, setError, tr, updatePartnerExecution]);
+
+  const handleRevealDefaultCwd = useCallback(async () => {
+    if (!primaryPartner || revealingCwd) return;
+    setRevealingCwd(true);
+    try {
+      await invoke("agent_workspace_reveal", {
+        scope: "agent",
+        agentId: primaryPartner.id,
+        taskId: null,
+        orgId: null,
+        rootKey: primaryPartner.defaultCwd?.trim() ? "agent" : "agent_personal",
+        relativePath: null,
+      });
+    } catch (err) {
+      setError(typeof err === "string" ? err : err instanceof Error ? err.message : tr("打开目录失败。", "Failed to reveal folder."));
+    } finally {
+      setRevealingCwd(false);
+    }
+  }, [primaryPartner, revealingCwd, setError, tr]);
+
   return (
     <section className="settings-page sec-audit-page" aria-labelledby="security-audit-settings-heading">
       <SettingsHeading
         id="security-audit-settings-heading"
         title={tr("安全与审计", "Security & Audit")}
         description={tr(
-          "管理「帮我批准」动态策略、已记住的持久授权、内核级硬沙箱与统一安全审计时间线。",
-          "Manage adaptive approval policies, persistent grants, kernel sandbox, and the unified security audit timeline.",
+          "管理「帮我批准」动态策略、已记住的持久授权、执行与目录隔离边界、内核级硬沙箱与安全审计时间线。",
+          "Manage adaptive approval policies, persistent grants, execution & workspace boundaries, kernel sandbox, and the unified security audit timeline.",
         )}
       />
 
@@ -727,7 +872,7 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
           >
             <span className="sec-tab-btn-inner">
               <span className={`sec-tab-dot ${sandbox?.supported && sandbox.enabled ? "is-ok" : "is-off"}`} aria-hidden="true" />
-              <span>{tr("内核沙箱", "Kernel Sandbox")}</span>
+              <span>{tr("隔离与沙箱", "Isolation & Sandbox")}</span>
             </span>
           </Button>
           <Button
@@ -1103,7 +1248,141 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
         </>
       )}
 
-      {/* ==================== TAB 2: KERNEL SANDBOX ==================== */}
+      {/* ==================== TAB 2: ISOLATION & KERNEL SANDBOX ==================== */}
+      {activeTab === "sandbox" && primaryPartner && (() => {
+        const effectiveWorkspacePolicy = primaryPartner.workspacePolicy === "shared" ? "shared" : "isolated_dir";
+        const workspacePolicyLabel = effectiveWorkspacePolicy === "shared"
+          ? tr("直接修改原目录", "Edit Original Directory Directly")
+          : tr("安全隔离（自动）", "Isolated (Auto)");
+        const activeBackend = executionBackends.find((b) => b.id === partnerBackendId) ?? executionBackends[0];
+        const customCwd = primaryPartner.defaultCwd?.trim() ?? "";
+        const personalDir = workspaceDirInfo?.personalWorkspaceDir ?? (!customCwd ? workspaceDirInfo?.workspaceDir : undefined);
+        const activeDir = customCwd || personalDir || "";
+        return (
+          <SettingsGroup
+            data-settings-target="execution"
+            title={tr("执行与目录边界", "Execution & Workspace Boundaries")}
+          >
+            <SettingsRow
+              label={tr("工作区隔离策略", "Workspace Isolation")}
+              htmlFor="sec-workspace-policy"
+              description={tr(
+                "控制任务读写本地文件时的目录边界；安全隔离会在独立工作树或临时目录中执行变更。",
+                "Controls directory isolation when tasks modify local files; Isolated mode runs changes in an isolated worktree or staging folder.",
+              )}
+            >
+              <SettingsSelect
+                id="sec-workspace-policy"
+                aria-label={tr("工作区隔离策略", "Workspace isolation policy")}
+                value={effectiveWorkspacePolicy}
+                selectedLabel={workspacePolicyLabel}
+                disabled={savingExecution}
+                onChange={(e) => {
+                  void updatePartnerExecution({ workspacePolicy: e.target.value as WorkspacePolicy });
+                }}
+              >
+                <option value="isolated_dir">{tr("安全隔离（自动）", "Isolated (Auto)")}</option>
+                <option value="shared">{tr("直接修改原目录", "Edit Original Directory Directly")}</option>
+              </SettingsSelect>
+            </SettingsRow>
+
+            {executionBackends.length > 1 && (
+              <SettingsRow
+                label={tr("默认执行后端", "Default Execution Backend")}
+                htmlFor="sec-exec-backend"
+                description={tr(
+                  "选择默认运行在本机，还是由已安装插件提供的容器或远程开发机中（空间可单独覆盖）。",
+                  "Run locally by default or inside a container / remote dev backend provided by installed plugins (overridable per Space).",
+                )}
+              >
+                <SettingsSelect
+                  id="sec-exec-backend"
+                  aria-label={tr("默认执行后端", "Default execution backend")}
+                  value={partnerBackendId}
+                  selectedLabel={activeBackend?.label || tr("本机进程（默认）", "Local Process (Default)")}
+                  onChange={(e) => { void handleChangeExecutionBackend(e.target.value); }}
+                >
+                  {executionBackends.map((b) => (
+                    <option key={b.id} value={b.id}>{b.label}</option>
+                  ))}
+                </SettingsSelect>
+              </SettingsRow>
+            )}
+
+            <SettingsRow
+              label={tr("全局严格只读限制", "Global Strict Read-Only Lock")}
+              htmlFor="sec-readonly-lock"
+              description={tr(
+                "开启后，所有任务与外部消息通道均锁定为只读分析，禁止写文件与执行写命令（未开启时默认采用「帮我批准」，可在单次任务内切换）。",
+                "Locks all tasks and external channels to strictly read-only analysis, blocking file writes and write commands (otherwise defaults to Auto Review, switchable per task).",
+              )}
+            >
+              <SettingsSwitch
+                id="sec-readonly-lock"
+                aria-label={tr("全局严格只读限制", "Global strict read-only lock")}
+                checked={primaryPartner.executionSafetyMode === "readonly"}
+                disabled={savingExecution}
+                onChange={(e) => {
+                  void updatePartnerExecution({
+                    executionSafetyMode: e.target.checked ? "readonly" : "auto_approve",
+                  });
+                }}
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              label={tr("无空间任务默认目录", "Fallback Working Directory")}
+              description={
+                activeDir
+                  ? tr(
+                      "仅在任务未归属任何空间时作为起始目录使用（当前：{path}）。项目目录请在对应「空间设置」中配置。",
+                      "Fallback starting folder only for tasks not in a Space (current: {path}). Configure project folders in Space Settings.",
+                      { path: compactDisplayPath(activeDir) },
+                    )
+                  : tr(
+                      "仅在任务未归属任何空间时作为起始目录使用，默认使用 Keyline 托管隔离目录。",
+                      "Fallback starting folder only for tasks not in a Space; defaults to Keyline's managed isolated folder.",
+                    )
+              }
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="small"
+                  disabled={pickingCwd || savingExecution}
+                  onClick={() => { void handlePickDefaultCwd(); }}
+                >
+                  {pickingCwd ? tr("选择中…", "Selecting…") : tr("选择目录…", "Choose Folder…")}
+                </Button>
+                {activeDir && (
+                  <Button
+                    type="button"
+                    variant="text"
+                    size="small"
+                    disabled={revealingCwd}
+                    onClick={() => { void handleRevealDefaultCwd(); }}
+                  >
+                    {revealingCwd ? tr("打开中…", "Opening…") : revealInFileManagerLabel()}
+                  </Button>
+                )}
+                {customCwd && (
+                  <Button
+                    type="button"
+                    variant="text"
+                    size="small"
+                    disabled={savingExecution}
+                    onClick={() => { void updatePartnerExecution({ defaultCwd: "" }); }}
+                  >
+                    {tr("恢复默认隔离目录", "Reset to Isolated")}
+                  </Button>
+                )}
+              </div>
+            </SettingsRow>
+          </SettingsGroup>
+        );
+      })()}
+
       {activeTab === "sandbox" && !sandbox && (
         <p className="settings-note" role="status">{tr("正在读取内核沙箱策略…", "Loading kernel sandbox settings…")}</p>
       )}
