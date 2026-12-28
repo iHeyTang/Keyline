@@ -21186,7 +21186,6 @@ export class AgentEngine {
       throw new Error("当前组织尚未创建伙伴，请先在工作台创建第一位伙伴后再使用随境与截屏快办。");
     }
     const resolvedTarget = this.resolveExternalTarget(agent);
-    const provider = resolvedTarget.provider;
 
     const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
     const rawImages = Array.isArray(args.images) ? args.images : [];
@@ -21201,6 +21200,38 @@ export class AgentEngine {
       imageParts.push({ type: "image", data: base64, mimeType: mime });
       if (typeof obj.name === "string" && obj.name.trim()) imageNames.push(obj.name.trim().slice(0, 120));
     }
+
+    // Respect explicitly configured System Assistant lightweight engine/model when compatible
+    // (no new settings needed; falls back to the primary partner if vision is required and unsupported).
+    let runProvider = resolvedTarget.provider;
+    let runAgentProfile = agent;
+    let runModelForQuota: string | undefined;
+    let useExplicitAuxRuntime = false;
+    const auxSettings = this.readSystemAssistantSettings();
+    if (auxSettings.providerId && !explicitAgentId) {
+      const auxResolved = this.resolveSystemAssistantRuntimeForEngine(agent.id);
+      if (auxResolved.provider && auxResolved.agent) {
+        let auxSupportsImages = true;
+        if (imageParts.length > 0) {
+          if (auxResolved.provider.id === KEYLINE_RUNTIME_ID) {
+            const cat = this.keylineAI.currentCatalog();
+            const targetModelId = auxResolved.model || cat?.configuredDefault;
+            const modelMeta = targetModelId ? cat?.models.find((m) => m.id === targetModelId) : undefined;
+            if (modelMeta && !modelMeta.supportsImages) auxSupportsImages = false;
+          } else {
+            const rawAuxModel = (auxResolved.model || auxResolved.summary.model || "").trim().toLowerCase();
+            if (/^deepseek-(?:chat|reasoner)$/.test(rawAuxModel)) auxSupportsImages = false;
+          }
+        }
+        if (imageParts.length === 0 || auxSupportsImages) {
+          runProvider = auxResolved.provider;
+          runAgentProfile = auxResolved.agent;
+          runModelForQuota = auxResolved.model ?? auxResolved.summary.model;
+          useExplicitAuxRuntime = true;
+        }
+      }
+    }
+    const provider = runProvider;
 
     const rawFiles = Array.isArray(args.files) ? args.files : [];
     const fileSections: string[] = [];
@@ -21266,10 +21297,9 @@ export class AgentEngine {
     const taskSystemPrompt = customPrompt
       ? `你是 Keyline 随境快办助手。严格按指令直接给出清晰可用的结果，避免多余寒暄。指令：${customPrompt}`
       : (storedTemplate || promptMap[actionId] || promptMap[bareActionId] || promptMap.summarize!);
-    const agentPersona = this.resolveAgentSystemPrompt(agent).trim();
-    const systemPrompt = agentPersona
-      ? `${taskSystemPrompt}\n\n（当前由伙伴「${agent.name}」承接处理；请优先严格遵守上述快捷任务的输出要求，同时保持以下角色专长：）\n${agentPersona.slice(0, 1_400)}`
-      : taskSystemPrompt;
+    // Keep inline quick actions crisp and fast: omit the full workspace partner persona so
+    // prompt prefill stays minimal and outputs stay focused on the requested transform.
+    const systemPrompt = taskSystemPrompt;
 
     const textBlocks: string[] = [];
     if (appName) textBlocks.push(`来源应用：${appName}`);
@@ -21315,9 +21345,6 @@ export class AgentEngine {
 
     try {
       const orgStateDir = this.store.orgStateRoot(agent.orgId);
-      const orgWorkspaceDir = this.store.orgWorkspaceRoot(agent.orgId);
-      const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
-      const agentDirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       quickTempDir = join(orgStateDir, "quick-runs", streamId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64));
       const inputsDir = join(quickTempDir, "inputs");
       const outputsDir = join(quickTempDir, "outputs");
@@ -21367,11 +21394,9 @@ export class AgentEngine {
       }
 
       const adapter = this.adapterFor(provider);
-      const cwd = agent.defaultCwd && existsSync(agent.defaultCwd)
-        ? agent.defaultCwd
-        : (agentDirs?.workspaceDir && existsSync(agentDirs.workspaceDir)
-          ? agentDirs.workspaceDir
-          : (existsSync(orgWorkspaceDir) ? orgWorkspaceDir : quickTempDir));
+      // Run inline quick actions inside the isolated empty temp dir so external CLIs never
+      // waste startup latency or tokens scanning repository `.git`, `CLAUDE.md`, or `AGENTS.md`.
+      const cwd = quickTempDir;
 
       let finalText = "";
       let runtimeFailure: string | undefined;
@@ -21399,12 +21424,14 @@ export class AgentEngine {
           text: output,
         });
       };
-      const quickAttempt = resolveRuntimeAttempt(
-        agent,
-        resolvedTarget,
-        this.store.workspace.findProvider(agent.runtimeProviderId),
-        this.readRuntimePoolSettings(),
-      );
+      const quickAttempt = useExplicitAuxRuntime
+        ? { agent: runAgentProfile, model: runModelForQuota }
+        : resolveRuntimeAttempt(
+            agent,
+            resolvedTarget,
+            this.store.workspace.findProvider(agent.runtimeProviderId),
+            this.readRuntimePoolSettings(),
+          );
       try {
         await adapter.run({
           runId: `quick:${streamId}`,
@@ -21417,6 +21444,7 @@ export class AgentEngine {
           attachments: [],
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           quickMode: true,
+          executionSafetyMode: "readonly",
           taskDir: quickTempDir,
           timeoutMs,
           signal: controller.signal,

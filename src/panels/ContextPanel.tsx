@@ -40,7 +40,7 @@ import {
   selectInlineContextActions,
   type InlineContextQuickAction,
 } from "../shared/context-quick-actions";
-import { inspectClipboardPreview } from "../shared/quick-tools";
+import { inspectClipboardPreview, runQuickTransform } from "../shared/quick-tools";
 import { bytesToBase64, openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { matchBuiltinContextToolTriggers, type BuiltinContextToolTrigger } from "../shared/tool-triggers";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -93,6 +93,7 @@ interface InlineRunState {
   createdTaskId?: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
+  usedLocalOcr?: boolean;
   customPrompt?: string;
   history: InlineRunHistoryTurn[];
   copied?: boolean;
@@ -595,7 +596,7 @@ export function ContextPanel() {
     [activeProjectId, detected.fileExtensions, detected.resources, snapshot, scopedPlaybooks, playbooksLoaded, locale],
   );
   const shortcutActions = useMemo(
-    () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai"),
+    () => inlineActions.filter((a) => a.kind === "inline_ai" || a.kind === "playbook_ai" || a.kind === "local_transform"),
     [inlineActions],
   );
   const backgroundTaskAction = useMemo(
@@ -1224,7 +1225,7 @@ export function ContextPanel() {
     }
   }
 
-  async function runInlineAction(action: InlineContextQuickAction) {
+  async function runInlineAction(action: InlineContextQuickAction, opts?: { forceAi?: boolean }) {
     if (!snapshot) return;
     if (action.kind === "background_task") {
       openBackgroundTaskComposer(action);
@@ -1235,6 +1236,118 @@ export function ContextPanel() {
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
     const hasFolders = Boolean(snapshot.selectedFolders?.length);
     if (!selectedText && !hasImage && !hasFiles && !hasFolders) return;
+
+    // 1. 0-Token local text transform (`transform_copy` shortcuts)
+    if (action.kind === "local_transform" && action.playbook?.transform) {
+      abortActiveStream();
+      setError("");
+      setTweakText("");
+      setBgTaskComposer(null);
+      void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
+      const streamId = crypto.randomUUID();
+      try {
+        const { output, feedback } = runQuickTransform(action.playbook.transform, snapshot.selectedText ?? "");
+        void invoke("copy_text", { text: output }).catch(() => {});
+        setInlineRun({
+          action,
+          streamId,
+          agentName: tr("0 Token · 本地直出", "0 Token · Local"),
+          status: "done",
+          output,
+          copied: true,
+          notice: feedback,
+          history: [],
+        });
+      } catch (failure) {
+        setInlineRun({
+          action,
+          streamId,
+          agentName: tr("0 Token · 本地直出", "0 Token · Local"),
+          status: "error",
+          output: errorMessage(failure),
+          history: [],
+        });
+      }
+      return;
+    }
+
+    // 2. Full-Harness dispatch for user shortcuts configured as background tasks (`defaultMode === "task"`)
+    if (action.kind === "playbook_ai" && action.playbook?.defaultMode === "task") {
+      abortActiveStream();
+      const request = generation.current;
+      const isCurrent = () => generation.current === request;
+      const streamId = crypto.randomUUID();
+      setError("");
+      setTweakText("");
+      setBgTaskComposer(null);
+      void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
+      const renderedInstruction = action.playbook.promptTemplate
+        ? renderPlaybookPrompt(action.playbook.promptTemplate, selectedText)
+        : action.label;
+      const targetProjectId = action.playbook.projectId ?? activeProjectId ?? undefined;
+      const payload = buildBackgroundTaskPayload({
+        instruction: renderedInstruction,
+        snapshot,
+        ownerAgentId: defaultAgent?.id,
+        projectId: targetProjectId,
+        excluded: [],
+      });
+      if (!payload) return;
+      const taskAction: InlineContextQuickAction = { ...action, kind: "background_task", replaceable: false };
+      setInlineRun({
+        action: taskAction,
+        streamId,
+        agentName: defaultAgent?.name,
+        status: "running",
+        output: "",
+        history: [],
+      });
+      try {
+        const created = await invoke<{ id?: string; task?: { id?: string } }>("agent_workspace_rpc", {
+          method: "matter_create",
+          args: {
+            requestId: crypto.randomUUID(),
+            contextId: payload.contextId,
+            ...(activeOrgId ? { orgId: activeOrgId } : {}),
+            ...(payload.projectId ? { projectId: payload.projectId } : {}),
+            title: action.label || payload.title,
+            autoTitle: true,
+            text: payload.text,
+            ...(payload.ownerAgentId ? { ownerAgentId: payload.ownerAgentId } : {}),
+            ...(payload.attachments.length > 0 ? { attachments: payload.attachments } : {}),
+          },
+        });
+        if (!isCurrent()) return;
+        const createdTaskId = created?.id ?? created?.task?.id;
+        const ownerName = defaultAgent?.name ?? tr("伙伴", "Partner");
+        const projectName = targetProjectId
+          ? projects.find((p) => p.id === targetProjectId)?.name
+          : undefined;
+        setInlineRun({
+          action: taskAction,
+          streamId,
+          agentName: ownerName,
+          ...(createdTaskId ? { createdTaskId } : {}),
+          status: "done",
+          history: [],
+          output: tr(
+            "已将「{title}」交给{owner}。{summary}",
+            "Assigned “{title}” to {owner}. {summary}",
+            { title: action.label || payload.title, owner: ownerName, summary: projectName ?? "" },
+          ),
+        });
+      } catch (failure) {
+        if (!isCurrent()) return;
+        setInlineRun({
+          action: taskAction,
+          streamId,
+          status: "error",
+          output: errorMessage(failure),
+          history: [],
+        });
+      }
+      return;
+    }
 
     abortActiveStream();
     const request = generation.current;
@@ -1259,6 +1372,32 @@ export function ContextPanel() {
       customPrompt,
       history: [],
     });
+
+    // 3. 0-Token on-device Vision OCR fast path for untouched built-in `ocr_image` on macOS
+    const canTryLocalOcr = !opts?.forceAi
+      && action.id === "ocr_image"
+      && !customPrompt
+      && (!action.playbook || action.playbook.createdAt === action.playbook.updatedAt);
+    if (canTryLocalOcr) {
+      const localOcr = await invoke<{ supported: boolean; text: string }>("quick_ocr_image", {
+        contextId: snapshot.contextId,
+      }).catch(() => null);
+      if (!isCurrent() || activeStreamIdRef.current !== streamId) return;
+      if (localOcr?.supported && localOcr.text.trim()) {
+        activeStreamIdRef.current = null;
+        setInlineRun((prev) => {
+          if (!prev || prev.streamId !== streamId) return prev;
+          return {
+            ...prev,
+            agentName: tr("本机识别", "On-device OCR"),
+            status: "done",
+            output: localOcr.text.trim(),
+            usedLocalOcr: true,
+          };
+        });
+        return;
+      }
+    }
 
     try {
       const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
@@ -1509,6 +1648,7 @@ export function ContextPanel() {
     inlineRun
     && inlineRun.status === "done"
     && inlineRun.action.kind !== "background_task"
+    && inlineRun.action.kind !== "local_transform"
     && !inlineRun.action.id.startsWith("microtool:")
     && inlineRun.output.trim(),
   );
@@ -1754,6 +1894,15 @@ export function ContextPanel() {
           {canTweakInline && (
             <div className="context-inline-tweak">
               <div className="context-inline-tweak-chips" role="group" aria-label={tr("快捷微调", "Quick refine")}>
+                {inlineRun.usedLocalOcr && (
+                  <button
+                    type="button"
+                    className="context-inline-tweak-chip"
+                    onClick={() => { void runInlineAction(inlineRun.action, { forceAi: true }); }}
+                  >
+                    {tr("AI 精修", "Refine with AI")}
+                  </button>
+                )}
                 {quickTweakSuggestions(inlineRun.action, tr).map((chip) => (
                   <button
                     key={chip}

@@ -4829,6 +4829,7 @@ pub fn run() {
             file_dialogs::tool_pick_image,
             qr_decode::decode_qr_image,
             crate::table_ocr::tool_table_ocr,
+            crate::table_ocr::quick_ocr_image,
             records::copy_image_base64,
             crate::browser::browser_viewport_sync,
             crate::browser::browser_capture_poster,

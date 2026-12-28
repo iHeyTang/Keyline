@@ -96,6 +96,7 @@ interface QuickPeekState {
   displayPrompt: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
+  usedLocalOcr?: boolean;
   copied?: boolean;
   copiedImage?: boolean;
   history: Array<{ role: "user" | "assistant"; content: string }>;
@@ -637,6 +638,7 @@ export function ScreenshotOverlay() {
     actionId: string;
     prompt: string;
     isFollowUp?: boolean;
+    forceAi?: boolean;
   }) => {
     // A busy clipboard must not prevent asking about the captured image.
     let copyError = "";
@@ -669,6 +671,28 @@ export function ScreenshotOverlay() {
       history: nextHistory,
     });
     setText("");
+
+    // 0-Token on-device Vision OCR fast path for pure text extraction on macOS.
+    // Falls back silently to the AI vision engine if unsupported, empty, or user clicks "AI 精修".
+    if (!opts.isFollowUp && !opts.forceAi && opts.actionId === "ocr_image" && !opts.prompt.trim()) {
+      const localOcr = await invoke<{ supported: boolean; text: string }>("quick_ocr_image", {
+        base64: cropped.base64,
+      }).catch(() => null);
+      if (activeStreamIdRef.current !== streamId) return;
+      if (localOcr?.supported && localOcr.text.trim()) {
+        activeStreamIdRef.current = null;
+        setQuickPeek((prev) => (prev && prev.streamId === streamId
+          ? {
+              ...prev,
+              agentName: tr("本机识别", "On-device OCR"),
+              status: "done",
+              output: localOcr.text.trim(),
+              usedLocalOcr: true,
+            }
+          : prev));
+        return;
+      }
+    }
 
     try {
       const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
@@ -1675,6 +1699,25 @@ export function ScreenshotOverlay() {
                       </div>
                       {quickPeek.status === "done" && (
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }} role="group" aria-label={tr("快捷微调", "Quick tweaks")}>
+                          {quickPeek.usedLocalOcr && (
+                            <button
+                              type="button"
+                              className="shot-footer-btn"
+                              style={{ fontSize: 11.5, padding: "2px 8px" }}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => {
+                                void runQuickPeek({
+                                  title: quickPeek.title,
+                                  actionId: quickPeek.actionId,
+                                  prompt: "",
+                                  isFollowUp: false,
+                                  forceAi: true,
+                                });
+                              }}
+                            >
+                              {tr("AI 精修", "Refine with AI")}
+                            </button>
+                          )}
                           {getShotPeekTweakChips().map((chip) => (
                             <button
                               key={chip}

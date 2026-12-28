@@ -423,3 +423,91 @@ test("selectInlineContextActions respects matchApps/matchUrlPatterns and priorit
     ["playbook:qa:superun-bug", "playbook:qa:global-bullet", "to_task"],
   );
 });
+
+test("selectInlineContextActions surfaces 0-token transform_copy only when relevant and marks task-mode playbooks non-replaceable", () => {
+  const playbooks = [
+    {
+      id: "qa:json-format-copy",
+      title: "格式化 JSON 并复制",
+      description: "",
+      kind: "transform_copy",
+      transform: "json_format",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 110,
+      isBuiltin: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:plain-text-copy",
+      title: "去格式纯文本复制",
+      description: "",
+      kind: "transform_copy",
+      transform: "strip_formatting",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: false,
+      sortOrder: 120,
+      isBuiltin: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "qa:create-issue",
+      title: "提个 GitHub Issue",
+      description: "",
+      kind: "agent_prompt",
+      defaultMode: "task",
+      promptTemplate: "根据选中反馈创建 Issue：{{input}}",
+      autoSend: true,
+      openInWindow: false,
+      showInLauncher: true,
+      showInContext: true,
+      acceptsInput: "text",
+      pinned: true,
+      sortOrder: 10,
+      isBuiltin: false,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+  ];
+
+  // Plain prose: json_format and strip_formatting stay out of the way; task-mode playbook is non-replaceable
+  const prose = selectInlineContextActions(["text"], "请跟进这个线上问题", {
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.equal(prose.some((a) => a.kind === "local_transform"), false);
+  const issueAction = prose.find((a) => a.id === "playbook:qa:create-issue");
+  assert.ok(issueAction);
+  assert.equal(issueAction.replaceable, false);
+  assert.equal(issueAction.playbook?.defaultMode, "task");
+
+  // Valid JSON input: surfaces json_format as 0-token local_transform
+  const jsonActions = selectInlineContextActions(["text"], '{"ok":true,"count":3}', {
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.equal(
+    jsonActions.some((a) => a.id === "transform:qa:json-format-copy" && a.kind === "local_transform"),
+    true,
+  );
+
+  // Messy whitespace text: surfaces strip_formatting as 0-token local_transform
+  const messyActions = selectInlineContextActions(["text"], "line1   \n\n\n\nline2\u200B", {
+    playbooks,
+    strictBuiltins: true,
+  });
+  assert.equal(
+    messyActions.some((a) => a.id === "transform:qa:plain-text-copy" && a.kind === "local_transform"),
+    true,
+  );
+});

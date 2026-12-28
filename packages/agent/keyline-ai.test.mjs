@@ -424,3 +424,73 @@ test("KeylineAiAdapter retains currentCatalog across quota cache expiration, exc
   ai.reset();
   assert.equal(ai.currentCatalog(), undefined);
 });
+
+test("KeylineAiAdapter quickMode reuses retained catalog without serial /v1/ai/status RTT and invalidates on 400", async t => {
+  let statusCalls = 0;
+  let chatCalls = 0;
+  const payload = {
+    enabled: true,
+    model: "deepseek-flash",
+    models: [
+      { id: "deepseek-flash", displayName: "DeepSeek Flash", supportsImages: true, supportsReasoning: true },
+    ],
+    limitTokens: 1_000_000,
+    usedTokens: 0,
+    remainingTokens: 1_000_000,
+    resetsAt: Date.now() + 86_400_000,
+  };
+  const cloud = await signedIn(t, async (url) => {
+    if (url.endsWith("/v1/ai/status")) {
+      statusCalls++;
+      return Response.json(payload);
+    }
+    chatCalls++;
+    if (chatCalls === 2) {
+      return Response.json({ error: "retired" }, { status: 400 });
+    }
+    const body = 'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"deepseek-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"快答结果"},"finish_reason":null}]}\n\ndata: {"id":"1","object":"chat.completion.chunk","created":1,"model":"deepseek-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  const ai = new KeylineAiAdapter(cloud);
+  await ai.auth(true);
+  assert.equal(statusCalls, 1);
+
+  // Simulate post-run cache clear (`finally { this.cached = undefined }`)
+  ai.cached = undefined;
+  const events1 = [];
+  await ai.run({
+    runId: "q-1",
+    channelId: "ch",
+    cwd: "/tmp",
+    taskDir: "/tmp",
+    prompt: "hello",
+    systemContext: "translate",
+    attachments: [],
+    quickMode: true,
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+    provider: keylineProvider(true),
+    agent: { id: "a" },
+  }, (e) => events1.push(e));
+  assert.equal(statusCalls, 1, "quickMode must reuse retained catalog without blocking on /v1/ai/status");
+  assert.equal(chatCalls, 1);
+  assert.equal(events1.find((e) => e.type === "completed")?.finalText, "快答结果");
+
+  // Second quickMode run hits 400 -> invalidates lastCatalogQuota so subsequent call refreshes
+  const events2 = [];
+  await ai.run({
+    runId: "q-2",
+    channelId: "ch",
+    cwd: "/tmp",
+    taskDir: "/tmp",
+    prompt: "hello",
+    systemContext: "translate",
+    attachments: [],
+    quickMode: true,
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+    provider: keylineProvider(true),
+    agent: { id: "a" },
+  }, (e) => events2.push(e));
+  assert.equal(ai.currentCatalog(), undefined, "HTTP 400 must invalidate cached catalog");
+});
