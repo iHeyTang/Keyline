@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { build } from "esbuild";
@@ -294,9 +295,15 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
     onSaveAgent: async () => samplePartner,
     onOpenRuntimeSettings() {},
   }));
+  assert.match(partnerHtml, /class="pp-partner-page-head"/);
+  assert.doesNotMatch(partnerHtml, /pp-partner-section-banner pp-partner-hero/);
   assert.match(partnerHtml, /data-settings-target="appearance"/);
   assert.match(partnerHtml, /data-settings-target="instructions"/);
   assert.match(partnerHtml, /data-settings-target="memory"/);
+  const partnerCss = readFileSync(new URL("../panels/styles/desk-partner-settings.css", import.meta.url), "utf8");
+  const memoryCss = readFileSync(new URL("../panels/styles/desk-workspace-and-diff.css", import.meta.url), "utf8");
+  assert.match(partnerCss, /\.pp-partner-page-head\s*\{[^}]*align-items:\s*flex-start;[^}]*justify-content:\s*space-between;/);
+  assert.match(memoryCss, /\.pp-set-card\s*>\s*\.pp-memory-panel\[data-compact\]\s*\{[^}]*padding:\s*14px 16px;/);
   assert.match(partnerHtml, /自定义指令|Custom Instructions/);
   assert.match(partnerHtml, /长期记忆|Long-Term Memory/);
   assert.match(partnerHtml, /前往执行引擎设置修改|Change in Runtime Settings/);

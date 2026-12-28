@@ -370,8 +370,8 @@ export function PartnerSettingsView({
     >
       <div className="pp-partner-scroll">
         <form className="pp-partner-sheet" onSubmit={(e) => { void handleSubmit(e); }}>
-          <div className="pp-partner-section-banner pp-partner-hero">
-            <div className="pp-partner-section-banner-copy">
+          <header className="pp-partner-page-head">
+            <div className="pp-partner-page-head-copy">
               <h2 className="pp-partner-hero-name">{tr("我的伙伴", "My Partner")}</h2>
               <p className="pp-partner-hero-sub">
                 {tr(
@@ -390,7 +390,7 @@ export function PartnerSettingsView({
                 {tr("分享配置", "Share Config")}
               </Button>
             )}
-          </div>
+          </header>
 
           {!selectedAgent ? (
             <div className="pp-set-section">
