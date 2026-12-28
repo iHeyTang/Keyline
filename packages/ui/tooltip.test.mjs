@@ -437,6 +437,43 @@ test("pointerdown cancels pending tooltip and suppresses tooltips while popup me
   }
 });
 
+test("keyboard activation (click without pointerdown) on popup trigger hides tooltip and does not swallow Escape", () => {
+  const env = createFakeEnv();
+  try {
+    const pickerBtn = env.makeAnchor({ delay: "default", text: "执行引擎", hasPopup: true, expanded: false });
+    pickerBtn.trigger.matches = (selector) => selector === ":focus-visible";
+    const detach = attachTooltip(pickerBtn.anchor);
+
+    // Keyboard focus opens tooltip immediately
+    pickerBtn.anchor.dispatch("focusin", { target: pickerBtn.trigger });
+    assert.equal(pickerBtn.isVisible(), true);
+    assert.equal(pickerBtn.isPopoverOpen(), true);
+
+    // Pressing Enter/Space dispatches click without pointerdown and expands popup
+    pickerBtn.anchor.dispatch("click", { target: pickerBtn.trigger });
+    pickerBtn.trigger._expanded = true;
+    assert.equal(pickerBtn.isVisible(), false);
+    assert.equal(pickerBtn.isPopoverOpen(), false);
+
+    // First Escape is NOT intercepted by tooltip.js so the popup itself can close immediately
+    let stopped = false;
+    let prevented = false;
+    env.document.dispatch("keydown", {
+      key: "Escape",
+      target: pickerBtn.trigger,
+      defaultPrevented: false,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, false);
+    assert.equal(prevented, false);
+
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
 test("right-click and contextmenu immediately dismiss visible tooltips so context menus are not obscured", () => {
   const env = createFakeEnv();
   try {

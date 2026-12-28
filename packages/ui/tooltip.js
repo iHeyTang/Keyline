@@ -396,6 +396,15 @@ export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) 
     }
   }, { signal });
 
+  anchor.addEventListener("click", (event) => {
+    if (hoverable && tooltip.contains(event.target)) return;
+    const opensPopup = Boolean(anchor.querySelector("[aria-haspopup]"));
+    if (!opensPopup) return;
+    cancelTimer();
+    dismissed = true;
+    hideNow({ recordWarmup: false });
+  }, { signal });
+
   anchor.addEventListener("contextmenu", () => {
     cancelTimer();
     dismissed = true;

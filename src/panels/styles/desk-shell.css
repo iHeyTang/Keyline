@@ -3857,10 +3857,21 @@ button.pp-list-row[aria-selected="true"],
   color: var(--keyline-text-primary);
 }
 
-.pp-quick-task-chip.keyline-select {
-  min-height: 26px;
-  font-size: 12px;
-  max-width: 170px;
+.pp-quick-task-chip.keyline-capsule-select {
+  --keyline-capsule-select-indicator-size: 15px;
+  --keyline-capsule-select-indicator-inset: 5px;
+  max-width: 164px;
+}
+
+.pp-quick-task-chip.keyline-capsule-select > :is(.keyline-select, .keyline-capsule-select-measure) {
+  min-block-size: 26px;
+  block-size: 26px;
+  padding-block: 0;
+  padding-inline: 9px 24px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
 }
 
 .pp-quick-task-modal .agent-composer-submit-label {
