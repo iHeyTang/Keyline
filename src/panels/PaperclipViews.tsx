@@ -113,6 +113,7 @@ const SecurityAuditSettings = lazy(() =>
 const PluginsSettings = lazy(() =>
   import("../settings/PluginsSettings").then(({ PluginsSettings }) => ({ default: PluginsSettings })),
 );
+const McpServersSettings = lazy(() => import("../settings/McpServersSettings"));
 const AppearanceSettings = lazy(() =>
   import("../settings/AppearanceSettings").then(({ AppearanceSettings }) => ({ default: AppearanceSettings })),
 );
@@ -2534,6 +2535,9 @@ export function SettingsView({
   cloudStatus,
   cloudInactive,
   localWorkspace,
+  primaryPartner,
+  onPartnerUpdated,
+  onOpenChannel,
   partnerConnections,
   partnerSettingsNode,
   onChangePage,
@@ -2557,6 +2561,9 @@ export function SettingsView({
   cloudStatus?: CloudStatusSnapshotView | null;
   cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
+  primaryPartner?: AgentProfile | null;
+  onPartnerUpdated?: () => void;
+  onOpenChannel?: (channelId: string) => void;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   partnerSettingsNode?: React.ReactNode;
   onChangePage: (next: SettingsPageId, target?: string) => void;
@@ -2664,9 +2671,17 @@ export function SettingsView({
                   />
                 </Suspense>
               )}
+              {activePage === "mcp" && (
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 MCP 服务…", "Loading MCP Servers…")}</p>}>
+                  <McpServersSettings />
+                </Suspense>
+              )}
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
                   <ConnectionsSettings
+                    destination={location}
+                    primaryPartner={primaryPartner ? { id: primaryPartner.id, name: primaryPartner.name } : null}
+                    onOpenChannel={onOpenChannel}
                     onManagePlugin={onManagePlugin}
                     partnerConnections={partnerConnections}
                     onOpenNotifications={() => onChangePage("notifications", "mobile-approval")}
@@ -2704,7 +2719,11 @@ export function SettingsView({
               {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "security" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全与审计…", "Loading Security Sandbox & Audit Logs…")}</p>}>
-                  <SecurityAuditSettings destination={location} />
+                  <SecurityAuditSettings
+                    destination={location}
+                    primaryPartner={primaryPartner}
+                    onPartnerUpdated={onPartnerUpdated}
+                  />
                 </Suspense>
               )}
               {activePage === "dynamic-island" && (

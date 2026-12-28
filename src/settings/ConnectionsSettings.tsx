@@ -5,7 +5,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ConnectionAccountControls, useConnectionAccounts } from "../panels/CapabilityPanel";
 import { StandaloneAccountItem, StandaloneAccountModal, standaloneAccounts } from "./StandaloneAccounts";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, SegmentedCapsule, Switch } from "../../packages/ui/index.js";
+import { PartnerConnectorsSection } from "../panels/PartnerConnectorsSection";
 import { useNotice } from "../shared/FloatingNotice";
 import { tr, useI18n } from "../shared/i18n";
 import { osCredentialStoreInline, osCredentialStoreShort } from "../shared/platform-copy";
@@ -173,14 +174,20 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
 }
 
 export function ConnectionsSettings({
+  destination,
+  primaryPartner,
   partnerConnections,
+  onOpenChannel,
   onOpenNotifications,
   onOpenMarketplace,
   onManagePlugin,
   pendingConnectRequest,
   onConsumePendingConnect,
 }: {
+  destination?: { target?: string };
+  primaryPartner?: { id: string; name: string } | null;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
+  onOpenChannel?: (channelId: string) => void;
   onOpenNotifications?: () => void;
   onOpenMarketplace?: () => void;
   onManagePlugin?: (slug: string) => void;
@@ -188,6 +195,17 @@ export function ConnectionsSettings({
   onConsumePendingConnect?: () => void;
 }) {
   const { tr: t, isEn, locale } = useI18n();
+  const [activeTab, setActiveTab] = useState<"accounts" | "channels">(() => (
+    destination?.target === "channels" && primaryPartner ? "channels" : "accounts"
+  ));
+  useEffect(() => {
+    const target = destination?.target;
+    if (target === "channels" && primaryPartner) {
+      setActiveTab("channels");
+    } else if (target && target !== "channels") {
+      setActiveTab("accounts");
+    }
+  }, [destination, primaryPartner]);
   const providerEntries = useProviderUis();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const getConnectorStatus = useConnectorStatus();
@@ -679,6 +697,42 @@ export function ConnectionsSettings({
         description={settingsDescription(t)}
       />
 
+      {primaryPartner && (
+        <div className="sec-tab-bar" style={{ marginBottom: 14 }}>
+          <SegmentedCapsule role="tablist" aria-label={t("外部连接视图", "Connections sections")}>
+            <Button
+              variant="capsule"
+              size="small"
+              role="tab"
+              data-settings-target="accounts"
+              aria-selected={activeTab === "accounts"}
+              onClick={() => setActiveTab("accounts")}
+            >
+              {t("账号接入", "Accounts")}
+            </Button>
+            <Button
+              variant="capsule"
+              size="small"
+              role="tab"
+              data-settings-target="channels"
+              aria-selected={activeTab === "channels"}
+              onClick={() => setActiveTab("channels")}
+            >
+              {t("消息频道与授权", "Channels & Access")}
+            </Button>
+          </SegmentedCapsule>
+        </div>
+      )}
+
+      {activeTab === "channels" && primaryPartner ? (
+        <PartnerConnectorsSection
+          key={primaryPartner.id}
+          agentId={primaryPartner.id}
+          agentName={primaryPartner.name}
+          onOpenChannel={onOpenChannel}
+          onOpenRemoteApprovalSettings={onOpenNotifications}
+        />
+      ) : (
       <div className="pp-conn-stack">
         <div className="pp-set-section" data-settings-target="accounts">
           <div className="pp-set-section-head pp-set-section-head-bar">
@@ -761,24 +815,47 @@ export function ConnectionsSettings({
                               <>
                                 {activeBindings.length > 0 ? (
                                   <span className="pp-conn-live-stat">
-                                    · {t("聊天归属：", "Chat bound to: ")}
-                                    {activeBindings.map((binding, index) => {
-                                      const open = partnerConnections?.(binding.agentId);
-                                      return (
-                                        <Fragment key={binding.bindingId}>
-                                          {index > 0 && t("、", ", ")}
-                                          {open ? (
-                                            <button type="button" className="pp-conn-live-stat-btn" onClick={open}
-                                              title={t("管理伙伴的外部平台连接", "Manage partner connections")}>
-                                              {binding.agentName}
-                                            </button>
-                                          ) : binding.agentName}
-                                        </Fragment>
-                                      );
-                                    })}
+                                    ·{" "}
+                                    {primaryPartner ? (
+                                      <button
+                                        type="button"
+                                        className="pp-conn-live-stat-btn"
+                                        onClick={() => setActiveTab("channels")}
+                                        title={t("管理消息频道与外发策略", "Manage channel and reply policies")}
+                                      >
+                                        {t("已接入对话 · 配置策略", "Chat active · Policies")}
+                                      </button>
+                                    ) : (
+                                      activeBindings.map((binding, index) => {
+                                        const open = partnerConnections?.(binding.agentId);
+                                        return (
+                                          <Fragment key={binding.bindingId}>
+                                            {index > 0 && t("、", ", ")}
+                                            {open ? (
+                                              <button type="button" className="pp-conn-live-stat-btn" onClick={open}
+                                                title={t("管理外部消息策略", "Manage channel policies")}>
+                                                {binding.agentName}
+                                              </button>
+                                            ) : binding.agentName}
+                                          </Fragment>
+                                        );
+                                      })
+                                    )}
                                   </span>
                                 ) : (
-                                  <span className="pp-conn-live-stat">· {t("未绑聊天伙伴（软件级桥接）", "Unbound (App-level bridge)")}</span>
+                                  <span className="pp-conn-live-stat">
+                                    ·{" "}
+                                    {primaryPartner ? (
+                                      <button
+                                        type="button"
+                                        className="pp-conn-live-stat-btn"
+                                        onClick={() => setActiveTab("channels")}
+                                        title={t("前往配置消息频道与授权", "Configure channel policies and access")}
+                                      >
+                                        {t("仅账号桥接 · 配置频道", "Account bridge only · Configure")}
+                                      </button>
+                                    ) : t("仅账号桥接", "Account bridge only")}
+                                  </span>
                                 )}
                                 {isRemoteApprovalTarget && (
                                   <span className="pp-conn-live-stat">· {t("手机审批通知", "Mobile Approval Notifications")}</span>
@@ -918,6 +995,7 @@ export function ConnectionsSettings({
           )}
         </div>
       </div>
+      )}
 
       {selection && selectedAccount && (
         <StandaloneAccountModal item={selectedAccount} onClose={() => setSelection(undefined)}>

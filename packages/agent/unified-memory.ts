@@ -215,7 +215,7 @@ export function buildUnifiedMemoryPrompt(options: {
 
   if (canWrite) {
     const scopeHint = agent.memoryMode === "shared_global"
-      ? "跨伙伴通用的用户偏好/全局事实用 `scope: \"global\"`，仅当前伙伴相关的经验用 `scope: \"agent\"`，仅当前会话相关的用 `scope: \"channel\"`。"
+      ? "长期用户偏好、背景与通用原则用 `scope: \"global\"`，仅当前会话临时的约定用 `scope: \"channel\"`。"
       : agent.memoryMode === "read_global_write_private"
         ? "写入会自动存入当前伙伴的私有长期记忆（`scope: \"agent\"`，跨桌面与飞书/钉钉共享），或指定 `scope: \"channel\"`。"
         : "当前伙伴为纯私有记忆模式，仅读写当前伙伴私有长期记忆（`scope: \"agent\"`）。";

@@ -54,8 +54,8 @@ export function WorkspaceSpotlightTour({
       tag: tr("核心 1 / 4 · 我的伙伴", "Core 1 / 4 · My Partner"),
       title: tr("随时响应的专属 AI 伙伴", "Your Dedicated AI Partner"),
       body: tr(
-        "平时有事直接发任务或对话，你的专属伙伴会记住长期偏好与上下文，并在「设置 → 我的伙伴」里随时调整形象、指令、技能与外部消息通道。",
-        "Dispatch tasks or chat anytime. Your dedicated Partner remembers your preferences and context—customize appearance, persona, skills, and channels in Settings → My Partner.",
+        "平时有事直接发任务或对话，你的伙伴会记住长期偏好与上下文，并在「设置 → 我的伙伴」里随时调整形象、自定义指令与长期记忆。",
+        "Dispatch tasks or chat anytime. Your Partner remembers your preferences and context—customize appearance, custom instructions, and long-term memory in Settings → My Partner.",
       ),
     },
     {

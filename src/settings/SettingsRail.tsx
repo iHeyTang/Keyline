@@ -205,6 +205,15 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M6.2 2.6v2.2M9.8 2.6v2.2M4 4.8h8v3.1a4 4 0 0 1-8 0V4.8ZM8 11.9v1.9" />
         </svg>
       );
+    case "mcp":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.3" y="2.3" width="4.6" height="4.6" rx="1.1" />
+          <rect x="9.1" y="2.3" width="4.6" height="4.6" rx="1.1" />
+          <rect x="2.3" y="9.1" width="4.6" height="4.6" rx="1.1" />
+          <rect x="9.1" y="9.1" width="4.6" height="4.6" rx="1.1" />
+        </svg>
+      );
     case "connections":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

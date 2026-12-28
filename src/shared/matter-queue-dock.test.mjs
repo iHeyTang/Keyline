@@ -338,7 +338,7 @@ test("MatterXrayView docks queued followups into ComposerQueueTray above compose
   assert.match(cssSrc, /\.pp-queue-item-chev\[data-expanded="true"\]\s*\{/);
 });
 
-test("subtask rows and partner settings advanced nav expose reliable expand/collapse controls", () => {
+test("subtask rows expose reliable expand/collapse controls and partner settings use streamlined single-page layout", () => {
   const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const partnerSrc = readFileSync(new URL("../panels/PartnerSettingsView.tsx", import.meta.url), "utf8");
 
@@ -347,11 +347,13 @@ test("subtask rows and partner settings advanced nav expose reliable expand/coll
     /className="pp-subtask-side-head"[\s\S]*?pp-trace-chev[\s\S]*?<\/button>/,
     "side subtask rows should render an explicit disclosure chevron",
   );
-  assert.match(
+  assert.doesNotMatch(
     partnerSrc,
-    /const expanded = !isCollapsible \|\| advancedNavOpen;/,
-    "partner settings advanced group must allow collapsing even when a child is active or dirty",
+    /ADVANCED_SECTION_IDS|PARTNER_CAPABILITY_TIERS|专属提示词|工作区与记忆|协作与权限|快捷呼出/,
+    "single-partner settings must not expose retired multi-partner tabs or capability tiers",
   );
+  assert.match(partnerSrc, /tr\("自定义指令", "Custom Instructions"\)/);
+  assert.match(partnerSrc, /tr\("长期记忆", "Long-Term Memory"\)/);
 });
 
 test("formats queued async command and wakeup notifications semantically instead of exposing raw wakeup prompts", () => {

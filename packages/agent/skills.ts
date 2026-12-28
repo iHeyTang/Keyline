@@ -514,35 +514,23 @@ export function isBuiltinAdminOnlySkill(id: string): boolean {
 }
 
 /**
- * Resolves the effective active skills for a partner:
- * all applicable built-in skills (always enabled for every partner; admin-only host skills
- * included when `partnerAdmin` is enabled) plus any enabled custom skills in `agent.skillIds`.
+ * Resolves the effective active skills for the workspace partner:
+ * all globally enabled skills (admin-only host builtins gated on `partnerAdmin`).
+ * In single-partner mode, enabling a skill in Settings → Skills immediately activates it.
  */
 export function resolveEffectiveAgentSkills(
   allSkills: readonly AgentSkill[],
-  agent: { skillIds: readonly string[]; mcpPolicy?: { partnerAdmin?: boolean } },
+  agent: { skillIds?: readonly string[]; mcpPolicy?: { partnerAdmin?: boolean } },
 ): AgentSkill[] {
   const isAdmin = Boolean(agent.mcpPolicy?.partnerAdmin);
-  const byId = new Map<string, AgentSkill>();
   const out: AgentSkill[] = [];
   const seen = new Set<string>();
   for (const skill of allSkills) {
     if (!skill.enabled) continue;
-    byId.set(skill.id, skill);
-    if (skill.source === "builtin") {
-      if (isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
-      if (!seen.has(skill.id)) {
-        seen.add(skill.id);
-        out.push(skill);
-      }
-    }
-  }
-  for (const skillId of agent.skillIds) {
-    if (seen.has(skillId)) continue;
-    const found = byId.get(skillId);
-    if (found) {
-      seen.add(skillId);
-      out.push(found);
+    if (skill.source === "builtin" && isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
+    if (!seen.has(skill.id)) {
+      seen.add(skill.id);
+      out.push(skill);
     }
   }
   return out;

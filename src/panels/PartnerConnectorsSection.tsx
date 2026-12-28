@@ -1216,7 +1216,7 @@ export function PartnerConnectorsSection({
               type="button"
               className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
               disabled={busy}
-              title={tr("仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥", "Unbinds from this Partner only without deleting the bot or credentials from the app connection pool")}
+              title={tr("解除消息频道绑定，保留已接入账号与密钥", "Unbind this messaging channel while keeping the connected account and credentials")}
               onClick={() => { void handleDelete(record.binding.id); }}
             >
               {tr("解绑", "Unbind")}
@@ -1622,8 +1622,8 @@ export function PartnerConnectorsSection({
                   { platform: getLabel(form.platform) },
                 )}
                 {activePlatformMeta?.role === "im_chat" && tr(
-                  "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）",
-                  " (Each IM bot belongs to one Partner at a time; if already assigned, you can transfer it in one click.)",
+                  "（复用后可在此配置私聊/群聊回复与外发审批策略）",
+                  " (Once connected, configure DM/group reply and outbound approval policies here.)",
                 )}
               </p>
               <div className="pp-set-card pp-conn-live-card">

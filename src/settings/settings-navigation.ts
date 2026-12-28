@@ -8,7 +8,7 @@ export interface SettingsLocation {
 export type SettingsEntry = readonly [id: string, zh: string, en: string, aliases?: string];
 const groups = [
   ["基础设置", "Basics", [
-    ["partner", "我的伙伴", "My Partner", "伙伴 形象 性格 记忆 人设 avatar persona memory"],
+    ["partner", "我的伙伴", "My Partner", "伙伴 形象 性格 记忆 人设 指令 avatar persona instructions memory"],
     ["general", "通用", "General", "常规 偏好 preferences"],
     ["appearance", "外观与主题", "Appearance & Themes"],
     ["shortcuts", "快捷键", "Hotkeys", "快捷方式 全局热键 截屏 shortcuts"],
@@ -22,9 +22,10 @@ const groups = [
   ["引擎与扩展", "Runtimes & Extensions", [
     ["runtimes", "执行引擎", "Runtimes", "引擎与能力"],
     ["usage", "用量统计", "Usage", "token 消耗 额度 调用次数 usage analytics"],
-    ["skills", "技能", "Skills", "skill.md 导入技能"],
+    ["skills", "技能", "Skills", "skill.md 导入技能 伙伴技能"],
     ["plugins", "插件", "Plugins", "能力插件 kplugin"],
-    ["connections", "外部连接", "Connections", "连接器 外部账号 connectors integrations"],
+    ["mcp", "MCP 服务", "MCP Servers", "外部 mcp server stdio sse http 工具扩展 小工具"],
+    ["connections", "外部连接", "Connections", "连接器 外部账号 外部消息频道 频道绑定 机器人 connectors integrations"],
   ]],
   ["桌面与提醒", "Desktop & Alerts", [
     ["context", "闪派", "Quick Dispatch", "右键 截屏 浮窗 默认伙伴 launcher screenshot"],
@@ -42,20 +43,38 @@ const groups = [
 export type SettingsPageId = (typeof groups)[number][2][number][0] | "sync";
 
 export function resolveSettingsLocation(location: SettingsLocation): SettingsLocation {
-  return location.page === "sync" ? { page: "backup", target: "backup-sync" } : location;
+  if (location.page === "sync") {
+    return { page: "backup", target: "backup-sync" };
+  }
+  if (location.page === "partner" && location.target) {
+    switch (location.target) {
+      case "skills":
+        return { page: "skills" };
+      case "tools":
+        return { page: "mcp", target: "mcp-servers" };
+      case "connectors":
+        return { page: "connections", target: "channels" };
+      case "permissions":
+        return { page: "security", target: "execution" };
+      case "context":
+        return { page: "context" };
+      case "prompt":
+        return { page: "partner", target: "instructions" };
+      case "workspace":
+        return { page: "partner", target: "memory" };
+      case "general":
+        return { page: "partner", target: "appearance" };
+    }
+  }
+  return location;
 }
 
 // Keep the searchable names and their in-page destinations together. Aliases work in either language.
 const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
   partner: [
-    ["general", "基本与引擎", "Profile & Runtime", "伙伴 名称 角色 partner profile"],
     ["appearance", "伙伴形象", "Partner Appearance", "头像 形象 皮肤 mofli avatar"],
-    ["prompt", "人设与指令", "Persona & Instructions", "人设 提示词 性格 persona prompt"],
-    ["workspace", "工作区与记忆", "Workspace & Memory", "记忆库 长期记忆 全局记忆 memory"],
-    ["skills", "伙伴技能", "Partner Skills", "已绑定技能"],
-    ["tools", "扩展与 MCP", "Extensions & MCP", "外部 mcp server"],
-    ["connectors", "外部消息频道", "External Channels", "频道绑定 机器人"],
-    ["permissions", "执行边界与安全", "Execution Safety", "安全档位"],
+    ["instructions", "自定义指令", "Custom Instructions", "人设 提示词 专属提示词 性格 风格 偏好 persona prompt instructions"],
+    ["memory", "长期记忆", "Long-Term Memory", "记忆库 长期记忆 全局记忆 memory"],
   ],
   general: [
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
@@ -91,8 +110,12 @@ const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
     ["installed-plugins", "已安装插件", "Installed Plugins", "安装 卸载 更新 导入 侧栏面板 panels uninstall"],
     ["builtin-panels", "内置面板", "Built-in Panels"],
   ],
+  mcp: [
+    ["mcp-servers", "外部 MCP 服务", "External MCP Servers", "mcp server stdio sse http 工具扩展"],
+  ],
   connections: [
     ["accounts", "已接入账号", "Connected Accounts", "已接入连接 授权 重连 绑定 订阅 机器人 reconnect subscription"],
+    ["channels", "消息频道与授权", "Channels & Access", "外部消息频道 群聊 私聊 外发策略 操作授权"],
     ["add-connection", "添加连接", "Add Connection", "添加外部连接 扫码 接入"],
   ],
   notifications: [
@@ -112,7 +135,8 @@ const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
   ],
   security: [
     ["approvals", "审批与授权", "Approvals & Grants", "帮我批准 持久授权"],
-    ["sandbox", "内核沙箱", "Kernel Sandbox", "子进程 隔离"],
+    ["execution", "执行与目录边界", "Execution & Workspace Boundaries", "工作区隔离 严格只读 默认工作目录 执行后端 workspace isolation readonly"],
+    ["sandbox", "隔离与沙箱", "Isolation & Sandbox", "内核沙箱 子进程 隔离"],
     ["audit", "审计日志", "Audit Log", "安全审计"],
   ],
 };
