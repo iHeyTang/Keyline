@@ -1265,12 +1265,11 @@ function buildAutomationSummary(draft: Pick<
   AutomationDraft,
   "kind" | "title" | "triggerLabel" | "targetAgentName" | "playbookTitle" | "notifyChannelLabel" | "schedule"
 >): string {
-  const who = draft.targetAgentName ? `由「${draft.targetAgentName}」` : "自动路由伙伴";
+  const who = draft.targetAgentName ? `由「${draft.targetAgentName}」` : "";
   const what = draft.playbookTitle ? `执行流程 /${draft.playbookTitle}` : `执行「${draft.title}」`;
-  const where = draft.notifyChannelLabel ? `，并推送至 ${draft.notifyChannelLabel}` : "，结果交付到收件箱";
+  const where = draft.notifyChannelLabel ? `，并推送至 ${draft.notifyChannelLabel}` : "，结果交付到任务工作台";
   const changeOnly = draft.kind === "schedule" && draft.schedule?.onlyNotifyOnChange ? "（仅变化时通知）" : "";
-  const pipeline = draft.kind === "schedule" && draft.schedule?.workflowMode === "team_pipeline" ? "（多伙伴协同）" : "";
-  return `${draft.triggerLabel}，${who}${what}${pipeline}${where}${changeOnly}。`;
+  return `${draft.triggerLabel}，${who}${what}${where}${changeOnly}。`;
 }
 
 // ============================================================================
@@ -1365,11 +1364,7 @@ export function draftAutomationLocally(
   const onlyNotifyOnChange = /有变化才|仅变化|仅在.{0,8}变化|有更新[时才]|有变动[时才]|有新消息才|有新内容才|有异常才|发现变化|发现异常才|变化时[才再]?(?:通知|提醒)|无变化不(?:打扰|通知|提醒)|\bonly\s+(?:notify\s+)?(?:on|when)\s+change/i.test(
     input,
   );
-  const workflowMode: ScheduleWorkflowMode = /团队协作|团队流水线|多伙伴|多人协同|协同完成|协同处理|流水线|先.{1,20}再.{1,20}(?:并让|再让|交给)|\bteam\s*pipeline\b|\bmulti[- ]?agent\b/i.test(
-    input,
-  )
-    ? "team_pipeline"
-    : "single";
+  const workflowMode: ScheduleWorkflowMode = "single";
   const requireApprovalOnWrite = !/免审批|无需审批|自动写入无需确认|直接执行无需审批/i.test(input);
 
   const title = deriveAutomationTitle({

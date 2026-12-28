@@ -1,0 +1,55 @@
+# Standalone Headless Keyline Agent Runtime (Linux / Cloud Sandbox / Self-Hosted)
+# Build:
+#   docker build -f Dockerfile.headless -t keyline-headless:latest .
+# Run:
+#   docker run -d --name keyline-node \
+#     -v keyline-data:/data \
+#     -e KEYLINE_DEVICE_NAME="Cloud Node 01" \
+#     -e KEYLINE_HANDOFF_CODE="XXXX-XXXX" \
+#     -e KEYLINE_REMOTE_ADMIN=1 \
+#     keyline-headless:latest
+
+FROM node:22-bookworm-slim AS builder
+
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+
+COPY tsconfig.json ./
+COPY packages ./packages
+COPY runtime ./runtime
+COPY src/shared ./src/shared
+COPY scripts/build-headless.mjs scripts/keyline-cli.mjs ./scripts/
+
+RUN node scripts/build-headless.mjs --out=/out/dist-headless
+
+FROM node:22-bookworm-slim AS runtime
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git curl tini \
+  && rm -rf /var/lib/apt/lists/* \
+  && useradd -m -u 10001 -s /bin/bash keyline \
+  && mkdir -p /data /workspace /opt/keyline \
+  && chown -R keyline:keyline /data /workspace /opt/keyline
+
+WORKDIR /opt/keyline
+COPY --from=builder --chown=keyline:keyline /out/dist-headless ./
+
+RUN ln -sf /opt/keyline/keyline-headless.mjs /usr/local/bin/keyline-headless \
+  && ln -sf /opt/keyline/keyline-cli.mjs /usr/local/bin/keyline
+
+USER keyline
+
+ENV NODE_ENV=production \
+    SHELL=/bin/bash \
+    KEYLINE_HEADLESS=1 \
+    KEYLINE_DATA_DIR=/data \
+    KEYLINE_REMOTE_ADMIN=1
+
+VOLUME ["/data", "/workspace"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node /opt/keyline/keyline-cli.mjs status --json > /dev/null || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "/opt/keyline/agent-runner.mjs", "--headless", "--data-dir", "/data"]

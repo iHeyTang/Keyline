@@ -69,7 +69,7 @@ JOIN background_tasks b ON b.id=json_extract(CASE WHEN json_valid(m.metadata_jso
 JOIN runs r ON r.id=b.run_id AND r.background_task_id=b.id
 JOIN messages a ON a.id=r.assistant_id JOIN messages u ON u.id=r.user_id
 WHERE t.org_id=? AND t.project_id IS ? AND t.task_kind='matter' AND t.schedule_id IS NULL
-  AND t.partner_creation_json IS NULL AND t.status='completed' AND t.matter_phase='completed'
+  AND t.status='completed' AND t.matter_phase='completed'
   AND t.disposition IN ('closed','needs_action') AND t.mode IS NOT 'foreground'
   AND t.finished_at<=m.created_at AND m.from_agent_id IS NULL AND m.artifact_ids_json='[]' AND length(m.body) BETWEEN 1 AND 120
   AND json_valid(m.metadata_json) AND json_extract(m.metadata_json,'$.triggerKind') IS NULL
@@ -78,7 +78,7 @@ WHERE t.org_id=? AND t.project_id IS ? AND t.task_kind='matter' AND t.schedule_i
   AND json_extract(m.metadata_json,'$.emptyText') IS NOT 1 AND json_extract(m.metadata_json,'$.attachmentNames') IS NULL
   AND b.root_task_id=t.id AND b.parent_task_id=t.id AND b.org_id=t.org_id AND b.project_id IS t.project_id
   AND b.task_kind='followup' AND b.schedule_id IS NULL AND b.request_id LIKE 'boss-instruct:'||t.id||':%'
-  AND b.assignee_agent_id=coalesce(t.owner_agent_id,t.assignee_agent_id)
+  AND b.assignee_agent_id=t.assignee_agent_id
   AND b.status='completed' AND r.status='completed' AND r.rewound_at IS NULL AND r.parent_run_id IS NULL
   AND u.external_origin_json IS NULL AND u.sender_type='user' AND u.attachments='[]' AND b.finished_at>=m.created_at
   AND NOT EXISTS (SELECT 1 FROM approval_requests x WHERE (x.root_task_id=t.id OR x.task_id IN (b.id,t.id) OR x.run_id=r.id) AND x.status='pending')

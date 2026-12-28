@@ -80,7 +80,7 @@ test("fresh install starts with zero organizations and guides Org -> First Agent
     systemPrompt: "说话直接克制，先给结论。",
   });
   assert.equal(firstAgent.orgId, org.id);
-  assert.equal(firstAgent.isSecretary, true);
+  assert.equal(store.workspace.getPrimaryPartner(org.id).id, firstAgent.id);
 
   const afterAgentBundle = engine.handle("channel_workspace_bundle", {});
   assert.equal(afterAgentBundle.agents.length, 1);
@@ -227,8 +227,10 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
   assert.equal(orgs.length, 1);
   assert.equal(orgs[0].id, "org:default");
   assert.equal(store2.workspace.getActiveOrganizationId(), "org:default");
-  assert.equal(store2.workspace.getAgent(custom.id).orgId, "org:default");
+  const migratedPartner = store2.workspace.getPrimaryPartner("org:default");
+  assert.equal(migratedPartner.orgId, "org:default");
   assert.equal(store2.background.findTask(task.id)?.orgId, "org:default");
+  assert.equal(store2.background.findTask(task.id)?.assigneeAgentId, migratedPartner.id);
   assert.ok(orgs[0].workspaceDir && existsSync(orgs[0].workspaceDir), "v9 upgrade initializes clean org workspace directory");
   assert.ok(orgs[0].stateDir && existsSync(orgs[0].stateDir), "v9 upgrade initializes separate org runtime state directory");
   assert.notEqual(orgs[0].workspaceDir, orgs[0].stateDir);

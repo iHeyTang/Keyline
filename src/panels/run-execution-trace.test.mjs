@@ -860,3 +860,174 @@ test("running paged traces with zero visible steps do not offer empty drawers, a
   assert.equal(resolveKind({ provider: "keyline", badgeProvider: "Keyline" }), "keyline");
   assert.equal(resolveKind({ provider: "native" }), "generic");
 });
+
+test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecutionProgress renders live steps and commands", () => {
+  const { code: traceCode } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const collected = [];
+  const collectEl = (type, props) => {
+    const node = { type, props };
+    collected.push(node);
+    return node;
+  };
+  let cursor = 0;
+  const slots = [];
+  const stubs = {
+    react: {
+      memo: (fn) => fn,
+      useContext: () => undefined,
+      useCallback: (fn) => fn,
+      useMemo: (fn) => fn(),
+      useRef(v) { return slots[cursor++] ??= { current: v }; },
+      useState(v) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof v === "function" ? v() : v;
+        return [slots[i], (n) => { slots[i] = typeof n === "function" ? n(slots[i]) : n; }];
+      },
+      useEffect() {},
+    },
+    "react/jsx-runtime": { jsx: collectEl, jsxs: collectEl, Fragment: "fragment" },
+    "@tauri-apps/api/core": { async invoke() { return null; } },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": {
+      useI18n: () => ({
+        tr: (zh, _en, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : zh),
+      }),
+    },
+  };
+  const mod = {};
+  runInNewContext(traceCode, { module: mod, require: (name) => stubs[name] ?? {} });
+
+  // 1) Collapsed completed paged run displays traceDigest instead of generic "查看执行过程"
+  cursor = 0;
+  slots.length = 0;
+  collected.length = 0;
+  mod.exports.RunExecutionTrace({
+    run: {
+      id: "r-digest-done",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      traceCount: 3,
+      tools: [],
+      artifacts: [],
+      traceDigest: {
+        commandCount: 2,
+        fileChangeCount: 1,
+        fileReadCount: 0,
+        webSearchCount: 0,
+        otherToolCount: 0,
+        highlights: ["归档并校验 Build 10"],
+      },
+    },
+    matterTaskId: "m-1",
+    onOpenLink: () => {},
+  });
+  const summarySpan = collected.find((n) => n.props?.className === "pp-trace-summary");
+  assert.equal(summarySpan?.props?.children, "归档并校验 Build 10 · 2 条命令 / 改 1 文件");
+
+  // 2) Running deferred trace displays traceDigest.activeLabel immediately
+  cursor = 0;
+  slots.length = 0;
+  collected.length = 0;
+  mod.exports.RunExecutionTrace({
+    run: {
+      id: "r-digest-live",
+      status: "running",
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      traceCount: 1,
+      tools: [],
+      artifacts: [],
+      traceDigest: {
+        commandCount: 1,
+        fileChangeCount: 0,
+        fileReadCount: 0,
+        webSearchCount: 0,
+        otherToolCount: 0,
+        highlights: ["上传 TestFlight 归档"],
+        activeLabel: "上传 TestFlight 归档",
+      },
+    },
+    matterTaskId: "m-1",
+    onOpenLink: () => {},
+  });
+  const liveSummary = collected.find((n) => n.props?.className === "pp-trace-summary");
+  assert.match(String(liveSummary?.props?.children ?? ""), /上传 TestFlight 归档/);
+
+  // 3) ThreadExecutionProgress renders remaining steps, auto-folds >6 earlier steps, and displays live commands
+  const progressSrc = readFileSync(new URL("./ThreadExecutionProgress.tsx", import.meta.url), "utf8");
+  const { code: progressCode } = transformSync(progressSrc, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const pCollected = [];
+  const pEl = (type, props) => {
+    const node = { type, props };
+    pCollected.push(node);
+    if (typeof type === "function") type(props);
+    return node;
+  };
+  let pCursor = 0;
+  const pSlots = [];
+  const pStubs = {
+    react: {
+      memo: (fn) => fn,
+      useMemo: (fn) => fn(),
+      useState(v) {
+        const i = pCursor++;
+        if (!(i in pSlots)) pSlots[i] = typeof v === "function" ? v() : v;
+        return [pSlots[i], (n) => { pSlots[i] = typeof n === "function" ? n(pSlots[i]) : n; }];
+      },
+      useEffect() {},
+    },
+    "react/jsx-runtime": { jsx: pEl, jsxs: pEl, Fragment: "fragment" },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": {
+      getIntlLocale: () => "zh-CN",
+      useI18n: () => ({
+        tr: (zh, _en, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : zh),
+      }),
+    },
+  };
+  const pMod = {};
+  runInNewContext(progressCode, { module: pMod, require: (name) => pStubs[name] ?? {} });
+  pMod.exports.ThreadExecutionProgress({
+    live: true,
+    plan: {
+      revision: 4,
+      updatedAt: 10_000,
+      steps: [
+        { id: "s1", title: "步骤 1", status: "completed", startedAt: 1_000, finishedAt: 2_000 },
+        { id: "s2", title: "步骤 2", status: "completed", startedAt: 2_000, finishedAt: 3_000 },
+        { id: "s3", title: "步骤 3", status: "completed", startedAt: 3_000, finishedAt: 4_000 },
+        { id: "s4", title: "步骤 4", status: "completed", startedAt: 4_000, finishedAt: 5_000 },
+        { id: "s5", title: "上传 TestFlight 归档", status: "in_progress", startedAt: 5_000 },
+        { id: "s6", title: "等待构建处理", status: "pending" },
+        { id: "s7", title: "回传安装链接", status: "pending" },
+      ],
+    },
+    activeCommands: [
+      {
+        jobId: "acmd_1",
+        label: "上传 Build 10 IPA",
+        command: "set -euo pipefail\nxcrun altool --upload-app -f Build10.ipa",
+        cwd: "/tmp",
+        agentId: "a1",
+        channelId: "c1",
+        startedAt: Date.now() - 12_000,
+        timeoutSec: 600,
+        logPath: "/tmp/acmd_1.log",
+        outputBytes: 120,
+        wakeOnComplete: true,
+      },
+    ],
+  });
+
+  const headTitle = pCollected.find((n) => n.props?.className === "pp-exec-plan-title");
+  assert.equal(headTitle?.props?.children, "执行进度 · 4/7 已完成");
+  const remSpan = pCollected.find((n) => n.props?.className === "pp-exec-plan-rem");
+  assert.equal(remSpan?.props?.children, "还差 2 步");
+  const moreBtn = pCollected.find((n) => n.props?.className === "pp-exec-plan-more");
+  assert.equal(moreBtn?.props?.children, "展开已完成的前 3 步 ›");
+  const cmdLabel = pCollected.find((n) => n.props?.className === "pp-exec-live-label");
+  assert.equal(cmdLabel?.props?.children, "上传 Build 10 IPA");
+  const cmdToggle = pCollected.find((n) => n.props?.className === "pp-exec-live-toggle");
+  assert.equal(cmdToggle?.props?.children, "完整命令");
+});

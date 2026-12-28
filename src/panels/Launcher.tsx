@@ -62,6 +62,8 @@ import type {
   AgentProfile, ApprovalRequest, Channel, LiveRunSummary, MatterSummary, MatterXray, Organization, QuickAction, RuntimeProviderRecord, Snapshot, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
+import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
+import type { RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import { resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields } from "../shared/task-dispatch";
 import { findCanonicalDirectChannel } from "./chat-channel-model";
 import {
@@ -602,6 +604,7 @@ export function Launcher() {
   const [appCatalog, setAppCatalog] = useState<LauncherAppItem[]>([]);
   const [localFiles, setLocalFiles] = useState<LauncherFileItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [launcherRuntimeOverride, setLauncherRuntimeOverride] = useState<RuntimeSelectionValue | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: "ok" | "error";
@@ -1298,7 +1301,7 @@ export function Launcher() {
   );
 
   const defaultAgent = useMemo(
-    () => activeAgents.find((a) => a.id === overview?.secretaryAgentId || a.isSecretary) ?? activeAgents[0] ?? null,
+    () => activeAgents.find((a) => a.id === overview?.secretaryAgentId) ?? activeAgents[0] ?? null,
     [activeAgents, overview?.secretaryAgentId],
   );
 
@@ -1479,7 +1482,7 @@ export function Launcher() {
             kind: "agent",
             id: `ag:${ag.id}`,
             title: ag.name,
-            subtitle: ag.roleTitle || ag.description,
+            subtitle: ag.description,
             badge: unread
               ? tr("未读", "Unread")
               : isDefault
@@ -1496,7 +1499,7 @@ export function Launcher() {
     return ranked.slice(0, 6).map((item) => item.option);
   }, [activeAgents, defaultAgent, manualPickerOpen, mentionQuery, overview, providersById, tr]);
 
-  const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
+  const pickerOpen = (mentionQuery !== null || manualPickerOpen) && activeAgents.length > 1 && mentionOptions.length > 0;
 
   // Match /Playbooks when user types leading "/"
   const slashMatch = useMemo(() => {
@@ -2416,6 +2419,9 @@ export function Launcher() {
               taskId: currentMatterId,
               instruction: effectiveText,
               deliveryMode: "queue",
+              ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+              ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+              ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
               ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
             },
           });
@@ -2432,6 +2438,9 @@ export function Launcher() {
             autoTitle: true,
             text: effectiveText,
             ownerAgentId: targetAgent.id,
+            ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+            ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+            ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
             ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
           },
         });
@@ -2460,6 +2469,9 @@ export function Launcher() {
             taskId: currentMatterId,
             instruction: effectiveText,
             deliveryMode: "queue",
+            ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+            ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+            ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
             ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
           },
         });
@@ -2495,6 +2507,9 @@ export function Launcher() {
           autoTitle: true,
           text: effectiveText,
           ownerAgentId: targetAgent.id,
+          ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+          ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+          ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
           ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
         },
       });
@@ -2522,7 +2537,7 @@ export function Launcher() {
     } finally {
       setBusy(false);
     }
-  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, loadMatterXray, openDesk, refreshOverview, tr]);
+  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, launcherRuntimeOverride, loadMatterXray, openDesk, refreshOverview, tr]);
 
   const dispatchTaskPlaybook = useCallback(async (opts: {
     body: string;
@@ -2627,9 +2642,7 @@ export function Launcher() {
   }, [attachments, busy, dismiss, qrDecodeTriggerTool, sendToPartner, text, tr]);
 
   const dispatchPlaybook = (playbook: QuickAction, body: string, forceOpenDesk: boolean) => {
-    const playbookAgent = activeAgents.find((a) => a.id === playbook.agentId)
-      ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId);
-    const chosenAgent = isCustomPartnerSelected ? activeAgent : (playbookAgent ?? activeAgent ?? defaultAgent);
+    const chosenAgent = activeAgent ?? defaultAgent;
     if (playbook.defaultMode === "task") {
       void dispatchTaskPlaybook({
         body,
@@ -3216,7 +3229,7 @@ export function Launcher() {
               )}
             />
           </div>
-        ) : (
+        ) : activeAgents.length > 1 ? (
           <Tooltip
             content={tr("当前对话伙伴「{name}」· 点击切换伙伴，或输入 @", 'Chatting with "{name}" · Click to switch partner, or type @', { name: partnerLabel })}
             placement="down"
@@ -3239,6 +3252,25 @@ export function Launcher() {
                   fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
                 />
               </button>
+            )}
+          />
+        ) : (
+          <Tooltip
+            content={partnerLabel}
+            placement="down"
+            renderAnchor={(props) => (
+              <span
+                {...props}
+                key="avatar-partner"
+                className="dispatch-partner-btn"
+                aria-hidden="true"
+              >
+                <PartnerAvatar
+                  agent={displayAgent}
+                  size="sm"
+                  fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+                />
+              </span>
             )}
           />
         )}
@@ -3443,7 +3475,7 @@ export function Launcher() {
             question={text} items={attachments} tools={selectToolsForLauncher(overview.tools ?? [], {
               appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
             })}
-            agents={activeAgents} projectAgentId={matchedDesktopProject?.project.defaultAgentId ?? undefined}
+            agents={activeAgents}
             appName={frontmostCtx?.appName} appId={frontmostCtx?.appId} url={frontmostCtx?.pageUrl ?? undefined}
             returnOrgId={overview.activeOrgId ?? undefined}
             onAgent={agent => {
@@ -4454,6 +4486,18 @@ export function Launcher() {
               <span className="dispatch-unread-dot" aria-hidden="true" />
               <span>{tr("{name} 有新回复", "{name} replied", { name: unreadShortcut.agent.name })}</span>
             </button>
+          ) : !hasNoAgents && (overview?.providers?.length ?? 0) > 0 ? (
+            <ComposerRuntimePicker
+              providers={overview?.providers ?? []}
+              value={launcherRuntimeOverride}
+              space={matchedDesktopProject?.project ?? null}
+              partner={displayAgent ?? defaultAgent ?? null}
+              scopeLabel={tr("本次闪派", "this quick dispatch")}
+              popoverPlacement="up"
+              disabled={busy}
+              onChange={(next) => setLauncherRuntimeOverride(next)}
+              onResetToDefault={() => setLauncherRuntimeOverride(null)}
+            />
           ) : null}
         </div>
 

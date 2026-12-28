@@ -156,6 +156,10 @@ export interface McpRunGrant {
   runId: string;
   channelId: string;
   agentId: string;
+  /** Runtime provider ID executing the current turn (for cross-engine handoff & return matching). */
+  runtimeProviderId?: string;
+  /** Model ID executing the current turn (for cross-engine handoff return preservation). */
+  runtimeModel?: string;
   taskId?: string;
   rootTaskId?: string;
   role: ChannelRole;
@@ -232,7 +236,11 @@ export interface McpBridgeCallbacks {
     projectId?: string;
     transferOwnership?: boolean;
     fromAgentId: string;
-    toAgentId: string;
+    toAgentId?: string;
+    fromProviderId?: string;
+    toProviderId?: string;
+    toModel?: string;
+    toReasoningEffort?: import("../protocol.ts").ReasoningEffortLevel;
     subject: string;
     summary: string;
     nextAction?: string;
@@ -240,6 +248,9 @@ export interface McpBridgeCallbacks {
     contextMode?: MatterContextMode;
     freshContext?: boolean;
     returnToAgentId?: string;
+    returnToProviderId?: string;
+    returnToModel?: string;
+    returnToReasoningEffort?: import("../protocol.ts").ReasoningEffortLevel;
     artifactIds?: string[];
     autoWake: boolean;
   }) => unknown;
@@ -699,6 +710,10 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "project_wiki_list",
   "project_wiki_read",
   "project_wiki_search",
+  "space_list_linked",
+  "space_read_digest",
+  "space_read_wiki",
+  "channel_read_digest",
   "skill_list",
   "skill_read",
   "skill_search_remote",

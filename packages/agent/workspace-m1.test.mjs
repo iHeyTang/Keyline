@@ -104,7 +104,6 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
     assert.equal(snapshot.tasks?.[0].channelId, DEFAULT_CHANNEL_ID);
     assert.equal(snapshot.tasks?.[0].assigneeAgentId, DEFAULT_AGENT_ID);
     assert.equal(snapshot.schedules?.[0].channelId, DEFAULT_CHANNEL_ID);
-    assert.equal(snapshot.schedules?.[0].targetAgentId, DEFAULT_AGENT_ID);
   } finally {
     store.close();
     unregisterStoreCleanup();
@@ -164,25 +163,14 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   assert.throws(() => ws.deleteProvider(codex.id), /仍有伙伴绑定/);
   assert.throws(() => ws.setAgentArchived(DEFAULT_AGENT_ID, true), /默认通用助手/);
 
-  // Team Channel & member validation (must have exactly 1 leader)
-  assert.throws(() => ws.createChannel({
-    kind: "team",
-    title: "无 Leader 群",
-    members: [{ agentId: "agent:coder", role: "worker" }],
-  }), /1 位 leader/);
-
+  // Team Channel creation (v32 dropped channel_members table; primaryAgentId anchors the channel)
   const team = ws.createChannel({
     kind: "team",
     title: "发布冲刺群",
     primaryAgentId: "agent:coordinator",
     guardrails: { maxReviewRounds: 2, maxHops: 2 },
-    members: [
-      { agentId: "agent:coordinator", role: "leader" },
-      { agentId: "agent:coder", role: "worker" },
-      { agentId: "agent:reviewer", role: "reviewer" },
-    ],
   });
-  assert.equal(team.members?.length, 3);
+  assert.equal(team.primaryAgentId, "agent:coordinator");
   assert.equal(team.guardrails.maxReviewRounds, 2);
 
   // External CLI session binding & reset
@@ -233,9 +221,9 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   assert.deepEqual(store.backgroundDetail(t2.id).task.dependsOn, [t1.id]);
 
   // Reviews: round 1 -> changes_requested; round 2 (>= maxReviewRounds=2) -> auto-escalated!
-  const r1 = ws.createReview({ taskId: t1.id, reviewerAgentId: "agent:reviewer" });
+  const r1 = ws.createReview({ taskId: t1.id, reviewerRuntimeProviderId: codex.id, reviewerModel: "gpt-5.4", reviewerLabel: "Codex · gpt-5.4" });
   assert.equal(ws.decideReview(r1.id, "changes_requested", "缺少边界校验", ["补单测"]).verdict, "changes_requested");
-  const r2 = ws.createReview({ taskId: t1.id, reviewerAgentId: "agent:reviewer" });
+  const r2 = ws.createReview({ taskId: t1.id, reviewerRuntimeProviderId: codex.id, reviewerModel: "gpt-5.4", reviewerLabel: "Codex · gpt-5.4" });
   const decided2 = ws.decideReview(r2.id, "changes_requested", "仍有分歧", ["需人工确认"]);
   assert.equal(decided2.verdict, "escalated");
   assert.equal(ws.listReviews(t1.id).length, 2);
@@ -262,8 +250,8 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
   assert.equal(resolved.status, "approved");
   assert.throws(() => ws.resolveApproval(approval.id, "rejected"), /已处理/);
 
-  // Memory scope recognizes agent: and channel:
-  assert.deepEqual(describeMemoryScope("agent:coder"), { id: "agent:coder", name: "coder", priority: 2 });
+  // Memory scope recognizes space:/project: and channel: (v32 dropped agent:* scope)
+  assert.deepEqual(describeMemoryScope("space:keyline"), { id: "project:keyline", name: "keyline", priority: 2 });
   assert.deepEqual(describeMemoryScope(`channel:${team.id}`), { id: `channel:${team.id}`, name: team.id, priority: 2 });
 });
 
@@ -730,9 +718,8 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
   assert.equal(bundle.organizations.length, 1);
   assert.equal(bundle.organizations[0].id, "org:personal");
   assert.equal(bundle.activeOrgId, "org:personal");
-  assert.equal(bundle.agents.length, 2);
+  assert.equal(bundle.agents.length, 1);
   assert.equal(bundle.agents.find((a) => a.id === "agent:lead")?.runtimeProviderId, "rt:codex");
-  assert.equal(bundle.agents.find((a) => a.id === "agent:feishu")?.runtimeProviderId, UNBOUND_RUNTIME_PROVIDER_ID);
   assert.equal(bundle.providers.some((p) => p.id === "builtin-api"), false);
   assert.equal(bundle.providers.some((p) => p.id === "rt:codex"), true);
   assert.equal(bundle.connectors.length, 1);
@@ -750,6 +737,6 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
   assert.equal(store.connectors.matchesChatOrigin({ ...endpoint, externalAppId: "different-app" }), false);
   assert.equal(checkDb.prepare("SELECT COUNT(*) AS n FROM channel_sessions").get().n, 1);
   assert.equal(checkDb.prepare("SELECT id FROM channel_sessions").get().id, "sess:codex");
-  assert.equal(checkDb.prepare("SELECT managed_agent_id FROM external_actor_aliases WHERE id = 'alias:1'").get().managed_agent_id, "agent:feishu");
+  assert.equal(checkDb.prepare("SELECT managed_agent_id FROM external_actor_aliases WHERE id = 'alias:1'").get().managed_agent_id, "agent:lead");
   assert.equal(checkDb.prepare("SELECT approval_id FROM tool_drafts WHERE id = 'draft:1'").get().approval_id, "appr:1");
 });

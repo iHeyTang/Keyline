@@ -114,47 +114,18 @@ function sameEngineProviderId(a?: string | null, b?: string | null): boolean {
   return (a ?? "").trim() === (b ?? "").trim();
 }
 
-function isCandidateProviderAvailable(
-  rawProviderId: string | null | undefined,
-  providers?: readonly CompactProviderLike[],
-): boolean {
-  if (!providers || providers.length === 0) return true;
-  const pid = (rawProviderId || "").trim();
-  if (isBuiltinKeylineProviderId(pid)) {
-    const matchedBuiltin = providers.find((p) => isBuiltinKeylineProviderId(p.id));
-    return matchedBuiltin ? matchedBuiltin.available !== false : true;
-  }
-  const matched = providers.find((p) => p.id.trim() === pid);
-  return Boolean(matched && matched.available !== false);
-}
-
 export function selectSuggestedIndependentReviewer(
   agents: readonly SquadAgentLike[],
   ownerAgentId?: string | null,
   providers?: readonly CompactProviderLike[],
 ): IndependentReviewerChoice | null {
   const active = agents.filter((a) => !a.archived);
-  const owner = ownerAgentId ? active.find((a) => a.id === ownerAgentId) : undefined;
+  const owner = (ownerAgentId ? active.find((a) => a.id === ownerAgentId) : undefined)
+    ?? findChiefOfStaffAgent(active)
+    ?? active[0];
   const ownerProvider = (owner?.runtimeProviderId || "keyline-ai").trim();
 
-  // 1. Prefer an active specialist running on a different, available engine
-  const altEngineAgent = active.find(
-    (a) =>
-      a.id !== ownerAgentId
-      && !sameEngineProviderId(a.runtimeProviderId, ownerProvider)
-      && isCandidateProviderAvailable(a.runtimeProviderId, providers),
-  );
-  if (altEngineAgent) {
-    return {
-      kind: "agent",
-      agentId: altEngineAgent.id,
-      providerId: altEngineAgent.runtimeProviderId || undefined,
-      crossEngine: true,
-      sameAsOwner: false,
-    };
-  }
-
-  // 2. Otherwise prefer another available engine provider (owner persona in clean context on alt engine)
+  // 1. Prefer another available engine provider for cross-engine independent verification
   const altProvider = (providers ?? []).find(
     (p) => p.available !== false && p.id.trim() && !sameEngineProviderId(p.id, ownerProvider),
   );
@@ -167,26 +138,22 @@ export function selectSuggestedIndependentReviewer(
     };
   }
 
-  // 3. Otherwise another partner with an available provider (independent context)
-  const peerAgent = active.find(
-    (a) => a.id !== ownerAgentId && isCandidateProviderAvailable(a.runtimeProviderId, providers),
-  );
-  if (peerAgent) {
-    return {
-      kind: "agent",
-      agentId: peerAgent.id,
-      providerId: peerAgent.runtimeProviderId || undefined,
-      crossEngine: false,
-      sameAsOwner: false,
-    };
-  }
-
-  // 4. Single-partner, single-engine fallback: owner in isolated clean read-only context
+  // 2. Single-engine fallback: run the workspace partner in an isolated clean read-only context
   if (owner) {
     return {
       kind: "agent",
       agentId: owner.id,
       providerId: owner.runtimeProviderId || undefined,
+      crossEngine: false,
+      sameAsOwner: true,
+    };
+  }
+
+  const fallbackProvider = (providers ?? []).find((p) => p.available !== false && p.id.trim());
+  if (fallbackProvider) {
+    return {
+      kind: "provider",
+      providerId: fallbackProvider.id,
       crossEngine: false,
       sameAsOwner: true,
     };

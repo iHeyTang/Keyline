@@ -157,7 +157,7 @@ function DraftEditor({ draft, busy, onEdit }: {
 }
 
 export function PartnerCreationCard(props: PartnerCreationCardProps) {
-  const state = props.task.partnerCreation;
+  const state = (props.task as BackgroundTask & { partnerCreation?: PartnerCreationState }).partnerCreation;
   if (!state) return null;
   // An incoming revision supersedes both the visible action and any unsubmitted edits.
   return <CreationRevision key={props.task.id + ":" + state.revision} {...props} state={state} />;

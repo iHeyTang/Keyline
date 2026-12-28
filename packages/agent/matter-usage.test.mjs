@@ -301,3 +301,34 @@ test("human wait excludes crash gaps and migration-expired budget approvals whil
   assert.equal(crossStoppedUsage.humanWaitMs, 20_000);
   assert.equal(crossStoppedUsage.waitingForHuman, false);
 });
+
+test("matter usage normalizes separate cache accounting for Antigravity and Claude across ledger and live runs", (t) => {
+  const { store, task, start } = fixture(t);
+  const root = task("AGY 缓存统计");
+  const ledgerRun = start(root);
+  store.event(ledgerRun, "started", { provider: "rt:agy" });
+  store.finish(ledgerRun, "completed");
+  store.workspace.recordUsageLedger({
+    runId: ledgerRun,
+    rootTaskId: root.id,
+    agentId: "agent:coder",
+    providerId: "rt:agy",
+    inputTokens: 88_451,
+    cachedInputTokens: 303_329,
+    cacheWriteTokens: 0,
+    outputTokens: 6_407,
+  });
+
+  // Live AGY warmup child run (cached <= input, no ledger row yet)
+  const liveChild = start(task("预热轮", "followup", root.id), "agent:coordinator");
+  store.event(liveChild, "started", { provider: "rt:agy" });
+  store.event(liveChild, "run_usage", {
+    inputTokens: 195_454,
+    cachedInputTokens: 190_817,
+    cacheWriteTokens: 0,
+    outputTokens: 2_895,
+  });
+
+  const usage = store.getMatterUsage(root.id);
+  assert.equal(usage.totalTokens, 398_187 + 389_166);
+});

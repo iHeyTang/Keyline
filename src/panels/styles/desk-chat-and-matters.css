@@ -2812,6 +2812,8 @@
   align-items: center;
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity 120ms ease;
 }
 
@@ -4215,7 +4217,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  max-width: 240px;
+  max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4273,6 +4275,281 @@
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-autowork-wake-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-bottom: 4px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  word-break: break-all;
+}
+
+/* ============================================================================
+   Unified Conversation Execution Progress Rail (Live + Historical Plan Track)
+   ============================================================================ */
+
+.pp-exec-plan-rail {
+  margin: 4px 0 6px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.055));
+  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pp-exec-plan-rail[data-live="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
+}
+
+.pp-exec-plan-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.pp-exec-plan-title {
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-exec-plan-rem {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-exec-plan-live-action {
+  font-size: 11px;
+  color: var(--keyline-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.pp-exec-plan-more {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  align-self: flex-start;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  cursor: pointer;
+}
+
+.pp-exec-plan-more:hover {
+  color: var(--keyline-text-secondary);
+}
+
+.pp-exec-plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-exec-plan-step {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: 7px;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  min-width: 0;
+}
+
+.pp-exec-plan-step[data-state="done"] {
+  color: var(--pp-ink-faint);
+}
+
+.pp-exec-plan-step[data-state="live"] {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-exec-plan-step[data-state="warn"] {
+  color: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-exec-plan-step[data-state="skipped"] {
+  color: var(--pp-ink-faint);
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.pp-exec-plan-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-exec-plan-step[data-state="done"] > .pp-exec-plan-glyph {
+  color: var(--keyline-status-success, #22c55e);
+}
+
+.pp-exec-plan-step[data-state="warn"] > .pp-exec-plan-glyph {
+  color: var(--keyline-status-warning, #f59e0b);
+  font-weight: 600;
+}
+
+.pp-exec-plan-step[data-state="live"] > .pp-exec-plan-glyph > .pp-trace-dot {
+  background: var(--keyline-accent);
+}
+
+.pp-exec-plan-step-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pp-exec-plan-step-title {
+  overflow-wrap: anywhere;
+}
+
+.pp-exec-plan-step-note {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--pp-ink-faint);
+  line-height: 1.4;
+}
+
+.pp-exec-plan-step-time {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pp-exec-live-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.12));
+}
+
+.pp-exec-plan-rail > .pp-exec-live-targets:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.pp-exec-live-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pp-exec-live-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.pp-exec-live-dot {
+  background: var(--keyline-accent);
+}
+
+.pp-exec-live-badge {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
+  color: var(--keyline-accent);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-exec-live-label {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+
+.pp-exec-live-meta {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-exec-live-toggle {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  cursor: pointer;
+}
+
+.pp-exec-live-toggle:hover {
+  color: var(--keyline-text-secondary);
+}
+
+.pp-exec-live-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-exec-live-cmd-full {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  font-family: var(--keyline-font-mono);
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--keyline-text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 180px;
@@ -4795,6 +5072,58 @@
   border-radius: 50%;
   background: currentColor;
   flex: none;
+}
+
+.pp-turn-details-status[data-running="true"] .pp-turn-details-status-dot {
+  animation: pp-turn-details-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pp-turn-details-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
+}
+
+.pp-turn-details-reanswer-foot {
+  padding-top: 6px;
+}
+
+.pp-turn-details-reanswer-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle, rgb(0 0 0 / 3.5%));
+  color: var(--keyline-text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-turn-details-reanswer-btn:hover:not(:disabled) {
+  background: var(--pp-row-hover, rgb(0 0 0 / 7%));
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-reanswer-back-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pp-reanswer-back-btn:hover {
+  color: var(--keyline-text-primary);
 }
 
 .pp-turn-details-status[data-tone="done"] {

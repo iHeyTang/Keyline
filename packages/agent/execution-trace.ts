@@ -25,7 +25,7 @@ export {
 import {
   isCustomDecisionOptionId,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
-  type CodexQuotaAccess, type Run, type RunTraceSegmentWindow, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
+  type CodexQuotaAccess, type ExecutionPlanStepStatus, type Run, type RunTraceDigest, type RunTraceDigestPlanItem, type RunTraceSegmentWindow, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 // Presentation callers supply their locale-bound translator; agent consumers retain Chinese defaults.
@@ -64,7 +64,7 @@ export interface FileChangeItem {
 
 export interface PlanChecklistItem {
   text: string;
-  status: "completed" | "in_progress" | "pending";
+  status: ExecutionPlanStepStatus;
 }
 
 export interface ExecutionStep {
@@ -820,30 +820,190 @@ function normalizeFileChanges(raw: unknown): FileChangeItem[] {
   return out;
 }
 
-function normalizePlanItems(raw: unknown): PlanChecklistItem[] {
+export function normalizePlanItems(raw: unknown): PlanChecklistItem[] {
   if (!Array.isArray(raw)) return [];
   const out: PlanChecklistItem[] = [];
   for (const item of raw) {
     const rec = asRecord(item);
     if (!rec) continue;
-    const text = typeof rec.text === "string" ? rec.text.trim()
-      : typeof rec.content === "string" ? rec.content.trim()
-        : typeof rec.title === "string" ? rec.title.trim() : "";
+    const text = typeof rec.step === "string" ? rec.step.trim()
+      : typeof rec.text === "string" ? rec.text.trim()
+        : typeof rec.content === "string" ? rec.content.trim()
+          : typeof rec.title === "string" ? rec.title.trim() : "";
     if (!text) continue;
+    const rawStatus = typeof rec.status === "string"
+      ? rec.status.trim().toLowerCase().replace(/[\s-]+/g, "_")
+      : "";
     let status: PlanChecklistItem["status"] = "pending";
-    if (rec.completed === true || rec.status === "completed" || rec.status === "done") {
+    if (rec.completed === true || rawStatus === "completed" || rawStatus === "done") {
       status = "completed";
-    } else if (rec.status === "in_progress" || rec.status === "running" || rec.status === "active") {
+    } else if (rawStatus === "in_progress" || rawStatus === "inprogress" || rawStatus === "running" || rawStatus === "active") {
       status = "in_progress";
+    } else if (rawStatus === "blocked" || rawStatus === "failed") {
+      status = "blocked";
+    } else if (rawStatus === "skipped" || rawStatus === "cancelled" || rawStatus === "canceled") {
+      status = "skipped";
     }
     out.push({ text, status });
   }
   return out;
 }
 
+export const SEPARATE_CACHE_ACCOUNTING_PRESETS: ReadonlySet<string> = new Set([
+  "claude",
+  "agy",
+  "pi",
+  "opencode",
+  "crush",
+]);
+
+export const INCLUDED_CACHE_ACCOUNTING_PRESETS: ReadonlySet<string> = new Set([
+  "codex",
+  "gemini",
+  "keyline",
+  "dsh",
+  "qwen",
+  "kimi",
+  "grok",
+  "copilot",
+  "doubao",
+]);
+
+export type UsageCacheAccounting = "included" | "separate" | "unknown";
+
+export interface ResolvedUsageBreakdown {
+  cacheAccounting: UsageCacheAccounting;
+  /** Total input tokens (inclusive of cache read & write when accounting is known; raw inputTokens otherwise). */
+  totalInputTokens?: number;
+  /** Uncached input tokens when accounting is resolved (or zero-cache) and input/cache counts are reported. */
+  uncachedInputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  /** Effective total tokens (totalInput + output, accounting for separate vs included cache). */
+  effectiveTotalTokens: number;
+  /** Integer cache hit rate percentage (0..100) when computable. */
+  cacheHitPercent?: number;
+}
+
+export function normalizeUsagePreset(presetOrProviderId?: string): string | undefined {
+  const raw = presetOrProviderId?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw.startsWith("rt:")) {
+    const rest = raw.slice(3);
+    const colonIdx = rest.indexOf(":");
+    const extracted = (colonIdx >= 0 ? rest.slice(0, colonIdx) : rest).trim();
+    return extracted || undefined;
+  }
+  return raw;
+}
+
+function nonNegativeFiniteUsage(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Resolves total input, uncached input, cache hit rate, and effective total tokens
+ * across engines that report cache read/write inside `inputTokens` (OpenAI/Codex/Gemini/Keyline/DeepSeek)
+ * and engines that report them separately from uncached `inputTokens` (Anthropic/Claude/Antigravity/Pi/OpenCode).
+ */
+export function resolveUsageBreakdown(
+  usage: RunUsage | undefined,
+  presetOrProviderId?: string,
+): ResolvedUsageBreakdown {
+  if (!usage) {
+    return { cacheAccounting: "unknown", effectiveTotalTokens: 0 };
+  }
+
+  const inputTokens = nonNegativeFiniteUsage(usage.inputTokens);
+  const outputTokens = nonNegativeFiniteUsage(usage.outputTokens);
+  const cachedInputTokens = nonNegativeFiniteUsage(usage.cachedInputTokens);
+  const cacheWriteTokens = nonNegativeFiniteUsage(usage.cacheWriteTokens);
+  const reasoningTokens = nonNegativeFiniteUsage(usage.reasoningTokens);
+  const reportedTotal = nonNegativeFiniteUsage(usage.totalTokens);
+
+  const inputVal = inputTokens ?? 0;
+  const outputVal = outputTokens ?? 0;
+  const cachedVal = cachedInputTokens ?? 0;
+  const cacheWriteVal = cacheWriteTokens ?? 0;
+  const reasoningVal = reasoningTokens ?? 0;
+
+  let cacheAccounting: UsageCacheAccounting = "unknown";
+  if (cachedVal + cacheWriteVal > inputVal) {
+    // Structural proof: inputTokens cannot include a cache sum larger than itself.
+    cacheAccounting = "separate";
+  } else if (reportedTotal !== undefined && reportedTotal > 0 && (cachedVal > 0 || cacheWriteVal > 0)) {
+    // Identity proof when the engine reports totalTokens alongside non-zero cache counts.
+    const incNoReason = inputVal + outputVal;
+    const incWithReason = incNoReason + reasoningVal;
+    const sepNoReason = inputVal + cachedVal + cacheWriteVal + outputVal;
+    const sepWithReason = sepNoReason + reasoningVal;
+    const matchesSeparate = reportedTotal === sepNoReason
+      || (reasoningVal > 0 && reportedTotal === sepWithReason);
+    const matchesIncluded = reportedTotal === incNoReason
+      || (reasoningVal > 0 && reportedTotal === incWithReason);
+    if (matchesSeparate && !matchesIncluded) {
+      cacheAccounting = "separate";
+    } else if (matchesIncluded && !matchesSeparate) {
+      cacheAccounting = "included";
+    }
+  }
+
+  if (cacheAccounting === "unknown") {
+    const preset = normalizeUsagePreset(presetOrProviderId);
+    if (preset && SEPARATE_CACHE_ACCOUNTING_PRESETS.has(preset)) {
+      cacheAccounting = "separate";
+    } else if (preset && INCLUDED_CACHE_ACCOUNTING_PRESETS.has(preset)) {
+      cacheAccounting = "included";
+    }
+  }
+
+  const separate = cacheAccounting === "separate";
+  const zeroCache = cachedVal === 0 && cacheWriteVal === 0;
+  const accountingResolved = cacheAccounting !== "unknown" || zeroCache;
+
+  const totalInputTokens = inputTokens !== undefined
+    ? (separate ? inputVal + cachedVal + cacheWriteVal : inputVal)
+    : undefined;
+  const uncachedInputTokens = accountingResolved && inputTokens !== undefined && cachedInputTokens !== undefined
+    ? (separate ? inputVal : Math.max(0, inputVal - cachedVal - cacheWriteVal))
+    : undefined;
+  const cacheHitPercent = accountingResolved
+    && cachedInputTokens !== undefined
+    && totalInputTokens !== undefined
+    && totalInputTokens > 0
+    ? Math.min(100, Math.round((cachedVal / totalInputTokens) * 100))
+    : undefined;
+  const computedTotal = separate
+    ? inputVal + cachedVal + cacheWriteVal + outputVal
+    : inputVal + outputVal;
+  const effectiveTotalTokens = computedTotal > 0 ? computedTotal : (reportedTotal ?? 0);
+
+  return {
+    cacheAccounting,
+    ...(totalInputTokens !== undefined ? { totalInputTokens } : {}),
+    ...(uncachedInputTokens !== undefined ? { uncachedInputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    effectiveTotalTokens,
+    ...(cacheHitPercent !== undefined ? { cacheHitPercent } : {}),
+  };
+}
+
 export function mergeUsage(base: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
   if (!next) return base;
   if (!base) return { ...next };
+  const nextUpdatesTokens = next.inputTokens !== undefined
+    || next.cachedInputTokens !== undefined
+    || next.cacheWriteTokens !== undefined
+    || next.outputTokens !== undefined
+    || next.reasoningTokens !== undefined;
+  const totalTokens = next.totalTokens !== undefined
+    ? next.totalTokens
+    : (nextUpdatesTokens ? undefined : base.totalTokens);
   const merged: RunUsage = {
     ...(base.model || next.model ? { model: next.model ?? base.model } : {}),
     ...(next.inputTokens !== undefined || base.inputTokens !== undefined
@@ -856,6 +1016,7 @@ export function mergeUsage(base: RunUsage | undefined, next: RunUsage | undefine
       ? { outputTokens: next.outputTokens ?? base.outputTokens } : {}),
     ...(next.reasoningTokens !== undefined || base.reasoningTokens !== undefined
       ? { reasoningTokens: next.reasoningTokens ?? base.reasoningTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(next.costUsd !== undefined || base.costUsd !== undefined
       ? { costUsd: next.costUsd ?? base.costUsd } : {}),
   };
@@ -866,6 +1027,9 @@ export function accumulateUsage(base: RunUsage | undefined, delta: RunUsage | un
   if (!delta) return base;
   if (!base) return { ...delta };
   const add = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  const totalTokens = base.totalTokens !== undefined && delta.totalTokens !== undefined
+    ? base.totalTokens + delta.totalTokens
+    : undefined;
   return {
     ...(delta.model || base.model ? { model: delta.model ?? base.model } : {}),
     ...(add(base.inputTokens, delta.inputTokens) !== undefined ? { inputTokens: add(base.inputTokens, delta.inputTokens) } : {}),
@@ -873,6 +1037,7 @@ export function accumulateUsage(base: RunUsage | undefined, delta: RunUsage | un
     ...(add(base.cacheWriteTokens, delta.cacheWriteTokens) !== undefined ? { cacheWriteTokens: add(base.cacheWriteTokens, delta.cacheWriteTokens) } : {}),
     ...(add(base.outputTokens, delta.outputTokens) !== undefined ? { outputTokens: add(base.outputTokens, delta.outputTokens) } : {}),
     ...(add(base.reasoningTokens, delta.reasoningTokens) !== undefined ? { reasoningTokens: add(base.reasoningTokens, delta.reasoningTokens) } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(add(base.costUsd, delta.costUsd) !== undefined ? { costUsd: add(base.costUsd, delta.costUsd) } : {}),
   };
 }
@@ -880,20 +1045,39 @@ export function accumulateUsage(base: RunUsage | undefined, delta: RunUsage | un
 // CLI and ACP report cache counts under different names. Keep inputTokens as
 // reported: some engines already include reads, others report them separately.
 export function extractCacheUsage(obj: Record<string, unknown> | undefined): Pick<RunUsage, "cachedInputTokens" | "cacheWriteTokens"> {
-  const count = (...keys: string[]) => {
+  const pick = (rec: Record<string, unknown> | undefined, ...keys: string[]) => {
     for (const key of keys) {
-      const value = asNumber(obj?.[key]);
+      const value = asNumber(rec?.[key]);
       if (value !== undefined && Number.isSafeInteger(value) && value >= 0) return value;
     }
     return undefined;
   };
-  const cachedInputTokens = count(
+  const nestedCache = asRecord(obj?.cache);
+  const promptDetails = asRecord(obj?.prompt_tokens_details) ?? asRecord(obj?.input_tokens_details);
+  const cachedInputTokens = pick(
+    obj,
     "cachedInputTokens", "cached_input_tokens", "cachedReadTokens", "cached_read_tokens",
-    "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens", "cacheRead", "cached",
+    "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens",
+    "cacheRead", "cached", "cachedTokens", "cached_tokens",
+    "cachedContentTokenCount", "cached_content_token_count",
+  ) ?? pick(
+    nestedCache,
+    "read", "readTokens", "read_tokens", "cachedReadTokens", "cached_read_tokens",
+  ) ?? pick(
+    promptDetails,
+    "cached_tokens", "cachedTokens", "cache_read_tokens", "cacheReadTokens",
   );
-  const cacheWriteTokens = count(
+  const cacheWriteTokens = pick(
+    obj,
     "cacheWriteTokens", "cache_write_tokens", "cachedWriteTokens", "cached_write_tokens",
-    "cacheWriteInputTokens", "cache_write_input_tokens", "cache_creation_input_tokens", "cacheWrite",
+    "cacheWriteInputTokens", "cache_write_input_tokens", "cache_creation_input_tokens",
+    "cacheCreationInputTokens", "cacheCreationTokens", "cache_creation_tokens", "cacheWrite",
+  ) ?? pick(
+    nestedCache,
+    "write", "writeTokens", "write_tokens", "creation", "creationTokens", "creation_tokens",
+  ) ?? pick(
+    promptDetails,
+    "cache_write_tokens", "cacheWriteTokens", "cache_creation_tokens", "cacheCreationTokens",
   );
   return {
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
@@ -904,33 +1088,95 @@ export function extractCacheUsage(obj: Record<string, unknown> | undefined): Pic
 function extractUsageObject(raw: unknown, model?: string, costUsd?: number): RunUsage | undefined {
   const obj = asRecord(raw);
   if (!obj && costUsd === undefined) return undefined;
-  const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens);
-  const outputTokens = asNumber(obj?.output_tokens ?? obj?.output ?? obj?.completion_tokens ?? obj?.outputTokens);
-  const reasoningTokens = asNumber(obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.thinking_tokens ?? obj?.reasoningTokens);
+  const outputDetails = asRecord(obj?.completion_tokens_details) ?? asRecord(obj?.output_tokens_details);
+  const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens ?? obj?.promptTokens);
+  const outputTokens = asNumber(obj?.output_tokens ?? obj?.output ?? obj?.completion_tokens ?? obj?.outputTokens ?? obj?.completionTokens);
+  const reasoningTokens = asNumber(
+    obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.thinking_tokens
+    ?? obj?.reasoningTokens ?? obj?.thoughtTokens ?? obj?.thought_tokens ?? obj?.thoughtsTokenCount
+    ?? obj?.reasoning
+    ?? outputDetails?.reasoning_tokens ?? outputDetails?.reasoningTokens,
+  );
+  const rawTotal = asNumber(obj?.total_tokens ?? obj?.totalTokens ?? obj?.total);
+  const totalTokens = rawTotal !== undefined && rawTotal >= 0 ? rawTotal : undefined;
   const totalCost = costUsd ?? asNumber(asRecord(obj?.cost)?.total ?? obj?.total_cost_usd ?? obj?.costUsd);
   const usage: RunUsage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...extractCacheUsage(obj),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(totalCost !== undefined ? { costUsd: totalCost } : {}),
     ...(model ? { model } : {}),
   };
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
+const GENERIC_COMMAND_LABELS = new Set([
+  "运行命令",
+  "启动后台命令",
+  "后台命令",
+  "run command",
+  "shell",
+  "bash",
+]);
+
+function extractExplicitCommandIntent(rec?: Record<string, unknown>, fallbackLabel?: string): string {
+  const fromLabel = typeof rec?.label === "string" ? rec.label.replace(/\s+/g, " ").trim() : "";
+  if (fromLabel && !GENERIC_COMMAND_LABELS.has(fromLabel.toLowerCase())) return fromLabel;
+  const fromDesc = typeof rec?.description === "string" ? rec.description.replace(/\s+/g, " ").trim() : "";
+  if (fromDesc && !GENERIC_COMMAND_LABELS.has(fromDesc.toLowerCase())) return fromDesc;
+  const trimmedFallback = fallbackLabel?.replace(/\s+/g, " ").trim() ?? "";
+  if (
+    trimmedFallback
+    && !GENERIC_COMMAND_LABELS.has(trimmedFallback.toLowerCase())
+    && !trimmedFallback.startsWith("运行命令 · ")
+    && !trimmedFallback.startsWith("启动后台命令 · ")
+  ) {
+    return trimmedFallback;
+  }
+  return "";
+}
+
+export function isPlanToolName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "todo_list"
+    || lower === "todowrite"
+    || lower === "todo_write"
+    || lower === "plan"
+    || lower === "update_plan"
+    || lower.endsWith("__update_plan")
+    || lower.endsWith("__todowrite")
+    || lower.endsWith("__todo_write");
+}
+
+function isCommandLikeToolName(lower: string): boolean {
+  return lower === "command_execution"
+    || lower === "bash"
+    || lower === "run_shell_command"
+    || lower === "run_command"
+    || lower === "shell"
+    || lower === "execute"
+    || lower === "async_command_start"
+    || lower.endsWith("__async_command_start");
+}
+
 export function summarizeToolCallLabel(name: string, input?: unknown): string {
   const rec = typeof input === "string" ? asRecord(tryParseJson(input)) : asRecord(input);
   const lower = name.trim().toLowerCase();
 
-  if (lower === "command_execution" || lower === "bash" || lower === "run_shell_command"
-    || lower === "run_command" || lower === "shell" || lower === "execute") {
+  if (isCommandLikeToolName(lower)) {
+    const intent = extractExplicitCommandIntent(rec);
+    if (intent) return truncateText(intent, 84);
     const cmd = typeof rec?.command === "string" ? unwrapShellCommand(rec.command)
       : typeof rec?.cmd === "string" ? unwrapShellCommand(rec.cmd) : "";
     if (cmd) return truncateText(cmd.split(/\r?\n/)[0]!.trim(), 84);
-    const desc = typeof rec?.description === "string" ? rec.description.trim() : "";
-    if (desc) return truncateText(desc, 84);
-    return "运行命令";
+    return lower.includes("async_command_start") ? "启动后台命令" : "运行命令";
+  }
+
+  if (lower === "wakeup_watch_create" || lower.endsWith("__wakeup_watch_create")) {
+    const label = typeof rec?.label === "string" ? rec.label.replace(/\s+/g, " ").trim() : "";
+    return label ? `监听 · ${truncateText(label, 64)}` : "创建异步监听";
   }
 
   if (lower === "file_change") {
@@ -1850,15 +2096,26 @@ export function classifyToolExecution(
   const parsedOutput = asRecord(tryParseJson(tool.output));
   const order = tool.order ?? fallbackOrder;
 
-  // 1. Command execution
-  if (lower === "command_execution" || lower === "bash" || lower === "run_shell_command"
-    || lower === "run_command" || lower === "shell" || lower === "execute") {
+  // 1. Command execution (including async_command_start)
+  if (isCommandLikeToolName(lower)) {
     const rawCmd = typeof parsedInput?.command === "string" ? parsedInput.command
       : typeof parsedInput?.cmd === "string" ? parsedInput.cmd
-        : (tool.label ?? "");
+        : "";
     const cleanCmd = rawCmd ? unwrapShellCommand(rawCmd) : "";
-    const exitCode = asNumber(parsedInput?.exit_code ?? parsedOutput?.exit_code);
-    const title = cleanCmd ? truncateText(cleanCmd.split(/\r?\n/)[0]!.trim(), 96) : "运行命令";
+    const jobRec = asRecord(parsedOutput?.job);
+    const exitCode = asNumber(
+      parsedInput?.exit_code
+      ?? parsedOutput?.exit_code
+      ?? parsedOutput?.exitCode
+      ?? jobRec?.exitCode
+      ?? jobRec?.exit_code,
+    );
+    const explicitIntent = extractExplicitCommandIntent(parsedInput, cleanCmd ? undefined : tool.label);
+    const title = explicitIntent
+      ? truncateText(explicitIntent, 96)
+      : cleanCmd
+        ? truncateText(cleanCmd.split(/\r?\n/)[0]!.trim(), 96)
+        : (tool.label?.trim() || (lower.includes("async_command_start") ? "启动后台命令" : "运行命令"));
     return {
       id: `tool-${tool.id}`,
       kind: "command",
@@ -2014,9 +2271,9 @@ export function classifyToolExecution(
   }
 
   // 5. Plan / checklist
-  if (lower === "todo_list" || lower === "todowrite" || lower === "todo_write" || lower === "plan" || lower === "update_plan") {
+  if (isPlanToolName(lower)) {
     const planItems = normalizePlanItems(
-      parsedOutput?.items ?? parsedOutput?.todos ?? parsedInput?.todos ?? parsedInput?.items,
+      parsedOutput?.items ?? parsedOutput?.plan ?? parsedOutput?.todos ?? parsedInput?.plan ?? parsedInput?.todos ?? parsedInput?.items,
     );
     const doneCount = planItems.filter((item) => item.status === "completed").length;
     const title = planItems.length > 0
@@ -2855,4 +3112,201 @@ export function summarizeExecutionTrace(
   }
   if (durationPart) parts.push(durationPart);
   return parts.join(" · ");
+}
+
+export interface TraceDigestToolRow {
+  id: string;
+  name: string;
+  label?: string | null;
+  status: ToolExecution["status"];
+  input?: string | null;
+  output?: string | null;
+  error?: string | null;
+}
+
+/**
+ * Builds a compact, zero-LLM summary digest from a run's tool executions so paged
+ * thread rows and autonomous timelines can show real command/action labels without
+ * fetching full trace payloads.
+ */
+export function buildRunTraceDigest(
+  tools: readonly TraceDigestToolRow[],
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
+): RunTraceDigest | undefined {
+  if (!tools.length) return undefined;
+
+  let commandCount = 0;
+  let fileChangeCount = 0;
+  let fileReadCount = 0;
+  let webSearchCount = 0;
+  let otherToolCount = 0;
+
+  const primaryHighlights: string[] = [];
+  const secondaryHighlights: string[] = [];
+  const seenHighlights = new Set<string>();
+  let activeLabel: string | undefined;
+  let failedLabel: string | undefined;
+  let failedExitCode: number | undefined;
+  let latestPlan: RunTraceDigestPlanItem[] | undefined;
+
+  const pushHighlight = (bucket: string[], raw: string) => {
+    const clean = raw.replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    const short = truncateText(clean, 40);
+    const key = short.toLowerCase();
+    if (seenHighlights.has(key) || bucket.length >= 4) return;
+    seenHighlights.add(key);
+    bucket.push(short);
+  };
+
+  for (let i = 0; i < tools.length; i += 1) {
+    const row = tools[i]!;
+    if (row.name === INTERNAL_OVERVIEW_TOOL) continue;
+    const toolExec: ToolExecution = {
+      id: row.id,
+      name: row.name,
+      ...(row.label ? { label: row.label } : {}),
+      status: row.status,
+      ...(row.input ? { input: row.input } : {}),
+      ...(row.output ? { output: row.output } : {}),
+      ...(row.error ? { error: row.error } : {}),
+    };
+    const step = classifyToolExecution(toolExec, i, tr);
+    const lower = row.name.trim().toLowerCase();
+
+    if (step.status === "running") {
+      activeLabel = truncateText(step.title.replace(/\s+/g, " ").trim(), 48);
+    }
+
+    if (step.status === "failed" && !failedLabel && step.kind !== "plan") {
+      failedLabel = truncateText(step.title.replace(/\s+/g, " ").trim(), 44);
+      if (typeof step.exitCode === "number" && Number.isFinite(step.exitCode)) {
+        failedExitCode = step.exitCode;
+      }
+    }
+
+    switch (step.kind) {
+      case "command":
+        commandCount += 1;
+        pushHighlight(primaryHighlights, step.title);
+        break;
+      case "file_change":
+        fileChangeCount += step.files?.length || 1;
+        if (step.files?.length === 1) {
+          pushHighlight(secondaryHighlights, step.title);
+        }
+        break;
+      case "file_read":
+      case "image_view":
+        fileReadCount += 1;
+        break;
+      case "web_search":
+        webSearchCount += 1;
+        pushHighlight(secondaryHighlights, step.title);
+        break;
+      case "plan":
+        if (step.planItems && step.planItems.length > 0) {
+          latestPlan = step.planItems.map((it) => ({ text: it.text, status: it.status }));
+        }
+        break;
+      case "mcp":
+      case "tool":
+      case "media_gen":
+        otherToolCount += 1;
+        if (
+          lower === "wakeup_watch_create"
+          || lower.endsWith("__wakeup_watch_create")
+          || step.kind === "media_gen"
+        ) {
+          pushHighlight(primaryHighlights, step.title);
+        } else {
+          pushHighlight(secondaryHighlights, step.title);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  const totalActions = commandCount + fileChangeCount + fileReadCount + webSearchCount + otherToolCount;
+  if (totalActions === 0 && !latestPlan?.length && !activeLabel && !failedLabel) {
+    return undefined;
+  }
+
+  const highlights = [...primaryHighlights, ...secondaryHighlights].slice(0, 3);
+  return {
+    commandCount,
+    fileChangeCount,
+    fileReadCount,
+    webSearchCount,
+    otherToolCount,
+    highlights,
+    ...(activeLabel ? { activeLabel } : {}),
+    ...(failedLabel ? { failedLabel } : {}),
+    ...(failedExitCode !== undefined ? { failedExitCode } : {}),
+    ...(latestPlan?.length ? { latestPlan } : {}),
+  };
+}
+
+/**
+ * Formats a compact one-line execution summary from a `RunTraceDigest` for collapsed
+ * trace triggers, replacing opaque "查看执行过程" placeholders with concrete action info.
+ */
+export function summarizeRunTraceDigest(
+  digest: RunTraceDigest | undefined,
+  tr: ExecutionTraceTranslator = defaultTraceTranslator,
+): string | undefined {
+  if (!digest) return undefined;
+
+  const countParts: string[] = [];
+  if (digest.commandCount > 0) {
+    countParts.push(tr(`${digest.commandCount} 条命令`, `${digest.commandCount} cmd${digest.commandCount === 1 ? "" : "s"}`));
+  }
+  if (digest.fileChangeCount > 0) {
+    countParts.push(tr(`改 ${digest.fileChangeCount} 文件`, `${digest.fileChangeCount} edit${digest.fileChangeCount === 1 ? "" : "s"}`));
+  }
+  if (digest.fileReadCount > 0 && countParts.length < 2) {
+    countParts.push(tr(`读 ${digest.fileReadCount} 处`, `${digest.fileReadCount} read${digest.fileReadCount === 1 ? "" : "s"}`));
+  }
+  if (digest.webSearchCount > 0 && countParts.length < 2) {
+    countParts.push(tr(`${digest.webSearchCount} 次搜索`, `${digest.webSearchCount} search${digest.webSearchCount === 1 ? "" : "es"}`));
+  }
+  if (digest.otherToolCount > 0 && countParts.length < 2) {
+    countParts.push(tr(`${digest.otherToolCount} 工具`, `${digest.otherToolCount} tool${digest.otherToolCount === 1 ? "" : "s"}`));
+  }
+
+  const totalActions =
+    digest.commandCount
+    + digest.fileChangeCount
+    + digest.fileReadCount
+    + digest.webSearchCount
+    + digest.otherToolCount;
+
+  if (digest.failedLabel) {
+    const label = truncateText(digest.failedLabel, 32);
+    if (digest.failedExitCode !== undefined) {
+      return tr(`${label} · 退出码 ${digest.failedExitCode}`, `${label} · exit ${digest.failedExitCode}`);
+    }
+    return tr(`${label} 失败`, `${label} failed`);
+  }
+
+  const lead = digest.highlights[0] ? truncateText(digest.highlights[0], 34) : "";
+  if (lead) {
+    if (totalActions <= 1) return lead;
+    if (countParts.length > 0) {
+      return `${lead} · ${countParts.slice(0, 2).join(" / ")}`;
+    }
+    return lead;
+  }
+
+  if (countParts.length > 0) {
+    return countParts.join(" · ");
+  }
+
+  if (digest.latestPlan?.length) {
+    const done = digest.latestPlan.filter((it) => it.status === "completed").length;
+    return tr(`更新计划 (${done}/${digest.latestPlan.length})`, `Plan (${done}/${digest.latestPlan.length})`);
+  }
+
+  return undefined;
 }

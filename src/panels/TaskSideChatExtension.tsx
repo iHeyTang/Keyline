@@ -3,10 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   ActiveAsyncCommandSummary,
   ActiveWakeupWatchSummary,
@@ -23,7 +25,6 @@ import type {
   TaskProject,
   WorkspaceFileEntry,
 } from "../../packages/agent/protocol.ts";
-import { extractMentionTokens, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   applyPlaybookVariables,
   BUILTIN_SLASH_COMMANDS,
@@ -42,6 +43,8 @@ import {
   type ApprovalResolveOutcome,
 } from "../shared/approval-presentation.ts";
 import { useI18n } from "../shared/i18n";
+import { applyPrefillFocusToComposer } from "../shared/composer-prefill";
+import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
@@ -57,11 +60,14 @@ import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { ChatTurnRow } from "./ChatTurnRow";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
-import type { ConversationSidebarExtension } from "./ConversationSidebar";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
+import {
+  SidebarExtensionGlyph,
+  type ConversationSidebarExtension,
+} from "./ConversationSidebar";
 import { formatRelativeDay } from "./DocumentSidebar";
 import type { CliLogEntry } from "./PaperclipViews";
-import { PartnerAvatar } from "./PartnerAvatar";
-import { emptyAgentDraft, type AgentDraft } from "./agent-draft";
+import { addAgentDraftQuote, emptyAgentDraft, type AgentDraft } from "./agent-draft";
 import type { ToolImageTarget } from "./agent-image";
 import type { WorkbenchSource } from "./workbench-context";
 import { encodeDraftAttachments } from "./workspace-window-helpers";
@@ -112,6 +118,7 @@ export interface UseTaskSideChatExtensionOptions {
   onTriggerWakeupWatchNow?: (watchId: string) => Promise<void> | void;
   onBindSideChatTab?: (tabId: string, channelId: string | null, title?: string) => void;
   onReferenceToMainTask: (text: string) => void;
+  onQuoteSelectionToMainTask?: (quote: { text: string; sourceLabel?: string; includeSourceInPrompt?: boolean }) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
 }
 
@@ -125,10 +132,9 @@ interface SideChatTabRuntimeMeta {
 }
 
 interface SideChatTabActionHandle {
-  toggleHistory: () => void;
   startFresh: () => void;
   resetSession: () => void;
-  escape: () => boolean;
+  archiveChannel: (targetId: string) => void;
 }
 
 const EMPTY_RUN_MESSAGES: Snapshot["messages"] = [];
@@ -158,7 +164,20 @@ function errorText(failure: unknown, fallback: string): string {
   return msg.trim() || fallback;
 }
 
-function formatReferenceQuote(partnerName: string, text: string): string {
+function formatSideChatSourceLabel(title: string | null | undefined, baseLabel: string): string {
+  const cleanTitle = title?.trim();
+  if (
+    !cleanTitle
+    || cleanTitle === "侧边聊天"
+    || cleanTitle === "Side Chat"
+    || cleanTitle === baseLabel
+  ) {
+    return baseLabel;
+  }
+  return `${baseLabel} · ${cleanTitle}`;
+}
+
+function formatReferenceQuote(sourceLabel: string, text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
   const clipped = trimmed.length > 1800 ? `${trimmed.slice(0, 1800).trimEnd()}\n…` : trimmed;
@@ -166,7 +185,7 @@ function formatReferenceQuote(partnerName: string, text: string): string {
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n");
-  return `【来自侧边聊天 · ${partnerName}】\n${quoted}\n\n`;
+  return `【${sourceLabel}】\n${quoted}\n\n`;
 }
 
 function sideChatDraftKey(matterId: string, channelId: string | null, tabKey: string): string {
@@ -185,16 +204,245 @@ function HistoryClockGlyph() {
 function NewSideChatGlyph() {
   return (
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M8 3.2v9.6M3.2 8h9.6" />
+      <path d="M12.5 9.2v3a1.3 1.3 0 0 1-1.3 1.3H3.8a1.3 1.3 0 0 1-1.3-1.3V4.8a1.3 1.3 0 0 1 1.3-1.3h3" />
+      <path d="M11.6 2.7a1.25 1.25 0 0 1 1.77 1.77L8.1 9.74l-2.35.58.58-2.35 5.27-5.27Z" />
     </svg>
   );
 }
 
-function ChevronDownMiniGlyph() {
+interface SideChatHeaderActionsProps {
+  tabKey: string;
+  open: boolean;
+  active: boolean;
+  usesExternalHeader: boolean;
+  boundChannelId: string | null;
+  channels: readonly Channel[];
+  workspaceApprovals?: readonly ApprovalRequest[];
+  historyOpen: boolean;
+  onHistoryOpenChange: (open: boolean) => void;
+  onRefreshChannels: () => void;
+  onSelectChannel: (channel: Channel) => void;
+  onStartFresh: () => void;
+  onArchiveChannel: (channelId: string) => void;
+}
+
+function SideChatHeaderActions({
+  tabKey,
+  open,
+  active,
+  usesExternalHeader,
+  boundChannelId,
+  channels,
+  workspaceApprovals,
+  historyOpen,
+  onHistoryOpenChange,
+  onRefreshChannels,
+  onSelectChannel,
+  onStartFresh,
+  onArchiveChannel,
+}: SideChatHeaderActionsProps) {
+  const { tr } = useI18n();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({
+    top: 48,
+    left: 12,
+    width: 272,
+    maxHeight: 320,
+  });
+
+  const prevTabKeyRef = useRef(tabKey);
+  useEffect(() => {
+    if (prevTabKeyRef.current !== tabKey) {
+      prevTabKeyRef.current = tabKey;
+      if (historyOpen) onHistoryOpenChange(false);
+    }
+  }, [tabKey, historyOpen, onHistoryOpenChange]);
+
+  useEffect(() => {
+    if ((!open || !active) && historyOpen) {
+      onHistoryOpenChange(false);
+    }
+  }, [open, active, historyOpen, onHistoryOpenChange]);
+
+  const updatePosition = useCallback(() => {
+    const anchor = triggerRef.current;
+    if (!anchor || typeof window === "undefined") return;
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(272, Math.max(220, window.innerWidth - 24));
+    const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+    const top = Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 180));
+    const maxHeight = Math.max(160, Math.min(340, window.innerHeight - top - 16));
+    setPosition({ top, left, width, maxHeight });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!historyOpen) return;
+    updatePosition();
+  }, [historyOpen, updatePosition]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      onHistoryOpenChange(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onHistoryOpenChange(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const handleResize = () => updatePosition();
+    const handleBlur = () => onHistoryOpenChange(false);
+
+    document.addEventListener("mousedown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("resize", handleResize);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [historyOpen, onHistoryOpenChange, updatePosition]);
+
+  const btnClass = usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn";
+  const historyLabel = tr("本任务的侧边聊天历史", "Side chat history for this task");
+
   return (
-    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4.2 6.2 8 10l3.8-3.8" />
-    </svg>
+    <>
+      {boundChannelId && (
+        <Tooltip content={tr("开启新的侧边聊天", "Start a new side chat")} placement="down" renderAnchor={(props) => (
+          <button
+            {...props}
+            type="button"
+            className={btnClass}
+            aria-label={tr("开启新的侧边聊天", "Start a new side chat")}
+            onClick={() => {
+              onHistoryOpenChange(false);
+              onStartFresh();
+            }}
+          >
+            <NewSideChatGlyph />
+          </button>
+        )} />
+      )}
+
+      <Tooltip content={historyLabel} placement="down" renderAnchor={(props) => (
+        <button
+          {...props}
+          ref={triggerRef}
+          type="button"
+          className={btnClass}
+          data-has-count={channels.length > 0 ? "true" : undefined}
+          data-active={historyOpen || undefined}
+          aria-label={historyLabel}
+          aria-haspopup="menu"
+          aria-expanded={historyOpen}
+          onClick={() => {
+            if (!historyOpen) onRefreshChannels();
+            onHistoryOpenChange(!historyOpen);
+          }}
+        >
+          <HistoryClockGlyph />
+          {channels.length > 0 && <span className="pp-topbar-icon-count">{channels.length}</span>}
+        </button>
+      )} />
+
+      {historyOpen && typeof document !== "undefined" && createPortal(
+        <div
+          ref={popoverRef}
+          className="pp-sidechat-popover pp-sidechat-popover-portal"
+          role="menu"
+          aria-label={tr("本任务侧边聊天", "Task side chats")}
+          style={{
+            top: position.top,
+            left: position.left,
+            width: position.width,
+            maxHeight: position.maxHeight,
+          }}
+        >
+          <div className="pp-sidechat-popover-head">
+            <span>{tr("本任务侧边聊天", "Task side chats")}</span>
+            <button
+              type="button"
+              className="pp-sidechat-popover-new"
+              onClick={() => {
+                onHistoryOpenChange(false);
+                onStartFresh();
+              }}
+            >
+              + {tr("新对话", "New")}
+            </button>
+          </div>
+          {channels.length === 0 ? (
+            <div className="pp-sidechat-popover-empty">
+              {tr("暂无历史记录，发一条消息即可开始。", "No history yet. Send a message to start.")}
+            </div>
+          ) : (
+            <div className="pp-sidechat-popover-list">
+              {channels.map((ch) => {
+                const isCurrent = ch.id === boundChannelId;
+                const chPending = workspaceApprovals
+                  ? selectChannelPendingApprovals(workspaceApprovals, ch.id).length
+                  : 0;
+                return (
+                  <div
+                    key={ch.id}
+                    className="pp-sidechat-history-row"
+                    data-active={isCurrent || undefined}
+                  >
+                    <button
+                      type="button"
+                      className="pp-sidechat-history-main"
+                      onClick={() => {
+                        onHistoryOpenChange(false);
+                        onSelectChannel(ch);
+                      }}
+                    >
+                      <span className="pp-sidechat-history-icon" aria-hidden="true">
+                        <SidebarExtensionGlyph kind="sidechat" size={13} />
+                      </span>
+                      <span className="pp-sidechat-popover-copy">
+                        <strong>{ch.title}</strong>
+                        <small>
+                          {[
+                            chPending > 0 ? tr("{count} 待确认", "{count} pending", { count: chPending }) : "",
+                            formatRelativeDay(ch.lastActivityAt),
+                          ].filter(Boolean).join(" · ")}
+                        </small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="pp-sidechat-history-del"
+                      aria-label={tr("归档 {title}", "Archive {title}", { title: ch.title })}
+                      title={tr("移除", "Archive")}
+                      onClick={() => { onArchiveChannel(ch.id); }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 
@@ -225,7 +473,6 @@ interface TaskSideChatTabPaneProps {
   channels: readonly Channel[];
   onUpsertChannel: (channel: Channel) => void;
   onRemoveChannel: (channelId: string) => void;
-  onRefreshChannels: () => void;
   onBindChannel: (channelId: string | null, title?: string) => void;
   onReportMeta: (tabKey: string, meta: SideChatTabRuntimeMeta | null) => void;
   onRegisterHandle: (tabKey: string, handle: SideChatTabActionHandle | null) => void;
@@ -238,7 +485,10 @@ interface TaskSideChatTabPaneProps {
   onCheckWakeupWatchNow?: UseTaskSideChatExtensionOptions["onCheckWakeupWatchNow"];
   onTriggerWakeupWatchNow?: UseTaskSideChatExtensionOptions["onTriggerWakeupWatchNow"];
   onReferenceToMainTask: (text: string) => void;
+  onQuoteSelectionToMainTask?: (quote: { text: string; sourceLabel?: string; includeSourceInPrompt?: boolean }) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
+  pendingQuote?: { id: string; text: string; sourceLabel?: string } | null;
+  onConsumePendingQuote?: (id: string) => void;
 }
 
 function TaskSideChatTabPane({
@@ -268,7 +518,6 @@ function TaskSideChatTabPane({
   channels,
   onUpsertChannel,
   onRemoveChannel,
-  onRefreshChannels,
   onBindChannel,
   onReportMeta,
   onRegisterHandle,
@@ -281,7 +530,10 @@ function TaskSideChatTabPane({
   onCheckWakeupWatchNow,
   onTriggerWakeupWatchNow,
   onReferenceToMainTask,
+  onQuoteSelectionToMainTask,
   onCreateNewTask,
+  pendingQuote,
+  onConsumePendingQuote,
 }: TaskSideChatTabPaneProps) {
   const { tr } = useI18n();
 
@@ -339,12 +591,15 @@ function TaskSideChatTabPane({
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-  const [partnerMenuOpen, setPartnerMenuOpen] = useState(false);
-  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const [streamEl, setStreamEl] = useState<HTMLDivElement | null>(null);
+  const setStreamNode = useCallback((node: HTMLDivElement | null) => {
+    streamRef.current = node;
+    setStreamEl(node);
+  }, []);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const activeChannelIdRef = useRef<string | null>(boundChannelId);
@@ -624,6 +879,18 @@ function TaskSideChatTabPane({
     }
   }, [open, active, boundChannelId, orderedRuns.length]);
 
+  useEffect(() => {
+    if (!open || !active || !pendingQuote) return;
+    onConsumePendingQuote?.(pendingQuote.id);
+    setComposerDraft((prev) => addAgentDraftQuote(prev, {
+      text: pendingQuote.text,
+      sourceLabel: pendingQuote.sourceLabel,
+    }));
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, composerDraftStore.getSnapshot().text.length);
+    });
+  }, [open, active, pendingQuote, onConsumePendingQuote, setComposerDraft, composerDraftStore]);
+
   const handleStreamScroll = () => {
     const el = streamRef.current;
     if (!el) return;
@@ -671,24 +938,7 @@ function TaskSideChatTabPane({
       .catch(() => {});
   }, [onLoadLogs]);
 
-  const handleSelectPartner = useCallback(async (nextAgent: AgentProfile) => {
-    setPartnerMenuOpen(false);
-    setSelectedAgentId(nextAgent.id);
-    if (!boundChannelId) return;
-    try {
-      const updated = await invoke<Channel>("agent_workspace_rpc", {
-        method: "channel_update",
-        args: { id: boundChannelId, primaryAgentId: nextAgent.id },
-      });
-      onUpsertChannel(updated);
-    } catch (failure) {
-      setError(errorText(failure, tr("切换伙伴失败。", "Failed to switch partner.")));
-    }
-  }, [boundChannelId, onUpsertChannel, tr]);
-
   const handleStartFresh = useCallback(() => {
-    setHistoryMenuOpen(false);
-    setPartnerMenuOpen(false);
     setError("");
     setComposerDraft(emptyAgentDraft());
     onBindChannel(null);
@@ -721,40 +971,21 @@ function TaskSideChatTabPane({
   }, [boundChannelId, onBindChannel, onRemoveChannel, tr]);
 
   const actionsRef = useRef<SideChatTabActionHandle>({
-    toggleHistory: () => {},
     startFresh: () => {},
     resetSession: () => {},
-    escape: () => false,
+    archiveChannel: () => {},
   });
   actionsRef.current = {
-    toggleHistory: () => {
-      setPartnerMenuOpen(false);
-      setHistoryMenuOpen((prev) => {
-        if (!prev) onRefreshChannels();
-        return !prev;
-      });
-    },
     startFresh: handleStartFresh,
     resetSession: () => { void handleResetSession(); },
-    escape: () => {
-      if (partnerMenuOpen) {
-        setPartnerMenuOpen(false);
-        return true;
-      }
-      if (historyMenuOpen) {
-        setHistoryMenuOpen(false);
-        return true;
-      }
-      return false;
-    },
+    archiveChannel: (targetId) => { void handleArchiveChannel(targetId); },
   };
 
   useEffect(() => {
     onRegisterHandle(tabKey, {
-      toggleHistory: () => actionsRef.current.toggleHistory(),
       startFresh: () => actionsRef.current.startFresh(),
       resetSession: () => actionsRef.current.resetSession(),
-      escape: () => actionsRef.current.escape(),
+      archiveChannel: (targetId) => actionsRef.current.archiveChannel(targetId),
     });
     return () => onRegisterHandle(tabKey, null);
   }, [tabKey, onRegisterHandle]);
@@ -778,7 +1009,7 @@ function TaskSideChatTabPane({
           return;
         }
         if (parsed.command.kind === "mode") {
-          if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+          if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0 && !(submission.quotes?.length)) {
             setComposerDraft((current) => ({
               ...current,
               text: "",
@@ -810,7 +1041,7 @@ function TaskSideChatTabPane({
             description: parsed.skill.description,
           });
         }
-        if (!parsed.body && submission.attachments.length === 0) {
+        if (!parsed.body && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setComposerDraft((current) => ({
             ...current,
             text: "",
@@ -824,7 +1055,7 @@ function TaskSideChatTabPane({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -839,7 +1070,7 @@ function TaskSideChatTabPane({
     try {
       let targetChannelId = boundChannelId;
       if (!targetChannelId) {
-        const titleSource = bodyText.trim() || composedText.trim() || submission.attachments[0]?.name || "";
+        const titleSource = bodyText.trim() || submission.quotes?.[0]?.text || composedText.trim() || submission.attachments[0]?.name || "";
         const title = deriveSideChatTitleLocal(titleSource, tr("侧边聊天", "Side Chat"));
         const created = await invoke<Channel>("agent_workspace_rpc", {
           method: "channel_create",
@@ -859,10 +1090,6 @@ function TaskSideChatTabPane({
       }
 
       const attachments = await encodeDraftAttachments(submission.attachments);
-      const rawMentions = extractMentionTokens(composedText, activeAgents);
-      const mentions = activeAgents.length > 0
-        ? rawMentions.filter((token) => Boolean(resolveMentionToken(activeAgents, token)))
-        : rawMentions;
 
       setComposerDraft(emptyAgentDraft());
       await invoke("agent_send", {
@@ -872,7 +1099,7 @@ function TaskSideChatTabPane({
           attachments,
           channelId: targetChannelId,
           agentId: selectedAgent.id,
-          mentions,
+          mentions: [],
         },
       });
       await loadSnapshot(targetChannelId, true);
@@ -890,9 +1117,7 @@ function TaskSideChatTabPane({
     matterOrgId,
     matterId,
     matterWorkspacePath,
-    activeAgents,
     handleStartFresh,
-    handleResetSession,
     onUpsertChannel,
     onBindChannel,
     setComposerDraft,
@@ -951,184 +1176,25 @@ function TaskSideChatTabPane({
   ], [tr]);
 
   const hasRuns = orderedRuns.length > 0;
+  const sideChatQuoteSource = formatSideChatSourceLabel(
+    boundChannel?.title,
+    tr("来自侧边聊天", "From Side Chat"),
+  );
+  const taskContextLabel = [matterProjectName, matterTitle].filter(Boolean).join(" · ")
+    || tr("已关联当前任务", "Linked to current task");
+  const taskContextTooltip = [
+    matterTitle ? `${tr("关联主任务", "Linked task")}: ${matterTitle}` : "",
+    matterProjectName ? `${tr("项目", "Project")}: ${matterProjectName}` : "",
+    matterWorkspacePath ? `${tr("目录", "Workspace")}: ${matterWorkspacePath}` : "",
+  ].filter(Boolean).join("\n");
 
   return (
     <div
       className="pp-sidechat-pane pp-chat-main agent-view"
       data-compact-stream="true"
-      onClick={() => {
-        if (partnerMenuOpen) setPartnerMenuOpen(false);
-        if (historyMenuOpen) setHistoryMenuOpen(false);
-      }}
     >
-      {/* Top context bar: partner picker + attached task context + history */}
-      <div className="pp-sidechat-bar">
-        <div className="pp-sidechat-bar-left" onClick={(e) => e.stopPropagation()}>
-          {selectedAgent && (
-            <div className="pp-sidechat-popover-anchor">
-              <button
-                type="button"
-                className="pp-sidechat-partner-btn"
-                aria-expanded={partnerMenuOpen}
-                onClick={() => {
-                  setHistoryMenuOpen(false);
-                  setPartnerMenuOpen((v) => !v);
-                }}
-              >
-                <PartnerAvatar agent={selectedAgent} size="xs" animated={false} />
-                <span className="pp-sidechat-partner-name">{selectedAgent.name}</span>
-                <ChevronDownMiniGlyph />
-              </button>
-              {partnerMenuOpen && (
-                <div className="pp-sidechat-popover" role="menu" aria-label={tr("切换侧边聊天伙伴", "Switch side chat partner")}>
-                  <div className="pp-sidechat-popover-head">{tr("选择对话伙伴", "Choose partner")}</div>
-                  <div className="pp-sidechat-popover-list">
-                    {activeAgents.map((agent) => {
-                      const isCurrent = agent.id === selectedAgent.id;
-                      const isOwner = agent.id === ownerAgentId;
-                      return (
-                        <button
-                          key={agent.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isCurrent}
-                          className="pp-sidechat-popover-item"
-                          data-active={isCurrent || undefined}
-                          onClick={() => { void handleSelectPartner(agent); }}
-                        >
-                          <PartnerAvatar agent={agent} size="xs" animated={false} />
-                          <span className="pp-sidechat-popover-copy">
-                            <strong>{agent.name}</strong>
-                            <small>{agent.roleTitle || agent.description || tr("伙伴", "Partner")}</small>
-                          </span>
-                          {isOwner && (
-                            <span className="pp-sidechat-owner-tag">{tr("主任务", "Owner")}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <Tooltip
-            content={[
-              matterTitle ? `${tr("关联主任务", "Linked task")}: ${matterTitle}` : "",
-              matterProjectName ? `${tr("项目", "Project")}: ${matterProjectName}` : "",
-              matterWorkspacePath ? `${tr("目录", "Workspace")}: ${matterWorkspacePath}` : "",
-            ].filter(Boolean).join("\n")}
-            placement="down"
-            renderAnchor={(props) => (
-              <span {...props} className="pp-sidechat-context-pill">
-                <span className="pp-sidechat-context-dot" aria-hidden="true" />
-                <span>{matterProjectName || tr("已关联主任务", "Task linked")}</span>
-              </span>
-            )}
-          />
-        </div>
-
-        <div className="pp-sidechat-bar-right" onClick={(e) => e.stopPropagation()}>
-          <div className="pp-sidechat-popover-anchor">
-            <Tooltip content={tr("本任务的侧边聊天历史", "Side chat history for this task")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-sidechat-mini-btn"
-                data-active={historyMenuOpen || undefined}
-                onClick={() => actionsRef.current.toggleHistory()}
-              >
-                <HistoryClockGlyph />
-                {channels.length > 0 && <span className="pp-sidechat-mini-count">{channels.length}</span>}
-              </button>
-            )} />
-            {historyMenuOpen && (
-              <div className="pp-sidechat-popover pp-sidechat-popover-right" role="menu">
-                <div className="pp-sidechat-popover-head">
-                  <span>{tr("本任务侧边聊天", "Task side chats")}</span>
-                  <button
-                    type="button"
-                    className="pp-sidechat-popover-new"
-                    onClick={handleStartFresh}
-                  >
-                    + {tr("新对话", "New")}
-                  </button>
-                </div>
-                {channels.length === 0 ? (
-                  <div className="pp-sidechat-popover-empty">
-                    {tr("暂无历史记录，发一条消息即可开始。", "No history yet. Send a message to start.")}
-                  </div>
-                ) : (
-                  <div className="pp-sidechat-popover-list">
-                    {channels.map((ch) => {
-                      const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
-                      const isCurrent = ch.id === boundChannelId;
-                      const chPending = workspaceApprovals
-                        ? selectChannelPendingApprovals(workspaceApprovals, ch.id).length
-                        : 0;
-                      return (
-                        <div
-                          key={ch.id}
-                          className="pp-sidechat-history-row"
-                          data-active={isCurrent || undefined}
-                        >
-                          <button
-                            type="button"
-                            className="pp-sidechat-history-main"
-                            onClick={() => {
-                              setHistoryMenuOpen(false);
-                              onBindChannel(ch.id, ch.title);
-                            }}
-                          >
-                            {chAgent && <PartnerAvatar agent={chAgent} size="xs" animated={false} />}
-                            <span className="pp-sidechat-popover-copy">
-                              <strong>{ch.title}</strong>
-                              <small>
-                                {[
-                                  chPending > 0 ? tr("{count} 待确认", "{count} pending", { count: chPending }) : "",
-                                  chAgent?.name,
-                                  formatRelativeDay(ch.lastActivityAt),
-                                ].filter(Boolean).join(" · ")}
-                              </small>
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="pp-sidechat-history-del"
-                            aria-label={tr("归档 {title}", "Archive {title}", { title: ch.title })}
-                            title={tr("移除", "Archive")}
-                            onClick={() => { void handleArchiveChannel(ch.id); }}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {boundChannelId && (
-            <Tooltip content={tr("开启新的侧边聊天", "Start a new side chat")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-sidechat-mini-btn"
-                aria-label={tr("开启新的侧边聊天", "Start a new side chat")}
-                onClick={handleStartFresh}
-              >
-                <NewSideChatGlyph />
-              </button>
-            )} />
-          )}
-        </div>
-      </div>
-
       {/* Main-chat-parity conversation stream */}
-      <div ref={streamRef} className="agent-history pp-sidechat-stream" onScroll={handleStreamScroll}>
+      <div ref={setStreamNode} className="agent-history pp-sidechat-stream" onScroll={handleStreamScroll}>
         <div className="agent-history-inner pp-sidechat-stream-inner">
           {loadingSnapshot && !hasRuns ? (
             <div className="pp-sidechat-empty">
@@ -1136,16 +1202,24 @@ function TaskSideChatTabPane({
             </div>
           ) : !hasRuns ? (
             <div className="pp-sidechat-empty">
-              {selectedAgent && (
-                <div className="pp-sidechat-empty-avatar">
-                  <PartnerAvatar agent={selectedAgent} size="md" animated={false} />
-                </div>
-              )}
-              <div className="pp-sidechat-empty-title">
-                {selectedAgent
-                  ? tr("与 {name} 侧边讨论", "Side chat with {name}", { name: selectedAgent.name })
-                  : tr("侧边聊天", "Side Chat")}
+              <div className="pp-sidechat-empty-icon" aria-hidden="true">
+                <SidebarExtensionGlyph kind="sidechat" size={20} />
               </div>
+              <div className="pp-sidechat-empty-title">
+                {tr("围绕当前任务讨论", "Discuss this task")}
+              </div>
+              {(matterProjectName || matterTitle || matterWorkspacePath) && (
+                <Tooltip
+                  content={taskContextTooltip}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <span {...props} className="pp-sidechat-context-pill">
+                      <span className="pp-sidechat-context-dot" aria-hidden="true" />
+                      <span>{taskContextLabel}</span>
+                    </span>
+                  )}
+                />
+              )}
               <p className="pp-sidechat-empty-desc">
                 {tr(
                   "独立于主任务流，不阻塞主任务执行；自动带入当前任务与工作区上下文，回答可一键引用回主任务或转为新任务。",
@@ -1271,7 +1345,7 @@ function TaskSideChatTabPane({
                             className="pp-sidechat-action-btn"
                             onClick={() => {
                               onReferenceToMainTask(
-                                formatReferenceQuote(runAgent?.name ?? tr("伙伴", "Partner"), text),
+                                formatReferenceQuote(sideChatQuoteSource, text),
                               );
                             }}
                           >
@@ -1304,6 +1378,36 @@ function TaskSideChatTabPane({
         </div>
       </div>
 
+      <ConversationSelectionQuoteBar
+        container={streamEl}
+        disabled={!open || !active || !hasRuns}
+        primaryAction={{
+          label: tr("引用", "Quote"),
+          shortcutKey: "L",
+          onSelect: (quotedText) => {
+            setComposerDraft((prev) => addAgentDraftQuote(prev, { text: quotedText }));
+            requestAnimationFrame(() => {
+              applyPrefillFocusToComposer(composerRef.current, composerDraftStore.getSnapshot().text.length);
+            });
+          },
+        }}
+        secondaryAction={{
+          label: tr("引用回主任务", "Quote to Task"),
+          shortcutKey: "E",
+          onSelect: (quotedText) => {
+            if (onQuoteSelectionToMainTask) {
+              onQuoteSelectionToMainTask({
+                text: quotedText,
+                sourceLabel: sideChatQuoteSource,
+                includeSourceInPrompt: true,
+              });
+            } else {
+              onReferenceToMainTask(formatReferenceQuote(sideChatQuoteSource, quotedText));
+            }
+          },
+        }}
+      />
+
       {/* Live docks — exact parity with main conversation */}
       {boundChannelId && selectedAgent && (
         <CapabilityDock
@@ -1333,7 +1437,6 @@ function TaskSideChatTabPane({
             }}
             onOpenLink={onOpenLink}
             contextTitle={boundChannel?.title || matterTitle}
-            showAgentBadge
           />
         </div>
       )}
@@ -1403,7 +1506,7 @@ function TaskSideChatTabPane({
           returnOrgId={matterOrgId}
           currentAgentId={selectedAgent?.id}
           browserScopeId={boundChannelId ? `channel:${boundChannelId}` : `task:${matterId}`}
-          mentionAgents={activeAgents as AgentProfile[]}
+          mentionAgents={[]}
           mentionPartnerMap={agentsById}
           slashCommands={SIDECHAT_SLASH_COMMANDS}
           playbooks={playbooks}
@@ -1434,12 +1537,8 @@ function TaskSideChatTabPane({
           label={tr("侧边聊天消息", "Side chat message")}
           placeholder={
             !runningRun && activeAsyncCommands.some((c) => c.wakeOnComplete)
-              ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", {
-                  partner: selectedAgent?.name ?? tr("伙伴", "Partner"),
-                })
-              : selectedAgent
-                ? tr("向 {name} 提问，输入 / 唤起指令，@ 引用伙伴与文件…", "Ask {name} anything — / for commands, @ for partners & files…", { name: selectedAgent.name })
-                : tr("围绕当前任务随时提问或讨论…", "Ask anything about this task…")
+              ? tr("后台命令执行中，完成后自动续跑；也可随时发送新消息…", "Background command running; will resume automatically when done. You can still send a new message…")
+              : tr("围绕当前任务提问或讨论，输入 / 唤起指令，@ 引用文件或文档…", "Ask or discuss this task — / for commands, @ for files & docs…")
           }
           pending={sending}
           available={Boolean(selectedAgent && !sending && !runningRun)}
@@ -1509,6 +1608,7 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
   extension: ConversationSidebarExtension | null;
   channels: readonly Channel[];
   refreshChannels: () => void;
+  quoteToActiveTab: (quote: { text: string; sourceLabel?: string }) => void;
 } {
   const {
     enabled,
@@ -1541,13 +1641,25 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onTriggerWakeupWatchNow,
     onBindSideChatTab,
     onReferenceToMainTask,
+    onQuoteSelectionToMainTask,
     onCreateNewTask,
   } = options;
   const { tr } = useI18n();
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [tabMetaById, setTabMetaById] = useState<Record<string, SideChatTabRuntimeMeta>>({});
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+  const [pendingQuote, setPendingQuote] = useState<{ id: string; text: string; sourceLabel?: string } | null>(null);
   const handlesRef = useRef<Map<string, SideChatTabActionHandle>>(new Map());
+
+  const quoteToActiveTab = useCallback((quote: { text: string; sourceLabel?: string }) => {
+    if (!quote.text.trim()) return;
+    setPendingQuote({ id: crypto.randomUUID(), text: quote.text, sourceLabel: quote.sourceLabel });
+  }, []);
+
+  const consumePendingQuote = useCallback((id: string) => {
+    setPendingQuote((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
 
   const activeAgents = useMemo(
     () => agents.filter((a) => !a.archived && (!matterOrgId || !a.orgId || a.orgId === matterOrgId)),
@@ -1576,6 +1688,7 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
   useEffect(() => {
     setChannels([]);
     setTabMetaById({});
+    setHistoryMenuOpen(false);
     handlesRef.current.clear();
     if (enabled && matterId) {
       refreshChannels();
@@ -1645,14 +1758,6 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
         }
         return tab.title?.trim() || tr("侧边聊天", "Side Chat");
       },
-      renderTabIcon: (tab) => {
-        const meta = tabMetaById[tab.id];
-        const ch = tab.sideChatChannelId ? channelsById.get(tab.sideChatChannelId) : undefined;
-        const agentId = meta?.agentId ?? ch?.primaryAgentId ?? null;
-        const agent = agentId ? agentsById.get(agentId) : undefined;
-        if (!agent) return null;
-        return <PartnerAvatar agent={agent} size="xs" animated={false} />;
-      },
       resolveTabStatusDot: (tab) => {
         const meta = tabMetaById[tab.id];
         const chId = tab.sideChatChannelId ?? meta?.channelId;
@@ -1679,8 +1784,54 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
           locator: `sideChatChannelId: ${chId}`,
         };
       },
-      onTabEscape: (tab) => handlesRef.current.get(tab.id)?.escape() ?? false,
-      onEscape: () => handlesRef.current.get("default")?.escape() ?? false,
+      onTabEscape: () => {
+        if (historyMenuOpen) {
+          setHistoryMenuOpen(false);
+          return true;
+        }
+        return false;
+      },
+      onEscape: () => {
+        if (historyMenuOpen) {
+          setHistoryMenuOpen(false);
+          return true;
+        }
+        return false;
+      },
+      renderHeaderActions: ({ open, active, usesExternalHeader, tab }) => {
+        const tabKey = tab?.id ?? "default";
+        const boundChannelId = tab?.sideChatChannelId ?? tabMetaById[tabKey]?.channelId ?? null;
+        return (
+          <SideChatHeaderActions
+            tabKey={tabKey}
+            open={open}
+            active={active}
+            usesExternalHeader={usesExternalHeader}
+            boundChannelId={boundChannelId}
+            channels={channels}
+            workspaceApprovals={approvals}
+            historyOpen={historyMenuOpen}
+            onHistoryOpenChange={setHistoryMenuOpen}
+            onRefreshChannels={refreshChannels}
+            onSelectChannel={(ch) => {
+              if (tab) {
+                onBindSideChatTab?.(tab.id, ch.id, ch.title);
+              }
+            }}
+            onStartFresh={() => {
+              const handle = handlesRef.current.get(tabKey);
+              if (handle) {
+                handle.startFresh();
+              } else if (tab) {
+                onBindSideChatTab?.(tab.id, null);
+              }
+            }}
+            onArchiveChannel={(channelId) => {
+              handlesRef.current.get(tabKey)?.archiveChannel(channelId);
+            }}
+          />
+        );
+      },
       renderContent: ({ open, active, tab }) => {
         const tabKey = tab?.id ?? "default";
         return (
@@ -1712,7 +1863,6 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             channels={channels}
             onUpsertChannel={handleUpsertChannel}
             onRemoveChannel={handleRemoveChannel}
-            onRefreshChannels={refreshChannels}
             onBindChannel={(channelId, title) => {
               if (tab) {
                 onBindSideChatTab?.(tab.id, channelId, title);
@@ -1729,7 +1879,10 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             onCheckWakeupWatchNow={onCheckWakeupWatchNow}
             onTriggerWakeupWatchNow={onTriggerWakeupWatchNow}
             onReferenceToMainTask={onReferenceToMainTask}
+            onQuoteSelectionToMainTask={onQuoteSelectionToMainTask}
             onCreateNewTask={onCreateNewTask}
+            pendingQuote={pendingQuote}
+            onConsumePendingQuote={consumePendingQuote}
           />
         );
       },
@@ -1759,6 +1912,7 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     channels,
     channelsById,
     tabMetaById,
+    historyMenuOpen,
     handleUpsertChannel,
     handleRemoveChannel,
     refreshChannels,
@@ -1774,7 +1928,10 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onCheckWakeupWatchNow,
     onTriggerWakeupWatchNow,
     onReferenceToMainTask,
+    onQuoteSelectionToMainTask,
     onCreateNewTask,
+    pendingQuote,
+    consumePendingQuote,
     tr,
   ]);
 
@@ -1782,5 +1939,6 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     extension,
     channels,
     refreshChannels,
+    quoteToActiveTab,
   };
 }

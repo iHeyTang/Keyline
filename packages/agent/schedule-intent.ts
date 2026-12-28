@@ -154,7 +154,6 @@ function parse(store: AgentStore, current: TaskSchedule, raw: string): Change | 
   if (patch.enabled === current.enabled) delete patch.enabled;
   if (patch.onlyNotifyOnChange === !!current.onlyNotifyOnChange) delete patch.onlyNotifyOnChange;
   if (patch.toolGateMode === (current.toolGateMode ?? "always")) delete patch.toolGateMode;
-  if (patch.targetAgentId === current.targetAgentId) delete patch.targetAgentId;
   if (Object.keys(patch).length === 0) return;
   // A format change by itself (e.g. "改成只列异常项") may concern today's
   // report. Only intercept durable wording or an explicit schedule operation.
@@ -181,7 +180,7 @@ function localRule(store: AgentStore, orgId: string, id: string, projectId?: str
 function taskRule(store: AgentStore, orgId: string, taskId: string) {
   const root = store.background.findTask(taskId);
   if (!root || root.orgId !== orgId || root.taskKind !== "matter" || !root.scheduleId ||
-      root.partnerCreation || root.matterPhase !== "completed" || root.status !== "completed" ||
+      root.matterPhase !== "completed" || root.status !== "completed" ||
       !(root.disposition === "closed" || root.disposition === "needs_action") ||
       store.hasActiveMatterWork(root.id) || store.workspace.listApprovals({rootTaskId:root.id,status:"pending",limit:1}).length) return;
   if (root.channelId) {
@@ -238,7 +237,7 @@ function namedTurn(db: DatabaseSync, orgId:string, runId:string) {
     WHERE r.id=? AND c.org_id=? AND c.archived=0 AND c.kind='direct' AND r.background_only=0
       AND r.rewound_at IS NULL AND r.parent_run_id IS NULL AND r.status='completed'
       AND m.sender_type='user' AND m.external_origin_json IS NULL AND m.attachments='[]' AND length(m.text) BETWEEN 1 AND 200
-      AND (r.foreground_task_id IS NULL OR (t.org_id=c.org_id AND t.partner_creation_json IS NULL
+      AND (r.foreground_task_id IS NULL OR (t.org_id=c.org_id
         AND t.matter_phase IS NOT 'cancelled' AND t.schedule_id IS NULL))
       AND NOT EXISTS (SELECT 1 FROM external_channel_links x WHERE x.channel_id=c.id)
       AND NOT EXISTS (SELECT 1 FROM approval_requests x WHERE x.run_id=r.id AND x.status='pending')

@@ -159,7 +159,7 @@ function read(store: AgentStore, args: Args, account: string, manager?: Connecto
   const detail: ScheduleRevisionDetail = {
     current, agents, projectName: project?.name, toolName: tool?.title, destination: notify?.destination,
     revision: opaque(key, scheduleConfigKey(current), records[0]?.id, notify?.hash, project?.name,
-      agents.find(a => a.id === current.targetAgentId), tool?.version, tool?.enabled),
+      agents[0], tool?.version, tool?.enabled),
     history: records.filter(v => identity(v.config) !== currentKey).map(({ destinationHash, ...item }) => item),
   };
   return { detail, records };
@@ -221,7 +221,6 @@ function patchSchedule(current: TaskSchedule, raw: unknown) {
   }
   if (patch.title !== undefined) next.title = assertText(patch.title, "定时任务名称", 320);
   if (patch.text !== undefined) next.text = assertText(patch.text, "执行要求", MAX_TEXT_BYTES, !!current.toolId);
-  if (patch.targetAgentId !== undefined) next.targetAgentId = assertId(patch.targetAgentId, "执行伙伴");
   if (patch.toolGateMode !== undefined) {
     if (!current.toolId || !["always", "on_change", "on_non_empty"].includes(patch.toolGateMode)) {
       throw new Error("请先选择可用的小工具，再设置分析条件。");
@@ -250,9 +249,6 @@ function prepare(
   if (sensitive(candidate)) throw new Error("配置中可能包含凭据，请先移除敏感内容。");
   const notify = route(store, candidate, manager);
   if (changed || candidate.enabled) {
-    if (candidate.targetAgentId && !agents.some(a => a.id === candidate.targetAgentId)) {
-      throw new Error("原执行伙伴已不可用，请重新选择。");
-    }
     if (candidate.channelId && candidate.channelId !== DEFAULT_CHANNEL_ID) {
       const ch = store.workspace.getChannel(candidate.channelId);
       if (ch.orgId !== candidate.orgId || ch.archived) throw new Error("原对话不可用，请检查定时设置。");

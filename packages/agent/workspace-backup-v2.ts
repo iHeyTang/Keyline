@@ -207,7 +207,14 @@ interface BackupV2WorkspacePayload {
     name: string;
     slug?: string;
     description: string;
+    icon?: string;
     color: string;
+    contextScopeMode?: TaskProject["contextScopeMode"];
+    linkedProjectIds?: string[];
+    linkedChannelIds?: string[];
+    runtimeProviderId?: string;
+    runtimeOverride?: Record<string, unknown>;
+    /** Legacy compatibility field from older backups; ignored on export. */
     defaultAgentId?: string;
     defaultCwd?: string;
     wikiDir?: string;
@@ -220,7 +227,6 @@ interface BackupV2WorkspacePayload {
     orgId?: string;
     name: string;
     slug?: string;
-    roleTitle?: string;
     description?: string;
     systemPrompt: string;
     runtimeProviderId?: string;
@@ -233,11 +239,8 @@ interface BackupV2WorkspacePayload {
     memoryMode?: AgentProfile["memoryMode"];
     mcpPolicy?: AgentProfile["mcpPolicy"];
     avatar?: AgentProfile["avatar"];
-    contextRules?: AgentProfile["contextRules"];
     skillIds?: string[];
     extensionIds?: string[];
-    monthlyBudgetUsd?: number;
-    isSecretary?: boolean;
   }>;
   memories: Array<{
     scope: string;
@@ -282,7 +285,6 @@ interface BackupV2WorkspacePayload {
       | "kind"
       | "slashSlug"
       | "defaultMode"
-      | "agentId"
       | "promptTemplate"
       | "autoSend"
       | "showInLauncher"
@@ -303,7 +305,6 @@ interface BackupV2WorkspacePayload {
       | "startsAt"
       | "timeZone"
       | "cadence"
-      | "targetAgentId"
       | "playbookId"
       | "toolId"
       | "toolInputJson"
@@ -328,7 +329,6 @@ interface BackupV2WorkspacePayload {
       | "playbookId"
       | "toolId"
       | "toolGateMode"
-      | "targetAgentId"
       | "enabled"
     >
   >;
@@ -347,7 +347,6 @@ interface BackupV2WorkspacePayload {
       | "pollIntervalSec"
       | "replyMode"
       | "promptTemplate"
-      | "targetAgentId"
       | "enabled"
     >
   >;
@@ -666,8 +665,13 @@ export async function collectWorkspaceBackupV2Entries(
       name: p.name,
       slug,
       description: p.description,
+      ...(p.icon ? { icon: p.icon } : {}),
       color: p.color,
-      ...(p.defaultAgentId ? { defaultAgentId: p.defaultAgentId } : {}),
+      ...(p.contextScopeMode ? { contextScopeMode: p.contextScopeMode } : {}),
+      ...(p.linkedProjectIds?.length ? { linkedProjectIds: [...p.linkedProjectIds] } : {}),
+      ...(p.linkedChannelIds?.length ? { linkedChannelIds: [...p.linkedChannelIds] } : {}),
+      ...(p.runtimeProviderId ? { runtimeProviderId: p.runtimeProviderId } : {}),
+      ...(p.runtimeOverride ? { runtimeOverride: sanitizeObject(p.runtimeOverride) as Record<string, unknown> } : {}),
       ...(p.defaultCwd ? { defaultCwd: normalizeHomePath(p.defaultCwd, home) } : {}),
       ...(p.wikiDir ? { wikiDir: normalizeHomePath(p.wikiDir, home) } : {}),
       ...(p.instructions ? { instructions: p.instructions } : {}),
@@ -710,7 +714,6 @@ export async function collectWorkspaceBackupV2Entries(
       ...(a.orgId ? { orgId: a.orgId } : {}),
       name: a.name,
       ...(a.slug ? { slug: a.slug } : {}),
-      ...(a.roleTitle ? { roleTitle: a.roleTitle } : {}),
       ...(a.description ? { description: a.description } : {}),
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
@@ -722,11 +725,8 @@ export async function collectWorkspaceBackupV2Entries(
       ...(a.memoryMode ? { memoryMode: a.memoryMode } : {}),
       ...(a.mcpPolicy ? { mcpPolicy: { ...a.mcpPolicy } } : {}),
       ...(a.avatar ? { avatar: sanitizeObject(a.avatar) as AgentProfile["avatar"] } : {}),
-      ...(a.contextRules ? { contextRules: sanitizeObject(a.contextRules) as AgentProfile["contextRules"] } : {}),
       ...(a.skillIds?.length ? { skillIds: [...a.skillIds] } : {}),
       ...(a.extensionIds?.length ? { extensionIds: [...a.extensionIds] } : {}),
-      ...(typeof a.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: a.monthlyBudgetUsd } : {}),
-      ...(a.isSecretary ? { isSecretary: true } : {}),
     };
   });
   counts.agents = agents.length;
@@ -808,7 +808,6 @@ export async function collectWorkspaceBackupV2Entries(
       kind: q.kind,
       ...(q.slashSlug ? { slashSlug: q.slashSlug } : {}),
       ...(q.defaultMode ? { defaultMode: q.defaultMode } : {}),
-      ...(q.agentId ? { agentId: q.agentId } : {}),
       ...(q.promptTemplate ? { promptTemplate: q.promptTemplate } : {}),
       autoSend: q.autoSend,
       showInLauncher: q.showInLauncher,
@@ -829,7 +828,6 @@ export async function collectWorkspaceBackupV2Entries(
     startsAt: s.startsAt,
     timeZone: s.timeZone,
     cadence: s.cadence,
-    ...(s.targetAgentId ? { targetAgentId: s.targetAgentId } : {}),
     ...(s.playbookId ? { playbookId: s.playbookId } : {}),
     ...(s.toolId ? { toolId: s.toolId } : {}),
     ...(s.toolInputJson ? { toolInputJson: s.toolInputJson } : {}),
@@ -855,7 +853,6 @@ export async function collectWorkspaceBackupV2Entries(
     ...(w.playbookId ? { playbookId: w.playbookId } : {}),
     ...(w.toolId ? { toolId: w.toolId } : {}),
     ...(w.toolGateMode ? { toolGateMode: w.toolGateMode } : {}),
-    ...(w.targetAgentId ? { targetAgentId: w.targetAgentId } : {}),
     enabled: w.enabled,
   }));
   counts.watchers = watchers.length;
@@ -873,7 +870,6 @@ export async function collectWorkspaceBackupV2Entries(
     pollIntervalSec: g.pollIntervalSec,
     replyMode: g.replyMode,
     promptTemplate: g.promptTemplate,
-    ...(g.targetAgentId ? { targetAgentId: g.targetAgentId } : {}),
     enabled: g.enabled,
   }));
   counts.githubWatchers = githubWatchers.length;
@@ -1581,11 +1577,17 @@ async function restoreParsedWorkspaceBackupV2(
     }
   }
 
-  // 4. Agents (with full policy, avatar, skills, extensions, MCP ids)
+  // 4. Agents (single-partner per org: fold legacy multi-partner backups onto the org's unique partner)
   const existingAgents: AgentProfile[] = [];
   for (const o of allTargetOrgs) existingAgents.push(...store.workspace.listAgents(true, o.id));
   const existingProviders = store.workspace.listProviders();
   const agentIdMap = new Map<string, string>();
+  const primaryByOrg = new Map<string, AgentProfile>();
+  for (const a of existingAgents) {
+    if (a.orgId && !primaryByOrg.has(a.orgId)) primaryByOrg.set(a.orgId, a);
+  }
+  const restoredPrimaryOrgIds = new Set<string>();
+  const incomingAgentsById = new Map((workspace.agents ?? []).map((a) => [a.id, a]));
 
   for (const agent of workspace.agents ?? []) {
     // The unscoped fallback is already seeded by AgentStore, never clone it into a personal chat.
@@ -1595,9 +1597,36 @@ async function restoreParsedWorkspaceBackupV2(
       continue;
     }
     const targetOrg = mapOrgId(agent.orgId);
-    const match = existingAgents.find(
-      (a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)),
-    );
+    const orgKey = targetOrg ?? "__default__";
+    const match = (targetOrg ? primaryByOrg.get(targetOrg) : undefined)
+      ?? existingAgents.find(
+        (a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)),
+      );
+    // If a legacy multi-partner backup has additional specialists for an org that already restored a partner,
+    // fold their skills & extensions onto that org's unique partner instead of creating a second partner.
+    if (restoredPrimaryOrgIds.has(orgKey) && match) {
+      agentIdMap.set(agent.id, match.id);
+      const mergedSkills = [...new Set([...(match.skillIds ?? []), ...(agent.skillIds ?? [])])];
+      const mergedExtensions = [...new Set([...(match.extensionIds ?? []), ...(agent.extensionIds ?? [])])];
+      if (
+        mergedSkills.length > (match.skillIds?.length ?? 0)
+        || mergedExtensions.length > (match.extensionIds?.length ?? 0)
+      ) {
+        try {
+          const updatedPrimary = store.workspace.upsertAgent({
+            id: match.id,
+            orgId: match.orgId,
+            name: match.name,
+            systemPrompt: match.systemPrompt,
+            ...(mergedSkills.length ? { skillIds: mergedSkills } : {}),
+            ...(mergedExtensions.length ? { extensionIds: mergedExtensions } : {}),
+          });
+          if (targetOrg) primaryByOrg.set(targetOrg, updatedPrimary);
+        } catch { /* ignore */ }
+      }
+      skipped += 1;
+      continue;
+    }
     const agentLogicalKey = logicalKeyForAgent(agent.name);
     const remoteAgentProj = canonicalAgentProjection(agent);
     if (match) {
@@ -1609,10 +1638,11 @@ async function restoreParsedWorkspaceBackupV2(
         localProj: canonicalAgentProjection(match),
         remoteProj: remoteAgentProj,
         remotePayload: agent as unknown as Record<string, unknown>,
-        canKeepBoth: true,
+        canKeepBoth: false,
       });
       if (action === "skip") {
         agentIdMap.set(agent.id, match.id);
+        restoredPrimaryOrgIds.add(orgKey);
         skipped += 1;
         continue;
       }
@@ -1652,7 +1682,6 @@ async function restoreParsedWorkspaceBackupV2(
         ...(match ? { id: match.id } : {}),
         ...(targetOrg ? { orgId: targetOrg } : {}),
         name: agent.name,
-        ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
         ...(agent.description ? { description: agent.description } : {}),
         systemPrompt: agent.systemPrompt,
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
@@ -1663,12 +1692,12 @@ async function restoreParsedWorkspaceBackupV2(
         ...(agent.memoryMode ? { memoryMode: agent.memoryMode } : {}),
         ...(agent.mcpPolicy ? { mcpPolicy: agent.mcpPolicy } : {}),
         ...(agent.avatar ? { avatar: agent.avatar } : {}),
-        ...(agent.contextRules ? { contextRules: agent.contextRules } : {}),
         ...(agent.skillIds?.length ? { skillIds: agent.skillIds } : {}),
         ...(agent.extensionIds?.length ? { extensionIds: agent.extensionIds } : {}),
-        ...(typeof agent.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: agent.monthlyBudgetUsd } : {}),
       });
       agentIdMap.set(agent.id, saved.id);
+      if (targetOrg) primaryByOrg.set(targetOrg, saved);
+      restoredPrimaryOrgIds.add(orgKey);
       if (!match) recordBaselineForNew(agentLogicalKey, remoteAgentProj);
       if (match) updated.agents += 1;
       else restored.agents += 1;
@@ -1715,13 +1744,24 @@ async function restoreParsedWorkspaceBackupV2(
               .map((rp) => expandHomePath(rp, home) ?? rp)
               .filter((rp) => !preserveLocalPaths || existsSync(rp))
             : undefined;
+        const legacyDefaultAgent = proj.defaultAgentId ? incomingAgentsById.get(proj.defaultAgentId) : undefined;
+        const spaceRuntimeProviderId = proj.runtimeProviderId ?? legacyDefaultAgent?.runtimeProviderId;
+        const validSpaceProviderId = spaceRuntimeProviderId && existingProviders.some((p) => p.id === spaceRuntimeProviderId)
+          ? spaceRuntimeProviderId
+          : undefined;
+        const spaceRuntimeOverride = proj.runtimeOverride
+          ?? (legacyDefaultAgent?.runtimeModel ? { model: legacyDefaultAgent.runtimeModel } : undefined);
         targetProject = store.workspace.upsertProject({
           ...(match ? { id: match.id } : {}),
           ...(targetOrg ? { orgId: targetOrg } : {}),
           name: proj.name,
           description: proj.description,
+          ...(proj.icon ? { icon: proj.icon } : {}),
           color: proj.color,
-          ...(mapAgentId(proj.defaultAgentId) ? { defaultAgentId: mapAgentId(proj.defaultAgentId) } : {}),
+          ...(proj.contextScopeMode ? { contextScopeMode: proj.contextScopeMode } : {}),
+          ...(proj.linkedChannelIds?.length ? { linkedChannelIds: proj.linkedChannelIds } : {}),
+          ...(validSpaceProviderId ? { runtimeProviderId: validSpaceProviderId } : {}),
+          ...(spaceRuntimeOverride ? { runtimeOverride: spaceRuntimeOverride } : {}),
           ...(resolvedProjCwd ? { defaultCwd: resolvedProjCwd } : {}),
           ...(resolvedWikiDir ? { wikiDir: resolvedWikiDir } : {}),
           ...(proj.instructions ? { instructions: proj.instructions } : {}),
@@ -1877,7 +1917,32 @@ async function restoreParsedWorkspaceBackupV2(
     }
   }
 
-  // 6. Unified Long-Term Memories (remapping agent:<oldId> -> agent:<newId>)
+  // Remap cross-space linkedProjectIds now that all Spaces exist
+  for (const proj of workspace.projects ?? []) {
+    if (!proj.linkedProjectIds?.length) continue;
+    const mappedSelfId = projectIdMap.get(proj.id);
+    if (!mappedSelfId) continue;
+    const mappedLinks = [...new Set(
+      proj.linkedProjectIds
+        .map((id) => projectIdMap.get(id) ?? id)
+        .filter((id) => id !== mappedSelfId && Boolean(store.workspace.findProject(id))),
+    )];
+    if (mappedLinks.length > 0) {
+      try {
+        const current = store.workspace.findProject(mappedSelfId);
+        if (current) {
+          store.workspace.upsertProject({
+            id: current.id,
+            orgId: current.orgId,
+            name: current.name,
+            linkedProjectIds: mappedLinks,
+          });
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  // 6. Unified Long-Term Memories (legacy agent:* memories migrate verbatim into global)
   const existingMemories = store.memory.list();
   const existingMemMap = new Map(existingMemories.map((m) => [`${m.scope}::${m.key.toLowerCase()}`, m]));
   for (const mem of workspace.memories ?? []) {
@@ -1885,9 +1950,7 @@ async function restoreParsedWorkspaceBackupV2(
     if (CREDENTIAL_IN_MEMORY.test(`${mem.key}\n${mem.value}`)) continue;
     let targetScope = mem.scope;
     if (targetScope.startsWith("agent:")) {
-      const oldId = targetScope.slice("agent:".length);
-      const mapped = agentIdMap.get(oldId);
-      if (mapped) targetScope = `agent:${mapped}`;
+      targetScope = "global";
     } else if (targetScope.startsWith("project:")) {
       const oldId = targetScope.slice("project:".length);
       const mapped = projectIdMap.get(oldId);
@@ -1968,7 +2031,6 @@ async function restoreParsedWorkspaceBackupV2(
         kind: pb.kind,
         slashSlug: pb.slashSlug,
         defaultMode: pb.defaultMode,
-        agentId: mapAgentId(pb.agentId),
         promptTemplate: pb.promptTemplate,
         autoSend: pb.autoSend,
         showInLauncher: pb.showInLauncher,
@@ -2156,7 +2218,6 @@ async function restoreParsedWorkspaceBackupV2(
         startsAt: Math.max(sched.startsAt, Date.now() + 3600_000),
         timeZone: sched.timeZone,
         cadence: sched.cadence,
-        ...(mapAgentId(sched.targetAgentId) ? { targetAgentId: mapAgentId(sched.targetAgentId) } : {}),
         ...(sched.playbookId && playbookIdMap.get(sched.playbookId) ? { playbookId: playbookIdMap.get(sched.playbookId) } : {}),
         ...(sched.toolId ? { toolId: sched.toolId } : {}),
         ...(sched.toolInputJson ? { toolInputJson: sched.toolInputJson } : {}),
@@ -2194,7 +2255,6 @@ async function restoreParsedWorkspaceBackupV2(
         ...(watcher.playbookId && playbookIdMap.get(watcher.playbookId) ? { playbookId: playbookIdMap.get(watcher.playbookId) } : {}),
         ...(watcher.toolId ? { toolId: watcher.toolId } : {}),
         ...(watcher.toolGateMode ? { toolGateMode: watcher.toolGateMode } : {}),
-        ...(mapAgentId(watcher.targetAgentId) ? { targetAgentId: mapAgentId(watcher.targetAgentId) } : {}),
       }, Date.now());
       if (disableIncomingAutomations || !watcher.enabled) store.background.setWatcherEnabled(created.id, false, Date.now());
       restored.watchers += 1;
@@ -2228,7 +2288,6 @@ async function restoreParsedWorkspaceBackupV2(
         pollIntervalSec: gh.pollIntervalSec,
         replyMode: gh.replyMode,
         promptTemplate: gh.promptTemplate,
-        ...(mapAgentId(gh.targetAgentId) ? { targetAgentId: mapAgentId(gh.targetAgentId) } : {}),
       }, Date.now());
       if (disableIncomingAutomations || !gh.enabled) store.background.setGitHubWatcherEnabled(created.id, false, Date.now());
       restored.githubWatchers += 1;

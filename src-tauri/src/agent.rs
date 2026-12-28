@@ -801,6 +801,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_sync_chats"
         | "connector_send_to_channel"
         | "connector_digest_now"
+        | "connector_channel_set_linked_projects"
         | "connector_channel_history_search"
         | "plugin_inspect"
         | "plugin_import"

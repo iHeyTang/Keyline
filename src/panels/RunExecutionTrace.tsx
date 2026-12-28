@@ -13,8 +13,10 @@ import {
   hasMeaningfulExecutionSteps,
   parseMediaToolStep,
   resolveNativeMediaEngineLabel,
+  resolveUsageBreakdown,
   stripAnsi,
   summarizeExecutionTrace,
+  summarizeRunTraceDigest,
   type ExecutionStep,
   type ExecutionStepImage,
   type ExecutionStepKind,
@@ -899,7 +901,15 @@ function TraceStepItem({
             {step.planItems.map((item, idx) => (
               <li key={`${idx}-${item.text}`} className="pp-trace-plan-row" data-state={item.status}>
                 <span className="pp-trace-plan-mark" aria-hidden="true">
-                  {item.status === "completed" ? "✓" : item.status === "in_progress" ? "●" : "○"}
+                  {item.status === "completed"
+                    ? "✓"
+                    : item.status === "in_progress"
+                      ? "●"
+                      : item.status === "blocked"
+                        ? "!"
+                        : item.status === "skipped"
+                          ? "–"
+                          : "○"}
                 </span>
                 <span>{item.text}</span>
               </li>
@@ -981,12 +991,22 @@ function TraceStepItem({
     && step.tool
     && step.tool.name === "web_search"
     && Boolean(step.tool.output || step.tool.outputDeferred);
+  const hasDistinctCommandLabel = Boolean(
+    step.kind === "command"
+    && step.command
+    && step.command.split(/\r?\n/)[0]!.trim() !== step.title.trim(),
+  );
+  const hasCommandDetail = Boolean(
+    step.kind === "command"
+    && step.command
+    && (step.command.includes("\n") || hasDistinctCommandLabel),
+  );
   const hasDetails = Boolean(
     hasRichWebSearch
     || (step.images && step.images.length > 0)
     || step.output?.trim()
     || step.error?.trim()
-    || (step.kind === "command" && step.command && step.command.includes("\n"))
+    || hasCommandDetail
     || (step.kind !== "command" && step.kind !== "file_change" && step.input?.trim()),
   );
 
@@ -995,8 +1015,8 @@ function TraceStepItem({
       <span className="pp-trace-glyph" aria-hidden="true">
         <StepGlyph kind={step.kind} mediaKind={step.mediaMeta?.kind} />
       </span>
-      <span className="pp-trace-row-text" data-mono={step.kind === "command" || undefined}>
-        {step.kind === "command" && <span className="pp-trace-dollar" aria-hidden="true">$</span>}
+      <span className="pp-trace-row-text" data-mono={(step.kind === "command" && !hasDistinctCommandLabel) || undefined}>
+        {step.kind === "command" && !hasDistinctCommandLabel && <span className="pp-trace-dollar" aria-hidden="true">$</span>}
         {step.title}
       </span>
       {step.subtitle && <span className="pp-trace-row-sub">{step.subtitle}</span>}
@@ -1043,8 +1063,8 @@ function TraceStepItem({
     } else if (step.kind === "command" || step.kind === "terminal") {
       detailNode = (
         <div className="pp-trace-output">
-          {step.command && step.command.includes("\n") && (
-            <pre className="pp-trace-pre pp-trace-pre-muted">{step.command}</pre>
+          {step.command && (step.command.includes("\n") || hasDistinctCommandLabel) && (
+            <pre className="pp-trace-pre pp-trace-pre-muted">{`$ ${step.command}`}</pre>
           )}
           {step.output?.trim() && <pre className="pp-trace-pre">{step.output.trim()}</pre>}
           {step.error?.trim() && (!step.output?.trim() || !step.output.includes(step.error)) && (
@@ -1331,14 +1351,14 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const usageLabel = useMemo(() => {
     const u = run.usage;
     if (!u) return "";
-    const total = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+    const total = resolveUsageBreakdown(u, provider?.preset ?? run.runtimeProviderId ?? (run.runtimeKind === "builtin_api" ? "keyline" : undefined)).effectiveTotalTokens;
     const parts: string[] = [];
     if (total > 0) parts.push(`${formatCompactTokens(total)} tok`);
     if (typeof u.costUsd === "number" && u.costUsd > 0) {
       parts.push(u.costUsd < 0.01 ? `$${u.costUsd.toFixed(4)}` : `$${u.costUsd.toFixed(2)}`);
     }
     return parts.join(" · ");
-  }, [run.usage]);
+  }, [run.usage, provider?.preset, run.runtimeProviderId, run.runtimeKind]);
 
   const effectiveRunForSummary = showLiveWorking
     ? (run.phase === "answer" ? { ...run, phase: "thinking" as const } : run)
@@ -1346,10 +1366,19 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   // In inline chat header, completed runs show elapsed duration in the footer and live answering
   // runs display their own ticking elapsed clock beside the disclosure button.
   const includeHeaderDuration = !headerLeading || showLiveWorking;
+  const deferredDigestSummary = canLoadTrace && !running && !deferredDetail
+    ? summarizeRunTraceDigest(run.traceDigest, tr)
+    : undefined;
+  const liveDeferredActiveSummary = showLiveWorking && !hasActiveStep && run.traceDigest?.activeLabel
+    ? (includeHeaderDuration && liveElapsedLabel
+        ? `${run.traceDigest.activeLabel} · ${liveElapsedLabel}`
+        : `${run.traceDigest.activeLabel}…`)
+    : undefined;
   const summaryText = showTraceTrigger
     ? (canLoadTrace && !running && !deferredDetail
-        ? tr("查看执行过程", "View execution trace")
-        : summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr }))
+        ? (deferredDigestSummary ?? tr("查看执行过程", "View execution trace"))
+        : (liveDeferredActiveSummary
+            ?? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr })))
     : "";
   const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];

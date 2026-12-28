@@ -42,7 +42,7 @@ function scope(account: string, schedule: TaskSchedule) {
 // Exclude the mutable run cursor, last result hashes and updatedAt, which also
 // change after a regular successful dispatch or delivery acknowledgement.
 function definition(s: TaskSchedule) {
-  return [s.id, s.orgId, s.createdAt, s.projectId, s.title, s.text, s.channelId, s.targetAgentId,
+  return [s.id, s.orgId, s.createdAt, s.projectId, s.title, s.text, s.channelId,
     s.workflowMode, s.requireApprovalOnWrite, s.playbookId, s.useSavedPrompt, s.variableValues,
     s.toolId, s.toolInputJson, s.notifyConnectorBindingId, s.notifyExternalChatId, s.packRuleId, s.setupRequired];
 }
@@ -51,7 +51,7 @@ export function scheduleEvidenceConfigKey(store: AgentStore, s: TaskSchedule) {
   const ws = store.workspace;
   const playbook = s.playbookId && !s.useSavedPrompt ? ws.findQuickActionByActionId(s.playbookId) : undefined;
   const tool = s.toolId ? ws.findTool(s.toolId) : undefined;
-  const agentId = s.targetAgentId ?? (s.channelId ? ws.getChannel(s.channelId).primaryAgentId : undefined);
+  const agentId = (s.channelId ? ws.getChannel(s.channelId).primaryAgentId : undefined) ?? ws.findPrimaryPartner(s.orgId)?.id;
   const agent = agentId ? ws.findAgent(agentId) : undefined;
   const binding = s.notifyConnectorBindingId ? store.connectors.getBinding(s.notifyConnectorBindingId) : undefined;
   const endpoint = s.notifyConnectorBindingId ? store.connectors.getEndpoint(binding?.endpointId ?? s.notifyConnectorBindingId) : undefined;

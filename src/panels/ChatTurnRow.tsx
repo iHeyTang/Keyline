@@ -4,8 +4,10 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
+  BackgroundTask,
   MatterDocument,
   MatterSummary,
+  PartnerCreationState,
   QuickAction,
   Run,
   RuntimeProviderRecord,
@@ -32,6 +34,7 @@ import { AgentRunError } from "./AgentRunError";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
 import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
 import { formatShortcutKey } from "../shared/platform-copy";
 import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
@@ -49,7 +52,6 @@ import {
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { parseChatSystemNotice, type ChatSystemNotice } from "../shared/chat-system-notice";
 import { useI18n } from "../shared/i18n";
@@ -196,8 +198,21 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
   const runAgentName = runAgent?.name ?? tr("伙伴", "Partner");
   const headerLeading = useMemo(
-    () => <strong className="pp-assistant-name">{runAgentName}</strong>,
-    [runAgentName],
+    () => (
+      <TurnAvatarWithEngine
+        agent={runAgent}
+        size="sm"
+        animated={run.status === "running"}
+        scene={run.status === "running" ? "thinking" : "idle"}
+        fallbackLabel="AI"
+        run={run}
+        provider={runProvider}
+        modelId={run.runtimeModel}
+        reasoningEffort={run.reasoningEffort}
+        canReanswer={false}
+      />
+    ),
+    [runAgent, run, runProvider],
   );
 
   const runDurationLabel = formatRunElapsedDuration(run, tr);
@@ -554,13 +569,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         text: msg.text,
                         isLatestReply: replyIdx === visibleReplies.length - 1,
                       })}
-                      {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
-                        <TurnDetailsButton
-                          run={run}
-                          provider={runProvider}
-                          agent={runAgent}
-                        />
-                      )}
                       {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
                         <Tooltip
                           content={tr("预览并确认以机器人身份发送到{platform}", "Preview and confirm sending as bot to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
@@ -650,8 +658,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
           {/* Inline Top-Level Matter Status Cards Spawned by Secretary Triage */}
           {runMatters.map((matter) => {
-            if (matter.task.partnerCreation && visibleReplies.some(({ text }) =>
-              text.includes(partnerCreationReply(matter.task.id, matter.task.partnerCreation?.replyRunId)))) return null;
+            const legacyPartnerCreation = (matter.task as BackgroundTask & { partnerCreation?: PartnerCreationState }).partnerCreation;
+            if (legacyPartnerCreation && visibleReplies.some(({ text }) =>
+              text.includes(partnerCreationReply(matter.task.id, legacyPartnerCreation.replyRunId)))) return null;
             const owner = agentsById.get(matter.ownerAgentId);
             const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
             return (
@@ -773,13 +782,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
           )}
           {visibleReplies.length === 0 && run.status !== "running" && (
             <div className="pp-assistant-foot">
-              <div className="pp-assistant-actions">
-                <TurnDetailsButton
-                  run={run}
-                  provider={runProvider}
-                  agent={runAgent}
-                />
-              </div>
               <div className="pp-msg-meta">
                 <time className="pp-msg-rel-time">
                   {formatRelativeDay(run.updatedAt || run.createdAt)}

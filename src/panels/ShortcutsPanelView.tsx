@@ -106,7 +106,6 @@ export function ShortcutsPanelView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
 
@@ -166,7 +165,6 @@ export function ShortcutsPanelView({
   const projectSectionOpen = Boolean(query.trim()) || projectGroupExpanded;
 
   const renderShortcutRow = (pb: QuickAction, index: number, total: number, showProjectBadge: boolean) => {
-    const pbAgent = pb.agentId ? agentsById.get(pb.agentId) : undefined;
     const pbProject = pb.projectId ? projectsById.get(pb.projectId) : undefined;
     const summary = summarizePlaybookCopy(pb);
     const extChip = pb.acceptsInput === "file" ? formatShortcutExtensionsChip(pb.acceptExtensions) : "";
@@ -270,9 +268,6 @@ export function ShortcutsPanelView({
                   >
                     {pb.matchUrlPatterns[0]}{pb.matchUrlPatterns.length > 1 ? ` +${pb.matchUrlPatterns.length - 1}` : ""}
                   </span>
-                )}
-                {pbAgent && (
-                  <span className="pp-auto-badge">{pbAgent.name}</span>
                 )}
                 {!pb.showInContext && (
                   <span className="pp-auto-status-chip">{tr("仅对话", "Chat Only")}</span>

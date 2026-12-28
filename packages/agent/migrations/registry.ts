@@ -4,6 +4,8 @@ import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-
 import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
+import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migration.ts";
+import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
 
@@ -52,10 +54,17 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         assignee_agent_id = COALESCE(assignee_agent_id, ?)
         WHERE channel_id IS NULL`)
         .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-      db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
-        target_agent_id = COALESCE(target_agent_id, ?)
-        WHERE channel_id IS NULL`)
-        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      const scheduleCols = db.prepare("PRAGMA table_info(task_schedules)").all() as Array<{ name: string }>;
+      if (scheduleCols.some((c) => c.name === "target_agent_id")) {
+        db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
+          target_agent_id = COALESCE(target_agent_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      } else {
+        db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID);
+      }
       const latestActivity = db.prepare("SELECT MAX(updated_at) AS latest FROM runs WHERE channel_id = ?")
         .get(DEFAULT_CHANNEL_ID) as { latest: number | null } | undefined;
       if (latestActivity?.latest) stores.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
@@ -524,6 +533,78 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         if ((remaining?.n ?? 0) === 0) {
           updateMatterToRecovery.run(fallbackSummary, rootId);
         }
+      }
+    },
+  },
+  {
+    version: 32,
+    name: "0032_single_partner_and_spaces",
+    mode: "fk_off_rebuild",
+    up({ db, now }) {
+      migrateToSinglePartnerAndSpaces(db, now);
+    },
+  },
+  {
+    version: 33,
+    name: "0033_repair_dangling_partner_refs",
+    mode: "fk_off_rebuild",
+    up({ db, now }) {
+      repairDanglingPartnerRefs(db, now);
+    },
+  },
+  {
+    version: 34,
+    name: "0034_task_runtime_model",
+    mode: "transactional",
+    up({ db }) {
+      if (!db.prepare("PRAGMA table_info(background_tasks)").all().some((c) => c.name === "runtime_model")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN runtime_model TEXT");
+      }
+    },
+  },
+  {
+    version: 35,
+    name: "0035_multi_engine_sessions_and_routing_meta",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      const hasCol = (table: string, col: string) => (
+        db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)
+      );
+      if (hasTable("background_tasks") && !hasCol("background_tasks", "runtime_routing_meta_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN runtime_routing_meta_json TEXT");
+      }
+      for (const table of ["folder_watchers", "github_watchers", "signal_flow_rules"] as const) {
+        if (!hasTable(table)) continue;
+        if (!hasCol(table, "runtime_provider_id")) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN runtime_provider_id TEXT`);
+        }
+        if (!hasCol(table, "runtime_override_json")) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN runtime_override_json TEXT`);
+        }
+      }
+      if (hasTable("channel_sessions")) {
+        db.exec(
+          "CREATE INDEX IF NOT EXISTS channel_sessions_provider_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, runtime_provider_id, status)",
+        );
+      }
+    },
+  },
+  {
+    version: 36,
+    name: "0036_matter_execution_plan",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      const hasCol = (table: string, col: string) => (
+        db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)
+      );
+      if (hasTable("background_tasks") && !hasCol("background_tasks", "execution_plan_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN execution_plan_json TEXT");
       }
     },
   },

@@ -74,7 +74,6 @@ function DeviceRow({ device, workstation, current, summary, actions }: {
           </span>
           <span>{formatPlatformLabel(device.platform)}</span>
           {summary?.activeOrgName && <span>{summary.activeOrgName}</span>}
-          {agentCount > 0 && <span>{tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}</span>}
           {!device.online && device.lastSeenAt > 0 && <span>{formatMobileTime(device.lastSeenAt)}</span>}
         </div>
         {workstation && summary && (
@@ -89,7 +88,7 @@ function DeviceRow({ device, workstation, current, summary, actions }: {
               <span className="m-engine-chip">{tr("{n} 个任务", "{n} tasks", { n: summary.matterCount })}</span>
             )}
             {summary.projectCount > 0 && (
-              <span className="m-engine-chip">{tr("{n} 个项目", "{n} projects", { n: summary.projectCount })}</span>
+              <span className="m-engine-chip">{tr("{n} 个空间", "{n} spaces", { n: summary.projectCount })}</span>
             )}
             {!device.online && summary.cachedAt && (
               <span className="m-pill is-muted">

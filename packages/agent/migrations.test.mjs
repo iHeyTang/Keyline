@@ -452,7 +452,6 @@ test("v18 adds durable partner creation to v17 without changing existing matter 
   const unregisterOldCleanup = onCleanup(() => old.close());
   const task = old.createBackgroundTask({ requestId: "v17-demo", title: "保留", text: "历史事项" });
   old.db.exec(`
-    ALTER TABLE background_tasks DROP COLUMN partner_creation_json;
     DELETE FROM schema_migrations WHERE version > 17;
     UPDATE schema_meta SET value='17' WHERE key='schema_version';
     PRAGMA user_version=17;
@@ -986,6 +985,55 @@ test("v31 upgrade cleans up persisted legacy root-failure escalation approvals i
     assert.equal(dagPending.length, 1);
     assert.equal(dagPending[0].id, dagApproval.id);
     assert.equal(upgraded.background.task(dagMatter.id).matterPhase, "needs_boss");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v36 upgrade adds execution_plan_json to background_tasks without disturbing existing matters", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v36-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const channel = before.workspace.listChannels()[0];
+  const agent = before.workspace.listAgents()[0];
+  const matter = before.background.createTask({
+    requestId: "v35-matter-1",
+    title: "老版本任务",
+    text: "继续推进",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  }, 1_000);
+  before.db.exec(`
+    ALTER TABLE background_tasks DROP COLUMN execution_plan_json;
+    DELETE FROM schema_migrations WHERE version > 35;
+    UPDATE schema_meta SET value = '35' WHERE key = 'schema_version';
+    PRAGMA user_version = 35;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 36).map((m) => m.version),
+    );
+    assert.equal(upgraded.background.task(matter.id).title, "老版本任务");
+    assert.equal(upgraded.background.task(matter.id).executionPlan, undefined);
+    const saved = upgraded.recordMatterExecutionPlanFromTool(matter.id, {
+      toolName: "update_plan",
+      input: JSON.stringify({ items: [{ step: "核查状态", status: "in_progress" }] }),
+      taskId: matter.id,
+      agentId: agent.id,
+      now: 2_000,
+    });
+    assert.equal(saved?.steps.length, 1);
+    assert.equal(upgraded.background.task(matter.id).executionPlan?.steps[0]?.title, "核查状态");
     assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     upgraded.close();

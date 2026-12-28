@@ -544,7 +544,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
       items.push({
         id: `rec:partner:${agent.id}`,
         title: agent.name,
-        subtitle: agent.roleTitle || tr("伙伴对话", "Partner Chat"),
+        subtitle: agent.description || tr("伙伴对话", "Partner Chat"),
         icon: "partners",
         onSelect: () => {
           onSelectBrowserPartner?.(agent);

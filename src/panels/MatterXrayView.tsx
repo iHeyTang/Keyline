@@ -24,10 +24,10 @@ import {
   matchReviewForTimelineItem,
   mergeLearningReceipts,
   normalizeLearningReceipt,
+  selectActiveParallelSubtasks,
   type LearningReceiptLike,
 } from "../shared/matter-review-learning";
 import {
-  IndependentVerifyButton,
   LearningReceiptStrip,
   QuietParallelSquadCard,
   ReviewVerdictActionBar,
@@ -54,7 +54,7 @@ import {
   type ComposerDocumentItem,
   type ComposerSkillItem,
 } from "../../packages/agent/composer-commands.ts";
-import { formatCompactTokens, formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import { formatCompactTokens, formatRunElapsedDuration, resolveUsageBreakdown } from "../../packages/agent/execution-trace.ts";
 import { computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem, resolveMatterRootTurnAgentId,
@@ -65,6 +65,7 @@ import {
   type MatterAutonomousWorkModel,
 } from "../shared/matter-autonomous-work";
 import { AutonomousWorkStepRow } from "./AutonomousWorkGroupRow";
+import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
 import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
@@ -75,7 +76,7 @@ import {
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { buildMatterGroupRoster } from "../shared/matter-group-members";
-import { addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { addAgentDraftQuote, addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
@@ -99,6 +100,8 @@ import {
 } from "../shared/running-send-mode";
 import { useRunningSendMode } from "../shared/use-running-send-mode";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
+import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider, type MatterNewTaskPrefill } from "./AgentSnippetCard";
@@ -191,7 +194,8 @@ import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
+import { EngineSwitchDivider, TurnAvatarWithEngine, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
+import { CrossEngineSubagentCard, isDelegatedCrossEngineTurn } from "./CrossEngineSubagentCard";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
@@ -203,7 +207,9 @@ import {
 } from "../shared/matter-queue-dock";
 import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
+import { resolveRuntimeInheritance, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
@@ -284,6 +290,7 @@ function matterRunSummaryToRun(
       usage: summary.usage,
       cliLogCount: summary.cliLogCount,
       traceCount: summary.traceCount,
+      ...(summary.traceDigest ? { traceDigest: summary.traceDigest } : {}),
       ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
       tools: summary.tools,
       ...(summary.mediaTools?.length ? { mediaTools: summary.mediaTools } : {}),
@@ -341,6 +348,7 @@ function matterRunSummaryToRun(
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
     traceCount: segment.traceCount !== undefined ? segment.traceCount : summary.traceCount,
+    ...(segment.window?.isTail && summary.traceDigest ? { traceDigest: summary.traceDigest } : {}),
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
     ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
@@ -637,6 +645,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   safetyOverrideMode,
   onSelectSafetyMode,
   onResetSafetyMode,
+  runtimeOverride,
+  onSelectRuntime,
+  onResetRuntime,
+  onOpenRuntimeSettings,
   browserSnapshot,
   onBrowserSnapshotChange,
   onOpenBrowserSettings,
@@ -708,7 +720,16 @@ export const MatterXrayView = memo(function MatterXrayView({
     instruction: string,
     attachments?: AgentDraftAttachment[],
     deliveryMode?: MatterInstructionDeliveryMode,
-    options?: { skipMentionFanout?: boolean },
+    options?: {
+      skipMentionFanout?: boolean;
+      contextMode?: "continue" | "clean";
+      autoReturn?: boolean;
+      oneShotRuntime?: {
+        runtimeProviderId: string;
+        runtimeModel?: string | null;
+        reasoningEffort?: RuntimeSelectionValue["reasoningEffort"];
+      };
+    },
   ) => Promise<void> | void;
   onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
@@ -728,7 +749,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
   onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
-  onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
+  onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string, opts?: TurnReanswerOptions) => Promise<void> | void;
   queueContext?: {
     currentIndex: number;
     total: number;
@@ -746,6 +767,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   safetyOverrideMode?: ExecutionSafetyMode | null;
   onSelectSafetyMode?: (mode: ExecutionSafetyMode) => void;
   onResetSafetyMode?: () => void;
+  runtimeOverride?: RuntimeSelectionValue | null;
+  onSelectRuntime?: (next: RuntimeSelectionValue) => void;
+  onResetRuntime?: () => void;
+  onOpenRuntimeSettings?: () => void;
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
@@ -788,8 +813,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const {
     store: instructionDraftStore,
     updateDraft: setInstructionDraft,
-    hasText: instructionHasText,
-    hasAttachments: instructionHasAttachments,
+    hasContent: instructionHasContent,
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
@@ -841,18 +865,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     return latest > 0 ? latest : null;
   }, [xray?.timeline]);
 
-  const handleTriggerIndependentVerify = useCallback(async (params: {
-    taskId: string;
-    reviewerAgentId?: string;
-    reviewerProviderId?: string;
-    focusPoints?: string;
-  }) => {
-    await invoke("agent_workspace_rpc", {
-      method: "matter_independent_verify",
-      args: params,
-    });
-    onRefresh(params.taskId);
-  }, [onRefresh]);
   const handleReviewVerdictAction = useCallback(async (params: {
     taskId: string;
     reviewId: string;
@@ -1847,6 +1859,18 @@ export const MatterXrayView = memo(function MatterXrayView({
     requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, merged.text.length));
   }, [instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen]);
 
+  const handleQuoteSelectionToMainTask = useCallback((quote: {
+    text: string;
+    sourceLabel?: string;
+    includeSourceInPrompt?: boolean;
+  }) => {
+    setInstructionDraft((prev) => addAgentDraftQuote(prev, quote));
+    taskSidebar.setFullscreen(false);
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, instructionDraftStore.getSnapshot().text.length);
+    });
+  }, [instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen]);
+
   const taskSideChatExt = useTaskSideChatExtension({
     enabled: !embedded && Boolean(matterId),
     matterId,
@@ -1878,8 +1902,19 @@ export const MatterXrayView = memo(function MatterXrayView({
     onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
     onBindSideChatTab: handleBindTaskSideChatTab,
     onReferenceToMainTask: handleReferenceFromSideChat,
+    onQuoteSelectionToMainTask: handleQuoteSelectionToMainTask,
     onCreateNewTask: onOpenNewTask,
   });
+
+  const handleQuoteSelectionToSideChat = useCallback((quotedText: string) => {
+    if (!taskSidebar.open || taskSidebar.activeExtensionId !== "sidechat") {
+      openTaskSideChatTab();
+    }
+    taskSideChatExt.quoteToActiveTab({
+      text: quotedText,
+      sourceLabel: tr("主任务", "Main Task"),
+    });
+  }, [taskSidebar.open, taskSidebar.activeExtensionId, openTaskSideChatTab, taskSideChatExt.quoteToActiveTab, tr]);
 
   useEffect(() => {
     if (embedded || !sideChatRevealRequest || !matterId) return;
@@ -2001,11 +2036,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskLauncherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
     const recs: SidebarLauncherRecommendation[] = [];
     for (const sc of taskSideChatExt.channels.slice(0, 2)) {
-      const scAgent = sc.primaryAgentId ? agentsById.get(sc.primaryAgentId) : undefined;
       recs.push({
         id: `rec:sidechat:${sc.id}`,
         title: sc.title,
-        subtitle: scAgent ? `${tr("侧边聊天", "Side Chat")} · ${scAgent.name}` : tr("侧边聊天", "Side Chat"),
+        subtitle: tr("侧边聊天", "Side Chat"),
         icon: "sidechat",
         onSelect: () => openTaskSideChatTab(sc.id, sc.title),
       });
@@ -2186,11 +2220,19 @@ export const MatterXrayView = memo(function MatterXrayView({
       return true;
     });
   }, [subtasks, pendingDecisions, foldedApprovals.approvalsByRunId, runsByTask]);
-  const foldableSubtaskIds = useMemo(
-    () => new Set(foldableSubtasks.map((s) => s.id)),
-    [foldableSubtasks],
+  const liveParallelSubtasks = useMemo(
+    () => selectActiveParallelSubtasks(foldableSubtasks, matter?.task.id),
+    [foldableSubtasks, matter?.task.id],
   );
-  const canFoldQuietParallelSquad = foldableSubtasks.length >= 2;
+  const liveParallelSubtaskIds = useMemo(
+    () => new Set(liveParallelSubtasks.map((s) => s.id)),
+    [liveParallelSubtasks],
+  );
+  const canFoldQuietParallelSquad = liveParallelSubtasks.length >= 2;
+
+  useEffect(() => {
+    if (!canFoldQuietParallelSquad) setSquadProcessExpanded(false);
+  }, [canFoldQuietParallelSquad]);
 
   const presentationCtx = useMemo(() => ({
     rootTaskId: matter?.task.id ?? "",
@@ -2199,7 +2241,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     timeline: visibleTimeline,
     foldedDecisionIds: foldedApprovals.foldedDecisionIds,
     agentsById,
-  }), [matter?.task.id, matter?.task.title, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, agentsById]);
+    providersById,
+  }), [matter?.task.id, matter?.task.title, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, agentsById, providersById]);
 
   const matterTurns = useMemo(
     () => matter && threadModel
@@ -2434,7 +2477,6 @@ export const MatterXrayView = memo(function MatterXrayView({
         collapsedAutonomousChainSet,
       );
       if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
-      const subtaskIdSet = new Set(subtasks.map((s) => s.id));
       return rows.filter((row) => {
         if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
         const entry = row.item.entry;
@@ -2446,8 +2488,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         if (turnStatus === "failed" || turnStatus === "stopped" || turnStatus === "interrupted") return true;
         const linkedApprovals = entryApprovalsById.get(entry.id);
         if (linkedApprovals?.some((a) => a.status === "pending")) return true;
-        const isFoldable = !ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtaskIdSet.has(ev.taskId);
-        return !isFoldable;
+        return !(ev.taskId && liveParallelSubtaskIds.has(ev.taskId));
       });
     },
     [
@@ -2459,9 +2500,8 @@ export const MatterXrayView = memo(function MatterXrayView({
       collapsedAutonomousChainSet,
       canFoldQuietParallelSquad,
       squadProcessExpanded,
-      subtasks,
       entryApprovalsById,
-      foldableSubtaskIds,
+      liveParallelSubtaskIds,
     ],
   );
 
@@ -2958,17 +2998,18 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const matterUsageTotals = useMemo(() => {
-    let input = 0;
-    let output = 0;
+    let totalTokens = 0;
     let cost = 0;
     for (const runSum of Object.values(runsByTask)) {
       if (!runSum.usage) continue;
-      input += runSum.usage.inputTokens ?? 0;
-      output += runSum.usage.outputTokens ?? 0;
+      const preset = (runSum.runtimeProviderId ? providersById.get(runSum.runtimeProviderId)?.preset : undefined)
+        ?? runSum.runtimeProviderId
+        ?? ((runSum.runtimeKind as string | undefined) === "builtin_api" ? "keyline" : undefined);
+      totalTokens += resolveUsageBreakdown(runSum.usage, preset).effectiveTotalTokens;
       cost += runSum.usage.costUsd ?? 0;
     }
-    return { totalTokens: input + output, costUsd: cost };
-  }, [runsByTask]);
+    return { totalTokens, costUsd: cost };
+  }, [runsByTask, providersById]);
 
   const headerLayout = useMemo(
     () => resolveMatterHeaderLayout({
@@ -3109,7 +3150,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!activeCommand && bodyText.trim().startsWith("/")) {
       const parsed = parseLeadingSlashInput(bodyText, availableSkills, matterSlashCommands);
       if (parsed?.kind === "builtin") {
-        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setInstructionDraft((current) => ({
             ...current,
             text: "",
@@ -3140,7 +3181,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             description: parsed.skill.description,
           });
         }
-        if (!parsed.body && submission.attachments.length === 0) {
+        if (!parsed.body && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setInstructionDraft((current) => ({
             ...current,
             text: "",
@@ -3154,7 +3195,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -3179,7 +3220,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       const orgId=matter.task.orgId;
       const trigger=matter.task.automationSource?.kind;
       if ((matter.task.scheduleId || trigger==="watcher" || trigger==="signal_flow") && orgId && isTauri() && !activeCommand && !activeSkills.length
-        && !submission.attachments.length && !submission.contextRefs?.length && !options?.alternateSubmit
+        && !submission.attachments.length && !submission.contextRefs?.length && !submission.quotes?.length && !options?.alternateSubmit
         && !hasActiveLeadTurn && !pendingDecisions.length && !matter.pendingDecisionCount
         && matter.task.status==="completed" && composedText.length<=350) {
         if (trigger==="watcher" || trigger==="signal_flow") {
@@ -3337,31 +3378,174 @@ export const MatterXrayView = memo(function MatterXrayView({
       ? "interrupted"
       : "idle";
 
+  const canReanswerMatter = Boolean(
+    onRetryWithRuntime
+    && !workstationOffline
+    && !shareSelectMode
+    && !instructing
+    && runtimeProviders.some((p) => p.available),
+  );
+
+  const engineSwitchByEntryId = (() => {
+    const map = new Map<string, {
+      fromProvider?: RuntimeProviderRecord;
+      toProvider: RuntimeProviderRecord;
+      toModel?: string;
+      contextMode?: "continue" | "clean";
+      isWarmResume?: boolean;
+      returnToProvider?: RuntimeProviderRecord;
+      sameEngineModelChange?: boolean;
+      fromHasSession?: boolean;
+    }>();
+    const relayNoticedTaskIds = new Set<string>();
+    for (const entry of threadModel.entries) {
+      if (entry.kind !== "timeline") continue;
+      const item = entry.item;
+      if (item.kind !== "mail" || (item.subKind !== "handoff" && item.subKind !== "review_request")) continue;
+      const pres = matterTurns.presentations.get(item.id);
+      if (pres?.kind !== "system_notice") continue;
+      const wokenId = typeof item.metadata?.wokenTaskId === "string" ? item.metadata.wokenTaskId : undefined;
+      const reviewId = typeof item.metadata?.reviewTaskId === "string" ? item.metadata.reviewTaskId : undefined;
+      if (wokenId) relayNoticedTaskIds.add(wokenId);
+      if (reviewId) relayNoticedTaskIds.add(reviewId);
+    }
+    let lastProvider: RuntimeProviderRecord | undefined;
+    let lastModel: string | undefined;
+    const seenProviderIds = new Set<string>();
+    for (const entry of threadModel.entries) {
+      let currentProvider: RuntimeProviderRecord | undefined;
+      let currentModel: string | undefined;
+      let turnContextMode: "continue" | "clean" = "continue";
+      let returnToProvider: RuntimeProviderRecord | undefined;
+      let runSessionMode: MatterRunSummary["sessionMode"];
+      let taskIdForDedupe: string | undefined;
+      let isDelegatedSubagent = false;
+      if (entry.kind === "root_report" || entry.kind === "root_interim" || entry.kind === "root_terminal") {
+        currentProvider = rootTurnProvider;
+        currentModel = rootRunSummary?.runtimeModel;
+        runSessionMode = rootRunSummary?.sessionMode;
+      } else if (entry.kind === "timeline") {
+        const item = entry.item;
+        const pres = matterTurns.presentations.get(item.id);
+        if (pres?.kind === "followup") {
+          if (isDelegatedCrossEngineTurn(item)) {
+            isDelegatedSubagent = true;
+          } else {
+            const fRun = item.taskId ? xray?.runsByTask?.[item.taskId] : undefined;
+            const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
+            const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
+              ? item.metadata.relayToProviderId
+              : undefined;
+            currentProvider = resolveTurnProvider(fRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent ?? owner, ownerProvider);
+            currentModel = fRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
+            runSessionMode = fRun?.sessionMode;
+            turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
+            const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+            returnToProvider = retId ? providersById.get(retId) : undefined;
+          }
+        } else if (pres?.kind === "agent_message" && item.kind === "subtask_event") {
+          if (isDelegatedCrossEngineTurn(item)) {
+            isDelegatedSubagent = true;
+          } else {
+            const lRun = item.taskId && item.taskId !== matter.task.id ? xray?.runsByTask?.[item.taskId] : undefined;
+            const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
+            const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
+              ? item.metadata.relayToProviderId
+              : undefined;
+            currentProvider = resolveTurnProvider(lRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent);
+            currentModel = lRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
+            runSessionMode = lRun?.sessionMode;
+            turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
+            const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+            returnToProvider = retId ? providersById.get(retId) : undefined;
+            taskIdForDedupe = item.taskId;
+          }
+        }
+      }
+      if (isDelegatedSubagent || !currentProvider) continue;
+      const suppressedByRelayNotice = Boolean(taskIdForDedupe && relayNoticedTaskIds.has(taskIdForDedupe));
+      if (!suppressedByRelayNotice) {
+        if (lastProvider && lastProvider.id !== currentProvider.id) {
+          const isWarmResume = turnContextMode !== "clean"
+            && (runSessionMode === "resumed" || seenProviderIds.has(currentProvider.id));
+          map.set(entry.id, {
+            fromProvider: lastProvider,
+            toProvider: currentProvider,
+            toModel: currentModel,
+            contextMode: turnContextMode,
+            isWarmResume,
+            ...(returnToProvider ? { returnToProvider } : {}),
+            fromHasSession: seenProviderIds.has(lastProvider.id),
+          });
+        } else if (
+          lastProvider
+          && lastProvider.id === currentProvider.id
+          && (turnContextMode === "clean" || (Boolean(lastModel && currentModel && lastModel !== currentModel)))
+        ) {
+          map.set(entry.id, {
+            fromProvider: lastProvider,
+            toProvider: currentProvider,
+            toModel: currentModel,
+            contextMode: turnContextMode,
+            sameEngineModelChange: true,
+          });
+        } else if (!lastProvider && turnContextMode === "clean") {
+          map.set(entry.id, {
+            toProvider: currentProvider,
+            toModel: currentModel,
+            contextMode: "clean",
+          });
+        }
+      }
+      if (turnContextMode !== "clean") {
+        seenProviderIds.add(currentProvider.id);
+      }
+      lastProvider = currentProvider;
+      lastModel = currentModel;
+    }
+    return map;
+  })();
+
   const rootInterimHeaderLeading = (
-    <>
-      <PartnerAvatar
-        agent={rootTurnAgent}
-        size="md"
-        animated={isActiveMatter}
-        scene={activeOwnerScene}
-        fallbackLabel="PM"
-      />
-      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
-    </>
+    <TurnAvatarWithEngine
+      agent={rootTurnAgent}
+      size="md"
+      animated={isActiveMatter}
+      scene={activeOwnerScene}
+      fallbackLabel="AI"
+      matterRun={rootRunSummary}
+      status={isActiveMatter ? "running" : matter.task.status === "completed" ? "completed" : matter.task.status === "failed" ? "failed" : "stopped"}
+      startedAt={rootRunSummary?.startedAt ?? matter.task.createdAt}
+      provider={rootTurnProvider}
+      modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
+      reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
+      providers={runtimeProviders}
+      canReanswer={false}
+    />
   );
 
   // Unattributed historical results have no sender. The current owner may have joined later.
   const rootReportHeaderLeading = (rootRunSummary || matter.task.assigneeAgentId) && (
-    <>
-      <PartnerAvatar
-        agent={rootTurnAgent}
-        size="md"
-        animated={isRootActive}
-        scene={isRootActive ? activeOwnerScene : rootReportScene}
-        fallbackLabel="PM"
-      />
-      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
-    </>
+    <TurnAvatarWithEngine
+      agent={rootTurnAgent}
+      size="md"
+      animated={isRootActive}
+      scene={isRootActive ? activeOwnerScene : rootReportScene}
+      fallbackLabel="AI"
+      matterRun={rootRunSummary}
+      status={isRootActive ? "running" : matter.task.status === "completed" ? "completed" : matter.task.status === "failed" ? "failed" : "stopped"}
+      startedAt={rootRunSummary?.startedAt ?? matter.task.createdAt}
+      provider={rootTurnProvider}
+      modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
+      reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
+      providers={runtimeProviders}
+      canReanswer={canReanswerMatter && !isRootActive}
+      disabled={isActiveMatter}
+      sourceTurnText={matter.task.text}
+      onReanswer={onRetryWithRuntime
+        ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+        : undefined}
+    />
   );
 
   const rootResultPill = isRootCompleted
@@ -3642,7 +3826,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {subReviews.length > 0 && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "6px 0", fontSize: 11.5 }}>
                     {subReviews.map((rev) => {
-                      const reviewer = agentsById.get(rev.reviewerAgentId);
+                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("独立复核", "Independent review");
                       const vLabel = rev.verdict === "approved"
                         ? tr("通过", "Approved")
                         : rev.verdict === "changes_requested"
@@ -3665,7 +3849,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               verdict: vLabel,
                             })}
                           </strong>
-                          {reviewer && <span style={{ color: "var(--muted)" }}> ({reviewer.name})</span>}
+                          {reviewerLabel && <span style={{ color: "var(--muted)" }}> ({reviewerLabel})</span>}
                           {rev.summary && <div style={{ color: "var(--muted)", marginTop: 2 }}>{rev.summary}</div>}
                           {rev.issues?.length > 0 && (
                             <div style={{ color: "var(--muted)", marginTop: 2 }}>
@@ -3720,29 +3904,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {tr("重试", "Retry")}
                       </Button>
                     )}
-                    {sub.status !== "running" && activePartnerChoices.length > 1 && (() => {
-                      const currentAssignee = activePartnerChoices.find((ag) => ag.id === sub.assigneeAgentId);
-                      return (
-                        <CapsuleSelect
-                          variant="compact"
-                          aria-label={tr("改派伙伴", "Reassign partner")}
-                          disabled={subtaskActionBusy === sub.id}
-                          selectedLabel={currentAssignee
-                            ? tr("改派：{name}", "Reassign: {name}", { name: currentAssignee.name })
-                            : tr("改派伙伴", "Reassign partner")}
-                          value={sub.assigneeAgentId ?? ""}
-                          onChange={(e) => {
-                            if (e.target.value && e.target.value !== sub.assigneeAgentId) {
-                              void handleReassignSubtask(sub.id, e.target.value);
-                            }
-                          }}
-                        >
-                          {activePartnerChoices.map((ag) => (
-                            <option key={ag.id} value={ag.id}>{ag.name}</option>
-                          ))}
-                        </CapsuleSelect>
-                      );
-                    })()}
                     {sub.status !== "running" && (
                       <Button
                         variant="text"
@@ -4099,11 +4260,18 @@ export const MatterXrayView = memo(function MatterXrayView({
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
               const segApprovals = entryApprovalsById.get(entry.id);
+              const segProvider = resolveTurnProvider(entry.runSummary?.runtimeProviderId, providersById, segAgent);
               const segHeader = (
-                <>
-                  <PartnerAvatar agent={segAgent} size="xs" fallbackLabel="PM" />
-                  <strong className="pp-assistant-name">{segAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
-                </>
+                <TurnAvatarWithEngine
+                  agent={segAgent}
+                  size="xs"
+                  fallbackLabel="AI"
+                  matterRun={entry.runSummary}
+                  provider={segProvider}
+                  modelId={entry.runSummary?.runtimeModel}
+                  providers={runtimeProviders}
+                  canReanswer={false}
+                />
               );
               return (
                 <article
@@ -4167,6 +4335,35 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </span>
                     </div>
                   )}
+                  {(() => {
+                    const hasSubsequent = hasSubsequentConversationAfter(threadModel.entries, entryIndex);
+                    if (hasSubsequent) return null;
+                    const singleCommands = (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                      cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
+                    ));
+                    const singleWatches = (liveActiveWakeupWatches ?? []).filter((w) => (
+                      w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
+                    ));
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && (
+                        isRootActive
+                        || matter.executionPlan.updatedByTaskId === matter.task.id
+                        || matter.executionPlan.chainStartTaskId === matter.task.id
+                        || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    if (!matchedPlan && singleCommands.length === 0 && singleWatches.length === 0) return null;
+                    return (
+                      <ThreadExecutionProgress
+                        plan={matchedPlan}
+                        activeCommands={singleCommands}
+                        activeWatches={singleWatches}
+                        live={isRootActive || singleCommands.length > 0 || singleWatches.length > 0}
+                        liveActionLabel={rootRunSummary?.traceDigest?.activeLabel}
+                      />
+                    );
+                  })()}
                   {rootInterimBody?.kind === "summary" ? (
                     <div className="pp-assistant-body">
                       <AgentMarkdown
@@ -4184,26 +4381,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isActiveMatter || (isRootActive && hasParallelActiveTurns)) && (
                     <div className="pp-assistant-foot">
-                      {((!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running")
-                        || (isRootActive && hasParallelActiveTurns)) && (
+                      {isRootActive && hasParallelActiveTurns && (
                         <div className="pp-assistant-actions">
-                          {!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running" && (
-                            <TurnDetailsButton
-                              matterRun={rootRunSummary}
-                              provider={rootTurnProvider}
-                              agent={rootTurnAgent}
-                            />
-                          )}
-                          {isRootActive && hasParallelActiveTurns && (
-                            <button
-                              type="button"
-                              className="pp-xray-mini-btn"
-                              disabled={isStoppingRoot}
-                              onClick={() => { void handleStopTask(matter.task.id); }}
-                            >
-                              {isStoppingRoot ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="pp-xray-mini-btn"
+                            disabled={isStoppingRoot}
+                            onClick={() => { void handleStopTask(matter.task.id); }}
+                          >
+                            {isStoppingRoot ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
+                          </button>
                         </div>
                       )}
                       {!isActiveMatter && (
@@ -4279,11 +4466,18 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
-                      {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
+                      {canReanswerMatter && !isRootActive && (
+                        <TurnRuntimeBadge
+                          buttonMode="action"
                           provider={rootTurnProvider}
-                          agent={rootTurnAgent}
+                          modelId={rootRunSummary?.runtimeModel}
+                          providers={runtimeProviders}
+                          canReanswer
+                          disabled={isActiveMatter}
+                          sourceTurnText={matter.task.text}
+                          onReanswer={onRetryWithRuntime
+                            ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                            : undefined}
                         />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
@@ -4357,6 +4551,38 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )}
                     </div>
                   )}
+                  {(() => {
+                    const hasSubsequent = threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(threadModel.entries, entryIndex);
+                    const singleCommands = !hasSubsequent
+                      ? (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                          cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const singleWatches = !hasSubsequent
+                      ? (liveActiveWakeupWatches ?? []).filter((w) => (
+                          w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && (
+                        matter.executionPlan.updatedByTaskId === matter.task.id
+                        || matter.executionPlan.chainStartTaskId === matter.task.id
+                        || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    const isWaitingAsync = singleCommands.length > 0 || singleWatches.length > 0;
+                    if (!matchedPlan && !isWaitingAsync) return null;
+                    return (
+                      <ThreadExecutionProgress
+                        plan={matchedPlan}
+                        activeCommands={singleCommands}
+                        activeWatches={singleWatches}
+                        live={isWaitingAsync}
+                        incomplete={isRootIncompleteTerminal}
+                      />
+                    );
+                  })()}
                   <div className="pp-assistant-body">
                     <AgentMarkdown
                       text={matter.task.result.text}
@@ -4414,11 +4640,18 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <CopyActionIcon copied={copiedId === "final-report"} />
                         </button>
                       )} />
-                      {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
+                      {canReanswerMatter && !isRootActive && (
+                        <TurnRuntimeBadge
+                          buttonMode="action"
                           provider={rootTurnProvider}
-                          agent={rootTurnAgent}
+                          modelId={rootRunSummary?.runtimeModel}
+                          providers={runtimeProviders}
+                          canReanswer
+                          disabled={isActiveMatter}
+                          sourceTurnText={matter.task.text}
+                          onReanswer={onRetryWithRuntime
+                            ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                            : undefined}
                         />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
@@ -4584,16 +4817,90 @@ export const MatterXrayView = memo(function MatterXrayView({
                 { replyText: ev.body, matterDocs },
               );
               const isInterveningFollowupAgent = Boolean(followupAgent && owner && followupAgent.id !== owner.id);
+              const followupTurnProvider = resolveTurnProvider(
+                followupRunSummary?.runtimeProviderId ?? (typeof ev.metadata?.relayToProviderId === "string" ? ev.metadata.relayToProviderId : undefined),
+                providersById,
+                followupAgent ?? owner,
+                ownerProvider,
+              );
+              if (isDelegatedCrossEngineTurn(ev)) {
+                const returnProvId = typeof ev.metadata?.returnToProviderId === "string" ? ev.metadata.returnToProviderId : undefined;
+                const returnProv = returnProvId ? providersById.get(returnProvId) : undefined;
+                const showFollowupRecovery = (isFollowupInterrupted || isFollowupFailed)
+                  && Boolean(ev.taskId)
+                  && !hasSubsequentConversation
+                  && interactionState === "needs_review";
+                const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+                return wrapShareSelectable(
+                  <CrossEngineSubagentCard
+                    key={ev.id}
+                    taskId={ev.taskId}
+                    entryId={entry.id}
+                    provider={followupTurnProvider}
+                    modelId={followupRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
+                    returnToProvider={returnProv}
+                    contextMode={ev.metadata?.contextMode === "clean" || followupRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
+                    status={followupStatus as BackgroundTask["status"]}
+                    title={ev.title}
+                    bodyText={followupBody}
+                    rawCopyText={stripProactiveHints(ev.body)}
+                    errorText={followupError}
+                    startedAt={followupRunSummary?.startedAt ?? ev.at}
+                    finishedAt={followupRunSummary?.finishedAt ?? followupDisplayAt}
+                    matterRun={followupRunSummary}
+                    run={followupRun}
+                    matterTaskId={matterId}
+                    cliLogs={followupLogs}
+                    approvals={followupEntryApprovals}
+                    artifacts={followupArtifacts}
+                    inlineDocs={renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                    wikiReceipts={renderInlineTurnWikiReceipts(entry.id)}
+                    agent={followupAgent}
+                    availableRetryProviders={availableRetryProviders}
+                    ownerProviderId={ownerProvider?.id}
+                    showRecoveryCard={showFollowupRecovery}
+                    hasSubsequentConversation={hasSubsequentConversation}
+                    isSidebarArtifactActive={isSidebarArtifactActive}
+                    copied={copiedId === ev.id}
+                    stopping={Boolean(ev.taskId && stoppingTaskId === ev.taskId)}
+                    canStop={Boolean(hasParallelActiveTurns && ev.taskId)}
+                    canRetry={Boolean(isFollowupStopped && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review")}
+                    highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId)}
+                    onCopy={followupBody ? () => { void handleCopyText(ev.id, stripProactiveHints(ev.body)); } : undefined}
+                    onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
+                    onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
+                    onRetryWithProvider={onRetryWithRuntime
+                      ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                      : undefined}
+                    onLoadLogs={onLoadLogs}
+                    onOpenLink={onOpenLink}
+                    onPreviewArtifact={openArtifactPreview}
+                    onPreviewToolImage={setPreviewToolImage}
+                  />,
+                );
+              }
+              const followupSwitch = engineSwitchByEntryId.get(entry.id);
               const followupHeader = (
                 <>
-                  <PartnerAvatar
+                  <TurnAvatarWithEngine
                     agent={followupAgent}
                     size="md"
                     animated={isFollowupActive}
                     scene={followupScene}
-                    fallbackLabel="PM"
+                    fallbackLabel="AI"
+                    matterRun={followupRunSummary}
+                    status={isFollowupActive ? "running" : followupStatus === "failed" ? "failed" : followupStatus === "stopped" ? "stopped" : followupStatus === "interrupted" ? "interrupted" : "completed"}
+                    startedAt={followupRunSummary?.startedAt ?? ev.at}
+                    provider={followupTurnProvider}
+                    modelId={followupRunSummary?.runtimeModel}
+                    reasoningEffort={followupRunSummary?.reasoningEffort}
+                    providers={runtimeProviders}
+                    canReanswer={canReanswerMatter && !isFollowupActive}
+                    disabled={isActiveMatter}
+                    onReanswer={onRetryWithRuntime
+                      ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                      : undefined}
                   />
-                  <strong className="pp-assistant-name">{followupAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
                   {followupPill && (
                     <span className="pp-handoff-kind-pill" data-tone={followupPill.tone}>
                       {followupPill.label}
@@ -4603,8 +4910,20 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
 
               return wrapShareSelectable(
+                <div key={ev.id} className="pp-thread-turn-group">
+                  {followupSwitch && (
+                    <EngineSwitchDivider
+                      fromProvider={followupSwitch.fromProvider}
+                      toProvider={followupSwitch.toProvider}
+                      toModel={followupSwitch.toModel}
+                      contextMode={followupSwitch.contextMode}
+                      isWarmResume={followupSwitch.isWarmResume}
+                      returnToProvider={followupSwitch.returnToProvider}
+                      sameEngineModelChange={followupSwitch.sameEngineModelChange}
+                      fromHasSession={followupSwitch.fromHasSession}
+                    />
+                  )}
                 <article
-                  key={ev.id}
                   data-turn-task-id={ev.taskId}
                   data-turn-kind={isInterveningFollowupAgent ? "peer" : "owner"}
                   data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
@@ -4635,8 +4954,40 @@ export const MatterXrayView = memo(function MatterXrayView({
                       && !hasSubsequentConversation
                       && interactionState === "needs_review";
                     const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+                    const singleCommands = !hasSubsequentConversation
+                      ? (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                          cmd.wakeOnComplete !== false
+                          && ((ev.taskId && cmd.taskId === ev.taskId) || (!cmd.taskId && cmd.agentId === (followupAgent?.id ?? owner?.id)))
+                        ))
+                      : [];
+                    const singleWatches = !hasSubsequentConversation
+                      ? (liveActiveWakeupWatches ?? []).filter((w) => (
+                          w.status === "active"
+                          && ((ev.taskId && w.taskId === ev.taskId) || (!w.taskId && (w.agentId === (followupAgent?.id ?? owner?.id) || w.targetAgentId === (followupAgent?.id ?? owner?.id))))
+                        ))
+                      : [];
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && ev.taskId
+                      && (
+                        matter.executionPlan.updatedByTaskId === ev.taskId
+                        || matter.executionPlan.chainStartTaskId === ev.taskId
+                        || Boolean(matter.executionPlan.taskIds?.includes(ev.taskId))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    const isLiveOrWaiting = isFollowupActive || singleCommands.length > 0 || singleWatches.length > 0;
                     return (
                       <>
+                        {(matchedPlan || singleCommands.length > 0 || singleWatches.length > 0) && (
+                          <ThreadExecutionProgress
+                            plan={matchedPlan}
+                            activeCommands={singleCommands}
+                            activeWatches={singleWatches}
+                            live={isLiveOrWaiting}
+                            incomplete={isFollowupIncompleteTerminal}
+                            liveActionLabel={followupRunSummary?.traceDigest?.activeLabel}
+                          />
+                        )}
                         {followupBody ? (
                           <div className="pp-assistant-body">
                             <AgentMarkdown
@@ -4724,11 +5075,17 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {!isFollowupActive && followupRunSummary && followupRunSummary.status !== "running" && (
-                          <TurnDetailsButton
-                            matterRun={followupRunSummary}
-                            provider={resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider)}
-                            agent={followupAgent ?? owner}
+                        {!isFollowupActive && canReanswerMatter && (
+                          <TurnRuntimeBadge
+                            buttonMode="action"
+                            provider={followupTurnProvider}
+                            modelId={followupRunSummary?.runtimeModel}
+                            providers={runtimeProviders}
+                            canReanswer
+                            disabled={isActiveMatter}
+                            onReanswer={onRetryWithRuntime
+                              ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                              : undefined}
                           />
                         )}
                         {isFollowupActive && hasParallelActiveTurns && ev.taskId && (
@@ -4762,6 +5119,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   )}
                 </article>
+                </div>
               );
             }
 
@@ -4843,17 +5201,90 @@ export const MatterXrayView = memo(function MatterXrayView({
               && (isSubtaskOrReviewTurn || Boolean(ev.body)),
             );
             const isStoppingThisTurn = Boolean(ev.taskId && stoppingTaskId === ev.taskId);
+            const actorTurnProvider = resolveTurnProvider(
+              linkedRunSummary?.runtimeProviderId ?? (typeof ev.metadata?.relayToProviderId === "string" ? ev.metadata.relayToProviderId : undefined),
+              providersById,
+              fromAgent,
+            );
+            if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(ev)) {
+              const returnProvId = typeof ev.metadata?.returnToProviderId === "string" ? ev.metadata.returnToProviderId : undefined;
+              const returnProv = returnProvId ? providersById.get(returnProvId) : undefined;
+              const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+              const showTurnRecovery = (isTurnInterrupted || isTurnFailed)
+                && Boolean(ev.taskId)
+                && !hasSubsequentConversationAfter(threadModel.entries, entryIndex)
+                && interactionState === "needs_review";
+              return wrapShareSelectable(
+                <CrossEngineSubagentCard
+                  key={ev.id}
+                  taskId={ev.taskId}
+                  entryId={entry.id}
+                  provider={actorTurnProvider}
+                  modelId={linkedRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
+                  returnToProvider={returnProv}
+                  contextMode={ev.metadata?.contextMode === "clean" || linkedRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
+                  status={(turnStatus ?? "completed") as BackgroundTask["status"]}
+                  title={normalizedItemTitle}
+                  bodyText={bodyText}
+                  rawCopyText={stripProactiveHints(bodyText)}
+                  errorText={turnError}
+                  startedAt={linkedRunSummary?.startedAt ?? ev.at}
+                  finishedAt={linkedRunSummary?.finishedAt ?? turnDisplayAt}
+                  matterRun={linkedRunSummary}
+                  run={showTrace ? linkedRun : undefined}
+                  matterTaskId={matterId}
+                  cliLogs={linkedLogs}
+                  approvals={linkedApprovals}
+                  artifacts={linkedArtifacts}
+                  inlineDocs={renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  wikiReceipts={renderInlineTurnWikiReceipts(entry.id)}
+                  agent={fromAgent}
+                  availableRetryProviders={availableRetryProviders}
+                  ownerProviderId={ownerProvider?.id}
+                  showRecoveryCard={showTurnRecovery}
+                  hasSubsequentConversation={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                  isSidebarArtifactActive={isSidebarArtifactActive}
+                  copied={copiedId === ev.id}
+                  stopping={isStoppingThisTurn}
+                  canStop={Boolean(isTurnActive && ev.taskId)}
+                  canRetry={Boolean(isTurnStopped && ev.taskId)}
+                  highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId)}
+                  onCopy={bodyText ? () => { void handleCopyText(ev.id, stripProactiveHints(bodyText)); } : undefined}
+                  onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
+                  onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
+                  onRetryWithProvider={onRetryWithRuntime
+                    ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                    : undefined}
+                  onLoadLogs={onLoadLogs}
+                  onOpenLink={onOpenLink}
+                  onPreviewArtifact={openArtifactPreview}
+                  onPreviewToolImage={setPreviewToolImage}
+                />,
+              );
+            }
+            const actorSwitch = engineSwitchByEntryId.get(entry.id);
             const actorHeader = (
               <>
-                <PartnerAvatar
+                <TurnAvatarWithEngine
                   agent={fromAgent}
                   size="md"
                   animated={isTurnActive}
                   scene={turnScene}
                   fallbackLabel="AI"
+                  matterRun={linkedRunSummary}
+                  status={isTurnActive ? "running" : turnStatus === "failed" ? "failed" : turnStatus === "stopped" ? "stopped" : turnStatus === "interrupted" ? "interrupted" : "completed"}
+                  startedAt={linkedRunSummary?.startedAt ?? ev.at}
+                  provider={isSubtaskOrReviewTurn ? actorTurnProvider : undefined}
+                  modelId={linkedRunSummary?.runtimeModel}
+                  reasoningEffort={linkedRunSummary?.reasoningEffort}
+                  providers={runtimeProviders}
+                  canReanswer={isSubtaskOrReviewTurn && canReanswerMatter && !isTurnActive}
+                  disabled={isActiveMatter}
+                  onReanswer={onRetryWithRuntime
+                    ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                    : undefined}
                 />
-                <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? tr("伙伴", "Partner")}</strong>
-                {toAgent && (
+                {toAgent && toAgent.id !== fromAgent?.id && (
                   <span className="pp-thread-to-chip">→ {toAgent.name}</span>
                 )}
                 {kindMeta && (
@@ -4864,8 +5295,20 @@ export const MatterXrayView = memo(function MatterXrayView({
               </>
             );
             return wrapShareSelectable(
+              <div key={ev.id} className="pp-thread-turn-group">
+                {actorSwitch && (
+                  <EngineSwitchDivider
+                    fromProvider={actorSwitch.fromProvider}
+                    toProvider={actorSwitch.toProvider}
+                    toModel={actorSwitch.toModel}
+                    contextMode={actorSwitch.contextMode}
+                    isWarmResume={actorSwitch.isWarmResume}
+                    returnToProvider={actorSwitch.returnToProvider}
+                    sameEngineModelChange={actorSwitch.sameEngineModelChange}
+                    fromHasSession={actorSwitch.fromHasSession}
+                  />
+                )}
               <article
-                key={ev.id}
                 data-turn-task-id={ev.taskId}
                 data-turn-kind={isReviewTurn ? "review" : isSubtaskOrReviewTurn ? "subtask" : "peer"}
                 data-ledger-highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId) || undefined}
@@ -4978,13 +5421,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                           </button>
                         )} />
                       )}
-                      {!isTurnActive && linkedRunSummary && linkedRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={linkedRunSummary}
-                          provider={resolveTurnProvider(linkedRunSummary.runtimeProviderId, providersById, fromAgent)}
-                          agent={fromAgent}
-                        />
-                      )}
                       {isTurnActive && hasParallelActiveTurns && ev.taskId && (
                         <button
                           type="button"
@@ -5016,6 +5452,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   </div>
                 )}
               </article>
+              </div>
             );
           }}
           </VirtualThread>
@@ -5052,6 +5489,25 @@ export const MatterXrayView = memo(function MatterXrayView({
         {threadHistoryReady && threadScroll.showLatest && (
           <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("instant")} />
         )}
+        <ConversationSelectionQuoteBar
+          container={threadScroll.streamEl}
+          disabled={!threadHistoryReady || shareSelectMode}
+          primaryAction={{
+            label: tr("引用", "Quote"),
+            shortcutKey: "L",
+            onSelect: (quotedText) => {
+              setInstructionDraft((prev) => addAgentDraftQuote(prev, { text: quotedText }));
+              requestAnimationFrame(() => {
+                applyPrefillFocusToComposer(composerRef.current, instructionDraftStore.getSnapshot().text.length);
+              });
+            },
+          }}
+          secondaryAction={!embedded && taskSideChatExt.extension ? {
+            label: tr("侧边提问", "Side Question"),
+            shortcutKey: "E",
+            onSelect: handleQuoteSelectionToSideChat,
+          } : undefined}
+        />
       </div>
 
       {triggerReview && triggerReview.taskId===matterId && matter.task.orgId && <TriggerRevision
@@ -5171,7 +5627,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         )}
         {canFoldQuietParallelSquad && (
           <QuietParallelSquadCard
-            subtasks={foldableSubtasks}
+            subtasks={liveParallelSubtasks}
             agentsById={agentsById}
             providersById={providersById}
             expanded={squadProcessExpanded}
@@ -5331,17 +5787,16 @@ export const MatterXrayView = memo(function MatterXrayView({
             .slice(0, 2)
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
-          const ownerLabel = owner?.name ?? tr("首席搭档", "Chief");
+          const ownerLabel = owner?.name ?? tr("我的伙伴", "My Partner");
           const idlePlaceholder = activePeerNames
             ? tr(
-                "{names} 工作中 · 可随时补充说明，开头 @ 可直呼其他帮手…",
-                "{names} working · Add instructions anytime, or start with @ to call a helper…",
+                "{names} 工作中 · 可随时补充说明或提出新要求…",
+                "{names} working · Add instructions or follow up anytime…",
                 { names: activePeerNames },
               )
             : tr(
-                "发消息给 {owner}，开头 @ 可直接呼叫帮手，正文 @ 仅作引用…",
-                "Message {owner} — start with @ to call a helper, mid-text @ is reference only…",
-                { owner: ownerLabel },
+                "发消息或补充要求，@ 可引用文件、空间或技能…",
+                "Send a message or follow up, type @ to reference files, spaces, or skills…",
               );
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
@@ -5492,20 +5947,51 @@ export const MatterXrayView = memo(function MatterXrayView({
           workbenchContext={instructionContext.menu}
           stateTone={composerStateTone}
           statusBanner={composerStatusBanner}
-          leadingAction={onSelectSafetyMode ? (
-            <div className="pp-composer-leading-group">
-              <ExecutionSafetyModePicker
-                mode={safetyOverrideMode}
-                lockedReadonly={owner?.executionSafetyMode === "readonly"}
-                scopeLabel={tr("当前任务", "Current task")}
-                provider={ownerProvider}
-                disabled={instructing}
-                onSelectMode={onSelectSafetyMode}
-                onResetToDefault={onResetSafetyMode}
-              />
-            </div>
-          ) : undefined}
-          mentionAgents={activeMentionAgents}
+          leadingAction={(onSelectSafetyMode || onSelectRuntime) ? (() => {
+            const currentSpace = matter?.task.projectId
+              ? projects.find((p) => p.id === matter.task.projectId) ?? null
+              : null;
+            const currentRuntimeValue: RuntimeSelectionValue = runtimeOverride ?? {
+              runtimeProviderId: matter?.task.runtimeProviderId ?? null,
+              runtimeModel: matter?.task.runtimeModel ?? null,
+              reasoningEffort: matter?.task.reasoningEffort ?? null,
+            };
+            const effectiveRuntime = resolveRuntimeInheritance({
+              providers: runtimeProviders,
+              override: currentRuntimeValue,
+              space: currentSpace,
+              partner: owner ?? null,
+            });
+            return (
+              <div className="pp-composer-leading-group">
+                {onSelectSafetyMode && (
+                  <ExecutionSafetyModePicker
+                    mode={safetyOverrideMode}
+                    lockedReadonly={owner?.executionSafetyMode === "readonly"}
+                    scopeLabel={tr("当前任务", "Current task")}
+                    provider={effectiveRuntime.effectiveProvider ?? ownerProvider}
+                    disabled={instructing}
+                    onSelectMode={onSelectSafetyMode}
+                    onResetToDefault={onResetSafetyMode}
+                  />
+                )}
+                {onSelectRuntime && runtimeProviders.length > 0 && (
+                  <ComposerRuntimePicker
+                    providers={runtimeProviders}
+                    value={currentRuntimeValue}
+                    space={currentSpace}
+                    partner={owner ?? null}
+                    scopeLabel={tr("当前任务", "Current task")}
+                    disabled={instructing}
+                    onChange={onSelectRuntime}
+                    onResetToDefault={onResetRuntime}
+                    onOpenRuntimeSettings={onOpenRuntimeSettings}
+                  />
+                )}
+              </div>
+            );
+          })() : undefined}
+          mentionAgents={[]}
           mentionPartnerMap={agentsById}
           slashCommands={matterSlashCommands}
           playbooks={playbooks}
@@ -5571,8 +6057,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             : undefined}
           pending={instructing}
           available={!instructing}
-          showStop={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments}
-          runActions={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments ? (
+          showStop={canStopCurrentTurn && !instructionHasContent}
+          runActions={canStopCurrentTurn && !instructionHasContent ? (
             <Tooltip
               content={isStoppingTurn ? tr("正在停止回复", "Stopping reply") : tr("停止当前回复", "Stop current reply")}
               placement="up"
@@ -5901,12 +6387,6 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             })()}
           </span>
-          <MatterGroupMembersButton
-            roster={groupRoster}
-            disabled={instructing}
-            onMentionPartner={(partner) => handleSummonPartner(partner)}
-            onStopTask={(taskId) => { void handleStopTask(taskId); }}
-          />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
               {formatDurationMs(rootRunSummary.durationMs)}
@@ -6013,7 +6493,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onPatchLedger={handlePatchLedger}
             onReconcileFromHistory={handleReconcileLedger}
             onJumpToTurn={(taskId) => {
-              if (foldableSubtaskIds.has(taskId)) {
+              if (liveParallelSubtaskIds.has(taskId)) {
                 setSquadProcessExpanded(true);
               }
               setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" });
@@ -6224,22 +6704,12 @@ export const MatterXrayView = memo(function MatterXrayView({
         badge={(() => {
           const hasAnyInlineBadge = Boolean(
             headerLayout.showStatusPill
-            || (headerLayout.showMembers && groupRoster.members.length > 0)
             || (headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
           );
           if (!hasAnyInlineBadge) return undefined;
           return (
             <>
               {headerLayout.showStatusPill && statusPill}
-              {headerLayout.showMembers && (
-                <MatterGroupMembersButton
-                  roster={groupRoster}
-                  compact={headerLayout.compactMembers}
-                  disabled={instructing}
-                  onMentionPartner={(partner) => handleSummonPartner(partner)}
-                  onStopTask={(taskId) => { void handleStopTask(taskId); }}
-                />
-              )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
                 const chipTargetSection = ledgerStats.headerChipSection;
                 const chipTooltip = workingLedger?.scopeDrift
@@ -6408,48 +6878,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onOpenPanel={workspacePlugins.openPanel}
                 />
               ) : null}
-              extraActions={(
-                <>
-                  {matterId && !embedded && (() => {
-                    const hasAnyDeliverableOrReply = Boolean(
-                      matter.task.result?.text?.trim()
-                      || matter.task.status === "completed"
-                      || matter.latestDeliverable
-                      || (xray?.artifacts?.length ?? 0) > 0
-                      || matter.artifactCount > 0
-                      || (xray?.documents?.length ?? 0) > 0
-                      || Object.values(runsByTask).some((r) => r.status === "completed")
-                      || subtasks.some((s) => s.status === "completed")
-                      || (xray?.timeline ?? []).some(
-                        (ev) => (ev.kind === "followup" || ev.kind === "subtask_event") && Boolean(ev.body?.trim()),
-                      ),
-                    );
-                    const verifyDisabled = Boolean(workstationOffline)
-                      || interactionState === "awaiting_approval"
-                      || !hasAnyDeliverableOrReply;
-                    const verifyDisabledTitle = workstationOffline
-                      ? tr("工作站离线，暂无法发起独立复核", "Workstation offline — verification unavailable")
-                      : interactionState === "awaiting_approval"
-                        ? tr("请先处理当前待确认事项", "Resolve pending decisions before verifying")
-                        : !hasAnyDeliverableOrReply
-                          ? tr("当前尚无可供复核的产出或回复", "No deliverable or reply to verify yet")
-                          : undefined;
-                    return (
-                      <IndependentVerifyButton
-                        matterId={matterId}
-                        ownerAgentId={matter.ownerAgentId}
-                        agents={agents}
-                        providers={runtimeProviders}
-                        busy={isActiveMatter}
-                        disabled={verifyDisabled}
-                        disabledTitle={verifyDisabledTitle}
-                        onTriggerVerify={handleTriggerIndependentVerify}
-                      />
-                    );
-                  })()}
-                  {headerExtraActions}
-                </>
-              )}
+              extraActions={headerExtraActions}
             />
           );
         })()}

@@ -232,7 +232,7 @@ export function CommandPaletteModal({
         id: "cmd:new-task",
         group: quickCommandsGroup,
         title: tr("新建后台任务", "New Background Task"),
-        subtitle: tr("交办给最合适的伙伴在后台自动推进", "Assign to the best-fit Partner to run in the background"),
+        subtitle: tr("交办给伙伴在后台自动推进", "Assign to your Partner to run in the background"),
         keywords: ["task", "renwu", "新建", "任务", "派发"],
         onSelect: onNewTask,
       },
@@ -246,14 +246,6 @@ export function CommandPaletteModal({
             onSelect: onNewProject,
           }]
         : []),
-      {
-        id: "cmd:new-partner",
-        group: quickCommandsGroup,
-        title: tr("一句话新建伙伴", "Create Partner in One Sentence"),
-        subtitle: tr("用自然语言自动装配人设、提示词与技能", "Auto-configure persona, prompt, and Skills from natural language"),
-        keywords: ["partner", "agent", "huoban", "新建伙伴", "智能体"],
-        onSelect: onNewPartner,
-      },
       {
         id: "cmd:new-playbook",
         group: quickCommandsGroup,
@@ -298,13 +290,12 @@ export function CommandPaletteModal({
         onSelect: () => onNavigate("tasks"),
       },
       {
-        id: "cmd:chat",
+        id: "cmd:my-partner",
         group: quickCommandsGroup,
-        title: tr("切换到伙伴对话", "Switch to Partner Chat"),
-        subtitle: tr("与数字伙伴一对一沟通或管理伙伴配置", "Chat 1-on-1 with digital Partners or manage Partner settings"),
-        shortcut: `${modKey}2`,
-        keywords: ["chat", "partner", "huoban", "对话", "伙伴"],
-        onSelect: () => onNavigate("chat"),
+        title: tr("打开我的伙伴设置", "Open My Partner Settings"),
+        subtitle: tr("配置伙伴名称、形象、人设指令、长期记忆与默认引擎", "Configure Partner name, appearance, persona, memory, and default runtime"),
+        keywords: ["partner", "huoban", "我的伙伴", "伙伴配置", "形象", "记忆"],
+        onSelect: () => onNavigate("settings", "partner"),
       },
       {
         id: "cmd:tools",
@@ -319,7 +310,7 @@ export function CommandPaletteModal({
         id: "cmd:browser",
         group: quickCommandsGroup,
         title: tr("打开浏览器工作台", "Open Browser Workspace"),
-        subtitle: tr("直接浏览网页、管理页签并在侧边栏呼出任务、伙伴或终端", "Browse pages directly, manage tabs, and open tasks, Partners, or Terminal in the sidebar"),
+        subtitle: tr("直接浏览网页、管理页签并在侧边栏呼出任务或终端", "Browse pages directly, manage tabs, and open tasks or Terminal in the sidebar"),
         shortcut: `${modKey}4`,
         keywords: ["browser", "web", "url", "tab", "liulanqi", "浏览器", "网页", "标签页"],
         onSelect: () => onNavigate("browser"),
@@ -337,7 +328,7 @@ export function CommandPaletteModal({
         id: "cmd:marketplace",
         group: quickCommandsGroup,
         title: tr("打开模板广场与 Remix", "Open Marketplace & Remix"),
-        subtitle: tr("浏览官方与社区模板、导入 .kpack 或一键打包分享伙伴与工具", "Browse official & community templates, import .kpack, or package and share Partners & tools"),
+        subtitle: tr("浏览官方与社区模板、导入 .kpack 或一键打包分享空间、技能与工具", "Browse official & community templates, import .kpack, or package and share Spaces, skills & tools"),
         shortcut: `${modKey}6`,
         keywords: ["marketplace", "market", "template", "remix", "kpack", "share", "广场", "模板", "分享"],
         onSelect: () => onNavigate("marketplace"),
@@ -367,7 +358,7 @@ export function CommandPaletteModal({
         id: "cmd:embedded-browser",
         group: quickCommandsGroup,
         title: tr("打开内置浏览器", "Open Built-in Browser"),
-        subtitle: tr("在对话流侧边栏中浏览网页，按任务与伙伴自动隔离页签", "Browse the web in the chat sidebar with tabs isolated per task and Partner"),
+        subtitle: tr("在对话流侧边栏中浏览网页，按任务与空间自动隔离页签", "Browse the web in the chat sidebar with tabs isolated per task and Space"),
         keywords: ["browser", "web", "tab", "浏览器", "内置浏览器", "网页", "页签", "接管"],
         onSelect: () => {
           if (onOpenBrowser) onOpenBrowser();
@@ -573,25 +564,7 @@ export function CommandPaletteModal({
       });
     }
 
-    // 2. Partners
-    const matchedAgents = agents
-      .filter((a) => !a.archived)
-      .map((a) => ({ a, rank: q ? matchAgentMentionQuery(a, q) : 0 }))
-      .filter((item) => item.rank < Infinity)
-      .sort((a, b) => a.rank - b.rank)
-      .slice(0, q ? 6 : 5);
-    for (const { a } of matchedAgents) {
-      out.push({
-        id: `agent:${a.id}`,
-        group: tr("伙伴", "Partners"),
-        title: a.name,
-        subtitle: a.roleTitle || a.description,
-        agent: a,
-        onSelect: () => onSelectAgent(a.id),
-      });
-    }
-
-    // 3. Matters / Tasks
+    // 2. Matters / Tasks
     const matchedMatters = matters
       .filter((m) => matchesSimple(m.task.title, m.task.text))
       .slice(0, q ? 6 : 4);

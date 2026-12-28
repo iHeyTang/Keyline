@@ -8,7 +8,9 @@ import {
   formatRunElapsedDuration,
   parseMediaToolStep,
   resolveNativeMediaEngineLabel,
+  resolveUsageBreakdown,
   summarizeExecutionTrace,
+  summarizeRunTraceDigest,
   type ExecutionStep,
   type ExecutionStepImage,
   type FileChangeItem,
@@ -20,6 +22,7 @@ import type {
   Run,
   RunPhase,
   RunTrace,
+  RunTraceDigest,
   RunTraceSegmentWindow,
   RunUsage,
   ThinkingStep,
@@ -61,6 +64,7 @@ export interface MobileTraceProps {
   runId?: string;
   scope?: { taskId: string } | { channelId: string };
   count?: number;
+  traceDigest?: RunTraceDigest;
   cliLogCount?: number;
   tools?: readonly ToolExecution[];
   mediaTools?: readonly ToolExecution[];
@@ -723,6 +727,7 @@ export function MobileExecutionTrace({
   mediaTools,
   segmentWindow,
   thinking,
+  traceDigest,
   approvals,
   status,
   phase,
@@ -914,25 +919,27 @@ export function MobileExecutionTrace({
     if (durLabel) items.push(tr("耗时 {dur}", "Took {dur}", { dur: durLabel }));
     const u = parsedTrace.usage ?? usage;
     if (u) {
-      const totalTokens = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+      const totalTokens = resolveUsageBreakdown(u, runtimeProviderId ?? (runtimeKind === "builtin_api" ? "keyline" : undefined)).effectiveTotalTokens;
       if (totalTokens > 0) items.push(`${formatCompactTokens(totalTokens)} tok`);
       if (typeof u.costUsd === "number" && u.costUsd > 0) {
         items.push(u.costUsd < 0.01 ? `$${u.costUsd.toFixed(4)}` : `$${u.costUsd.toFixed(2)}`);
       }
     }
     return items;
-  }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, tr]);
+  }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, runtimeProviderId, runtimeKind, tr]);
 
   if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0) {
     return children ? children({}) : null;
   }
 
   const isSheetMode = presentation === "sheet";
+  const digestLabel = !isRunning ? summarizeRunTraceDigest(traceDigest, tr) : traceDigest?.activeLabel;
   const summaryLabel = visibleSteps.length > 0 && (count === undefined || trace !== undefined)
     ? summarizeExecutionTrace(syntheticRun, parsedTrace, undefined, { includeDuration: false, translate: tr })
-    : (total > 0
-      ? tr("查看执行过程 ({n})", "View execution details ({n})", { n: total })
-      : tr("查看执行过程", "View execution details"));
+    : (digestLabel
+      ?? (total > 0
+        ? tr("查看执行过程 ({n})", "View execution details ({n})", { n: total })
+        : tr("查看执行过程", "View execution details")));
   const label = isSheetMode
     ? summaryLabel
     : (open ? tr("收起执行过程", "Hide execution details") : summaryLabel);

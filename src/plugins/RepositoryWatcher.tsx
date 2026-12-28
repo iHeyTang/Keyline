@@ -4,7 +4,7 @@ import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js
 import type { AgentProfile, PlatformEndpoint, TaskProject } from "../../packages/agent/protocol.ts";
 import { workspaceRpc, errorText, type WorkspaceBundle } from "../panels/workspace-window-helpers";
 import { useI18n } from "../shared/i18n";
-import { initialWatcherTarget, watcherAccounts } from "./watcher";
+import { watcherAccounts } from "./watcher";
 import { repositoryProvider, message, useProviderUis } from "./provider-ui";
 
 type Props = {
@@ -42,7 +42,6 @@ export function useRepositoryWatcher({
   const [repoWatchReplyMode, setRepoWatchReplyMode] = useState<RepositoryWatchReplyMode>("require_approval");
   const [repoWatchPollSec, setRepoWatchPollSec] = useState(120);
   const [repoWatchPrompt, setRepoWatchPrompt] = useState("");
-  const [repoWatchAgentId, setRepoWatchAgentId] = useState("");
   const [repoWatchProjectId, setRepoWatchProjectId] = useState("");
   const [repoWatchNotifyRef, setRepoWatchNotifyRef] = useState("");
   const [repoWatchIgnoreSelf, setRepoWatchIgnoreSelf] = useState(false);
@@ -73,26 +72,6 @@ export function useRepositoryWatcher({
     return () => { cancelled = true; };
   }, [modal, repoWatchEndpointId,entries]);
 
-  const openNewRepositoryWatcherModal = (projectId?: string) => {
-    const targetProject = projectId ? projects.find((p) => p.id === projectId) : undefined;
-    const target = initialWatcherTarget(bundle?.endpoints ?? [], targetProject?.contextUrls ?? []);
-    setEditingRepoWatcherId(null);
-    setRepoWatchTitle("");
-    setRepoWatchEndpointId(target.endpointId);
-    setRepoWatchRepo(target.repo);
-    setRepoWatchEvents(defaults);
-    setRepoWatchLabels("");
-    setRepoWatchReplyMode("require_approval");
-    setRepoWatchPollSec(120);
-    setRepoWatchPrompt("");
-    setRepoWatchAgentId(targetProject?.defaultAgentId ?? activeAgents[0]?.id ?? "");
-    setRepoWatchProjectId(projectId ?? "");
-    setRepoWatchNotifyRef("");
-    setRepoWatchIgnoreSelf(false);
-    setRepoWatchAdvancedOpen(false);
-    setModal("repository_watcher");
-  };
-
   const openEditRepositoryWatcherModal = (gw: RepositoryWatcher) => {
     setEditingRepoWatcherId(gw.id);
     setRepoWatchTitle(gw.title);
@@ -103,7 +82,6 @@ export function useRepositoryWatcher({
     setRepoWatchReplyMode(gw.replyMode);
     setRepoWatchPollSec(gw.pollIntervalSec || 120);
     setRepoWatchPrompt(gw.promptTemplate || "");
-    setRepoWatchAgentId(gw.targetAgentId ?? "");
     setRepoWatchProjectId(gw.projectId ?? "");
     setRepoWatchNotifyRef(gw.notifyConnectorBindingId ?? "");
     setRepoWatchIgnoreSelf(Boolean(gw.ignoreSelf));
@@ -141,7 +119,6 @@ export function useRepositoryWatcher({
         pollIntervalSec: Math.max(30, Math.min(3600, Number(repoWatchPollSec) || 120)),
         replyMode: repoWatchReplyMode,
         promptTemplate: repoWatchPrompt.trim(),
-        targetAgentId: repoWatchAgentId || undefined,
         channelId: channelId,
         notifyConnectorBindingId: repoWatchNotifyRef || undefined,
       };
@@ -161,7 +138,6 @@ export function useRepositoryWatcher({
   };
 
   const watcherActions = !commands ? {} : {
-    onCreateRepositoryWatcher: openNewRepositoryWatcherModal,
     onEditRepositoryWatcher: openEditRepositoryWatcherModal,
     onToggleRepositoryWatcher: (watcherId: string, enabled: boolean) => {
       void workspaceRpc(commands.toggle, { watcherId, enabled })
@@ -179,7 +155,6 @@ export function useRepositoryWatcher({
         const repoEndpoints = watcherAccounts(bundle?.endpoints ?? []);
 
         const selectedRepoEp = repoEndpoints.find((ep) => ep.id === repoWatchEndpointId);
-        const selectedRepoAgent = (bundle?.agents ?? []).find((a) => a.id === repoWatchAgentId);
         const selectedRepoProject = repoWatchProjectId ? projects.find((p) => p.id === repoWatchProjectId) : undefined;
         const selectedRepoNotify = repoWatchNotifyRef ? pushEndpoints.find((ep) => ep.id === repoWatchNotifyRef) : undefined;
         const canSubmitRepo = Boolean(selectedRepoEp && repoWatchRepo.trim() && !submittingRepoWatcher);
@@ -248,46 +223,27 @@ export function useRepositoryWatcher({
                 </div>
               ) : (
                 <>
-                  <div className="pp-auto-modal-grid">
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="repo-watch-endpoint">{tr("仓库账号", "Repository Account")}</label>
-                      <CapsuleSelect
-                        id="repo-watch-endpoint"
-                        className="pp-onboard-select"
-                        variant="compact"
-                        selectedLabel={selectedRepoEp ? `${selectedRepoEp.label}${actor(selectedRepoEp) ? ` (@${actor(selectedRepoEp)})` : ""}` : tr("选择账号", "Select Account")}
-                        value={repoWatchEndpointId}
-                        onChange={(e) => {
-                          setRepoWatchEndpointId(e.target.value);
-                          setRepoWatchRepo("");
-                          setRepoOptions([]);
-                        }}
-                      >
-                        <option disabled value="">{tr("选择账号", "Select Account")}</option>
-                        {repoEndpoints.map((ep) => (
-                          <option key={ep.id} value={ep.id}>
-                            {ep.label}{actor(ep) ? ` (@${actor(ep)})` : ""}{!ep.enabled ? tr("（已停用）", " (Disabled)") : ""}
-                          </option>
-                        ))}
-                      </CapsuleSelect>
-                    </div>
-
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="repo-watch-agent">{tr("负责伙伴", "Assigned Partner")}</label>
-                      <CapsuleSelect
-                        id="repo-watch-agent"
-                        className="pp-onboard-select"
-                        variant="compact"
-                        selectedLabel={selectedRepoAgent ? selectedRepoAgent.name : tr("自动指派", "Auto-assign")}
-                        value={repoWatchAgentId}
-                        onChange={(e) => setRepoWatchAgentId(e.target.value)}
-                      >
-                        <option value="">{tr("自动指派", "Auto-assign")}</option>
-                        {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
-                          <option key={a.id} value={a.id}>{a.name}</option>
-                        ))}
-                      </CapsuleSelect>
-                    </div>
+                  <div className="pp-onboard-field">
+                    <label className="pp-onboard-label" htmlFor="repo-watch-endpoint">{tr("仓库账号", "Repository Account")}</label>
+                    <CapsuleSelect
+                      id="repo-watch-endpoint"
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedRepoEp ? `${selectedRepoEp.label}${actor(selectedRepoEp) ? ` (@${actor(selectedRepoEp)})` : ""}` : tr("选择账号", "Select Account")}
+                      value={repoWatchEndpointId}
+                      onChange={(e) => {
+                        setRepoWatchEndpointId(e.target.value);
+                        setRepoWatchRepo("");
+                        setRepoOptions([]);
+                      }}
+                    >
+                      <option disabled value="">{tr("选择账号", "Select Account")}</option>
+                      {repoEndpoints.map((ep) => (
+                        <option key={ep.id} value={ep.id}>
+                          {ep.label}{actor(ep) ? ` (@${actor(ep)})` : ""}{!ep.enabled ? tr("（已停用）", " (Disabled)") : ""}
+                        </option>
+                      ))}
+                    </CapsuleSelect>
                   </div>
 
                   <div className="pp-onboard-field">
@@ -414,16 +370,19 @@ export function useRepositoryWatcher({
                         <div className="pp-auto-modal-grid">
                           {(activeProjects.length > 0 || selectedRepoProject) && (
                             <div className="pp-onboard-field">
-                              <label className="pp-onboard-label" htmlFor="repo-watch-project">{tr("所属项目", "Project")}</label>
+                              <label className="pp-onboard-label" htmlFor="repo-watch-project">
+                                {tr("关联空间", "Linked Space")}
+                                <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+                              </label>
                               <CapsuleSelect
                                 id="repo-watch-project"
                                 className="pp-onboard-select"
                                 variant="compact"
-                                selectedLabel={selectedRepoProject ? selectedRepoProject.name : tr("不归属项目", "No project")}
+                                selectedLabel={selectedRepoProject ? selectedRepoProject.name : tr("不关联空间", "None")}
                                 value={selectedRepoProject ? repoWatchProjectId : ""}
                                 onChange={(e) => setRepoWatchProjectId(e.target.value)}
                               >
-                                <option value="">{tr("不归属项目", "No project")}</option>
+                                <option value="">{tr("不关联空间", "None")}</option>
                                 {projects.filter((p) => !p.archived || p.id === selectedRepoProject?.id).map((p) => (
                                   <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                                 ))}

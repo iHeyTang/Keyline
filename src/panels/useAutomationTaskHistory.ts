@@ -25,7 +25,6 @@ const emptyItems: MatterSummary[] = [];
 export function useAutomationTaskHistory({
   enabled = true,
   orgId,
-  projectId,
   ruleKey,
   limit,
   refreshNonce,
@@ -34,17 +33,16 @@ export function useAutomationTaskHistory({
 }: {
   enabled?: boolean;
   orgId?: string | null;
-  projectId?: string;
   ruleKey?: string | null;
   limit: number;
   refreshNonce: number;
   recentTasks: readonly BackgroundTask[];
   schedules: readonly TaskSchedule[];
 }) {
-  const scope = JSON.stringify([orgId, projectId, ruleKey, limit]);
+  const scope = JSON.stringify([orgId, ruleKey, limit]);
   const refreshKey = useMemo(() => enabled
-    ? automationTaskHistoryRefreshKey(recentTasks, schedules, projectId, ruleKey)
-    : "", [enabled, recentTasks, schedules, projectId, ruleKey]);
+    ? automationTaskHistoryRefreshKey(recentTasks, schedules, ruleKey)
+    : "", [enabled, recentTasks, schedules, ruleKey]);
   const [history, setHistory] = useState<HistoryState>({ scope, loading: true, items: emptyItems });
   const [retryNonce, setRetryNonce] = useState(0);
   const olderRequest = useRef<Promise<AutomationTasksPage> | null>(null);
@@ -54,7 +52,6 @@ export function useAutomationTaskHistory({
       method: "automation_tasks_list",
       args: {
         ...(orgId ? { orgId } : {}),
-        ...(projectId ? { projectId } : {}),
         ...(rule ? { ruleKind: rule.kind, ruleId: rule.ruleId } : {}),
         ...(cursor ? { cursor } : {}),
         limit,
@@ -62,7 +59,7 @@ export function useAutomationTaskHistory({
       },
     });
     return Array.isArray(page) ? { items: page } : page;
-  }, [orgId, projectId, ruleKey, limit]);
+  }, [orgId, ruleKey, limit]);
 
   useEffect(() => () => { olderRequest.current = null; }, [enabled, scope]);
 

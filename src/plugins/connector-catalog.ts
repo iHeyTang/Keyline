@@ -73,8 +73,8 @@ function tiles(t: typeof tr, slot:"settings"|"partner"):PlatformCatalogItem[] {
 export const getPlatformCatalog = (t:typeof tr) => tiles(t,"settings");
 export const getPartnerCatalog = (t:typeof tr) => tiles(t,"partner");
 export const settingsDescription = (t:typeof tr) => t(
-  "在这里管理已启用插件的账号与机器人。可为同一平台添加多个账号，再分别绑定给伙伴。",
-  "Manage accounts and bots from enabled plugins. Add multiple accounts per service and bind them to Partners.",
+  "在这里管理已启用插件的账号与机器人。可为同一平台添加多个账号，接入我的伙伴并在「外部消息」中统一收发。",
+  "Manage accounts and bots from enabled plugins. Add multiple accounts per service and connect them to your Partner via External Messages.",
 );
 export const connectionLabelExample = (t:typeof tr) => t("例如，个人账号或公司机器人","Personal account or work bot");
 export function directMessageScanHint(t:typeof tr,platform:string) {

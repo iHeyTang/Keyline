@@ -4,10 +4,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  accumulateUsage,
   boundMediaAwareToolPayload,
   buildRunExecutionTrace,
   classifyMediaStepOutcome,
   classifyToolExecution,
+  extractCacheUsage,
   extractToolImages,
   filterThinkingForSegmentWindow,
   filterToolsForSegmentWindow,
@@ -15,9 +17,11 @@ import {
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
   isPathWithinAuthorizedImageRoots,
+  mergeUsage,
   parseCliLogsToTrace,
   parseMediaToolStep,
   parseStructuredCliLine,
+  resolveUsageBreakdown,
   stripAnsi,
   summarizeExecutionTrace,
 } from "./execution-trace.ts";
@@ -1830,4 +1834,99 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     steerStore.close();
     rmSync(steerDir, { recursive: true, force: true });
   }
+});
+
+test("extractCacheUsage and parseStructuredCliLine parse nested OpenCode/OpenAI cache fields and totalTokens", () => {
+  // OpenCode step_finish nested cache.{read,write} + reasoning
+  const opencodeActions = parseStructuredCliLine(JSON.stringify({
+    type: "step_finish",
+    part: {
+      cost: 0.0042,
+      tokens: {
+        input: 500,
+        output: 120,
+        reasoning: 40,
+        cache: { read: 4500, write: 300 },
+        total: 5420,
+      },
+    },
+  }));
+  const ocUsage = opencodeActions?.find((a) => a.type === "usage")?.usage;
+  assert.deepEqual(ocUsage, {
+    inputTokens: 500,
+    cachedInputTokens: 4500,
+    cacheWriteTokens: 300,
+    outputTokens: 120,
+    reasoningTokens: 40,
+    totalTokens: 5420,
+    costUsd: 0.0042,
+  });
+
+  // OpenAI-compatible prompt_tokens_details.cached_tokens
+  assert.deepEqual(
+    extractCacheUsage({ prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 750 } }),
+    { cachedInputTokens: 750 },
+  );
+
+  // mergeUsage preserves totalTokens on metadata-only merge and clears stale totalTokens when counters change without totalTokens
+  assert.deepEqual(
+    mergeUsage({ inputTokens: 100, outputTokens: 20, totalTokens: 120 }, { model: "gpt-6" }),
+    { model: "gpt-6", inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+  );
+  assert.deepEqual(
+    mergeUsage({ inputTokens: 100, outputTokens: 20, totalTokens: 120 }, { inputTokens: 200, outputTokens: 30 }),
+    { inputTokens: 200, outputTokens: 30 },
+  );
+  assert.deepEqual(
+    accumulateUsage({ inputTokens: 10, outputTokens: 5, totalTokens: 15 }, { inputTokens: 20, outputTokens: 8, totalTokens: 28 }),
+    { inputTokens: 30, outputTokens: 13, totalTokens: 43 },
+  );
+  assert.deepEqual(
+    accumulateUsage({ inputTokens: 10, outputTokens: 5, totalTokens: 15 }, { inputTokens: 20, outputTokens: 8 }),
+    { inputTokens: 30, outputTokens: 13 },
+  );
+});
+
+test("resolveUsageBreakdown accurately classifies separate vs included cache across presets, slots, and totalTokens", () => {
+  // Multi-slot AGY ID without totalTokens (warmup cached <= input)
+  const agySlot = resolveUsageBreakdown(
+    { inputTokens: 195_454, cachedInputTokens: 190_817, cacheWriteTokens: 0, outputTokens: 2_895 },
+    "rt:agy:slot1234",
+  );
+  assert.equal(agySlot.cacheAccounting, "separate");
+  assert.equal(agySlot.totalInputTokens, 386_271);
+  assert.equal(agySlot.uncachedInputTokens, 195_454);
+  assert.equal(agySlot.cacheHitPercent, 49);
+  assert.equal(agySlot.effectiveTotalTokens, 389_166);
+
+  // Unknown ACP engine auto-resolved via totalTokens identity (both separate and included)
+  const acpSeparate = resolveUsageBreakdown(
+    { inputTokens: 400, cachedInputTokens: 300, cacheWriteTokens: 50, outputTokens: 100, totalTokens: 850 },
+    "rt:my-acp",
+  );
+  assert.equal(acpSeparate.cacheAccounting, "separate");
+  assert.equal(acpSeparate.totalInputTokens, 750);
+  assert.equal(acpSeparate.uncachedInputTokens, 400);
+  assert.equal(acpSeparate.cacheHitPercent, 40);
+  assert.equal(acpSeparate.effectiveTotalTokens, 850);
+
+  const acpIncluded = resolveUsageBreakdown(
+    { inputTokens: 400, cachedInputTokens: 300, cacheWriteTokens: 0, outputTokens: 100, totalTokens: 500 },
+    "rt:my-acp",
+  );
+  assert.equal(acpIncluded.cacheAccounting, "included");
+  assert.equal(acpIncluded.totalInputTokens, 400);
+  assert.equal(acpIncluded.uncachedInputTokens, 100);
+  assert.equal(acpIncluded.cacheHitPercent, 75);
+  assert.equal(acpIncluded.effectiveTotalTokens, 500);
+
+  // Unknown ACP engine with cached + cacheWrite > input structurally proves separate even without totalTokens
+  const acpStructural = resolveUsageBreakdown(
+    { inputTokens: 100, cachedInputTokens: 80, cacheWriteTokens: 40, outputTokens: 20 },
+    "rt:my-acp",
+  );
+  assert.equal(acpStructural.cacheAccounting, "separate");
+  assert.equal(acpStructural.totalInputTokens, 220);
+  assert.equal(acpStructural.cacheHitPercent, 36);
+  assert.equal(acpStructural.effectiveTotalTokens, 240);
 });

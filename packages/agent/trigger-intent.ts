@@ -227,7 +227,7 @@ function adjustment(rule: Rule, request: string, agents: readonly Agent[]): Trig
 
   const owner = "folderPath" in rule ? rule : target;
   if (!owner || (!flow && !owner.promptTemplate?.trim() && !owner.playbookId) || target?.projectRouteRules?.length) return;
-  const currentAgentId = "folderPath" in rule ? rule.targetAgentId : target?.ownerAgentId;
+  const currentAgentId = "folderPath" in rule ? undefined : target?.ownerAgentId;
   const delegate = request.match(delegation);
   if (delegate) {
     const id = uniqueDelegate(delegate[1], agents);

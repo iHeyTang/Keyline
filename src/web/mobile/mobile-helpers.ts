@@ -242,7 +242,7 @@ export function filterMobileMatters(params: {
   const normalizedQuery = query.trim().toLowerCase();
   const searched = normalizedQuery
     ? scopedByProject.filter((m) => {
-        const owner = agentsById.get(m.ownerAgentId || m.task.ownerAgentId || "");
+        const owner = agentsById.get(m.ownerAgentId || m.task.assigneeAgentId || "");
         const attention = matterAttention(m, params.pendingApprovalsByMatter?.get(m.task.id));
         const haystack = `${m.task.title} ${m.bossSummary ?? ""} ${m.task.text ?? ""} ${owner?.name ?? ""} ${attention?.text ?? ""}`.toLowerCase();
         return haystack.includes(normalizedQuery);
@@ -399,7 +399,7 @@ export function buildMobilePartnerRows(params: {
   for (const m of matters) {
     const state = resolveMatterInteractionState(m);
     if (state !== "in_progress" && state !== "awaiting_approval") continue;
-    const ownerId = m.ownerAgentId || m.task.ownerAgentId;
+    const ownerId = m.ownerAgentId || m.task.assigneeAgentId;
     if (ownerId) {
       activeMatterCountsByAgent.set(ownerId, (activeMatterCountsByAgent.get(ownerId) ?? 0) + 1);
     }
@@ -414,7 +414,7 @@ export function buildMobilePartnerRows(params: {
     const engineSummary = formatMobileAgentEngineSummary(agent, providers);
 
     if (q) {
-      const hay = `${agent.name} ${agent.roleTitle ?? ""} ${agent.description ?? ""} ${engineSummary} ${directChannel?.title ?? ""}`.toLowerCase();
+      const hay = `${agent.name} ${agent.description ?? ""} ${engineSummary} ${directChannel?.title ?? ""}`.toLowerCase();
       if (!hay.includes(q)) continue;
     }
 
@@ -511,7 +511,7 @@ export function extractLearningReceiptFromTimelineItem(
     ...normalized,
     id: typeof row.id === "string" && row.id.trim() ? row.id.trim() : `${normalized.scope}:${normalized.key}:${item.at}`,
     scopeLabel: normalized.scopeLabel
-      || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
+      || (normalized.scope.startsWith("agent:") ? tr("伙伴跨空间经验", "Partner Memory") : tr("全局偏好", "Global Preference")),
   };
 }
 

@@ -269,7 +269,7 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(partnerTasksSrc, /renderTabIcon:[\s\S]*?<MatterStatusGlyph\b/);
   assert.match(pluginExtSrc, /renderTabIcon:\s*\(\)\s*=>\s*customIconNode/);
 
-  // Task detail wires TaskSideChatExtension with partner avatar tab icon slot, history, and main-task handoffs
+  // Task detail wires TaskSideChatExtension as a task-centric sidebar tab with unified topbar history/new actions and main-task handoffs
   const sideChatSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskSideChatExtension.tsx"), "utf8");
   const chatChannelModelSrc = fs.readFileSync(path.join(repoRoot, "src/panels/chat-channel-model.ts"), "utf8");
   assert.match(xraySrc, /useTaskSideChatExtension\(/);
@@ -277,7 +277,12 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(xraySrc, /onReferenceToMainTask:\s*handleReferenceFromSideChat/);
   assert.match(sideChatSrc, /id:\s*"sidechat"/);
   assert.match(sideChatSrc, /parentTaskId:\s*matterId/);
-  assert.match(sideChatSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
+  assert.doesNotMatch(sideChatSrc, /renderTabIcon:/);
+  assert.doesNotMatch(sideChatSrc, /PartnerAvatar/);
+  assert.doesNotMatch(sideChatSrc, /pp-sidechat-bar\b/);
+  assert.match(sideChatSrc, /renderHeaderActions:[\s\S]*?<SideChatHeaderActions\b/);
+  assert.match(sideChatSrc, /createPortal\(/);
+  assert.match(sideChatSrc, /mentionAgents=\{\[\]\}/);
   assert.match(sideChatSrc, /<ChatTurnRow\b/);
   assert.match(sideChatSrc, /<IsolatedAgentComposer\b/);
   assert.match(sideChatSrc, /<ActiveAsyncCommandDock\b/);

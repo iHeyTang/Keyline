@@ -89,6 +89,8 @@ const baseOrder: McpToolsetId[] = [
  * Preserves 100% backward compatibility for existing Skills, prompts, automations, and tests.
  */
 const baseAliases: Readonly<Record<string,string>> = {
+  team_handoff: "engine_handoff",
+  team_plan_subtasks: "task_plan_steps",
   secretary_create_matter: "matter_create",
   team_escalate_to_boss: "boss_ask_decision",
   team_retry_subtask: "team_subtask_recover",

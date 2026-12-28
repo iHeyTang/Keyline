@@ -46,6 +46,7 @@ function seedWorkspace(dir, { policy = {}, partnerCap = 10, historicalApprovals 
       primaryAgentId: agent.id,
       defaultCwd: dir,
     });
+    store.db.exec("ALTER TABLE agents ADD COLUMN monthly_budget_usd REAL;");
     store.db.prepare("UPDATE agents SET monthly_budget_usd = ? WHERE id = ?").run(partnerCap, agent.id);
     store.workspace.setWorkspaceSettingJson(LEGACY_BUDGET_KEY, policy);
     store.workspace.setWorkspaceSettingJson(RUNTIME_POOL_SETTING_KEY, {

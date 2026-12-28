@@ -137,16 +137,11 @@ export function MobilePartnerProfileContent({
         <div className="m-partner-profile-head-copy">
           <div className="m-partner-hero-title-row">
             <strong className="m-partner-profile-name">{partner.agent.name}</strong>
-            {partner.isChief && (
-              <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
-            )}
+            <span className="m-pill is-accent">{tr("工作区伙伴", "Workspace Partner")}</span>
             <span className={`m-pill ${partner.liveStatus.badgeLabel ? liveStatusToneClass(partner.liveStatus) : "is-ready"}`}>
               {partner.liveStatus.badgeLabel || tr("随时待命", "Ready")}
             </span>
           </div>
-          {partner.agent.roleTitle && (
-            <p className="m-partner-profile-role">{partner.agent.roleTitle}</p>
-          )}
         </div>
       </div>
 
@@ -192,17 +187,14 @@ export function MobilePartnerProfileContent({
 
 export function MobileChiefCommandContent({
   chief,
-  specialists,
   legacyLocalChannels,
-  workstationOnline = true,
   pendingByChannel,
   onStartTask,
-  onSelectSpecialist,
   onOpenLegacyChats,
   onOpenExternalChannel,
 }: {
   chief: MobilePartnerRowViewModel;
-  specialists: readonly MobilePartnerRowViewModel[];
+  specialists?: readonly MobilePartnerRowViewModel[];
   legacyLocalChannels: readonly Channel[];
   workstationOnline?: boolean;
   pendingByChannel?: ReadonlyMap<string, number>;
@@ -216,10 +208,16 @@ export function MobileChiefCommandContent({
     () => legacyLocalChannels.some((ch) => isMobileChannelUnread(ch)),
     [legacyLocalChannels],
   );
+  const skillCount = chief.agent.skillIds?.length ?? 0;
+  const toolCount = chief.agent.extensionIds?.length ?? 0;
+  const capabilitySummary = [
+    skillCount > 0 ? tr("{n} 项技能", "{n} skills", { n: skillCount }) : "",
+    toolCount > 0 ? tr("{n} 个小工具", "{n} tools", { n: toolCount }) : "",
+  ].filter(Boolean).join(" · ");
 
   return (
     <div className="m-chief-cmd-sheet">
-      <section className="m-chief-cmd-hero-section" aria-label={tr("首席搭档", "Chief of Staff")}>
+      <section className="m-chief-cmd-hero-section" aria-label={tr("工作区伙伴", "Workspace Partner")}>
         <div className="m-partner-profile-hero">
           <PartnerAvatar
             agent={chief.agent}
@@ -231,14 +229,11 @@ export function MobileChiefCommandContent({
           <div className="m-partner-profile-head-copy">
             <div className="m-partner-hero-title-row">
               <strong className="m-partner-profile-name">{chief.agent.name}</strong>
-              <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
+              <span className="m-pill is-accent">{tr("工作区伙伴", "Workspace Partner")}</span>
               <span className={`m-pill ${chief.liveStatus.badgeLabel ? liveStatusToneClass(chief.liveStatus) : "is-ready"}`}>
                 {chief.liveStatus.badgeLabel || tr("随时待命", "Ready")}
               </span>
             </div>
-            {chief.agent.roleTitle && (
-              <p className="m-partner-profile-role">{chief.agent.roleTitle}</p>
-            )}
           </div>
         </div>
 
@@ -261,6 +256,14 @@ export function MobileChiefCommandContent({
               {safetyBoundaryLabel(chief.agent.executionSafetyMode, tr)}
             </span>
           </div>
+          {capabilitySummary && (
+            <div className="m-list-cell is-static">
+              <span className="m-cell-body">
+                <span className="m-cell-title">{tr("已装配能力", "Capabilities")}</span>
+              </span>
+              <span className="m-cell-value">{capabilitySummary}</span>
+            </div>
+          )}
           <div className="m-list-cell is-static">
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("活跃任务", "Active Tasks")}</span>
@@ -285,91 +288,8 @@ export function MobileChiefCommandContent({
           onClick={() => onStartTask?.(chief.agent.id)}
         >
           <PlusIcon />
-          <span>{tr("向首席发起任务", "New Task with Chief")}</span>
+          <span>{tr("发起新任务", "New Task")}</span>
         </button>
-      </section>
-
-      <section className="m-chief-cmd-section" aria-label={tr("专精帮手", "Specialists")}>
-        <div className="m-chief-cmd-section-head">
-          <span>
-            {specialists.length > 0
-              ? tr("专精帮手 ({n})", "Specialists ({n})", { n: specialists.length })
-              : tr("专精帮手", "Specialists")}
-          </span>
-        </div>
-
-        {specialists.length > 0 ? (
-          <div className="m-list-group m-chief-cmd-specialists">
-            {specialists.map((row) => {
-              const { agent, liveStatus, engineSummary, activeTaskCount } = row;
-              const dotClass = liveStatus.badgeKind === "approval"
-                ? "m-live-dot is-warn"
-                : liveStatus.isBusy
-                  ? "m-live-dot is-busy"
-                  : workstationOnline
-                    ? "m-live-dot"
-                    : "m-live-dot is-off";
-              const statusLabel = liveStatus.badgeLabel
-                || (workstationOnline ? tr("随时待命", "Ready") : tr("离线", "Offline"));
-
-              return (
-                <div key={agent.id} className="m-chief-cmd-specialist-item">
-                  <button
-                    type="button"
-                    className="m-list-cell m-chief-cmd-specialist-row"
-                    data-busy={liveStatus.isBusy || undefined}
-                    aria-haspopup="dialog"
-                    aria-label={tr("查看 {name} 详情", "View {name} details", { name: agent.name })}
-                    onClick={() => onSelectSpecialist?.(agent.id)}
-                  >
-                    <PartnerAvatar
-                      agent={agent}
-                      size="sm"
-                      animated={liveStatus.isBusy}
-                      scene={liveStatus.avatarScene}
-                      dotState={liveStatus.isBusy ? "busy" : undefined}
-                    />
-                    <div className="m-cell-body">
-                      <div className="m-chief-cmd-specialist-top">
-                        <span className="m-chief-cmd-specialist-name">{agent.name}</span>
-                        <span className={dotClass} title={statusLabel} aria-label={statusLabel} />
-                        {liveStatus.badgeLabel && (
-                          <span className={`m-pill ${liveStatusToneClass(liveStatus)}`}>
-                            {liveStatus.badgeLabel}
-                          </span>
-                        )}
-                      </div>
-                      <div className="m-chief-cmd-specialist-meta">
-                        <span>{engineSummary}</span>
-                        {activeTaskCount > 0 && !liveStatus.badgeLabel && (
-                          <span>· {tr("{n} 项推进中", "{n} active", { n: activeTaskCount })}</span>
-                        )}
-                      </div>
-                    </div>
-                    {!onStartTask && <ChevronRightIcon />}
-                  </button>
-                  {onStartTask && (
-                    <button
-                      type="button"
-                      className="m-chief-cmd-dispatch-btn"
-                      aria-label={tr("给 {name} 派活", "Assign task to {name}", { name: agent.name })}
-                      onClick={() => onStartTask(agent.id)}
-                    >
-                      <span className="m-chief-cmd-dispatch-pill">{tr("派活", "Assign")}</span>
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="m-chief-cmd-empty-note">
-            {tr(
-              "当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。",
-              "Your Chief of Staff handles all tasks. Add specialists anytime on desktop.",
-            )}
-          </p>
-        )}
       </section>
 
       {legacyLocalChannels.length > 0 && (
@@ -410,12 +330,12 @@ export function MobileChiefCommandSheet({
 }: {
   open: boolean;
   chief: MobilePartnerRowViewModel | null;
-  specialists: readonly MobilePartnerRowViewModel[];
+  specialists?: readonly MobilePartnerRowViewModel[];
   legacyLocalChannels: readonly Channel[];
   store: MobileWorkspaceStore;
   onClose: () => void;
   onStartTask: (agentId: string) => void;
-  onSelectSpecialist: (agentId: string) => void;
+  onSelectSpecialist?: (agentId: string) => void;
   onOpenLegacyChats: () => void;
   onOpenChat?: (target: MobileChatTarget) => void;
 }) {
@@ -429,12 +349,8 @@ export function MobileChiefCommandSheet({
     <MobileBottomSheet
       open={open && Boolean(chief)}
       tall
-      title={tr("首席搭档", "Chief of Staff")}
-      subtitle={chief
-        ? (specialists.length > 0
-          ? tr("{name} · 统筹 {n} 位专精帮手", "{name} · {n} specialists", { name: chief.agent.name, n: specialists.length })
-          : chief.agent.name)
-        : undefined}
+      title={tr("数字伙伴", "Partner")}
+      subtitle={chief?.agent.name}
       onClose={onClose}
     >
       {chief && (
@@ -448,10 +364,10 @@ export function MobileChiefCommandSheet({
             onClose();
             onStartTask(agentId);
           }}
-          onSelectSpecialist={(agentId) => {
+          onSelectSpecialist={onSelectSpecialist ? (agentId) => {
             onClose();
             onSelectSpecialist(agentId);
-          }}
+          } : undefined}
           onOpenLegacyChats={() => {
             onClose();
             onOpenLegacyChats();
@@ -490,7 +406,7 @@ export function MobilePartnerProfileSheet({
     <MobileBottomSheet
       open={Boolean(partner)}
       title={partner?.agent.name}
-      subtitle={partner?.isChief ? tr("首席搭档", "Chief of Staff") : tr("专精数字伙伴", "Specialist Partner")}
+      subtitle={tr("工作区伙伴", "Workspace Partner")}
       onClose={onClose}
       footer={partner ? (
         <div className="m-partner-profile-footer">
@@ -503,7 +419,7 @@ export function MobilePartnerProfileSheet({
               onStartTask(targetId);
             }}
           >
-            {tr("用 TA 发起任务", "Start Task with {name}", { name: partner.agent.name })}
+            {tr("发起新任务", "Start Task with {name}", { name: partner.agent.name })}
           </button>
         </div>
       ) : undefined}

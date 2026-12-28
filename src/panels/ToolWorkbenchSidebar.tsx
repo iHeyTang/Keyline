@@ -199,7 +199,7 @@ export function ToolPartnerChooser({ agents, onChoose }: {
           <PartnerAvatar agent={agent} size="sm" />
           <span className="tools-side-copy">
             <b>{agent.name}</b>
-            <small>{agent.description || agent.roleTitle || tr("自定义伙伴", "Custom partner")}</small>
+            <small>{agent.description || tr("AI 伙伴", "AI Partner")}</small>
           </span>
           <SidebarChevronRightGlyph />
         </button>
@@ -783,7 +783,7 @@ export function useToolWorkbench({
       items.push({
         id: `rec:partner:${a.id}`,
         title: a.name,
-        subtitle: a.roleTitle || tr("伙伴对话", "Partner Chat"),
+        subtitle: a.description || tr("伙伴对话", "Partner Chat"),
         icon: "partners",
         onSelect: () => {
           if (tool) onSelectToolPartner?.(tool, viewKey, a);

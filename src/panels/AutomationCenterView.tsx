@@ -141,14 +141,9 @@ export interface AutomationCenterViewProps {
   mattersById: Map<string, MatterSummary>;
   connectorsByBindingId: ReadonlyMap<string, PartnerConnectorRecord>;
   endpointsById?: ReadonlyMap<string, PlatformEndpoint>;
-  selectedProject?: TaskProject;
-  effectiveProjectFilter: string;
-  activeProjectIdForCreate?: string;
   activeChannelId?: string;
-  activeFilterAgent?: AgentProfile;
   searchQuery: string;
   onClearSearch: () => void;
-  onClearAgentFilter: () => void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onShareSchedule?: (schedule: TaskSchedule) => void;
   onDeleteSchedule: (scheduleId: string) => void;
@@ -170,7 +165,6 @@ export interface AutomationCenterViewProps {
   onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
-  hideRuleFilterBar?: boolean;
 }
 
 export function AutomationCenterView({
@@ -192,14 +186,9 @@ export function AutomationCenterView({
   mattersById,
   connectorsByBindingId,
   endpointsById,
-  selectedProject,
-  effectiveProjectFilter,
-  activeProjectIdForCreate,
   activeChannelId,
-  activeFilterAgent,
   searchQuery,
   onClearSearch,
-  onClearAgentFilter,
   onToggleSchedule,
   onShareSchedule,
   onDeleteSchedule,
@@ -221,7 +210,6 @@ export function AutomationCenterView({
   onCompleteMatters,
   onAutomationApplied,
   onFineTuneAutomationDraft,
-  hideRuleFilterBar = false,
 }: AutomationCenterViewProps) {
   const { tr, locale, isEn } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
@@ -230,7 +218,7 @@ export function AutomationCenterView({
   useEffect(() => {
     setAttentionOnly(false);
     setConfirmingBatchClear(false);
-  }, [selectedRuleKey, effectiveProjectFilter, viewMode]);
+  }, [selectedRuleKey, viewMode]);
   const [updatingRecord,setUpdatingRecord]=useState<string>();
   const [recordError,setRecordError]=useState<string>();
   const [reviewRule,setReviewRule]=useState<string>();
@@ -311,11 +299,11 @@ export function AutomationCenterView({
     [allScopedAutomationMatters],
   );
   const starterScenarios = useMemo(
-    () => buildAutomationStarterScenarios(selectedProject?.name),
-    [selectedProject?.name, locale],
+    () => buildAutomationStarterScenarios(),
+    [locale],
   );
   const normalizedQuery = searchQuery.trim();
-  const hasFilter = Boolean(normalizedQuery || activeFilterAgent);
+  const hasFilter = Boolean(normalizedQuery);
   const showStarterCards = unifiedRules.length === 0 && !hasFilter;
 
   const openRuleTasks = (ruleKey: string) => {
@@ -386,12 +374,10 @@ export function AutomationCenterView({
     if (rule.kind === "schedule") {
       const s = rule.schedule;
       const needsSetup = Boolean(s.setupRequired?.length);
-      const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
       const isRunningNow = runningScheduleId === s.id;
       const subParts = [
         describeScheduleRule(s),
-        s.toolId && !s.text.trim() && (!s.playbookId || s.useSavedPrompt) ? tr("只运行小工具", "Tool only")
-          : target ? target.name : tr("自动指派", "Auto-assign"),
+        ...(s.toolId && !s.text.trim() && (!s.playbookId || s.useSavedPrompt) ? [tr("只运行小工具", "Tool only")] : []),
         needsSetup ? tr("待配置", "Set up required") : s.enabled && s.nextAt
           ? tr("下次 {time}", "Next: {time}", { time: formatNextRunLabel(s.nextAt) })
           : tr("已暂停", "Paused"),
@@ -426,13 +412,11 @@ export function AutomationCenterView({
 
     if (rule.kind === "github_watcher") {
       const gw = rule.repositoryWatcher;
-      const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
       const isPolling = pollingGhId === gw.id;
       const subParts = [
         gw.repo,
         formatRepositoryWatchEventsLabel(gw.events),
         formatRepositoryReplyModeLabel(gw.replyMode),
-        target ? target.name : tr("自动指派", "Auto-assign"),
         gw.lastError
           ? tr("异常：{err}", "Error: {err}", { err: gw.lastError.slice(0, 48) })
           : gw.triggerCount > 0
@@ -469,13 +453,11 @@ export function AutomationCenterView({
     }
 
     const w = rule.watcher;
-    const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
     const isScanning = scanningWatcherId === w.id;
     const folderLabel = formatWatcherFolderLabel(w.folderPath);
     const extLabel = formatWatcherExtensionsLabel(w.extensions);
     const subParts = [
       tr("{folder}（{ext}）", "{folder} ({ext})", { folder: folderLabel, ext: extLabel }),
-      target ? target.name : tr("自动指派", "Auto-assign"),
       w.triggerCount > 0
         ? tr("已处理 {count} 个文件", w.triggerCount === 1 ? "1 file processed" : "{count} files processed", { count: w.triggerCount })
         : w.enabled ? tr("等待新文件", "Waiting for new files") : tr("已暂停", "Paused"),
@@ -586,7 +568,7 @@ export function AutomationCenterView({
             {sourceBadgeLabel && (
               <span className="pp-auto-badge pp-auto-badge-source">{sourceBadgeLabel}</span>
             )}
-            {matterProject && effectiveProjectFilter === "all" && (
+            {matterProject && (
               <span className="pp-auto-badge pp-auto-badge-project">
                 <span className="pp-project-dot-xs" style={{ background: matterProject.color }} aria-hidden="true" />
                 {matterProject.name}
@@ -624,13 +606,11 @@ export function AutomationCenterView({
     })),
   }] : [];
 
-  // Keep the same composer mounted when checking runs. Scope its draft
-  // to the workspace and project that generated it.
+  // Keep the same composer mounted when checking runs. Scope its draft to the active workspace.
   const composer = onAutomationApplied && onFineTuneAutomationDraft && (
     <AutomationNLComposer
-      key={JSON.stringify([orgId, activeProjectIdForCreate, effectiveProjectFilter])}
+      key={orgId ?? "default"}
       visible={viewMode === "config"}
-      activeProjectId={activeProjectIdForCreate}
       channelId={activeChannelId}
       onAutomationApplied={onAutomationApplied}
       onFineTuneAutomationDraft={onFineTuneAutomationDraft}
@@ -754,7 +734,7 @@ export function AutomationCenterView({
                       {focusedSummary.ghEndpointLabel && (
                         <span className="pp-auto-badge">{focusedSummary.ghEndpointLabel}</span>
                       )}
-                      {focusedSummary.linkedProject && effectiveProjectFilter === "all" && (
+                      {focusedSummary.linkedProject && (
                         <span className="pp-auto-badge pp-auto-badge-project">
                           <span
                             className="pp-project-dot-xs"
@@ -887,50 +867,11 @@ export function AutomationCenterView({
             </section>
           )}
 
-          {!hideRuleFilterBar && !focusedRule && unifiedRules.length > 0 && (
-            <div className="pp-auto-rule-filter-bar" role="group" aria-label={tr("按自动化规则筛选", "Filter by automation rule")}>
-              <button
-                type="button"
-                className="pp-auto-rule-filter-pill"
-                data-active="true"
-                onClick={() => onSelectRuleKey(null)}
-              >
-                <span>{tr("全部规则", "All Rules")}</span>
-                {allScopedAutomationMatters.length > 0 && (
-                  <span className="pp-auto-rule-filter-count">{allScopedAutomationMatters.length}</span>
-                )}
-              </button>
-              {unifiedRules.map((rule) => {
-                const count = taskCountsByRule.get(rule.id) ?? 0;
-                return (
-                  <button
-                    key={rule.id}
-                    type="button"
-                    className="pp-auto-rule-filter-pill"
-                    onClick={() => onSelectRuleKey(rule.id)}
-                  >
-                    <span
-                      className="pp-task-rail-auto-dot"
-                      data-enabled={rule.enabled || undefined}
-                      aria-hidden="true"
-                    />
-                    <span className="pp-auto-rule-filter-label">{getRuleTitle(rule)}</span>
-                    {count > 0 && <span className="pp-auto-rule-filter-count">{count}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
           <section className="pp-automation-section" aria-label={tr("自动化拉起的任务", "Automation-triggered tasks")}>
             <div className="pp-auto-section-bar">
               <div className="pp-auto-section-head">
                 <span className="pp-auto-section-label">
-                  {focusedRule
-                    ? tr("自动拉起的任务", "Triggered Tasks")
-                    : selectedProject
-                      ? tr("{name} 自动拉起的任务", "{name} Triggered Tasks", { name: selectedProject.name })
-                      : tr("自动拉起的任务", "Triggered Tasks")}
+                  {tr("自动拉起的任务", "Triggered Tasks")}
                 </span>
                 {taskHistory?.loading && triggeredMatters.length === 0 ? (
                   <span className="pp-auto-section-meta">{tr("读取中…", "Loading…")}</span>
@@ -1005,15 +946,6 @@ export function AutomationCenterView({
                     {tr("查看全部自动化任务", "View All Automation Tasks")}
                   </button>
                 )}
-                {!hideRuleFilterBar && !focusedRule && unifiedRules.length > 0 && (
-                  <button
-                    type="button"
-                    className="pp-text-link pp-auto-section-link"
-                    onClick={() => onViewModeChange("config")}
-                  >
-                    {tr("配置规则（{count}）", "Configure Rules ({count})", { count: unifiedRules.length })}
-                  </button>
-                )}
               </div>
             </div>
 
@@ -1041,19 +973,13 @@ export function AutomationCenterView({
                   {taskHistory?.hasOlder
                     ? tr("已加载的运行记录中没有匹配项。", "No matches in the loaded runs.")
                     : normalizedQuery
-                    ? tr("没有找到包含「{query}」的自动化任务", 'No automation tasks matching "{query}"', { query: normalizedQuery })
-                    : activeFilterAgent
-                      ? tr("「{name}」暂无自动化拉起的任务", 'No automation tasks for "{name}" yet', { name: activeFilterAgent.name })
+                      ? tr("没有找到包含「{query}」的自动化任务", 'No automation tasks matching "{query}"', { query: normalizedQuery })
                       : tr("暂无匹配的自动化任务", "No matching automation tasks")}
                 </div>
                 <div className="pp-auto-empty-actions">
                   {normalizedQuery ? (
                     <Button variant="glass" size="small" onClick={onClearSearch}>
                       {tr("清空搜索", "Clear Search")}
-                    </Button>
-                  ) : activeFilterAgent ? (
-                    <Button variant="glass" size="small" onClick={onClearAgentFilter}>
-                      {tr("查看全部伙伴", "View All Partners")}
                     </Button>
                   ) : null}
                 </div>
@@ -1179,22 +1105,13 @@ export function AutomationCenterView({
                   {tr("清空搜索", "Clear Search")}
                 </button>
               </>
-            ) : activeFilterAgent ? (
-              <>
-                <span>{tr("「{name}」暂无自动化规则。", 'No automation rules for "{name}" yet.', { name: activeFilterAgent.name })}</span>
-                <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearAgentFilter}>
-                  {tr("查看全部伙伴", "View All Partners")}
-                </button>
-              </>
             ) : null}
           </div>
         ) : (
           <section className="pp-automation-section" aria-label={tr("自动化规则配置", "Automation rule configuration")}>
             <div className="pp-auto-section-bar">
               <span className="pp-auto-section-label">
-                {selectedProject
-                  ? tr("{name} 的自动化规则", "Automation rules for {name}", { name: selectedProject.name })
-                  : tr("全部自动化规则", "All automation rules")}
+                {tr("全部自动化规则", "All automation rules")}
               </span>
               <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
                 <span className="pp-auto-section-meta">
@@ -1279,7 +1196,7 @@ export function AutomationCenterView({
                             {info.ghEndpointLabel && (
                               <span className="pp-auto-badge">{info.ghEndpointLabel}</span>
                             )}
-                            {info.linkedProject && effectiveProjectFilter === "all" && (
+                            {info.linkedProject && (
                               <span className="pp-auto-badge pp-auto-badge-project">
                                 <span
                                   className="pp-project-dot-xs"

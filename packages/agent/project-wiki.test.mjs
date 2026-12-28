@@ -224,14 +224,7 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       const org = store.workspace.upsertOrganization({ name: "核心研发", activate: true });
       const secretary = store.workspace.upsertAgent({
         orgId: org.id,
-        name: "总秘书",
-        roleTitle: "Chief of Staff",
-        isSecretary: true,
-      });
-      store.workspace.upsertAgent({
-        orgId: org.id,
-        name: "架构师",
-        roleTitle: "Architect",
+        name: "总伙伴",
       });
 
       const proj = await engine.handle("project_upsert", {
@@ -257,14 +250,14 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       const listedProj = listed.find((p) => p.id === proj.id);
       assert.equal(listedProj?.summary, "公司核心支付与多渠道运营平台");
 
-      // Launch AI bootstrap task without explicit defaultAgentId -> routed to secretary to survey team & assign lead
+      // Launch AI bootstrap task -> routed to org's single primary partner
       const bootstrapMatter = await engine.handle("project_bootstrap_task", { projectId: proj.id });
       assert.equal(bootstrapMatter.task.projectId, proj.id);
-      assert.equal(bootstrapMatter.ownerAgentId, secretary.id);
-      assert.match(bootstrapMatter.task.title, /初始化项目「superun」/);
+      assert.equal(bootstrapMatter.task.assigneeAgentId, secretary.id);
+      assert.match(bootstrapMatter.task.title, /初始化空间「superun」/);
       assert.match(bootstrapMatter.task.text, /project_wiki_write/);
-      assert.match(bootstrapMatter.task.text, /team_list_agents/);
-      assert.match(bootstrapMatter.task.text, /project_upsert/);
+      assert.match(bootstrapMatter.task.text, /空间定位与核心内容/);
+      assert.doesNotMatch(bootstrapMatter.task.text, /team_list_agents|defaultAgentId|建队建议/);
       assert.match(bootstrapMatter.task.text, /严禁修改或往原工作目录写入任何文件/);
     } finally {
       await engine.close();

@@ -55,8 +55,8 @@ test("project task rail only offers Quick Actions and Automations with legacy to
     agents: [], matters: [], schedules: [], approvals: [],
   };
   const rail = render(TasksView, props);
-  assert.match(rail, /指令与自动化|Quick Actions &amp; Automations/);
-  assert.doesNotMatch(rail, /工具|独立统计|活动成果|独立预算表|Tools &amp; Automations/);
+  assert.match(rail, /快捷指令|Quick Actions/);
+  assert.doesNotMatch(rail, /指令与自动化|工具|独立统计|活动成果|独立预算表|Tools &amp; Automations/);
   assert.match(render(TasksView, { ...props, showShortcuts: true }), /活动摘要/);
 });
 
@@ -295,25 +295,14 @@ test("automated runs stay out of the top task pane and light up their bottom-rai
     ],
   });
 
-  const [tasksPane = "", toolsPane = ""] = html.split('class="pp-task-rail-tools-pane"');
-  // Top task pane stays clean: contains manual + promoted tasks, NEVER untouched rule-backed automated runs
-  assert.match(tasksPane, /手动任务A/);
-  assert.match(tasksPane, /已接管定时任务/);
-  assert.match(tasksPane, /Keyline Issue #12 等待唤醒/);
-  assert.doesNotMatch(tasksPane, /例行简报运行/);
-  assert.doesNotMatch(tasksPane, /待审批发布运行/);
-
-  // Bottom automations pane renders rules sorted by task attention priority (warn -> ready -> busy -> idle) with task status glyphs,
-  // including promoted signal-flow tasks in `等待唤醒中` (blue busy glyph).
-  assert.ok(toolsPane.length > 0, "Expected bottom automations pane to render in global Tasks view");
-  assert.match(toolsPane, /data-tone="warn"[^>]*>1 待确认/);
-  const warnPos = toolsPane.indexOf("发布审批流");
-  const newPos = toolsPane.indexOf("每日简报");
-  const busyPos = toolsPane.indexOf("Keyline · 新 Issue 公开确认");
-  const idlePos = toolsPane.indexOf("安静巡检");
-  assert.ok(warnPos > 0 && newPos > warnPos && busyPos > newPos && idlePos > busyPos, "Expected rules ordered warn -> ready -> busy -> idle");
-  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="warn"[\s\S]*?发布审批流/);
-  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="ready"[\s\S]*?每日简报/);
-  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="busy"[\s\S]*?Keyline · 新 Issue 公开确认/);
-  assert.doesNotMatch(toolsPane, /pp-task-rail-auto-dot/);
+  // Global Tasks rail stays strictly dedicated to manual + promoted tasks without duplicating
+  // Automations in a secondary bottom pane (Automations live exclusively in the top-level nav).
+  assert.match(html, /手动任务A/);
+  assert.match(html, /已接管定时任务/);
+  assert.match(html, /Keyline Issue #12 等待唤醒/);
+  assert.doesNotMatch(html, /例行简报运行/);
+  assert.doesNotMatch(html, /待审批发布运行/);
+  assert.doesNotMatch(html, /class="pp-task-rail-tools-pane"/);
+  assert.doesNotMatch(html, /发布审批流/);
+  assert.doesNotMatch(html, /每日简报/);
 });

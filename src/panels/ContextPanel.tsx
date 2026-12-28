@@ -35,7 +35,6 @@ import {
   getBackgroundTaskPlaceholder,
   selectTaskMaterials,
   partitionContextPartners,
-  shouldAutoSendPartnerHandoff,
 } from "../shared/context-panel-model";
 import {
   selectInlineContextActions,
@@ -328,7 +327,6 @@ export function ContextPanel() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState<string>("");
-  const [partnersExpanded, setPartnersExpanded] = useState(false);
   const [playbooks, setPlaybooks] = useState<QuickAction[]>([]);
   const [playbooksLoaded, setPlaybooksLoaded] = useState(false);
   const [microTools, setMicroTools] = useState<ToolRegistryRecord[]>([]);
@@ -477,7 +475,6 @@ export function ContextPanel() {
         passiveHoverEl.current = null;
       }
       setActiveId(undefined);
-      setPartnersExpanded(false);
     };
 
     async function readContext() {
@@ -548,12 +545,10 @@ export function ContextPanel() {
     return detectContextResources(snapshot);
   }, [snapshot, locale]);
 
-  const { defaultAgent, otherAgents } = useMemo(
+  const { defaultAgent } = useMemo(
     () => partitionContextPartners(agents, defaultAgentId),
     [agents, defaultAgentId],
   );
-
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   const matchedDesktopProject = useMemo(() => {
     if (!snapshot || projects.length === 0) return null;
@@ -691,10 +686,8 @@ export function ContextPanel() {
     if (browserItems.length && !snapshot?.selectedText) return browserItems;
     const matchedProj = matchedDesktopProject?.project;
 
-    // 1) Unified quick shortcuts (matched project shortcuts first, then built-in + global custom)
+    // 1) Unified quick shortcuts (matched space shortcuts first, then built-in + global custom)
     shortcutActions.forEach((act, idx) => {
-      const boundAgent = act.playbook?.agentId ? agentsById.get(act.playbook.agentId) : undefined;
-      const partnerHint = boundAgent && boundAgent.id !== defaultAgent?.id ? boundAgent.name : undefined;
       const isMatchedProjectShortcut = Boolean(matchedProj && act.playbook?.projectId === matchedProj.id);
       items.push({
         id: act.id,
@@ -702,7 +695,6 @@ export function ContextPanel() {
         title: act.label,
         action: act,
         ...(idx < 4 ? { shortcutIndex: idx } : {}),
-        ...(partnerHint ? { partnerHint } : {}),
         ...(isMatchedProjectShortcut && matchedProj ? { projectBadge: { name: matchedProj.name, color: matchedProj.color } } : {}),
       });
     });
@@ -743,7 +735,7 @@ export function ContextPanel() {
       });
     }
 
-    // 3) Default partner (collapsible other partners) + Background task
+    // 3) Single partner + Background task
     let partnerSectionStarted = false;
     const markPartnerDivider = () => {
       if (partnerSectionStarted) return false;
@@ -759,20 +751,6 @@ export function ContextPanel() {
         isDefault: true,
         dividerBefore: markPartnerDivider(),
       });
-      if (partnersExpanded) {
-        for (const agent of otherAgents) {
-          const roleHint = agent.roleTitle?.trim();
-          items.push({
-            id: `ctx-agent:${agent.id}`,
-            kind: "partner",
-            title: agent.name,
-            agent,
-            isDefault: false,
-            isSubPartner: true,
-            ...(roleHint && roleHint !== agent.name && roleHint.length <= 14 ? { roleHint } : {}),
-          });
-        }
-      }
     }
     if (backgroundTaskAction && !loading) {
       items.push({
@@ -789,10 +767,7 @@ export function ContextPanel() {
   }, [
     snapshot,
     shortcutActions,
-    agentsById,
     defaultAgent,
-    otherAgents,
-    partnersExpanded,
     instantSuggestion,
     builtinToolTriggers,
     matchedMicroTools,
@@ -804,8 +779,8 @@ export function ContextPanel() {
   ]);
 
   const activePartners = useMemo(
-    () => (defaultAgent ? [defaultAgent, ...otherAgents] : otherAgents),
-    [defaultAgent, otherAgents],
+    () => (defaultAgent ? [defaultAgent] : []),
+    [defaultAgent],
   );
   const materials = useMemo(
     () => (snapshot ? backgroundTaskMaterials(snapshot) : []),
@@ -886,7 +861,6 @@ export function ContextPanel() {
     snapshot,
     busy,
     menuItems.length,
-    partnersExpanded,
     loading,
     inDetailView,
     inlineRun?.status,
@@ -951,7 +925,7 @@ export function ContextPanel() {
   const refreshPointerChoice = useEffectEvent(syncPointerChoice);
   useLayoutEffect(() => {
     refreshPointerChoice();
-  }, [snapshot, menuItems, partnersExpanded, busy, inDetailView]);
+  }, [snapshot, menuItems, busy, inDetailView]);
 
   function focusChoice(id: string) {
     pointer.current = null;
@@ -962,7 +936,7 @@ export function ContextPanel() {
     return invoke<void>("open_context_in_launcher", { contextId: snapshot?.contextId, target });
   }
 
-  function handoffToAgent(agent: AgentProfile, draftOnly = false) {
+  function handoffToAgent(agent: AgentProfile, _draftOnly = false) {
     if (pending.current || !snapshot) return;
     if ((snapshot.selectedFiles?.length ?? 0) > 6) {
       setError(tr("对话最多接收 6 个附件，请减少所选文件或用工具打开。", "Chat accepts up to 6 files. Select fewer or open with a tool."));
@@ -973,16 +947,10 @@ export function ContextPanel() {
     const isCurrent = () => generation.current === request;
     setBusy(true);
     setError("");
-    const customTemplate = agent.contextRules?.promptTemplate?.trim();
-    const cleanText = snapshot.selectedText?.trim() ?? "";
-    const promptText = customTemplate
-      ? renderPlaybookPrompt(customTemplate, cleanText)
-      : undefined;
     void transfer({
       kind: "agent",
       agentId: agent.id,
-      ...(promptText ? { promptText } : {}),
-      sendImmediately: shouldAutoSendPartnerHandoff(agent, draftOnly),
+      sendImmediately: false,
     }).catch((failure: unknown) => {
       if (isCurrent()) setError(errorMessage(failure));
     }).finally(() => {
@@ -1232,7 +1200,7 @@ export function ContextPanel() {
       });
       if (!isCurrent()) return;
       const createdTaskId = created?.id ?? created?.task?.id;
-      const ownerName = (payload.ownerAgentId ? agentsById.get(payload.ownerAgentId)?.name : undefined)
+      const ownerName = (payload.ownerAgentId ? agents.find((a) => a.id === payload.ownerAgentId)?.name : undefined)
         ?? defaultAgent?.name
         ?? tr("伙伴", "Partner");
       bgTaskDraft.current = null;
@@ -1293,14 +1261,12 @@ export function ContextPanel() {
     });
 
     try {
-      const playbookAgentId = action.playbook?.agentId || undefined;
       const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           contextId: snapshot.contextId,
           actionId: action.kind === "playbook_ai" ? "playbook" : action.id,
-          ...(playbookAgentId ? { agentId: playbookAgentId } : {}),
           ...(selectedText ? { text: selectedText } : {}),
           ...(customPrompt ? { customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
@@ -1466,13 +1432,8 @@ export function ContextPanel() {
       "I just processed this content with \"{label}\". Please help me refine or expand on it:{orig}\n\n[Current Result]\n{output}",
       { label: inlineRun.action.label, orig, output: inlineRun.output },
     );
-    const pbAgentId = inlineRun.action.playbook?.agentId;
-    const scopedPbAgentId = pbAgentId && agents.some((a) => !a.archived && a.id === pbAgentId)
-      ? pbAgentId
-      : undefined;
     void transfer({
       kind: "agent",
-      ...(scopedPbAgentId ? { agentId: scopedPbAgentId } : {}),
       promptText,
       sendImmediately: false,
     }).catch((failure) => setError(errorMessage(failure)));
@@ -1535,14 +1496,6 @@ export function ContextPanel() {
       if (quickAct) {
         event.preventDefault();
         void runInlineAction(quickAct);
-        return;
-      }
-    }
-    if (!inDetailView && (key === "ArrowRight" || key === "ArrowLeft") && otherAgents.length > 0) {
-      const current = menuItems[active];
-      if (current?.kind === "partner" && current.isDefault) {
-        event.preventDefault();
-        setPartnersExpanded(key === "ArrowRight");
         return;
       }
     }
@@ -1698,14 +1651,14 @@ export function ContextPanel() {
                 onReview={setReviewing} origin="context" contextId={snapshot.contextId} projectId={destination.project?.id}
                 question={bgTaskComposer.instruction} items={includedItems} returnOrgId={activeOrgId}
                 tools={selectToolsForContextPanel(microTools, { appId: snapshot.appId, appName: snapshot.appName, pageUrl: snapshot.page?.url })}
-                agents={activePartners} projectAgentId={destination.project?.defaultAgentId ?? undefined}
+                agents={activePartners}
                 appName={snapshot.appName} appId={snapshot.appId} url={snapshot.page?.url ?? undefined}
                 onAgent={a => setBgTaskComposer(prev => prev && ({ ...prev, ownerAgentId: a.id, error: "" }))}
                 onClose={() => bgTaskInputRef.current?.focus({ preventScroll: true })}
               />}
             {!reviewing && (destination.projects.length > 0 || destination.projectId) && (
               <label className="context-bg-owner context-bg-project">
-                <span>{tr("项目", "Project")}</span>
+                <span>{tr("空间", "Space")}</span>
                 <select
                   className="context-bg-owner-select"
                   disabled={bgTaskComposer.submitting}
@@ -1715,7 +1668,7 @@ export function ContextPanel() {
                     setBgTaskComposer((prev) => prev && ({ ...prev, projectId, error: "" }));
                   }}
                 >
-                  <option value="">{tr("不归入项目", "No project")}</option>
+                  <option value="">{tr("不归入空间", "No space")}</option>
                   {destination.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </label>
@@ -1728,26 +1681,9 @@ export function ContextPanel() {
           {!reviewing && <footer className="context-inline-footer context-bg-footer">
             <label className="context-bg-owner">
               <span>{tr("交给", "Assign to")}</span>
-              {activePartners.length > 1 ? (
-                <select
-                  className="context-bg-owner-select"
-                  aria-label={tr("选择负责伙伴", "Select responsible partner")}
-                  disabled={bgTaskComposer.submitting}
-                  value={destination.agent?.id ?? ""}
-                  onChange={(e) => {
-                    const ownerAgentId = e.target.value;
-                    setBgTaskComposer((prev) => (prev ? { ...prev, ownerAgentId, error: "" } : prev));
-                  }}
-                >
-                  {activePartners.map((agent) => (
-                    <option key={agent.id} value={agent.id}>{agent.name}</option>
-                  ))}
-                </select>
-              ) : (
-                <span className="context-bg-owner-static">
-                  {activePartners[0]?.name ?? defaultAgent?.name ?? tr("默认伙伴", "Default Partner")}
-                </span>
-              )}
+              <span className="context-bg-owner-static">
+                {defaultAgent?.name ?? tr("AI 伙伴", "AI Partner")}
+              </span>
             </label>
             <button
               type="submit"
@@ -1928,7 +1864,6 @@ export function ContextPanel() {
             <div ref={actionItems} className="context-action-items">
               {menuItems.map((item, index) => {
                 const isActive = active === index;
-                const isDefaultPartnerWithOthers = item.kind === "partner" && item.isDefault && otherAgents.length > 0;
 
                 const iconNode = item.kind === "browser" ? (
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
@@ -2005,47 +1940,8 @@ export function ContextPanel() {
                       >
                         <span className="context-menu-icon">{iconNode}</span>
                         <span className="context-menu-title">{item.title}</span>
-                        {!isDefaultPartnerWithOthers && trailingNode}
+                        {trailingNode}
                       </button>
-                      {isDefaultPartnerWithOthers && (
-                        <button
-                          type="button"
-                          className="context-partner-toggle"
-                          aria-expanded={partnersExpanded}
-                          aria-label={
-                            partnersExpanded
-                              ? tr("收起其他伙伴", "Collapse other partners")
-                              : otherAgents.length === 1
-                                ? tr("展开其他 {count} 位伙伴", "Show 1 other partner", { count: 1 })
-                                : tr("展开其他 {count} 位伙伴", "Show {count} other partners", { count: otherAgents.length })
-                          }
-                          disabled={busy}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPartnersExpanded((v) => !v);
-                          }}
-                        >
-                          <span>{partnersExpanded ? tr("收起", "Hide") : tr("其他 {count}", "+{count} more", { count: otherAgents.length })}</span>
-                          <svg
-                            width="10"
-                            height="10"
-                            viewBox="0 0 12 12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            style={{ transform: partnersExpanded ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
-                            aria-hidden="true"
-                          >
-                            <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                          </svg>
-                        </button>
-                      )}
                     </div>
                   </div>
                 );

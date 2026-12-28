@@ -29,7 +29,7 @@ export function MobileLearningReceiptRow({
   const isAgentScope = receipt.scope.startsWith("agent:");
   const isUndone = Boolean(undone || justUndid || receipt.undone);
   const scopeLabel = receipt.scopeLabel
-    || (isAgentScope ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference"));
+    || (isAgentScope ? tr("伙伴跨空间经验", "Partner Memory") : tr("全局偏好", "Global Preference"));
   const timeText = formatMobileTime(receipt.createdAt);
 
   const handleUndo = async () => {

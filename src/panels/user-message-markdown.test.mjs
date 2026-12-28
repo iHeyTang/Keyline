@@ -62,15 +62,17 @@ test("renders project bootstrap prompt with structured lists, bold headings, inl
 
   const html = renderUserMarkdown(text, { agents: sampleAgents });
 
+  assert.match(html, /请为新空间「Superun」/);
   assert.match(html, /<ol>[\s\S]*<li>[\s\S]*<strong>只读巡检项目边界与核心内容<\/strong>/);
   assert.match(html, /<code>\/Users\/zhangdehui\/Documents\/uxarts\/CodeRepo<\/code>/);
   assert.match(html, /<strong>严禁修改或往原工作目录写入任何文件<\/strong>/);
-  assert.match(html, /<code>project_upsert<\/code>/);
-  assert.match(html, /&lt;选中伙伴ID&gt;/);
+  assert.match(html, /<strong>撰写标准 <code>AGENTS\.md<\/code> 与初始 Wiki 资料<\/strong>/);
+  assert.match(html, /<code>project_wiki_write<\/code>/);
   assert.match(html, /<ul>[\s\S]*<li>顶部 frontmatter <code>description:/);
   assert.match(html, /1~2 篇精炼的初始 Wiki/);
   assert.doesNotMatch(html, /<del>/);
   assert.doesNotMatch(html, /\*\*只读巡检/);
+  assert.doesNotMatch(html, /推荐参与伙伴|建队建议|defaultAgentId/);
 });
 
 test("preserves single line breaks in plain multi-line user messages without duplicating hard breaks", () => {

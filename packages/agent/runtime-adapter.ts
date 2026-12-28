@@ -1025,7 +1025,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.5" } },
+        params: { clientInfo: { name: "keyline", version: "0.5.0" } },
       })}\n`);
     } catch {
       finish([]);
@@ -4014,13 +4014,22 @@ export function resolveAcpLaunchArgs(
 export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   if (!payload || typeof payload !== "object") return undefined;
   const root = payload as Record<string, unknown>;
+  const meta = root._meta && typeof root._meta === "object"
+    ? (root._meta as Record<string, unknown>)
+    : undefined;
+  const agyMeta = meta?.antigravity && typeof meta.antigravity === "object"
+    ? (meta.antigravity as Record<string, unknown>)
+    : undefined;
+  const agyTurnUsage = agyMeta?.turnUsage && typeof agyMeta.turnUsage === "object"
+    ? (agyMeta.turnUsage as Record<string, unknown>)
+    : undefined;
   const u = (root.usage && typeof root.usage === "object"
     ? root.usage
     : root.tokenUsage && typeof root.tokenUsage === "object"
       ? root.tokenUsage
       : root.tokens && typeof root.tokens === "object"
         ? root.tokens
-        : root) as Record<string, unknown>;
+        : agyTurnUsage ?? root) as Record<string, unknown>;
   const num = (...keys: string[]) => {
     for (const key of keys) {
       const val = u[key];
@@ -4031,8 +4040,8 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   const inputTokens = num("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
   const outputTokens = num("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
   const cache = extractCacheUsage(u);
-  const reasoningTokens = num("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens", "thinking_tokens");
-  const totalTokens = num("totalTokens", "total_tokens");
+  const reasoningTokens = num("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens", "thinking_tokens", "reasoning");
+  const totalTokens = num("totalTokens", "total_tokens", "total");
   let costUsd = num("costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
   if (costUsd === undefined) {
     const costObj = (root.cost && typeof root.cost === "object"
@@ -5586,7 +5595,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.5" },
+            clientInfo: { name: "keyline", version: "0.5.0" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;

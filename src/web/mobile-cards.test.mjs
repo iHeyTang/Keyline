@@ -523,8 +523,9 @@ test("mobile matter thread classifies synthetic wakeups, hides internal followup
   assert.doesNotMatch(html, /等待上线/);
   assert.match(html, /正在处理中…/);
 
-  // 3. Subtask / review reply renders as assistant message with full body and reviewer name
-  assert.match(html, /superun 代码审查/);
+  // 3. Subtask / review reply renders as assistant message with avatar, title, and full body (partner name omitted from header)
+  assert.match(html, /class="m-avatar-engine-wrap"/);
+  assert.match(html, /代码复核结论/);
   assert.match(html, /已核对 6 项 P0 修复，未发现回归风险。/);
 
   // 4. Folded in-run approval is not duplicated in thread, and duplicate report.md collapses to 1 chip
@@ -1757,22 +1758,17 @@ test("unified workstation v2: MobilePartnersTab renders Chief Hero Card, Special
     onStartTask: () => {},
     onPromoteExternalToTask: () => {},
   }));
-  // Top Hero Card for Chief-of-Staff using unified "首席搭档" terminology
+  // Top Hero Card for the single Workspace Partner using unified "工作区伙伴" terminology
   assert.match(html, /class="m-card m-partner-hero"/);
   assert.match(html, /Keyline 首席搭档/);
-  assert.match(html, /首席搭档/);
+  assert.match(html, /工作区伙伴/);
   assert.doesNotMatch(html, /总管家/);
   assert.match(html, /Claude Code · claude-sonnet-4/);
   assert.match(html, /发新任务/);
 
-  // Specialist Squad cards are clean tappable cards opening Partner Profile Bottom Sheet
-  assert.match(html, /专精小队 \(2\)/);
-  assert.match(html, /class="m-card m-specialist-card"[^>]*aria-haspopup="dialog"/);
-  assert.match(html, /代码专家/);
-  assert.match(html, /视觉设计/);
+  // Single-Partner architecture removes multi-partner Specialist Squad grid
+  assert.doesNotMatch(html, /专精小队|m-specialist-card|m-specialist-grid/, "single-partner view must not render legacy specialist squad grid");
   assert.doesNotMatch(html, /class="m-btn m-btn-secondary m-btn-sm m-specialist-cta"/, "specialist cards must not repeat inline full-width buttons");
-  assert.match(html, /Codex/);
-  assert.match(html, /Gemini CLI/);
 
   // External Messages section shows Feishu / WeCom rows with trailing 44px More action sheet button
   assert.match(html, /外部消息 \(2\)/);
@@ -1869,7 +1865,7 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
     onBack: () => {},
     onCreated: () => {},
   }));
-  assert.match(noProjHtml, /data-project-mode="none"[^>]*>不归属项目</);
+  assert.match(noProjHtml, /data-project-mode="none"[^>]*>不归属空间</);
 
   // Inline project picker opens cleanly inside composer and marks project button expanded
   const projectPickerHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
@@ -2289,10 +2285,13 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
   }));
   assert.match(html, /role="radiogroup"/);
   assert.match(html, /role="radio"/);
-  assert.match(html, /当前主办 · 干净上下文/);
+  assert.match(html, /自动选择（优先跨引擎）/);
+  assert.match(html, /将自动切换至异构引擎「Codex」在干净上下文复核/);
+  assert.match(html, /当前引擎 · 干净上下文/);
   assert.match(html, /跨引擎/);
-  assert.match(html, /或直接指定复核引擎/);
   assert.match(html, /gpt-5\.4/);
+  assert.doesNotMatch(html, /架构专家/, "single-partner cross-engine verify selects engines directly without peer specialist agents");
+  assert.doesNotMatch(html, /m-verify-note/, "single-engine note stays hidden when multiple engines are available");
 
   const singleHtml = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
     owner: lead,
@@ -2303,8 +2302,10 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
     onSelectionChange: () => {},
     onFocusPointsChange: () => {},
   }));
-  assert.doesNotMatch(singleHtml, /或直接指定复核引擎/);
+  assert.match(singleHtml, /在干净只读隔离上下文中独立检验当前交付/);
+  assert.doesNotMatch(singleHtml, /is-purple">跨引擎</);
   assert.match(singleHtml, /m-verify-note/);
+  assert.match(singleHtml, /当前仅配置了 1 个可用引擎/);
 });
 
 test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* channels & review matching reads reviewRound/parentTaskId fallbacks", () => {
@@ -2587,7 +2588,7 @@ test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me
     onOpenPage: () => {},
   }));
   assert.match(meHtml, /数字伙伴/);
-  assert.match(meHtml, /class="m-me-partners-value"[^>]*>.*class="m-unread-dot".*<span>2 位<\/span>/s);
+  assert.match(meHtml, /class="m-me-partners-value"[^>]*>.*class="m-unread-dot".*<span>首席搭档<\/span>/s);
 
   // Disconnected workstation or zero active agents hides the Digital Partners row in Me tab
   const meNoAgentsHtml = renderToStaticMarkup(h(MobileMeTab, {
@@ -2672,28 +2673,22 @@ test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me
   }));
   assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-sheet"/);
   assert.match(cmdWithSpecialistsHtml, /class="pp-mofli-avatar" data-size="lg"[^>]*data-live="true"/);
-  assert.match(cmdWithSpecialistsHtml, /class="m-pill is-accent">首席搭档</);
-  assert.match(cmdWithSpecialistsHtml, /统筹规划与任务调度/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-pill is-accent">工作区伙伴</);
   assert.match(cmdWithSpecialistsHtml, /负责全局拆解与跟进/);
   assert.match(cmdWithSpecialistsHtml, /Claude Code · sonnet-4/);
   assert.match(cmdWithSpecialistsHtml, /工作区可写/);
   assert.match(cmdWithSpecialistsHtml, /已绑定外部消息 \(1\)/);
   assert.match(cmdWithSpecialistsHtml, /产品研发群/);
-  assert.match(cmdWithSpecialistsHtml, /向首席发起任务/);
-  assert.match(cmdWithSpecialistsHtml, /专精帮手 \(1\)/);
-  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-specialist-name">研发专家</);
-  assert.match(cmdWithSpecialistsHtml, /class="m-live-dot is-busy"/);
-  assert.match(cmdWithSpecialistsHtml, /Codex/);
-  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-dispatch-pill">派活</);
+  assert.match(cmdWithSpecialistsHtml, /发起新任务/);
+  assert.doesNotMatch(cmdWithSpecialistsHtml, /向首席发起任务|专精帮手|m-chief-cmd-specialist-name|m-chief-cmd-dispatch-pill|研发专家/);
   assert.match(cmdWithSpecialistsHtml, /历史私聊记录 \(1\)/);
   assert.match(cmdWithSpecialistsHtml, /m-chief-cmd-legacy-row[\s\S]*m-unread-dot/);
-  // Unmistakable top-down hierarchy: Chief primary CTA appears BEFORE Subordinate Specialists, which appear BEFORE quiet Legacy row
-  const ctaIdx = cmdWithSpecialistsHtml.indexOf("向首席发起任务");
-  const specIdx = cmdWithSpecialistsHtml.indexOf("专精帮手 (1)");
+  // Unmistakable top-down hierarchy: Primary CTA appears BEFORE quiet Legacy row
+  const ctaIdx = cmdWithSpecialistsHtml.indexOf("发起新任务");
   const legacyIdx = cmdWithSpecialistsHtml.indexOf("历史私聊记录 (1)");
-  assert.ok(ctaIdx > 0 && specIdx > ctaIdx && legacyIdx > specIdx, "Chief CTA -> Specialists -> Legacy hierarchy must hold");
+  assert.ok(ctaIdx > 0 && legacyIdx > ctaIdx, "Primary CTA -> Legacy hierarchy must hold");
 
-  // Solo Chief (0 specialists, 0 legacy chats): calm 1-line note & zero legacy row
+  // Solo Partner (0 legacy chats, 0 external channels): clean single-partner sheet with zero legacy row
   const cmdSoloHtml = renderToStaticMarkup(h(MobileChiefCommandContent, {
     chief: { ...chiefRow, externalChannels: [] },
     specialists: [],
@@ -2701,9 +2696,10 @@ test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me
     workstationOnline: true,
     onStartTask: () => {},
   }));
-  assert.match(cmdSoloHtml, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
+  assert.match(cmdSoloHtml, /class="m-pill is-accent">工作区伙伴</);
+  assert.match(cmdSoloHtml, /发起新任务/);
   assert.doesNotMatch(cmdSoloHtml, /m-chief-cmd-legacy-row/, "legacy row must stay hidden when 0 legacy chats");
-  assert.doesNotMatch(cmdSoloHtml, /已绑定外部消息/);
+  assert.doesNotMatch(cmdSoloHtml, /已绑定外部消息|专精帮手/);
 
   // 4. Partner Profile Sheet content shows bound external channels for this partner
   const profileHtml = renderToStaticMarkup(h(MobilePartnerProfileContent, {

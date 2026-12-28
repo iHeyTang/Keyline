@@ -356,10 +356,7 @@ export function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
     case "chat":
       return (
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="10" cy="5.2" r="2.3" />
-          <circle cx="4.8" cy="14.2" r="2" />
-          <circle cx="15.2" cy="14.2" r="2" />
-          <path d="M10 7.5v2.6m0 0H4.8v2.1m5.2-2.1h5.2v2.1" />
+          <path d="M3.4 5.2A2.2 2.2 0 0 1 5.6 3h8.8a2.2 2.2 0 0 1 2.2 2.2v6.4a2.2 2.2 0 0 1-2.2 2.2H8.6l-3.6 3V13.8h-.2a2.2 2.2 0 0 1-1.4-2V5.2Z" />
         </svg>
       );
     case "tasks":

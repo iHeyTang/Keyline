@@ -14,11 +14,14 @@ import {
 } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
-import type {
-  AgentProfile,
-  MatterSummary,
-  PlatformEndpoint,
-  SignalDedupMode,
+import {
+  normalizeReasoningEffort,
+  type AgentProfile,
+  type MatterSummary,
+  type PlatformEndpoint,
+  type ReasoningEffortLevel,
+  type RuntimeProviderRecord,
+  type SignalDedupMode,
   SignalEffectWriteMode,
   SignalFieldOp,
   SignalFieldPredicate,
@@ -36,6 +39,8 @@ import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
 import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueRepository, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, useIssueMaintenanceScope, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { RuntimeSelectionPicker } from "./ComposerRuntimePicker";
+import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -66,6 +71,7 @@ export interface SignalFlowEditorModalProps {
   projects: readonly TaskProject[];
   agents: readonly AgentProfile[];
   endpoints: readonly PlatformEndpoint[];
+  providers?: readonly RuntimeProviderRecord[];
   tools?: readonly ToolRegistryRecord[];
   onClose: () => void;
   onSaved: (saved?: SignalFlowRule) => Promise<void> | void;
@@ -73,6 +79,7 @@ export interface SignalFlowEditorModalProps {
   onFineTuneExternalDraft?: (draft: AutomationDraft) => void;
   onSwitchToSchedule?: () => void;
   onSetupSource?: (page: "plugins" | "connectors") => void;
+  onOpenRuntimeSettings?: () => void;
   onOpenMatter?: (matterId: string) => void;
 }
 
@@ -194,6 +201,7 @@ export function SignalFlowEditorModal({
   projects,
   agents,
   endpoints,
+  providers = [],
   tools = [],
   onClose,
   onSaved,
@@ -201,6 +209,7 @@ export function SignalFlowEditorModal({
   onFineTuneExternalDraft,
   onSwitchToSchedule,
   onSetupSource,
+  onOpenRuntimeSettings,
   onOpenMatter,
 }: SignalFlowEditorModalProps) {
   const { tr, isEn } = useI18n();
@@ -233,6 +242,9 @@ export function SignalFlowEditorModal({
   // ---- Manual Trigger + Task state ----
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState(defaultProjectId ?? "");
+  const [runtimeProviderId, setRuntimeProviderId] = useState("");
+  const [runtimeModel, setRuntimeModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [sourceKind, setSourceKind] = useState<SignalSourceKind>("web_url");
 
   // Source-specific fields
@@ -313,6 +325,9 @@ export function SignalFlowEditorModal({
     setTitle(flow.title || "");
     const targetProject = "projectId" in flow.target ? flow.target.projectId : undefined;
     setProjectId(isRuleWithId(flow) ? triggerProject(flow) : flow.projectId ?? targetProject ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    setRuntimeProviderId(flow.runtimeProviderId ?? "");
+    setRuntimeModel(typeof flow.runtimeOverride?.model === "string" ? flow.runtimeOverride.model.trim() : "");
+    setReasoningEffort(normalizeReasoningEffort(flow.runtimeOverride?.reasoningEffort) ?? "");
     // This modal is reused across rules. Start unrelated controls empty so a
     // source change cannot pick up the last rule's channel, webhook or tool.
     setConnectorEndpointId("");
@@ -433,6 +448,9 @@ export function SignalFlowEditorModal({
     setInspectedFields([]);
     setTitle("");
     setProjectId(defaultProjectId ?? "");
+    setRuntimeProviderId("");
+    setRuntimeModel("");
+    setReasoningEffort("");
     setSourceKind("web_url");
     setPluginSource(undefined);
     setConnectorEndpointId("");
@@ -546,7 +564,7 @@ export function SignalFlowEditorModal({
         ...task,
         kind: targetKind === "create_matter" ? "create_matter" : "wake_or_create_matter",
         projectId: projectId || undefined,
-        ownerAgentId: ownerAgentId || undefined,
+        ownerAgentId: (ownerAgentId || activeAgents[0]?.id) || undefined,
         promptTemplate: promptTemplate.trim() || undefined,
       };
       if (target.kind === "create_matter" && "wakeInstructionTemplate" in target) delete target.wakeInstructionTemplate;
@@ -590,6 +608,13 @@ export function SignalFlowEditorModal({
         autoNotifyOnStage: manualBase?.effectPolicy?.autoNotifyOnStage,
         ...(stagedTemplates.length > 0 ? { stagedActionTemplates: stagedTemplates } : {}),
       },
+      runtimeProviderId: runtimeProviderId.trim() || null,
+      runtimeOverride: (runtimeModel.trim() || reasoningEffort)
+        ? {
+            ...(runtimeModel.trim() ? { model: runtimeModel.trim() } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+          }
+        : null,
     };
     // Explicit Issue approval uses its own constrained preview and save.
     // Reapplying hidden routing or write grants here would defeat that scope.
@@ -839,19 +864,19 @@ export function SignalFlowEditorModal({
       }
       if (localProcessing || delivery.inspection?.policy) {
         if (localProcessing && (!selectedAgent || !selectedProject || !selectedEndpoint)) {
-          throw new Error(tr("请选择有效的账号、本机项目和负责伙伴。", "Select an active account, local project and partner."));
+          throw new Error(tr("请选择有效的账号和本机空间。", "Select an active account and local Space."));
         }
         const policy = localProcessing ? issuePolicy(delivery.draft, maintenanceScope) : null;
         if (policy?.maintenance) {
           if (selectedAgent?.runtimeProviderId !== KEYLINE_RUNTIME_ID) {
-            throw new Error(tr("请选择使用内置 AI 的负责伙伴。", "Select a partner using built-in AI."));
+            throw new Error(tr("常驻维护需要使用 Keyline 内置 AI，请在「设置 → 我的伙伴」切换引擎。", "Continuous maintenance requires built-in Keyline AI. Switch engines in Settings → My Partner."));
           }
           input = { ...input, source: prepareIssueMaintenanceSource(input.source, maintenanceScope) };
         }
         if (localProcessing && !selectedProject?.defaultCwd) {
           throw new Error(policy?.maintenance
-            ? tr("请先在项目设置中配置本机默认目录。", "Set a local default folder in project settings first.")
-            : tr("请先在项目设置中将默认目录绑定到本机 Git 仓库。", "Point the default project folder to your local Git repository first."));
+            ? tr("请先在空间设置中配置本机默认目录。", "Set a local default folder in Space settings first.")
+            : tr("请先在空间设置中将默认目录绑定到本机 Git 仓库。", "Point the Space's default folder to your local Git repository first."));
         }
         setAcknowledged(false);
         setReview({
@@ -906,7 +931,7 @@ export function SignalFlowEditorModal({
   );
 
   const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? formatSignalSourceKindLabel(sourceKind);
-  const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
+  const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId) ?? activeAgents[0];
   const selectedProject = activeProjects.find((p) => p.id === projectId);
   const fieldProps: AutomationFieldsProps = {
     source: pluginSource, setSource: source => { setInspectedFields([]); setPluginSource(source); }, endpoints, setManualError,
@@ -924,7 +949,6 @@ export function SignalFlowEditorModal({
     ?? (targetKind === "execute_action" ? tr("直接执行/暂存外部动作", "Execute / Stage External Action") : targetModeOptions[0]!.label);
 
   const advancedCount = [
-    Boolean(ownerAgentId),
     Boolean(projectId),
     Boolean(textPattern.trim() || excludePattern.trim()),
     pollIntervalSec !== 180 || maxConcurrentActive !== 2 || dailyDispatchLimit !== 30 || dedupMode !== "on_change_update_linked",
@@ -1141,29 +1165,15 @@ export function SignalFlowEditorModal({
     </Modal>;
   }
 
-  const noAgent = localProcessing ? tr("请选择伙伴", "Select partner") : tr("自动指派", "Auto-assign");
-  const noProject = localProcessing ? tr("请选择项目", "Select project") : tr("不归属项目", "No project");
+  const externalProviders = providers.filter(isExternalRuntimeProvider);
+  const noProject = localProcessing ? tr("请选择空间", "Select Space") : tr("不关联空间", "None");
   const assignmentFields = (
-    <div className="pp-auto-modal-grid">
+    <>
       <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="auto-adv-agent">{tr("负责伙伴", "Assigned Partner")}</label>
-        <CapsuleSelect
-          id="auto-adv-agent"
-          className="pp-onboard-select"
-          variant="compact"
-          selectedLabel={selectedAgent ? selectedAgent.name : noAgent}
-          value={ownerAgentId}
-          onChange={(e) => setOwnerAgentId(e.target.value)}
-        >
-          <option value="">{noAgent}</option>
-          {activeAgents.map((a) => (
-            <option key={a.id} value={a.id}>{a.name}</option>
-          ))}
-        </CapsuleSelect>
-      </div>
-
-      <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属项目", "Project")}</label>
+        <label className="pp-onboard-label" htmlFor="auto-adv-project">
+          {tr("关联空间", "Linked Space")}
+          {!localProcessing && <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>}
+        </label>
         <CapsuleSelect
           id="auto-adv-project"
           className="pp-onboard-select"
@@ -1178,7 +1188,44 @@ export function SignalFlowEditorModal({
           ))}
         </CapsuleSelect>
       </div>
-    </div>
+      {externalProviders.length > 0 && isTaskTarget(targetKind) && (
+        <div className="pp-onboard-field">
+          <div className="pp-space-runtime-header">
+            <label className="pp-onboard-label">
+              {tr("执行引擎与基模", "Runtime & Model")}
+              <span className="pp-onboard-optional">{tr("选填 · 留空跟随关联空间或全局主力", "Optional · Follows linked Space or global default")}</span>
+            </label>
+          </div>
+          <RuntimeSelectionPicker
+            providers={externalProviders}
+            space={selectedProject ?? null}
+            partner={activeAgents[0] ?? null}
+            variant="field"
+            popoverPlacement="down"
+            scopeLabel={tr("此规则", "this rule")}
+            value={{
+              runtimeProviderId: runtimeProviderId || null,
+              runtimeModel: runtimeModel || null,
+              reasoningEffort: reasoningEffort || null,
+            }}
+            onChange={(next) => {
+              setRuntimeProviderId(next.runtimeProviderId ?? "");
+              setRuntimeModel(next.runtimeModel ?? "");
+              setReasoningEffort(next.reasoningEffort ?? "");
+            }}
+            onResetToDefault={() => {
+              setRuntimeProviderId("");
+              setRuntimeModel("");
+              setReasoningEffort("");
+            }}
+            onOpenRuntimeSettings={onOpenRuntimeSettings ? () => {
+              onClose();
+              onOpenRuntimeSettings();
+            } : undefined}
+          />
+        </div>
+      )}
+    </>
   );
 
   if (open && unavailable && setupPage) {
@@ -1631,8 +1678,7 @@ export function SignalFlowEditorModal({
                 {sourceKind === "micro_tool"
                   ? tr("请核对本机小工具和参数。预检会运行脚本，此处只保存配置。", "Review the local tool and inputs. Preview would execute code, so only setup is available.")
                   : tr("先只读预检，不建任务、不回写。保存后仍需手动开启。", "Preview without creating tasks or writing back. Enable manually after saving.")}
-                {binding.needsProject && !selectedProject && tr(" 请在更多设置中选择项目。", " Choose a project under More Settings.")}
-                {binding.needsAgent && !selectedAgent && tr(" 请在更多设置中选择伙伴。", " Choose a partner under More Settings.")}
+                {binding.needsProject && !selectedProject && tr(" 请在更多设置中选择空间。", " Choose a Space under More Settings.")}
               </div>
             )}
             {binding && !manualError && preview}

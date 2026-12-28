@@ -808,28 +808,39 @@ export interface TaskProject {
   slug?: string;
   name: string;
   description: string;
-  /** Live 1-line summary derived from the project's AGENTS.md (falls back to legacy description). */
+  /** Live 1-line summary derived from the space's AGENTS.md (falls back to legacy description). */
   summary?: string;
-  /** Legacy / synced standing project conventions (superseded by project `AGENTS.md`). */
+  /** Legacy / synced standing space conventions (superseded by space `AGENTS.md`). */
   instructions?: string;
+  /** Visual icon identifier for the Space (e.g. "folder", "code", "file-text", "store"). */
+  icon: string;
   /** Optional explicit Wiki root directory. When omitted, defaults to managed `<orgWorkspaceDir>/projects/<slug>/`. */
   wikiDir?: string;
-  /** Pinned local directory or file paths automatically referenced by tasks in this project. */
+  /** Pinned local directory or file paths automatically referenced by tasks in this space. */
   referencePaths?: string[];
   /** Optional associated websites/URL prefixes (e.g. "github.com/org/superun") for desktop context auto-matching. */
   contextUrls?: string[];
-  /** Legacy MatterDocument IDs promoted into this project's shared reference library. */
+  /** Legacy MatterDocument IDs promoted into this space's shared reference library. */
   pinnedDocIds?: string[];
+  /** Cross-space reference mode: `'self'` (focused) or `'linked'` (read-only linked spaces & external channels). */
+  contextScopeMode: "self" | "linked";
+  /** Linked peer Space IDs allowed for read-only reference when `contextScopeMode === 'linked'`. */
+  linkedProjectIds?: string[];
+  /** Linked peer External Channel IDs allowed for read-only reference when `contextScopeMode === 'linked'`. */
+  linkedChannelIds?: string[];
+  /** Optional per-space default runtime provider override (inherits global partner engine when omitted). */
+  runtimeProviderId?: string;
+  /** Optional per-space runtime override (model, reasoningEffort, etc.). */
+  runtimeOverride?: Record<string, unknown>;
   color: string;
   defaultCwd?: string;
-  defaultAgentId?: string;
   archived: boolean;
   sortOrder: number;
   activeMatterCount?: number;
   totalMatterCount?: number;
-  /** Live runtime hint: true while the background Project Wiki Curator is updating this project's Wiki. */
+  /** Live runtime hint: true while the background Wiki Curator is updating this space's Wiki. */
   wikiCurating?: boolean;
-  /** Live runtime monotonic revision (ms timestamp) bumped whenever this project's Wiki files mutate. */
+  /** Live runtime monotonic revision (ms timestamp) bumped whenever this space's Wiki files mutate. */
   wikiRevision?: number;
   createdAt: number;
   updatedAt: number;
@@ -842,13 +853,18 @@ export interface TaskProjectInput {
   name: string;
   description?: string;
   instructions?: string | null;
+  icon?: string;
   wikiDir?: string | null;
   referencePaths?: string[];
   contextUrls?: string[];
   pinnedDocIds?: string[];
+  contextScopeMode?: "self" | "linked";
+  linkedProjectIds?: string[];
+  linkedChannelIds?: string[];
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
   color?: string;
   defaultCwd?: string | null;
-  defaultAgentId?: string | null;
   archived?: boolean;
   sortOrder?: number;
 }
@@ -1786,12 +1802,9 @@ export interface AgentProfile {
   orgId?: string;
   slug: string;
   name: string;
-  roleTitle?: string;
-  reportsToAgentId?: string;
   description: string;
   avatar: AgentAvatar;
   runtimeProviderId: string;
-  /** Ordered backup runtime provider IDs used for automatic failover on rate-limit/unavailability. */
   /** @deprecated Read for legacy protocol compatibility. Configure failover on the engine. */
   fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
@@ -1801,15 +1814,10 @@ export interface AgentProfile {
   skillIds: string[];
   extensionIds: string[];
   mcpPolicy: AgentMcpPolicy;
-  contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency: number;
-  isSecretary?: boolean;
-  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
-  monthlyBudgetUsd?: number;
-  sortOrder?: number;
   isBuiltin: boolean;
   archived: boolean;
   createdAt: number;
@@ -1821,8 +1829,6 @@ export interface AgentProfileInput {
   orgId?: string;
   slug?: string;
   name: string;
-  roleTitle?: string;
-  reportsToAgentId?: string;
   description?: string;
   avatar?: AgentAvatar;
   runtimeProviderId?: string;
@@ -1835,15 +1841,10 @@ export interface AgentProfileInput {
   skillIds?: string[];
   extensionIds?: string[];
   mcpPolicy?: Partial<AgentMcpPolicy>;
-  contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency?: number;
-  isSecretary?: boolean;
-  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
-  monthlyBudgetUsd?: number;
-  sortOrder?: number;
 }
 
 export interface ChannelGuardrails {
@@ -1969,7 +1970,9 @@ export interface TaskReview {
   id: string;
   taskId: string;
   round: number;
-  reviewerAgentId: string;
+  reviewerRuntimeProviderId?: string;
+  reviewerModel?: string;
+  reviewerLabel: string;
   reviewRunId?: string;
   verdict: ReviewVerdict;
   summary: string;
@@ -2101,7 +2104,6 @@ export interface QuickAction {
   kind: QuickActionKind;
   slashSlug?: string;
   defaultMode?: QuickActionRunMode;
-  agentId?: string;
   channelId?: string;
   promptTemplate?: string;
   autoSend: boolean;
@@ -2132,7 +2134,6 @@ export interface QuickActionInput {
   kind: QuickActionKind;
   slashSlug?: string;
   defaultMode?: QuickActionRunMode;
-  agentId?: string;
   channelId?: string;
   promptTemplate?: string;
   autoSend?: boolean;
@@ -2241,6 +2242,7 @@ export interface RunUsage {
   cacheWriteTokens?: number;
   outputTokens?: number;
   reasoningTokens?: number;
+  totalTokens?: number;
   costUsd?: number;
   model?: string;
 }
@@ -2291,6 +2293,8 @@ export interface Run {
   parentRunId?: string;
   cliLogCount?: number;
   traceCount?: number;
+  /** Lightweight summary of deferred trace steps (commands, counts, active/failed labels, latest plan). */
+  traceDigest?: RunTraceDigest;
   usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
@@ -2526,12 +2530,41 @@ export interface PartnerCreationAction {
   instruction?: string;
 }
 
+export interface RuntimeSelection {
+  /** Logical engine family key, e.g. "codex" | "claude-code" | "antigravity" | "keyline-ai". */
+  engineKey?: string;
+  /** Optional specific local runtime provider / slot ID. */
+  providerId?: string;
+  /** Optional model ID override, e.g. "gpt-5.4" | "claude-opus-4-6". */
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  /** Defaults to false (use multi-slot pooling & failover). */
+  pinProviderSlot?: boolean;
+}
+
+export type RuntimeRoutingSource =
+  | "manual"
+  | "automation"
+  | "space"
+  | "handoff"
+  | "preference"
+  | "default";
+
+export interface RuntimeRoutingMeta {
+  source: RuntimeRoutingSource;
+  ruleId?: string;
+  ruleCondition?: string;
+  reason?: string;
+  fromProviderId?: string;
+  fromModel?: string;
+  decidedAt?: number;
+}
+
 export interface BackgroundTask {
   /** Metadata-only entry outside the current conversation page. */
   detailsDeferred?: true;
   /** Cloud queue receipt only. A local queued task already belongs to the execution engine. */
   cloudQueued?: boolean;
-  partnerCreation?: PartnerCreationState;
   id: string;
   orgId?: string;
   projectId?: string;
@@ -2546,13 +2579,11 @@ export interface BackgroundTask {
   sourceMessageId?: string;
   channelId?: string;
   assigneeAgentId?: string;
-  creatorAgentId?: string;
-  reviewerAgentId?: string;
+  reviewerRuntimeProviderId?: string;
+  reviewerModel?: string;
   parentTaskId?: string;
   taskKind?: TaskKind;
   rootTaskId?: string;
-  ownerAgentId?: string;
-  collaboratorIds?: string[];
   matterPhase?: MatterPhase;
   disposition?: MatterDisposition;
   lastDeliveredAt?: number;
@@ -2560,6 +2591,7 @@ export interface BackgroundTask {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   workingLedger?: MatterWorkingLedger;
+  executionPlan?: MatterExecutionPlan;
   progressDone?: number;
   progressTotal?: number;
   recoveryAttempts?: number;
@@ -2571,8 +2603,12 @@ export interface BackgroundTask {
   executionSafetyMode?: ExecutionSafetyMode;
   /** Optional task-level reasoning effort override (passed to Codex, Claude, AGY, and Keyline AI). */
   reasoningEffort?: ReasoningEffortLevel;
-  /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
+  /** Optional per-task runtime provider override (e.g. "换引擎重做" or composer switcher). */
   runtimeProviderId?: string;
+  /** Optional per-task model ID override (paired with runtimeProviderId or Space/Partner default engine). */
+  runtimeModel?: string;
+  /** Structured metadata explaining why this task/turn selected its runtime engine & model. */
+  runtimeRoutingMeta?: RuntimeRoutingMeta;
   reviewRound?: number;
   maxReviewRounds?: number;
   priority?: number;
@@ -2647,6 +2683,7 @@ export interface MatterSummary {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   workingLedger?: MatterWorkingLedger;
+  executionPlan?: MatterExecutionPlan;
   overviewCurating?: boolean;
   progressDone: number;
   progressTotal: number;
@@ -2712,6 +2749,16 @@ export interface MatterUsage {
   byAgent: MatterTokenBreakdown[];
 }
 
+export type MatterRunSessionMode = "clean" | "resumed" | "fresh";
+
+export interface MatterEngineSessionSummary {
+  runtimeProviderId: string;
+  turnCount: number;
+  contextInputTokens?: number;
+  contextWindowTokens?: number;
+  updatedAt: number;
+}
+
 export interface MatterRunSummary {
   runId: string;
   taskId: string;
@@ -2721,6 +2768,7 @@ export interface MatterRunSummary {
   runtimeProviderId?: string;
   runtimeModel?: string;
   reasoningEffort?: ReasoningEffortLevel;
+  sessionMode?: MatterRunSessionMode;
   usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
@@ -2735,6 +2783,61 @@ export interface MatterRunSummary {
   traceCount?: number;
   /** Lightweight sorted timestamps of visible trace steps for paged mid-turn segmentation. */
   traceStepTimes?: number[];
+  /** Lightweight summary of deferred trace steps for collapsed headers & thread timelines. */
+  traceDigest?: RunTraceDigest;
+}
+
+export type ExecutionPlanStepStatus =
+  | "completed"
+  | "in_progress"
+  | "pending"
+  | "blocked"
+  | "skipped";
+
+export interface ExecutionPlanStep {
+  id: string;
+  title: string;
+  status: ExecutionPlanStepStatus;
+  note?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Task/round ID that last updated or completed this step. */
+  taskId?: string;
+}
+
+export interface MatterExecutionPlan {
+  revision: number;
+  explanation?: string;
+  steps: ExecutionPlanStep[];
+  updatedByTaskId?: string;
+  updatedByAgentId?: string;
+  /** Root/head task ID of the turn chain this execution plan belongs to. */
+  chainStartTaskId?: string;
+  /** Distinct task IDs that have contributed updates to this execution plan. */
+  taskIds?: string[];
+  updatedAt: number;
+}
+
+export interface RunTraceDigestPlanItem {
+  text: string;
+  status: ExecutionPlanStepStatus;
+}
+
+export interface RunTraceDigest {
+  commandCount: number;
+  fileChangeCount: number;
+  fileReadCount: number;
+  webSearchCount: number;
+  otherToolCount: number;
+  /** Up to 3 representative concise labels (command intent / async label / watch label / file). */
+  highlights: string[];
+  /** Currently running tool or command label while run is active. */
+  activeLabel?: string;
+  /** First failed command/tool label and optional exit code. */
+  failedLabel?: string;
+  failedExitCode?: number;
+  /** Latest plan checklist emitted inside this run, if any. */
+  latestPlan?: RunTraceDigestPlanItem[];
 }
 
 export interface RunTrace {
@@ -2768,6 +2871,8 @@ export interface MatterXray {
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
+  /** Active preserved per-engine sessions for this Matter (isolated by runtimeProviderId). */
+  engineSessions?: MatterEngineSessionSummary[];
   threadPage?: { nextCursor?: string; rootTurnIncluded: boolean };
   /** The cloud cache may hold only part of the conversation while its computer is offline. */
   historyLimited?: boolean;
@@ -3239,6 +3344,8 @@ export interface SignalFlowRuleInput {
   governor?: SignalGovernorConfig;
   target: SignalTargetConfig;
   effectPolicy?: SignalEffectPolicy;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
 export interface SignalFlowRule {
@@ -3253,6 +3360,8 @@ export interface SignalFlowRule {
   governor: Required<Pick<SignalGovernorConfig, "dedupMode" | "maxConcurrentActive" | "maxDispatchPerRun" | "dailyDispatchLimit" | "cooldownSec" | "batchWindowSec">>;
   target: SignalTargetConfig;
   effectPolicy: SignalEffectPolicy;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   cursor?: string;
   seeded: boolean;
   triggerCount: number;
@@ -3428,7 +3537,6 @@ export interface TaskScheduleInput {
   timeZone: string;
   cadence: TaskScheduleCadence;
   channelId?: string;
-  targetAgentId?: string;
   workflowMode?: ScheduleWorkflowMode;
   requireApprovalOnWrite?: boolean;
   playbookId?: string;
@@ -3438,6 +3546,12 @@ export interface TaskScheduleInput {
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
   onlyNotifyOnChange?: boolean;
+  /** Optional runtime engine override for tasks spawned by this schedule (blank inherits Space / Partner default). */
+  runtimeProviderId?: string | null;
+  /** Optional runtime model override for tasks spawned by this schedule. */
+  runtimeModel?: string | null;
+  /** Optional reasoning effort override for tasks spawned by this schedule. */
+  reasoningEffort?: ReasoningEffortLevel | null;
 }
 
 export interface TaskSchedule extends Omit<TaskScheduleInput, "projectId"> {
@@ -3466,15 +3580,18 @@ export interface FolderWatcherInput {
   playbookId?: string;
   toolId?: string;
   toolGateMode?: AutomationToolGateMode;
-  targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
-export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId"> {
+export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId" | "runtimeProviderId" | "runtimeOverride"> {
   id: string;
   projectId?: string;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   enabled: boolean;
   extensions: string[];
   triggerCount: number;
@@ -3499,15 +3616,18 @@ export interface GitHubWatcherInput {
   pollIntervalSec?: number;
   replyMode?: GitHubWatchReplyMode;
   promptTemplate?: string;
-  targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
-export interface GitHubWatcher extends Omit<GitHubWatcherInput, "projectId" | "events" | "labelFilter" | "ignoreSelf" | "pollIntervalSec" | "replyMode" | "promptTemplate"> {
+export interface GitHubWatcher extends Omit<GitHubWatcherInput, "projectId" | "events" | "labelFilter" | "ignoreSelf" | "pollIntervalSec" | "replyMode" | "promptTemplate" | "runtimeProviderId" | "runtimeOverride"> {
   id: string;
   projectId?: string;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   events: GitHubWatchEventType[];
   labelFilter: string[];
   ignoreSelf: boolean;
@@ -3573,6 +3693,7 @@ export interface Send {
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
+  runtimeModel?: string;
   externalOrigin?: MessageExternalOrigin;
   /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */
   senderType?: "user" | "system";

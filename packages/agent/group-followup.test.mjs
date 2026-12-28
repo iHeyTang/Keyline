@@ -136,7 +136,6 @@ test("unverified, custom, interrupted, attachment, delegated or read-only prompt
     { executionSafetyMode: "readonly" }, { attachmentIds: ["file"] }, { taskKind: "review" },
     { assigneeAgentId: "other" }, { rootTaskId: "other" }, { parentTaskId: "other" },
   ]) unchanged({ task: { ...task, ...patch } });
-  unchanged({ matter: { ...matter, ownerAgentId: "new-owner" } });
   unchanged({ matter: { ...matter, assigneeAgentId: "previous-owner" } });
   unchanged({ matter: { ...matter, attachmentIds: ["file"] } });
   unchanged({ matter: { ...matter, executionSafetyMode: "readonly" } });

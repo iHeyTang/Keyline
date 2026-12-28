@@ -404,7 +404,7 @@ export function buildAutonomyProtocolLines(params: {
   const fanout = subtask && params.isMatterFanoutTurn;
   if (params.compact && owner && !external && !privateChat) {
     const compactLines = [
-      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。",
+      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。多步或异步长任务在开始和阶段切换时用计划工具（update_plan / TodoWrite）维护进度与剩余步骤。",
     ];
     if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
       compactLines.push("确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由。");
@@ -426,7 +426,7 @@ export function buildAutonomyProtocolLines(params: {
     return compactLines;
   }
   const lines = [
-    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。",
+    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。多步或异步长任务在开始与阶段切换时用计划工具（update_plan / TodoWrite）同步已完成与待执行步骤。",
   ];
   if (!params.hasMatterTeamProtocol) {
     lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");
@@ -474,7 +474,7 @@ export function buildAutonomyProtocolLines(params: {
         "用户机密只用 boss_request_secret 盲填。临时口令用 ephemeral_secret，长期按需选 tool_secret、keychain_generic、mcp_secret 或 connector_secret，可附 actionUrl。明文不得进聊天，不开 Terminal、不用 .command、shell、osascript、swift 弹窗或引导手动打开钥匙串。成功后继续验证。",
       );
       if (!params.hasMatterTeamProtocol) {
-        lines.push('用户指定或确需协作时用 team_handoff 或 team_plan_subtasks，勿重复分派。写清目标、授权、证据位置和待办，需自己续办才设 returnToAgentId，交接后结束本轮。普通复核用 intent:"review" 并沿用对方会话。仅在用户明确要求从头独立评估时用 contextMode:"clean" 或 independent_verify，点名填 reviewerAgentId。');
+        lines.push('用户指定或确需换用其他执行引擎时，用 `engine_handoff` 或 `task_plan_steps`，勿重复分派。写清目标、授权、证据位置和待办；需要对方完成后交回你续接原会话继续处理/修改时，必须设 `autoReturn: true`；仅在用户明确要求从头独立评估时设 `contextMode: "clean"` 或调用 `independent_verify`，否则默认沿用目标引擎在本任务的独立会话。交接后简短告知用户并结束本轮。');
       }
     }
   }

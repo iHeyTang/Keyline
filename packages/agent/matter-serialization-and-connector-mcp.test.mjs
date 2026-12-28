@@ -198,6 +198,7 @@ test("exposes native connector MCP tools only to partnerAdmin agents and execute
   onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "MCP团队", mission: "测试连接器MCP权限" });
+  const orgWorker = engine.handle("organization_upsert", { name: "MCP普通空间", mission: "测试非管理员权限" });
   const adminAgent = engine.handle("agent_upsert", {
     orgId: org.id,
     name: "幕僚长",
@@ -205,7 +206,7 @@ test("exposes native connector MCP tools only to partnerAdmin agents and execute
     mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: true, serverIds: [] },
   });
   const workerAgent = engine.handle("agent_upsert", {
-    orgId: org.id,
+    orgId: orgWorker.id,
     name: "执行伙伴",
     description: "普通成员",
     mcpPolicy: { team: true, artifacts: true, memoryRead: true, memoryWrite: true, extensions: true, partnerAdmin: false, serverIds: [] },

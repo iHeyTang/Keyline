@@ -91,19 +91,11 @@ test("Migration 29 persists channel_sessions systemContextDigest and context usa
 test("DAG areDependenciesMet blocks downstream subtasks until upstream reviewer approves", () => {
   const { store, cleanup } = makeTempStore();
   try {
-    const reviewer = store.workspace.upsertAgent({
-      id: "agent:reviewer",
-      name: "审校官",
-      description: "独立审校",
-      systemPrompt: "严格审校",
-      runtimeProviderId: UNBOUND_RUNTIME_PROVIDER_ID,
-    });
     const matter = store.createBackgroundTask({
       requestId: "req-root",
       title: "Root Matter",
       text: "Root",
       channelId: DEFAULT_CHANNEL_ID,
-      ownerAgentId: DEFAULT_AGENT_ID,
       assigneeAgentId: DEFAULT_AGENT_ID,
       taskKind: "matter",
     });
@@ -115,7 +107,7 @@ test("DAG areDependenciesMet blocks downstream subtasks until upstream reviewer 
       parentTaskId: matter.id,
       rootTaskId: matter.id,
       assigneeAgentId: DEFAULT_AGENT_ID,
-      reviewerAgentId: reviewer.id,
+      reviewerRuntimeProviderId: "rt:claude",
       taskKind: "subtask",
     });
     const step2 = store.createBackgroundTask({
@@ -135,13 +127,13 @@ test("DAG areDependenciesMet blocks downstream subtasks until upstream reviewer 
     store.db.prepare("UPDATE background_tasks SET status = 'completed' WHERE id = ?").run(step1.id);
     assert.equal(store.workspace.areDependenciesMet(step2.id), false);
 
-    const review = store.workspace.createReview({ taskId: step1.id, reviewerAgentId: reviewer.id });
+    const review = store.workspace.createReview({ taskId: step1.id, reviewerRuntimeProviderId: "rt:claude", reviewerLabel: "Claude Code" });
     assert.equal(store.workspace.areDependenciesMet(step2.id), false);
 
     store.workspace.decideReview(review.id, "changes_requested", "Need fixes", ["Bug A"]);
     assert.equal(store.workspace.areDependenciesMet(step2.id), false);
 
-    const review2 = store.workspace.createReview({ taskId: step1.id, reviewerAgentId: reviewer.id });
+    const review2 = store.workspace.createReview({ taskId: step1.id, reviewerRuntimeProviderId: "rt:claude", reviewerLabel: "Claude Code" });
     store.workspace.decideReview(review2.id, "approved", "LGTM", []);
     assert.equal(store.workspace.areDependenciesMet(step2.id), true);
   } finally {
@@ -283,7 +275,7 @@ test("specialist-memory-curator enforces anti-pollution gates and project-leak g
   );
   assert.equal(plan.skip, false);
   assert.equal(plan.entries.length, 1);
-  assert.equal(plan.entries[0]?.scope, "agent");
+  assert.equal(plan.entries[0]?.scope, "global");
   assert.equal(plan.entries[0]?.key, "单测规范");
 });
 
@@ -436,8 +428,9 @@ test("SQL null-safety for mutating subtasks, parallel read-only session isolatio
         name: "研发搭档",
         description: "写代码",
       });
+      const org2 = engine.handle("organization_upsert", { name: "并发只读工作区", mission: "独立伙伴", activate: false });
       const qa = engine.handle("agent_upsert", {
-        orgId: org.id,
+        orgId: org2.id,
         name: "测试搭档",
         description: "写测试",
       });
@@ -454,7 +447,7 @@ test("SQL null-safety for mutating subtasks, parallel read-only session isolatio
         projectId: project.id,
         title: "任务 2",
         text: "实现 B",
-        ownerAgentId: qa.id,
+        ownerAgentId: dev.id,
       });
 
       // Mark matter1 root completed, create a RUNNING mutating subtask with execution_safety_mode = NULL
@@ -521,7 +514,7 @@ test("SQL null-safety for mutating subtasks, parallel read-only session isolatio
       const runnable = engine.orchestrator.selectRunnableTasks();
       const runnableIds = new Set(runnable.map((r) => r.task.id));
       assert.equal(runnableIds.has(roSameAgent.id), false, "readonly subtask for same agent must wait while mutating subtask with NULL safety mode runs");
-      assert.equal(runnableIds.has(matter2.task.id), false, "global directory write lock must block mutating Matter 2 sharing same project defaultCwd");
+      assert.equal(runnableIds.has(matter2.task.id), true, "distinct Matter 2 in the same Space must run concurrently without cross-Matter directory blocking");
       assert.equal(runnableIds.has(roOtherAgent.id), true, "readonly subtask for another agent may still run concurrently");
     } finally {
       rmSync(sharedRepoDir, { recursive: true, force: true });
@@ -628,16 +621,16 @@ test("learning receipts enforce private_only, persist undo + restore previousVal
     customEvents.push({ ev, payload });
   });
   try {
-    // 1. private_only forces scope='agent' and mcpPolicy.memoryWrite=false skips curation
+    // 1. v32 converges curated memories into global scope and mcpPolicy.memoryWrite=false skips curation
     const privPlan = parseSpecialistMemoryPlan(
       JSON.stringify({ skip: false, entries: [{ scope: "global", key: "语言", value: "始终用简洁中文回复" }] }),
-      { agent: { id: "agent:priv", name: "私密伙伴", description: "测试", isSecretary: false, memoryMode: "private_only" } },
+      { agent: { id: "agent:priv", name: "私密伙伴", description: "测试", memoryMode: "private_only" } },
     );
-    assert.equal(privPlan.entries[0]?.scope, "agent");
+    assert.equal(privPlan.entries[0]?.scope, "global");
 
     const blockedPlan = await curateSpecialistMemory(
       {
-        agent: { id: "agent:nomem", name: "禁写伙伴", description: "测试", isSecretary: false, memoryMode: "shared_global", mcpPolicy: { memoryWrite: false } },
+        agent: { id: "agent:nomem", name: "禁写伙伴", description: "测试", memoryMode: "shared_global", mcpPolicy: { memoryWrite: false } },
         matterId: "m-x",
         matterTitle: "T",
         triggerKind: "correction",
@@ -652,7 +645,7 @@ test("learning receipts enforce private_only, persist undo + restore previousVal
     // 2. Approval preference learning captures previousValue, persists mailbox receipt, and undo restores previousValue + marks undone=true
     const dev = engine.handle("agent_upsert", { name: "专精开发", description: "研发", memoryMode: "private_only" });
     const matter = engine.handle("matter_create", { title: "测试偏好记忆", text: "写代码", ownerAgentId: dev.id });
-    const scope = `agent:${dev.id}`;
+    const scope = "global";
     const key = "pref_test_rule";
     store.memoryUpdate(scope, key, "旧偏好：默认使用严格模式", "user");
 
@@ -730,15 +723,14 @@ test("review round matching by reviewRunId, DAG markSkipped unblock, matter_revi
     const pClaude = store.workspace.upsertProvider({ id: "prov:claude", name: "Claude", kind: "cli_process", preset: "claude", command: "claude", available: true });
     const org = engine.handle("organization_upsert", { name: "复核团队", mission: "测试" });
     const owner = engine.handle("agent_upsert", { orgId: org.id, name: "主责研发", description: "研发", runtimeProviderId: pCodex.id });
-    const reviewer = engine.handle("agent_upsert", { orgId: org.id, name: "独立审校", description: "审校", runtimeProviderId: pClaude.id });
 
     const matter = engine.handle("matter_create", { orgId: org.id, title: "多轮复核事项", text: "交付代码", ownerAgentId: owner.id });
 
-    // 1. DAG markSkipped unblocks downstream task even when skipped task had a reviewerAgentId!
+    // 1. DAG markSkipped unblocks downstream task even when skipped task had a reviewerRuntimeProviderId!
     const step1 = store.createBackgroundTask({
       orgId: org.id, requestId: "dag-skip-1", title: "步骤1", text: "步骤1",
       channelId: matter.task.channelId, parentTaskId: matter.task.id, rootTaskId: matter.task.id,
-      assigneeAgentId: owner.id, reviewerAgentId: reviewer.id, taskKind: "subtask",
+      assigneeAgentId: owner.id, reviewerRuntimeProviderId: pClaude.id, taskKind: "subtask",
     });
     const step2 = store.createBackgroundTask({
       orgId: org.id, requestId: "dag-skip-2", title: "步骤2", text: "步骤2",
@@ -754,21 +746,21 @@ test("review round matching by reviewRunId, DAG markSkipped unblock, matter_revi
     const revSub1 = store.createBackgroundTask({
       orgId: org.id, requestId: "indep-rev-1", title: "第一轮复核", text: "复核1",
       channelId: matter.task.channelId, parentTaskId: matter.task.id, rootTaskId: matter.task.id,
-      assigneeAgentId: reviewer.id, taskKind: "review",
+      assigneeAgentId: owner.id, runtimeProviderId: pClaude.id, taskKind: "review",
     });
-    const revRun1 = store.begin({ requestId: "rr-1", text: "复核1", channelId: matter.task.channelId, agentId: reviewer.id }, "复核1", revSub1.id);
+    const revRun1 = store.begin({ requestId: "rr-1", text: "复核1", channelId: matter.task.channelId, agentId: owner.id }, "复核1", revSub1.id);
     store.finish(revRun1.id, "completed");
-    const revRec1 = store.workspace.createReview({ taskId: matter.task.id, reviewerAgentId: reviewer.id, reviewRunId: revRun1.id });
+    const revRec1 = store.workspace.createReview({ taskId: matter.task.id, reviewerRuntimeProviderId: pClaude.id, reviewRunId: revRun1.id });
     store.workspace.decideReview(revRec1.id, "changes_requested", "第一轮发现问题", ["Bug 1"]);
 
     const revSub2 = store.createBackgroundTask({
       orgId: org.id, requestId: "indep-rev-2", title: "第二轮复核", text: "复核2",
       channelId: matter.task.channelId, parentTaskId: matter.task.id, rootTaskId: matter.task.id,
-      assigneeAgentId: reviewer.id, taskKind: "review",
+      assigneeAgentId: owner.id, runtimeProviderId: pClaude.id, taskKind: "review",
     });
-    const revRun2 = store.begin({ requestId: "rr-2", text: "复核2", channelId: matter.task.channelId, agentId: reviewer.id }, "复核2", revSub2.id);
+    const revRun2 = store.begin({ requestId: "rr-2", text: "复核2", channelId: matter.task.channelId, agentId: owner.id }, "复核2", revSub2.id);
     store.finish(revRun2.id, "completed");
-    const revRec2 = store.workspace.createReview({ taskId: matter.task.id, reviewerAgentId: reviewer.id, reviewRunId: revRun2.id });
+    const revRec2 = store.workspace.createReview({ taskId: matter.task.id, reviewerRuntimeProviderId: pClaude.id, reviewRunId: revRun2.id });
     store.workspace.decideReview(revRec2.id, "approved", "第二轮通过", []);
 
     const xray = store.getMatterXray(matter.task.id);
@@ -787,7 +779,7 @@ test("review round matching by reviewRunId, DAG markSkipped unblock, matter_revi
     assert.ok(afterAccept.matter.task.closedAt);
     assert.equal(store.workspace.listReviews(matter.task.id).find((r) => r.id === revRec1.id)?.acknowledgedAction, "accept");
 
-    // 4. matter_independent_verify with explicit reviewerProviderId without reviewerAgentId uses ownerAgentId
+    // 4. matter_independent_verify with explicit reviewerProviderId uses ownerAgentId with cross-engine provider
     const verifyRes = engine.handle("matter_independent_verify", {
       taskId: matter.task.id,
       reviewerProviderId: pClaude.id,
@@ -795,20 +787,19 @@ test("review round matching by reviewRunId, DAG markSkipped unblock, matter_revi
     const dispatchedRevTask = store.listSubtasksForMatter(matter.task.id, true)
       .filter((s) => s.taskKind === "review")
       .sort((a, b) => b.createdAt - a.createdAt)[0];
-    assert.equal(dispatchedRevTask?.assigneeAgentId, owner.id, "explicit reviewerProviderId without reviewerAgentId must keep ownerAgentId");
+    assert.equal(dispatchedRevTask?.assigneeAgentId, owner.id, "explicit reviewerProviderId must keep single workspace partner");
     assert.equal(dispatchedRevTask?.runtimeProviderId, pClaude.id);
     assert.ok(verifyRes);
 
-    // 5. Saved review config respects reviewerProviderId even when reviewerAgentId is also saved
+    // 5. Saved review config respects reviewerProviderId
     engine.handle("workspace_review_settings_set", {
-      reviewerAgentId: reviewer.id,
       reviewerProviderId: pCodex.id,
     });
     engine.handle("matter_independent_verify", { taskId: matter.task.id });
     const dispatchedSaved = store.listSubtasksForMatter(matter.task.id, true)
       .filter((s) => s.taskKind === "review")
       .sort((a, b) => b.createdAt - a.createdAt)[0];
-    assert.equal(dispatchedSaved?.assigneeAgentId, reviewer.id);
+    assert.equal(dispatchedSaved?.assigneeAgentId, owner.id);
     assert.equal(dispatchedSaved?.runtimeProviderId, pCodex.id);
   } finally {
     engine.close();
@@ -1066,23 +1057,23 @@ test("Fix 2: isChiefOfStaffAgent avoids duplicate badges and independent verify 
     ),
     { kind: "provider", providerId: "gemini-cli", crossEngine: true, sameAsOwner: true },
   );
-  // Unavailable alt-engine peer & no alt provider -> Tier 3 picks available same-engine peer
+  // No alt provider -> falls back to isolated clean read-only review on single workspace partner
   assert.deepEqual(
     selectSuggestedIndependentReviewer(
       [owner, unavailAltPeer, availSamePeer],
       owner.id,
       [{ id: "codex", available: true }],
     ),
-    { kind: "agent", agentId: availSamePeer.id, providerId: "codex", crossEngine: false, sameAsOwner: false },
+    { kind: "agent", agentId: owner.id, providerId: "codex", crossEngine: false, sameAsOwner: true },
   );
-  // Builtin keyline-ai / empty is treated as available unless explicitly marked available: false
+  // Single-engine fallback returns owner when no alternate available engine provider exists
   assert.deepEqual(
     selectSuggestedIndependentReviewer(
       [owner, keylinePeer],
       owner.id,
       [{ id: "codex", available: true }],
     ),
-    { kind: "agent", agentId: keylinePeer.id, providerId: undefined, crossEngine: true, sameAsOwner: false },
+    { kind: "agent", agentId: owner.id, providerId: "codex", crossEngine: false, sameAsOwner: true },
   );
   assert.deepEqual(
     selectSuggestedIndependentReviewer(
@@ -1093,7 +1084,7 @@ test("Fix 2: isChiefOfStaffAgent avoids duplicate badges and independent verify 
     { kind: "agent", agentId: owner.id, providerId: "codex", crossEngine: false, sameAsOwner: true },
   );
 
-  // 3. Backend matter_independent_verify validation + stale saved config ignore + 4-tier auto parity
+  // 3. Backend matter_independent_verify validation + stale saved config ignore + cross-engine auto parity
   const { store, cleanup } = makeTempStore();
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
@@ -1102,7 +1093,6 @@ test("Fix 2: isChiefOfStaffAgent avoids duplicate badges and independent verify 
     const pOpenCode = store.workspace.upsertProvider({ id: "prov:opencode", name: "OpenCode", kind: "cli_process", preset: "opencode", command: "opencode", available: true });
     const org = engine.handle("organization_upsert", { name: "可用性复核团队", mission: "测试" });
     const devOwner = engine.handle("agent_upsert", { orgId: org.id, name: "主责", description: "研发", runtimeProviderId: pCodex.id });
-    engine.handle("agent_upsert", { orgId: org.id, name: "离线审校", description: "离线", runtimeProviderId: pClaudeOff.id });
     const matter = engine.handle("matter_create", { orgId: org.id, title: "验证可用性", text: "交付代码", ownerAgentId: devOwner.id });
 
     // Explicit unavailable provider MUST throw clear Chinese error
@@ -1225,46 +1215,28 @@ test("Fix 3: legacy migration restores multi-turn boss_instruction + attachments
   }
 });
 
-test("Fix 4: agent_set_secretary grants partnerAdmin, preserves mcpPolicy, rebinds quickActionRouting, and is in workspace-peers writes", () => {
+test("Fix 4: agent_set_secretary syncs primary partner channels cleanly under v32 single-partner mode and is in workspace-peers writes", () => {
   const { store, cleanup } = makeTempStore();
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     const org = engine.handle("organization_upsert", { name: "首席切换组织", mission: "测试" });
-    const first = engine.handle("agent_upsert", {
+    const partner = engine.handle("agent_upsert", {
       orgId: org.id,
-      name: "原首席",
+      name: "总伙伴",
       description: "首席",
-      isSecretary: true,
-    });
-    const specialist = engine.handle("agent_upsert", {
-      orgId: org.id,
-      name: "专精搭档",
-      description: "研发",
-      mcpPolicy: { memoryWrite: false, artifacts: true, team: true, partnerAdmin: false },
-    });
-    const third = engine.handle("agent_upsert", {
-      orgId: org.id,
-      name: "第三搭档",
-      description: "测试",
+      mcpPolicy: { memoryWrite: false, artifacts: true, team: true, partnerAdmin: true },
     });
 
-    // Quick-action default points to previous secretary -> should rebind on promotion
-    store.workspace.setQuickActionRouting({ defaultAgentId: first.id }, org.id);
-    const promoted = engine.handle("agent_set_secretary", { agentId: specialist.id });
-    assert.equal(promoted.isSecretary, true);
-    assert.equal(promoted.mcpPolicy.partnerAdmin, true, "new secretary must receive partnerAdmin: true");
-    assert.equal(promoted.mcpPolicy.memoryWrite, false, "other mcpPolicy fields must be preserved");
-    assert.equal(Boolean(store.workspace.getAgent(first.id).isSecretary), false);
-    assert.equal(
-      store.workspace.getQuickActionRouting(org.id).defaultAgentId,
-      specialist.id,
-      "quickActionRouting.defaultAgentId pointing to old secretary must rebind to new secretary",
+    // Creating a second active partner in the same org is rejected under v32 single-partner mode
+    assert.throws(
+      () => engine.handle("agent_upsert", { orgId: org.id, name: "专精搭档", description: "研发" }),
+      /唯一一位总伙伴/,
     );
 
-    // If quickActionRouting.defaultAgentId points to a non-secretary specialist, preserve user choice!
-    store.workspace.setQuickActionRouting({ defaultAgentId: third.id }, org.id);
-    engine.handle("agent_set_secretary", { agentId: first.id });
-    assert.equal(store.workspace.getQuickActionRouting(org.id).defaultAgentId, third.id);
+    const synced = engine.handle("agent_set_secretary", { agentId: partner.id });
+    assert.equal(synced.id, partner.id);
+    assert.equal(synced.mcpPolicy.memoryWrite, false, "mcpPolicy fields must be preserved");
+    assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId: org.id })?.id, partner.id);
 
     // WorkspacePeers writes allowlist includes agent_set_secretary
     const peersSrc = readFileSync(new URL("../../src/shared/workspace-peers.ts", import.meta.url), "utf8");
@@ -1292,7 +1264,6 @@ test("Fix 5: projectAssignDisambiguation blocks custom/preference pollution, val
         description: "云端同步与多引擎审批", instructions: "审批与多引擎服务", defaultCwd: dirB,
       });
       const dev = engine.handle("agent_upsert", { orgId: org.id, name: "研发", description: "研发" });
-      const dev2 = engine.handle("agent_upsert", { orgId: org.id, name: "研发二号", description: "研发二号" });
 
       const m1 = engine.handle("matter_create", {
         orgId: org.id, projectId: "auto", title: "优化多引擎与审批逻辑", text: "调整多引擎与审批处理细节", ownerAgentId: dev.id,
@@ -1330,7 +1301,7 @@ test("Fix 5: projectAssignDisambiguation blocks custom/preference pollution, val
 
       // 4. matter_set_project resolves pending disambiguation, sets defaultCwd, clears needs_boss/awaiting_approval, and unblocks scheduling!
       const m2 = engine.handle("matter_create", {
-        orgId: org.id, projectId: "auto", title: "优化多引擎与审批模块", text: "调整多引擎与审批处理流程", ownerAgentId: dev2.id,
+        orgId: org.id, projectId: "auto", title: "优化多引擎与审批模块", text: "调整多引擎与审批处理流程", ownerAgentId: dev.id,
       });
       const ap2 = store.workspace.listApprovals({ rootTaskId: m2.task.id, status: "pending" })[0];
       assert.ok(ap2);
@@ -1381,8 +1352,6 @@ test("Fix 6: followup reviews appear in getMatterXray, non-git review includes 1
   try {
     const org = engine.handle("organization_upsert", { name: "复核上下文团队", mission: "测试" });
     const owner = engine.handle("agent_upsert", { orgId: org.id, name: "文案主编", description: "写作" });
-    const peerA = engine.handle("agent_upsert", { orgId: org.id, name: "设计师", description: "设计" });
-    const peerB = engine.handle("agent_upsert", { orgId: org.id, name: "数据分析师", description: "分析" });
 
     const matter = engine.handle("matter_create", {
       orgId: org.id, title: "行业白皮书撰写", text: "输出完整白皮书", ownerAgentId: owner.id,
@@ -1400,7 +1369,7 @@ test("Fix 6: followup reviews appear in getMatterXray, non-git review includes 1
     // 1. dispatchMatterReview preserves > 3200 char deliverable (up to 16K) AND includes produced artifacts manifest!
     const dispatched = engine.orchestrator.dispatchMatterReview({
       rootTaskId: matter.task.id,
-      reviewerAgentId: peerA.id,
+      reviewerAgentId: owner.id,
       requestedBy: "boss",
       readOnly: true,
       deferTick: true,
@@ -1422,12 +1391,12 @@ test("Fix 6: followup reviews appear in getMatterXray, non-git review includes 1
       assigneeAgentId: owner.id,
       taskKind: "followup",
     });
-    const fReview = store.workspace.createReview({ taskId: followup.id, reviewerAgentId: peerA.id });
+    const fReview = store.workspace.createReview({ taskId: followup.id, reviewerLabel: "Claude Code · sonnet-4" });
     store.workspace.decideReview(
       fReview.id,
       "changes_requested",
-      `请核对 @${peerA.name} 和 @${peerB.name} 之前提到的数据口径`,
-      [`@${peerA.name} 的图表与 @${peerB.name} 的数字不一致`],
+      `请核对 @设计师 和 @数据分析师 之前提到的数据口径`,
+      [`@设计师 的图表与 @数据分析师 的数字不一致`],
     );
 
     const xray = store.getMatterXray(matter.task.id);
@@ -1464,7 +1433,7 @@ test("Fix 7: normalized memory key lookup, clean rollback preserving source/temp
   try {
     const dev = engine.handle("agent_upsert", { name: "规范研发", description: "研发", memoryMode: "private_only" });
     const matter = engine.handle("matter_create", { title: "记忆回滚测试", text: "写代码", ownerAgentId: dev.id });
-    const scope = `agent:${dev.id}`;
+    const scope = "global";
 
     // Pre-existing memory stored with uppercase key, source='agent:dev', temporality='ongoing'
     store.changeMemory({
@@ -1626,6 +1595,106 @@ test("Fix 8: $skill matches unspaced Chinese prompts, blocks untrusted external 
     assert.match(JSON.parse(restoredRead.result.content[0].text).content, /Private Poster Guide/);
   } finally {
     await bridge.close();
+    engine.close();
+    cleanup();
+  }
+});
+
+test("distinct Matters in the same Space run concurrently without directory interception, and prioritize never sticks in fake switching", () => {
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const sharedParentDir = mkdtempSync(join(tmpdir(), "keyline-space-parent-"));
+  const gitRepoDir = mkdtempSync(join(tmpdir(), "keyline-space-git-"));
+  try {
+    mkdirSync(join(gitRepoDir, ".git"), { recursive: true });
+    const org = engine.handle("organization_upsert", { name: "并发空间回归组织", mission: "测试同空间并发与防假切换" });
+    const partner = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", description: "主力伙伴" });
+
+    // 1. Multiple interactive Matters & scheduled patrols in the SAME Space (non-git parent dir)
+    //    must run concurrently without cross-Matter directory blocking.
+    const parentSpace = engine.handle("project_upsert", {
+      orgId: org.id,
+      name: "superun",
+      defaultCwd: sharedParentDir,
+    });
+    const matterA = engine.handle("matter_create", {
+      orgId: org.id,
+      projectId: parentSpace.id,
+      title: "superun移动端滚动优化",
+      text: "推送 MR !2792",
+      ownerAgentId: partner.id,
+    });
+    const matterB = engine.handle("matter_create", {
+      orgId: org.id,
+      projectId: parentSpace.id,
+      title: "实录对话流卡片讨论",
+      text: "讨论实录页面卡片设计",
+      ownerAgentId: partner.id,
+    });
+    const bRootRun = store.begin({
+      requestId: "run-b-root",
+      text: "讨论实录页面卡片设计",
+      channelId: matterB.task.channelId,
+      agentId: partner.id,
+    }, "讨论实录页面卡片设计", matterB.task.id);
+    store.finish(bRootRun.id, "completed");
+
+    // Matter A is actively running directly in sharedParentDir
+    const aRun = store.begin({
+      requestId: "run-a-active",
+      text: "推送 MR !2792",
+      channelId: matterA.task.channelId,
+      agentId: partner.id,
+    }, "推送 MR !2792", matterA.task.id);
+    store.setRunWorkspacePath(aRun.id, sharedParentDir);
+
+    // Follow-up on Matter B in the SAME Space must be immediately runnable (never blocked by Matter A!)
+    engine.handle("matter_instruct", {
+      taskId: matterB.task.id,
+      instruction: "把整个对话流包装成一个大卡片，是不是有点重了？",
+      deliveryMode: "queue",
+    });
+    const bFollowup = store.background.listFollowupsForMatter(matterB.task.id).at(-1);
+    assert.ok(bFollowup);
+    assert.equal(
+      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === bFollowup.id),
+      true,
+      "interactive Matter B in the same Space must run concurrently with Matter A",
+    );
+
+    // Meanwhile, a follow-up inside the SAME running Matter A MUST remain serialized behind Matter A
+    engine.handle("matter_instruct", {
+      taskId: matterA.task.id,
+      instruction: "同对话补充说明",
+      deliveryMode: "queue",
+    });
+    const aFollowup = store.background.listFollowupsForMatter(matterA.task.id).at(-1);
+    assert.ok(aFollowup);
+    assert.equal(
+      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === aFollowup.id),
+      false,
+      "same-Matter follow-up must still wait for Matter A's active turn",
+    );
+    store.finish(aRun.id, "completed");
+
+    // 2. If a queued follow-up is blocked with NO active local lead turn in flight (e.g. unmet dependency),
+    //    calling matter_prioritize_followup must NEVER leave switching=true stuck in xray or navigation!
+    const depBlocker = engine.handle("matter_create", {
+      orgId: org.id,
+      title: "前置依赖任务",
+      text: "先完成前置步骤",
+      ownerAgentId: partner.id,
+    });
+    store.workspace.addDependency(bFollowup.id, depBlocker.task.id);
+    const prioritizedXray = engine.handle("matter_prioritize_followup", { taskId: bFollowup.id });
+    const prioritizedEv = prioritizedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
+    assert.equal(prioritizedEv?.metadata?.switching, undefined, "idle Matter's queued followup must never stick in switching=true");
+    const nav = engine.handle("matter_navigation", { taskId: matterB.task.id });
+    const navEv = nav.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
+    assert.equal(navEv?.metadata?.switching, undefined, "matter_navigation must also not show switching=true when no local turn is running");
+  } finally {
+    rmSync(sharedParentDir, { recursive: true, force: true });
+    rmSync(gitRepoDir, { recursive: true, force: true });
     engine.close();
     cleanup();
   }

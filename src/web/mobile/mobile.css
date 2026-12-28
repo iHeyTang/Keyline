@@ -1506,6 +1506,14 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text-2);
 }
 
+.m-avatar-engine-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
 .m-msg-meta strong {
   color: var(--m-text);
   font-weight: 560;

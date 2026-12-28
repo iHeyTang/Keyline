@@ -8,6 +8,7 @@ export interface SettingsLocation {
 export type SettingsEntry = readonly [id: string, zh: string, en: string, aliases?: string];
 const groups = [
   ["基础设置", "Basics", [
+    ["partner", "我的伙伴", "My Partner", "伙伴 形象 性格 记忆 人设 avatar persona memory"],
     ["general", "通用", "General", "常规 偏好 preferences"],
     ["appearance", "外观与主题", "Appearance & Themes"],
     ["shortcuts", "快捷键", "Hotkeys", "快捷方式 全局热键 截屏 shortcuts"],
@@ -46,6 +47,16 @@ export function resolveSettingsLocation(location: SettingsLocation): SettingsLoc
 
 // Keep the searchable names and their in-page destinations together. Aliases work in either language.
 const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
+  partner: [
+    ["general", "基本与引擎", "Profile & Runtime", "伙伴 名称 角色 partner profile"],
+    ["appearance", "伙伴形象", "Partner Appearance", "头像 形象 皮肤 mofli avatar"],
+    ["prompt", "人设与指令", "Persona & Instructions", "人设 提示词 性格 persona prompt"],
+    ["workspace", "工作区与记忆", "Workspace & Memory", "记忆库 长期记忆 全局记忆 memory"],
+    ["skills", "伙伴技能", "Partner Skills", "已绑定技能"],
+    ["tools", "扩展与 MCP", "Extensions & MCP", "外部 mcp server"],
+    ["connectors", "外部消息频道", "External Channels", "频道绑定 机器人"],
+    ["permissions", "执行边界与安全", "Execution Safety", "安全档位"],
+  ],
   general: [
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
     ["language", "语言与地区", "Language & Region", "中文 英文 English locale"],

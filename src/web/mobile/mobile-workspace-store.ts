@@ -428,7 +428,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       const receipt: LearningReceiptLike = {
         ...normalized,
         scopeLabel: normalized.scopeLabel
-          || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
+          || (normalized.scope.startsWith("agent:") ? tr("伙伴跨空间经验", "Partner Memory") : tr("全局偏好", "Global Preference")),
         createdAt: typeof normalized.createdAt === "number" && Number.isFinite(normalized.createdAt)
           ? normalized.createdAt
           : Date.now(),
@@ -535,6 +535,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     ownerAgentId?: string;
     projectId?: string;
     targetDeviceId?: string;
+    runtimeProviderId?: string;
+    runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
     attachments?: MobileUploadedAttachment[];
   }): Promise<{ taskId: string; queued: boolean }> => {
     const targetDeviceId = params.targetDeviceId?.trim()
@@ -548,6 +551,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       text: params.text,
       ...(params.ownerAgentId ? { ownerAgentId: params.ownerAgentId } : {}),
       ...(params.projectId ? { projectId: params.projectId } : {}),
+      ...(params.runtimeProviderId ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(!params.targetDeviceId && activeOrgIdRef.current ? { orgId: activeOrgIdRef.current } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     };
@@ -583,12 +589,18 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     text: string;
     attachments?: MobileUploadedAttachment[];
     deliveryMode?: MatterInstructionDeliveryMode;
+    runtimeProviderId?: string | null;
+    runtimeModel?: string | null;
+    reasoningEffort?: ReasoningEffortLevel | null;
   }) => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<{ queued?: boolean }>("matter_instruct", {
       taskId: params.taskId,
       instruction: params.text,
       text: params.text,
       ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
+      ...(params.runtimeProviderId !== undefined ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     });
     if (res?.queued) {
@@ -596,6 +608,53 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
     void refreshWorkspace({ silent: true });
   }, [queuedMessage, refreshWorkspace, showToast]);
+
+  const setMatterRuntime = useCallback(async (params: {
+    taskId: string;
+    runtimeProviderId?: string | null;
+    runtimeModel?: string | null;
+    reasoningEffort?: ReasoningEffortLevel | null;
+  }) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_runtime", {
+      taskId: params.taskId,
+      ...(params.runtimeProviderId !== undefined ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
+    });
+    setMatters((prev) => prev.map((m) => (
+      m.task.id === params.taskId
+        ? {
+            ...m,
+            task: {
+              ...m.task,
+              runtimeProviderId: params.runtimeProviderId === null ? undefined : (params.runtimeProviderId ?? m.task.runtimeProviderId),
+              runtimeModel: params.runtimeModel === null ? undefined : (params.runtimeModel ?? m.task.runtimeModel),
+              reasoningEffort: params.reasoningEffort === null ? undefined : (params.reasoningEffort ?? m.task.reasoningEffort),
+            },
+          }
+        : m
+    )));
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace]);
+
+  const retryMatterWithRuntime = useCallback(async (params: {
+    taskId: string;
+    runtimeProviderId: string;
+    runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
+    instruction?: string;
+  }) => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
+      taskId: params.taskId,
+      runtimeProviderId: params.runtimeProviderId,
+      ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+      ...(params.instruction?.trim() ? { instruction: params.instruction.trim() } : {}),
+    });
+    showToast(tr("已切换引擎重新作答", "Re-answering with selected engine"), "ok");
+    void refreshWorkspace({ silent: true });
+    return res;
+  }, [refreshWorkspace, showToast, tr]);
 
   const renameMatter = useCallback(async (taskId: string, title: string) => {
     const clean = title.trim();
@@ -612,7 +671,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       m.task.id === taskId ? { ...m, task: { ...m.task, projectId: projectId ?? undefined } } : m
     )));
     showToast(
-      projectId ? tr("已更新归属项目", "Project updated") : tr("已移出归属项目", "Removed from project"),
+      projectId ? tr("已更新归属空间", "Space updated") : tr("已移出归属空间", "Removed from space"),
       "ok",
     );
     void refreshWorkspace({ silent: true });
@@ -622,10 +681,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_owner", { taskId, ownerAgentId });
     setMatters((prev) => prev.map((m) => (
       m.task.id === taskId
-        ? { ...m, ownerAgentId, task: { ...m.task, ownerAgentId } }
+        ? { ...m, ownerAgentId, task: { ...m.task, assigneeAgentId: ownerAgentId } }
         : m
     )));
-    showToast(tr("已更换负责伙伴", "Lead partner updated"), "ok");
+    showToast(tr("已更新执行伙伴", "Partner updated"), "ok");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
@@ -801,7 +860,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       skippedAssetPaths: string[];
     }>("project_wiki_rollback_matter", { projectId, matterId, force });
     if (res?.ok) {
-      showToast(tr("已撤销项目资料库改动", "Project Library changes reverted"), "ok");
+      showToast(tr("已撤销空间资料库改动", "Space Library changes reverted"), "ok");
     }
     return res;
   }, [showToast, tr]);
@@ -854,7 +913,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     });
     showToast(
       params.action === "revise"
-        ? tr("已将修订意见下发负责伙伴", "Revision instructions sent to lead partner")
+        ? tr("已将修订意见下发伙伴", "Revision instructions sent to partner")
         : tr("已确认采用当前交付成果", "Deliverable accepted"),
       "ok",
     );
@@ -891,9 +950,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     const saved = await cloudBridge.invokeCloudWorkspaceRpc<AgentProfile>("agent_set_secretary", { agentId });
     const nextId = saved?.id || agentId;
     setSecretaryAgentId(nextId);
-    setAgents((prev) => prev.map((a) => ({ ...a, isSecretary: a.id === nextId })));
-    const partnerName = saved?.name || agentsById.get(nextId)?.name || tr("该伙伴", "Partner");
-    showToast(tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: partnerName }), "ok");
+    const partnerName = saved?.name || agentsById.get(nextId)?.name || tr("伙伴", "Partner");
+    showToast(tr("已将「{name}」设为默认伙伴", "{name} is now your workspace partner", { name: partnerName }), "ok");
     void refreshWorkspace({ silent: true });
     return saved;
   }, [agentsById, refreshWorkspace, showToast, tr]);
@@ -1139,6 +1197,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     renameMatter,
     setMatterProject,
     setMatterOwner,
+    setMatterRuntime,
+    retryMatterWithRuntime,
     deleteMatter,
     stopMatter,
     retryTask,

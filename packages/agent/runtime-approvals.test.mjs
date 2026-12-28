@@ -945,6 +945,7 @@ test("new partners, tasks, and project bootstrap tasks default to auto_approve r
 
   // 2. Legacy partner with approve_high_risk: new task still defaults to auto_approve
   const legacyPartner = engine.handle("agent_upsert", {
+    id: freshPartner.id,
     orgId: org.id,
     name: "旧模式伙伴",
     executionSafetyMode: "approve_high_risk",
@@ -966,16 +967,15 @@ test("new partners, tasks, and project bootstrap tasks default to auto_approve r
     requestId: "matter-explicit-readonly-1",
     title: "显式只读任务",
     text: "只读核查",
-    ownerAgentId: freshPartner.id,
+    ownerAgentId: legacyPartner.id,
     executionSafetyMode: "readonly",
   });
   assert.equal(explicitReadonlyTask.task.executionSafetyMode, "readonly");
 
-  // 4. Newly created project bootstrap task defaults to auto_approve even with legacy default partner
+  // 4. Newly created project bootstrap task defaults to auto_approve even with legacy partner mode
   const project = engine.handle("project_upsert", {
     orgId: org.id,
     name: "新项目",
-    defaultAgentId: legacyPartner.id,
   });
   const bootstrapTask = engine.handle("project_bootstrap_task", { projectId: project.id });
   assert.equal(bootstrapTask.task.executionSafetyMode, "auto_approve");

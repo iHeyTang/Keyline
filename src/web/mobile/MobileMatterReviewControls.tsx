@@ -1,13 +1,11 @@
 import { useMemo, useState } from "react";
 import type { AgentProfile } from "../../../packages/agent/protocol.ts";
-import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   canActOnReviewVerdict,
   type ReviewRecordLike,
 } from "../../shared/matter-review-learning.ts";
 import {
-  formatAgentEngineSummary,
   normalizeEngineProviderLabel,
   selectSuggestedIndependentReviewer,
   type CompactProviderLike,
@@ -224,35 +222,15 @@ export function MobileIndependentVerifyContent({
     () => selectSuggestedIndependentReviewer(activeAgents, owner?.id, availableProviders),
     [activeAgents, owner?.id, availableProviders],
   );
-  const suggestedAgent = useMemo(
-    () => (suggested?.agentId ? activeAgents.find((a) => a.id === suggested.agentId) : undefined),
-    [suggested, activeAgents],
-  );
   const suggestedProviderName = useMemo(
     () => (suggested?.providerId ? normalizeEngineProviderLabel(suggested.providerId, availableProviders) : ""),
     [suggested, availableProviders],
   );
 
-  const singlePartnerSingleEngine = activeAgents.length <= 1 && availableProviders.length <= 1;
+  const singleEngine = availableProviders.length <= 1;
 
   const autoDescription = useMemo(() => {
-    if (suggested?.kind === "agent" && suggestedAgent) {
-      if (suggested.crossEngine) {
-        return tr(
-          "将优先由不同引擎的「{name}」在干净上下文复核",
-          "Prefers cross-engine peer “{name}” in a fresh context",
-          { name: suggestedAgent.name },
-        );
-      }
-      if (!suggested.sameAsOwner) {
-        return tr(
-          "将优先由「{name}」在干净只读上下文复核",
-          "Prefers peer “{name}” in a fresh read-only context",
-          { name: suggestedAgent.name },
-        );
-      }
-    }
-    if (suggested?.kind === "provider" && suggestedProviderName) {
+    if (suggested?.kind === "provider" && suggested.crossEngine && suggestedProviderName) {
       return tr(
         "将自动切换至异构引擎「{engine}」在干净上下文复核",
         "Switches to alternate engine “{engine}” in a fresh context",
@@ -263,7 +241,7 @@ export function MobileIndependentVerifyContent({
       "在干净只读隔离上下文中独立检验当前交付",
       "Runs an isolated read-only review in a fresh context",
     );
-  }, [suggested, suggestedAgent, suggestedProviderName, tr]);
+  }, [suggested, suggestedProviderName, tr]);
 
   return (
     <>
@@ -275,8 +253,8 @@ export function MobileIndependentVerifyContent({
       </p>
 
       <div className="m-field">
-        <span className="m-field-label">{tr("复核伙伴", "Reviewer")}</span>
-        <div className="m-list-group" role="radiogroup" aria-label={tr("选择复核方式", "Choose reviewer")}>
+        <span className="m-field-label">{tr("复核引擎", "Verification Engine")}</span>
+        <div className="m-list-group" role="radiogroup" aria-label={tr("选择复核方式", "Choose verification engine")}>
           <button
             type="button"
             role="radio"
@@ -294,14 +272,11 @@ export function MobileIndependentVerifyContent({
             {selection === "" && <CheckIcon />}
           </button>
 
-          {activeAgents.map((agent) => {
-            const key = `agent:${agent.id}`;
+          {availableProviders.map((prov) => {
+            const key = `provider:${prov.id}`;
             const selected = selection === key;
-            const isLead = Boolean(owner && agent.id === owner.id);
-            const agProviderId = (agent.runtimeProviderId || "keyline-ai").trim();
-            const isCrossEngine = Boolean(!isLead && owner && agProviderId !== ownerProviderId);
-            const engine = formatAgentEngineSummary(agent, providers);
-            const subText = [engine, agent.roleTitle || agent.description].filter(Boolean).join(" · ");
+            const isCrossEngine = prov.id.trim() !== ownerProviderId;
+            const label = normalizeEngineProviderLabel(prov.id, availableProviders);
             return (
               <button
                 key={key}
@@ -311,14 +286,16 @@ export function MobileIndependentVerifyContent({
                 className="m-list-cell"
                 onClick={() => onSelectionChange(key)}
               >
-                <PartnerAvatar agent={agent} size="sm" />
                 <span className="m-cell-body">
                   <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
-                    <span className="m-cell-title">{agent.name}</span>
-                    {isCrossEngine && <span className="m-pill is-purple">{tr("跨引擎", "Cross-engine")}</span>}
-                    {isLead && <span className="m-pill is-muted">{tr("当前主办 · 干净上下文", "Lead · Clean Context")}</span>}
+                    <span className="m-cell-title">{label}</span>
+                    {isCrossEngine ? (
+                      <span className="m-pill is-purple">{tr("跨引擎", "Cross-engine")}</span>
+                    ) : (
+                      <span className="m-pill is-muted">{tr("当前引擎 · 干净上下文", "Current Engine · Clean Context")}</span>
+                    )}
                   </span>
-                  {subText && <span className="m-cell-sub">{subText}</span>}
+                  {prov.defaultModel && <span className="m-cell-sub">{prov.defaultModel}</span>}
                 </span>
                 {selected && <CheckIcon />}
               </button>
@@ -327,44 +304,11 @@ export function MobileIndependentVerifyContent({
         </div>
       </div>
 
-      {availableProviders.length > 1 && (
-        <div className="m-field m-verify-engine-section">
-          <span className="m-field-label">{tr("或直接指定复核引擎", "Or Pick a Specific Engine")}</span>
-          <div className="m-list-group" role="radiogroup" aria-label={tr("指定复核引擎", "Choose verification engine")}>
-            {availableProviders.map((prov) => {
-              const key = `provider:${prov.id}`;
-              const selected = selection === key;
-              const isCrossEngine = prov.id.trim() !== ownerProviderId;
-              const label = normalizeEngineProviderLabel(prov.id, availableProviders);
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className="m-list-cell"
-                  onClick={() => onSelectionChange(key)}
-                >
-                  <span className="m-cell-body">
-                    <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
-                      <span className="m-cell-title">{label}</span>
-                      {isCrossEngine && <span className="m-pill is-purple">{tr("跨引擎", "Cross-engine")}</span>}
-                    </span>
-                    {prov.defaultModel && <span className="m-cell-sub">{prov.defaultModel}</span>}
-                  </span>
-                  {selected && <CheckIcon />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {singlePartnerSingleEngine && (
+      {singleEngine && (
         <p className="m-verify-note">
           {tr(
-            "当前仅配置了 1 位伙伴与 1 个引擎，将在全新只读隔离上下文中做无偏见自检。接入第二个引擎后可自动解锁跨引擎交叉验货。",
-            "Only one partner and engine are available, so verification runs in an isolated read-only context. Add a second engine to unlock cross-engine verification.",
+            "当前仅配置了 1 个可用引擎，将在全新只读隔离上下文中做无偏见自检。接入第二个引擎后可自动解锁跨引擎交叉验货。",
+            "Only one engine is available, so verification runs in an isolated read-only context. Add a second engine to unlock cross-engine verification.",
           )}
         </p>
       )}

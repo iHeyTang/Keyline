@@ -21,6 +21,11 @@
  *   node scripts/keyline-cli.mjs diagnostics [--out <file.zip>]
  *   node scripts/keyline-cli.mjs audit [--limit 20] [--json]
  *   node scripts/keyline-cli.mjs rpc <method> [--args '{"..."}'] [--json]
+ *   node scripts/keyline-cli.mjs cloud status [--json]
+ *   node scripts/keyline-cli.mjs cloud pair-code [--json]
+ *   node scripts/keyline-cli.mjs cloud login --code <HANDOFF_CODE> [--server <URL>] [--json]
+ *   node scripts/keyline-cli.mjs cloud login --email <EMAIL> [--code <OTP>] [--server <URL>] [--json]
+ *   node scripts/keyline-cli.mjs cloud logout [--json]
  *   node scripts/keyline-cli.mjs wake <watchId> [--payload '{"..."}'] [--json]
  *   node scripts/keyline-cli.mjs run <playbook-slug> [--tool <slug>] [--param key=value]
  *   node scripts/keyline-cli.mjs open [tasks|chat|inbox|partners|automations|tools|settings] [--settings-page usage|backup]
@@ -108,6 +113,9 @@ export function candidateCliBridgePaths(explicitPath) {
   const paths = [];
   if (explicitPath) paths.push(explicitPath);
   if (process.env.KEYLINE_CLI_BRIDGE_FILE) paths.push(process.env.KEYLINE_CLI_BRIDGE_FILE);
+  if (process.env.KEYLINE_DATA_DIR) {
+    paths.push(path.join(path.resolve(process.env.KEYLINE_DATA_DIR), "cli-bridge.json"));
+  }
   const home = os.homedir();
   if (process.platform === "darwin") {
     paths.push(
@@ -257,6 +265,84 @@ export async function runKeylineCli(argv) {
     const parsedArgs = flags.get("args") ? JSON.parse(flags.get("args")) : {};
     const res = await callCliBridge(requireBridge(), "/rpc", { method, args: parsedArgs });
     return { output: JSON.stringify(res.result, null, 2), data: res.result };
+  }
+
+  if (cmd === "cloud") {
+    const sub = (positional[1] || "status").toLowerCase();
+    if (sub === "status") {
+      const res = await callCliBridge(requireBridge(), "/rpc", { method: "cloud_status_get", args: {} });
+      const s = res.result || {};
+      const summary = s.signedIn
+        ? `已登录 Keyline 云：${s.user?.email || s.user?.id || "?"} | 设备：${s.deviceName} (${s.deviceId}) | 状态：${s.wsStatus} | 服务器：${s.serverUrl}`
+        : `未登录 Keyline 云 | 设备：${s.deviceName || "?"} (${s.deviceId || "?"}) | 服务器：${s.serverUrl || "?"}`;
+      return { output: asJson ? JSON.stringify(s, null, 2) : summary, data: s };
+    }
+    if (sub === "pair-code" || sub === "handoff") {
+      const res = await callCliBridge(requireBridge(), "/rpc", { method: "cloud_auth_handoff_create", args: {} });
+      const r = res.result || {};
+      const lines = [
+        `一次性无头配对口令：${r.code}`,
+        `有效期：${r.expiresInSeconds || 300} 秒（服务器：${r.serverUrl || ""}）`,
+        `可在目标服务器执行：keyline cloud login --code ${r.code}${r.serverUrl ? ` --server ${r.serverUrl}` : ""}`,
+      ];
+      return { output: asJson ? JSON.stringify(r, null, 2) : lines.join("\n"), data: r };
+    }
+    if (sub === "login") {
+      const serverUrl = flags.get("server")?.trim() || undefined;
+      const email = flags.get("email")?.trim() || undefined;
+      const code = flags.get("code")?.trim() || positional[2]?.trim() || undefined;
+      if (email && !code) {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "cloud_auth_send_code",
+          args: {
+            email,
+            ...(flags.get("invite")?.trim() ? { inviteCode: flags.get("invite").trim() } : {}),
+            ...(serverUrl ? { serverUrl } : {}),
+          },
+        });
+        const r = res.result || {};
+        const msg = r.sent
+          ? `验证码已发送至 ${email}，请运行：keyline cloud login --email ${email} --code <6位验证码>${serverUrl ? ` --server ${serverUrl}` : ""}`
+          : (r.message || "发送验证码失败，可能需要图形验证或邀请码。");
+        return { output: asJson ? JSON.stringify(r, null, 2) : msg, data: r };
+      }
+      if (email && code) {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "cloud_auth_verify_code",
+          args: {
+            email,
+            code,
+            ...(flags.get("invite")?.trim() ? { inviteCode: flags.get("invite").trim() } : {}),
+            ...(serverUrl ? { serverUrl } : {}),
+          },
+        });
+        const s = res.result || {};
+        return {
+          output: asJson ? JSON.stringify(s, null, 2) : `登录成功：${s.user?.email || email} (${s.deviceName || s.deviceId})`,
+          data: s,
+        };
+      }
+      if (code) {
+        const res = await callCliBridge(requireBridge(), "/rpc", {
+          method: "cloud_auth_handoff_redeem",
+          args: {
+            code,
+            ...(serverUrl ? { serverUrl } : {}),
+          },
+        });
+        const s = res.result || {};
+        return {
+          output: asJson ? JSON.stringify(s, null, 2) : `配对登录成功：${s.user?.email || s.user?.id || "ok"} (${s.deviceName || s.deviceId})`,
+          data: s,
+        };
+      }
+      throw new Error("用法：keyline cloud login --code <配对口令> [--server <URL>] 或 --email <邮箱> [--code <6位验证码>]");
+    }
+    if (sub === "logout") {
+      const res = await callCliBridge(requireBridge(), "/rpc", { method: "cloud_auth_logout", args: {} });
+      return { output: asJson ? JSON.stringify(res.result, null, 2) : "已退出 Keyline 云登录。", data: res.result };
+    }
+    throw new Error(`未知 cloud 子命令：${sub}。支持：status | pair-code | login | logout`);
   }
 
   if (cmd === "plugin") {

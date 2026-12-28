@@ -128,7 +128,7 @@ export function ScheduleSteps({ tools, toolId, onTool, draft, onDraft, model, on
 export function ScheduleSetupNote({ fields }: { fields: ScheduleSetupField[] }) {
   const { tr } = useI18n();
   const labels = {
-    agent: tr("伙伴", "Partner"), project: tr("项目", "Project"), tool: tr("小工具", "Tool"),
+    agent: tr("伙伴", "Partner"), project: tr("关联空间", "Linked Space"), tool: tr("小工具", "Tool"),
     input: tr("工具输入", "Tool input"), shortcut: tr("指令及变量", "Shortcut and variables"),
     notification: tr("通知去向", "Notifications"), time: tr("执行时间", "Time"),
   };

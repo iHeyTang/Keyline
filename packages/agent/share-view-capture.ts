@@ -487,7 +487,7 @@ function loadMatterTurnsAndMeta(store: AgentStore, rootTaskId: string): {
   const xray = store.getMatterXray(rootTaskId);
   const runsByTask = xray.runsByTask ?? {};
   const root = xray.matter.task;
-  const ownerId = xray.matter.ownerAgentId ?? root.ownerAgentId ?? root.assigneeAgentId;
+  const ownerId = xray.matter.ownerAgentId ?? root.assigneeAgentId;
   const agentIds = new Set<string>();
   if (ownerId) agentIds.add(ownerId);
 
@@ -1126,7 +1126,6 @@ function buildParticipantsList(
       id: agent.id,
       role: "assistant",
       name: agent.name,
-      ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
       ...(agent.avatar ? { avatar: agent.avatar } : {}),
       monogram: agent.name.slice(0, 1),
       ...(agent.avatar?.color ? { tone: agent.avatar.color } : {}),

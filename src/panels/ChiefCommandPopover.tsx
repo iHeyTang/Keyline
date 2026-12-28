@@ -288,7 +288,7 @@ export function ChiefCommandPopover({
     : undefined;
   const chiefSafety = safetyBadgeLabel(chief.executionSafetyMode, tr);
   const chiefMetaText = [chiefEngineName, chiefEffort, chiefSafety].filter(Boolean).join(" · ");
-  const chiefDesc = chief.description?.trim() || chief.roleTitle?.trim() || "";
+  const chiefDesc = chief.description?.trim() || "";
   const showLegacyStrip =
     (legacyChatCount > 0 && !isLegacyDismissed && Boolean(onMigrateLegacyChats))
     || Boolean(migrateDoneMsg)
@@ -467,13 +467,13 @@ export function ChiefCommandPopover({
           <div className="kl-chief-pop-empty-note">
             {unusedAvailableEngine
               ? tr(
-                  "本机已就绪「{engine}」，可添帮手做跨引擎复核",
-                  "{engine} is ready locally — add a helper for cross-engine review",
+                  "本机已就绪「{engine}」，可在任务或空间中随时切换与接力",
+                  "{engine} is ready locally — switch or hand off anytime in tasks or Spaces",
                   { engine: providerDisplayLabel(unusedAvailableEngine) },
                 )
               : tr(
-                  "需要不同引擎、独立复核或飞书值守时可随时添加",
-                  "Add specialists anytime for another engine, independent review, or Feishu duty",
+                  "需要多引擎接力或外部频道值守时，可在设置中随时配置",
+                  "Configure multi-engine handoff or external channels anytime in Settings",
                 )}
           </div>
         )}

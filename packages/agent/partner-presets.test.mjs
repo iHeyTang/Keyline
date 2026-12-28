@@ -162,10 +162,10 @@ test("filterPlaybooks matches by title, slashSlug, description, promptTemplate, 
     ["pb:translate"],
   );
 
-  // Filter by agentId
+  // Filter by agentId (unscoped single-partner playbooks remain included; mismatched agentId excluded)
   assert.deepEqual(
     filterPlaybooks(playbooks, { agentId: "agent:coder" }).map((p) => p.id),
-    ["pb:mr"],
+    ["pb:mr", "pb:translate"],
   );
 
   // Combined query + agentId

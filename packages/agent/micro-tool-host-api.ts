@@ -675,9 +675,7 @@ function sanitizeAgentSummary(agent: AgentProfile) {
     ...(agent.orgId ? { orgId: agent.orgId } : {}),
     slug: agent.slug,
     name: agent.name,
-    ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
     ...(agent.description ? { description: agent.description } : {}),
-    isSecretary: Boolean(agent.isSecretary),
     archived: Boolean(agent.archived),
     link: `keyline://agent/${encodeURIComponent(agent.id)}`,
   };

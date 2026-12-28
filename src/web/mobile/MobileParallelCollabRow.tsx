@@ -221,7 +221,7 @@ export function MobileParallelCollabRow({
                     <div className="m-collab-alert-head">
                       <span className={`m-pill ${step.status === "failed" ? "is-danger" : "is-warn"}`}>{statusLabel}</span>
                       <strong className="m-collab-alert-actor">
-                        {stepAgent?.name ?? step.agentId ?? tr("协作伙伴", "Collaborator")}
+                        {stepAgent?.name ?? step.agentId ?? tr("伙伴", "Partner")}
                       </strong>
                       {step.title && <span className="m-collab-alert-title">{step.title}</span>}
                     </div>
@@ -296,7 +296,7 @@ export function MobileParallelCollabRow({
                           <>
                             <div className="m-autowork-step-head m-collab-step-head">
                               {stepAgent && <PartnerAvatar agent={stepAgent} size="xs" />}
-                              <strong className="m-collab-step-actor">{stepAgent?.name ?? step.agentId ?? tr("协作伙伴", "Collaborator")}</strong>
+                              <strong className="m-collab-step-actor">{stepAgent?.name ?? step.agentId ?? tr("伙伴", "Partner")}</strong>
                               {stepLabel && <span className="m-collab-step-title">{stepLabel}</span>}
                               {step.presentation.kind === "agent_message" && step.presentation.badge && (
                                 <span className={`m-pill ${noticeTonePillClass(step.presentation.badge.tone)}`}>

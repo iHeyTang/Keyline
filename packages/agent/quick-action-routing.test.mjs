@@ -45,7 +45,7 @@ test("quick actions and group reply judgments store cache counters once without 
   }
 });
 
-test("first agent in an organization auto-binds as default quick-action handler and supports per-action overrides", () => {
+test("single partner in an organization resolves all quick actions and supports routing snapshot updates", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-qa-routing-"));
   try {
     const store = new AgentStore(dir);
@@ -55,62 +55,40 @@ test("first agent in an organization auto-binds as default quick-action handler 
     // Before any agent exists in the new org, no quick-action handler is resolved.
     assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId: org.id }), undefined);
 
-    // Creating the first agent automatically sets it as the default handler for all quick actions.
+    // Creating the org's single partner automatically resolves it for all quick actions.
     const first = store.workspace.upsertAgent({
       orgId: org.id,
       name: "一号伙伴",
       description: "全能首发伙伴",
     });
-    const routingAfterFirst = store.workspace.getQuickActionRouting(org.id);
-    assert.equal(routingAfterFirst.defaultAgentId, first.id);
     assert.equal(store.workspace.resolveQuickActionAgent("translate_image", { orgId: org.id })?.id, first.id);
     assert.equal(store.workspace.resolveQuickActionAgent("ocr_image", { orgId: org.id })?.id, first.id);
-
-    // Creating a second specialist agent does not steal the default handler,
-    // and allows overriding individual scenario actions while others still follow default.
-    const codeSpecialist = store.workspace.upsertAgent({
-      orgId: org.id,
-      name: "代码专家",
-      description: "专精报错与代码优化",
-    });
-    const visionSpecialist = store.workspace.upsertAgent({
-      orgId: org.id,
-      name: "视觉翻译官",
-      description: "专精截屏翻译与 OCR",
-    });
-    assert.equal(store.workspace.getQuickActionRouting(org.id).defaultAgentId, first.id);
-
-    store.workspace.setQuickActionRouting({
-      actionAgents: {
-        explain_error: codeSpecialist.id,
-        translate_image: visionSpecialist.id,
-      },
-    }, org.id);
-
-    assert.equal(store.workspace.resolveQuickActionAgent("explain_error", { orgId: org.id })?.id, codeSpecialist.id);
-    assert.equal(store.workspace.resolveQuickActionAgent("translate_image", { orgId: org.id })?.id, visionSpecialist.id);
     assert.equal(store.workspace.resolveQuickActionAgent("polish", { orgId: org.id })?.id, first.id);
 
-    // Explicit agent override (e.g. a bound Playbook) wins over per-action routing.
-    assert.equal(
-      store.workspace.resolveQuickActionAgent("explain_error", { orgId: org.id, explicitAgentId: visionSpecialist.id })?.id,
-      visionSpecialist.id,
+    // Creating a second active partner in the same org is rejected in v32 single-partner mode.
+    assert.throws(
+      () => store.workspace.upsertAgent({ orgId: org.id, name: "代码专家", description: "专精报错与代码优化" }),
+      /唯一一位总伙伴/,
     );
 
-    // Switching org default updates all non-overridden actions while keeping custom overrides intact.
-    store.workspace.setQuickActionRouting({ defaultAgentId: codeSpecialist.id }, org.id);
-    assert.equal(store.workspace.resolveQuickActionAgent("polish", { orgId: org.id })?.id, codeSpecialist.id);
-    assert.equal(store.workspace.resolveQuickActionAgent("translate_image", { orgId: org.id })?.id, visionSpecialist.id);
-
-    // Archiving an overridden agent cleans up its override so that action falls back cleanly to default.
-    store.workspace.setAgentArchived(visionSpecialist.id, true);
-    assert.equal(store.workspace.getQuickActionRouting(org.id).actionAgents.translate_image, undefined);
-    assert.equal(store.workspace.resolveQuickActionAgent("translate_image", { orgId: org.id })?.id, codeSpecialist.id);
-
-    // Archiving the default agent rebinds cleanly to the remaining active agent.
-    store.workspace.setAgentArchived(codeSpecialist.id, true);
+    // Storing explicit routing config for the single partner persists cleanly.
+    store.workspace.setQuickActionRouting({
+      defaultAgentId: first.id,
+      actionAgents: { explain_error: first.id },
+    }, org.id);
     assert.equal(store.workspace.getQuickActionRouting(org.id).defaultAgentId, first.id);
+    assert.equal(store.workspace.getQuickActionRouting(org.id).actionAgents.explain_error, first.id);
     assert.equal(store.workspace.resolveQuickActionAgent("explain_error", { orgId: org.id })?.id, first.id);
+
+    // Archiving the org's partner clears active quick-action resolution until a replacement partner is created.
+    store.workspace.setAgentArchived(first.id, true);
+    assert.equal(store.workspace.resolveQuickActionAgent("translate_image", { orgId: org.id }), undefined);
+    const replacement = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "新总伙伴",
+      description: "接管工作区",
+    });
+    assert.equal(store.workspace.resolveQuickActionAgent("explain_error", { orgId: org.id })?.id, replacement.id);
 
     store.close();
   } finally {
@@ -126,23 +104,21 @@ test("AgentEngine exposes quick_action_routing_get, quick_action_routing_update,
     try {
       const org = engine.handle("organization_upsert", { name: "产品部", mission: "打造丝滑桌面体验" });
       const first = engine.handle("agent_upsert", { orgId: org.id, name: "一号伙伴", description: "默认承接" });
-      const translator = engine.handle("agent_upsert", { orgId: org.id, name: "翻译官", description: "专精多语种" });
 
       const initial = engine.handle("quick_action_routing_get", { orgId: org.id });
-      assert.equal(initial.routing.defaultAgentId, first.id);
       assert.equal(initial.resolvedDefaultAgentId, first.id);
       assert.equal(initial.resolvedActionAgents.translate_image, first.id);
       assert.equal(initial.resolvedActionAgents.explain_error, first.id);
-      assert.equal(initial.agents.length, 2);
+      assert.equal(initial.agents.length, 1);
 
       const updated = engine.handle("quick_action_routing_update", {
         orgId: org.id,
         defaultAgentId: first.id,
-        actionAgents: { translate: translator.id, translate_image: translator.id },
+        actionAgents: { translate: first.id, translate_image: first.id },
       });
-      assert.equal(updated.routing.actionAgents.translate, translator.id);
-      assert.equal(updated.routing.actionAgents.translate_image, translator.id);
-      assert.equal(updated.resolvedActionAgents.translate_image, translator.id);
+      assert.equal(updated.routing.actionAgents.translate, first.id);
+      assert.equal(updated.routing.actionAgents.translate_image, first.id);
+      assert.equal(updated.resolvedActionAgents.translate_image, first.id);
       assert.equal(updated.resolvedActionAgents.polish, first.id);
 
       const reset = engine.handle("quick_action_routing_update", {
@@ -154,13 +130,13 @@ test("AgentEngine exposes quick_action_routing_get, quick_action_routing_update,
 
       const reapplied = engine.handle("quick_action_routing_update", {
         orgId: org.id,
-        actionAgents: { translate: translator.id },
+        actionAgents: { translate: first.id },
       });
-      assert.equal(reapplied.routing.actionAgents.translate, translator.id);
+      assert.equal(reapplied.routing.actionAgents.translate, first.id);
 
       const bundle = engine.handle("channel_workspace_bundle", { orgId: org.id });
       assert.equal(bundle.quickActionRouting.defaultAgentId, first.id);
-      assert.equal(bundle.quickActionRouting.actionAgents.translate, translator.id);
+      assert.equal(bundle.quickActionRouting.actionAgents.translate, first.id);
     } finally {
       engine.close();
       store.close();
@@ -170,14 +146,13 @@ test("AgentEngine exposes quick_action_routing_get, quick_action_routing_update,
   }
 });
 
-test("unified quick_actions seed canonical 10 prompt actions, resolve per-action agentId, and preserve edits/deletions on restart", () => {
+test("unified quick_actions seed canonical 10 prompt actions, resolve single partner, and preserve edits/deletions on restart", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-qa-unified-"));
   try {
     const store1 = new AgentStore(dir);
     const org = store1.workspace.upsertOrganization({ name: "统一测试部", mission: "验证合一" });
     store1.workspace.setActiveOrganizationId(org.id);
     const defaultAgent = store1.workspace.upsertAgent({ orgId: org.id, name: "默认伙伴", description: "通用" });
-    const translator = store1.workspace.upsertAgent({ orgId: org.id, name: "翻译官", description: "专精翻译" });
 
     const seeded = store1.workspace.listQuickActions();
     const promptIds = seeded.filter((a) => a.kind === "agent_prompt").map((a) => a.id);
@@ -197,30 +172,19 @@ test("unified quick_actions seed canonical 10 prompt actions, resolve per-action
     }
     assert.equal(promptIds.includes("qa:translate-polish"), false);
 
-    // Assigning a partner directly on qa:translate overrides default resolution for both "translate" and "qa:translate".
+    // Updating a built-in prompt action preserves acceptsInput ("text") and resolves to the org's single partner.
     const translateQa = store1.workspace.findQuickActionByActionId("translate");
     assert.ok(translateQa);
-    store1.workspace.upsertQuickAction({
-      id: translateQa.id,
-      title: "地道中译",
-      kind: "agent_prompt",
-      agentId: translator.id,
-      promptTemplate: "自定义翻译指令\n\n{{input}}",
-    });
-    assert.equal(store1.workspace.resolveQuickActionAgent("translate", { orgId: org.id })?.id, translator.id);
-    assert.equal(store1.workspace.resolveQuickActionAgent("qa:translate", { orgId: org.id })?.id, translator.id);
-    assert.equal(store1.workspace.resolveQuickActionAgent("polish", { orgId: org.id })?.id, defaultAgent.id);
-
-    // Clearing agentId returns cleanly to default agent, while preserving acceptsInput ("text").
-    const cleared = store1.workspace.upsertQuickAction({
+    const updated = store1.workspace.upsertQuickAction({
       id: translateQa.id,
       title: "地道中译",
       kind: "agent_prompt",
       promptTemplate: "自定义翻译指令\n\n{{input}}",
     });
-    assert.equal(cleared.agentId, undefined);
-    assert.equal(cleared.acceptsInput, "text");
+    assert.equal(updated.acceptsInput, "text");
     assert.equal(store1.workspace.resolveQuickActionAgent("translate", { orgId: org.id })?.id, defaultAgent.id);
+    assert.equal(store1.workspace.resolveQuickActionAgent("qa:translate", { orgId: org.id })?.id, defaultAgent.id);
+    assert.equal(store1.workspace.resolveQuickActionAgent("polish", { orgId: org.id })?.id, defaultAgent.id);
 
     // Deleting a built-in shortcut must NOT resurrect it after restart.
     store1.workspace.deleteQuickAction("qa:draft_reply");
@@ -239,14 +203,13 @@ test("unified quick_actions seed canonical 10 prompt actions, resolve per-action
   }
 });
 
-test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrates legacy routing overrides onto quick_actions", () => {
+test("legacy quick_actions table upgrades CHECK constraint for 'file' and converges cleanly to v32 single-partner schema", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-qa-legacy-upgrade-"));
   try {
     const store1 = new AgentStore(dir);
     const org = store1.workspace.upsertOrganization({ name: "旧版组织", mission: "升级验证" });
     store1.workspace.setActiveOrganizationId(org.id);
     const general = store1.workspace.upsertAgent({ orgId: org.id, name: "默认伙伴", description: "默认" });
-    const ocrExpert = store1.workspace.upsertAgent({ orgId: org.id, name: "识图专家", description: "OCR" });
 
     // Simulate pre-unification schema & data: old CHECK without 'file', colliding built-ins, and legacy routing override.
     store1.db.exec(`
@@ -281,7 +244,7 @@ test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrat
     `);
     store1.workspace.setQuickActionRouting({
       defaultAgentId: general.id,
-      actionAgents: { ocr_image: ocrExpert.id },
+      actionAgents: { ocr_image: general.id },
     }, org.id);
     store1.close();
 
@@ -293,8 +256,9 @@ test("legacy quick_actions table upgrades CHECK constraint for 'file' and migrat
       assert.equal(actions.some((a) => a.id === "qa:debug-code" && a.title === "我改过的查错"), true, "user-edited built-in must be preserved");
 
       const ocrQa = store2.workspace.findQuickActionByActionId("ocr_image");
-      assert.equal(ocrQa?.agentId, ocrExpert.id, "legacy actionAgents override should migrate onto qa:ocr_image.agent_id");
-      assert.equal(store2.workspace.resolveQuickActionAgent("ocr_image", { orgId: org.id })?.id, ocrExpert.id);
+      assert.ok(ocrQa);
+      assert.equal(ocrQa.agentId, undefined, "v32 removes per-action agent_id column");
+      assert.equal(store2.workspace.resolveQuickActionAgent("ocr_image", { orgId: org.id })?.id, general.id);
       assert.equal(store2.workspace.getQuickActionRouting(org.id).actionAgents.ocr_image, undefined, "migrated override should be cleared from legacy routing map");
       assert.equal(actions.some((a) => a.id === "qa:summarize_folder" && a.acceptsInput === "folder"), true, "folder built-in should be seeded on upgraded DB");
     } finally {

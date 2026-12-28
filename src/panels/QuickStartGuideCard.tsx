@@ -580,6 +580,16 @@ function ShortcutsReferencePanel({
       renderKey: () => <KeyCombo combo={{ keys: ["$"] }} />,
     },
     {
+      id: "quote-selection",
+      label: tr("引用选中的对话内容", "Quote selected conversation text"),
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "L"] }} />,
+    },
+    {
+      id: "side-question",
+      label: tr("对选中内容发起侧边提问", "Side question on selection"),
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "E"] }} />,
+    },
+    {
       id: "send",
       label: tr("发送消息", "Send message"),
       renderKey: () => <KeyCombo combo={{ keys: [enter] }} />,
@@ -739,20 +749,20 @@ function CoreConceptsPanel({
   const pillars = [
     {
       kind: "partners" as const,
-      name: tr("伙伴", "Partners"),
-      tagline: tr("各司其职的 AI 搭档", "Role-based AI teammates"),
+      name: tr("伙伴", "Partner"),
+      tagline: tr("唯一专属的 AI 搭档", "Your dedicated AI partner"),
       detail: tr(
-        "平时直接对话；可按岗位添加多位伙伴，各自绑定不同引擎、技能与飞书/微信渠道。",
-        "Chat directly anytime; add specialist Partners with their own runtimes, skills, and messaging channels.",
+        "平时直接对话，持续记住你的习惯与工作方式；按空间切换引擎与上下文，也可接入飞书/微信等外部渠道。",
+        "Chat directly anytime and build shared memory; switch runtimes and context per Space, or connect Feishu, WeChat, and other external channels.",
       ),
     },
     {
       kind: "projects" as const,
-      name: tr("项目", "Projects"),
-      tagline: tr("记住规则的长期空间", "Spaces with persistent context"),
+      name: tr("空间", "Spaces"),
+      tagline: tr("记住规则的长期上下文", "Spaces with persistent context"),
       detail: tr(
-        "独立绑定目录、AGENTS.md 与资料库 Wiki。归属项目的任务和伙伴共享背景，不必重复交代。",
-        "Link a folder, AGENTS.md, and Wiki so every Partner and task inside shares the same ground rules.",
+        "独立绑定目录、AGENTS.md 与资料库 Wiki。空间内的任务共享背景与参考资料，不必重复交代。",
+        "Link a folder, AGENTS.md, and Wiki so every task inside shares the same ground rules and references.",
       ),
     },
     {
@@ -760,8 +770,8 @@ function CoreConceptsPanel({
       name: tr("任务", "Tasks"),
       tagline: tr("后台追踪与审批交付", "Tracked deliverables & approvals"),
       detail: tr(
-        "复杂事项转到这里后台推进：支持多伙伴协同、查看执行轨迹，关键操作先等你确认。",
-        "Hand off multi-step work for background execution, multi-partner handoffs, traceable logs, and approval gates.",
+        "复杂事项转到这里后台推进：支持多引擎自由切换与自动接力、查看执行轨迹，关键操作先等你确认。",
+        "Hand off multi-step work for background execution, multi-engine switching and automatic handoff, traceable logs, and approval gates.",
       ),
     },
     {
@@ -796,9 +806,9 @@ function CoreConceptsPanel({
     },
     {
       id: "project_create",
-      label: tr("创建第一个项目空间", "Create your first Project"),
-      hint: tr("为长期事情沉淀目录与资料库 Wiki", "Organize folders and Wiki context"),
-      actionLabel: tr("去新建", "New Project"),
+      label: tr("创建第一个空间", "Create your first Space"),
+      hint: tr("为长期事情沉淀目录、规则与资料库 Wiki", "Organize folders, rules, and Wiki context"),
+      actionLabel: tr("去新建", "New Space"),
     },
     {
       id: "task_create",
@@ -842,8 +852,8 @@ function CoreConceptsPanel({
         <span className="qs-flow-label">{tr("一句话串起来", "How they connect")}</span>
         <span className="qs-flow-text">
           {tr(
-            "桌面随时呼出 → 找「伙伴」推进 → 长期沉淀进「项目」与「任务」→ 高频结果做成「工具」持续复用",
-            "Summon anywhere → work with Partners → anchor context in Projects & Tasks → reuse outcomes as 0-Token Tools",
+            "桌面随时呼出 → 找「伙伴」推进 → 长期沉淀进「空间」与「任务」→ 高频结果做成「工具」持续复用",
+            "Summon anywhere → work with your Partner → anchor context in Spaces & Tasks → reuse outcomes as 0-Token Tools",
           )}
         </span>
         <KeyCombo combo={liveLauncherCombo} />
@@ -916,7 +926,7 @@ export function SidebarExploreStrip({
         type="button"
         className="qs-sidebar-explore-btn"
         onClick={onOpen}
-        title={tr("了解项目、任务、伙伴与工具（可随时收起）", "Explore Projects, Tasks, Partners & Tools")}
+        title={tr("了解空间、任务、伙伴与工具（可随时收起）", "Explore Spaces, Tasks, Partner & Tools")}
       >
         <svg className="qs-sidebar-ring" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
           <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.6" />
@@ -978,9 +988,9 @@ export function QuickStartGuideCard({
   const cards = [
     {
       id: "projects",
-      title: tr("用项目沉淀上下文", "Anchor Context in Projects"),
-      desc: tr("绑定目录与资料库 Wiki，归属任务和伙伴自动记住规则", "Link folders & Wiki so Partners never forget rules"),
-      badge: tr("项目", "Project"),
+      title: tr("用空间沉淀上下文", "Anchor Context in Spaces"),
+      desc: tr("绑定目录与资料库 Wiki，空间内的任务自动记住规则", "Link folders & Wiki so tasks never forget rules"),
+      badge: tr("空间", "Space"),
       onClick: () => (onCreateProject ? onCreateProject() : onOpenConcepts?.()),
     },
     {

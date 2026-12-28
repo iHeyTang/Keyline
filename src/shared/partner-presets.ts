@@ -170,8 +170,11 @@ export function detectPartnerCapabilityTier(
 
 export type PlaybookFilterable = Pick<
   QuickAction,
-  "title" | "slashSlug" | "description" | "promptTemplate" | "agentId"
->;
+  "title" | "slashSlug" | "description" | "promptTemplate"
+> & {
+  /** @deprecated Legacy filter field kept optional for backwards compatibility. */
+  agentId?: string;
+};
 
 export interface FilterPlaybooksOptions {
   query?: string;
@@ -192,7 +195,7 @@ export function filterPlaybooks<T extends PlaybookFilterable>(
   const slashStripped = rawQuery.replace(/^\/+/, "");
 
   return playbooks.filter((pb) => {
-    if (filterByAgent && pb.agentId !== normalizedAgentId) {
+    if (filterByAgent && pb.agentId && pb.agentId !== normalizedAgentId) {
       return false;
     }
     if (!rawQuery) return true;

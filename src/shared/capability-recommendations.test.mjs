@@ -93,7 +93,7 @@ test("independent extensions can describe new, unrelated jobs, narrow the audien
   assert.equal(best("绘制误差棒", { ...scoped, appId: "finder" }), undefined);
   assert.equal(best("绘制误差棒", { ...scoped, url: "" }), undefined);
   assert.equal(best("绘制误差棒", { ...scoped, materials: [materials[2]] }), undefined);
-  const personal = { id: "transcriber", name: "阿青", roleTitle: "录音转写伙伴", description: "" };
+  const personal = { id: "transcriber", name: "阿青", description: "录音转写伙伴" };
   assert.equal(best("录音转写后整理访谈", { tools: [], agents: [personal] }), personal.id);
   const safe = tool("图库", ["stock", ".*"]);
   assert.equal(best("Stockholm", { tools: [safe] }), undefined);

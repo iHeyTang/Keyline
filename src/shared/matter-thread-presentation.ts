@@ -9,8 +9,10 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { formatApprovalDecisionOutcome } from "../../packages/agent/execution-trace.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
 import { tr } from "./i18n.ts";
+import { formatCompactModelLabel } from "./runtime-inheritance.ts";
 
 export type SystemNoticeTone = "muted" | "accent" | "ready" | "warn" | "error" | "purple";
 
@@ -58,6 +60,7 @@ export interface MatterTimelinePresentationContext {
   timeline?: readonly MatterTimelineItem[];
   foldedDecisionIds?: ReadonlySet<string>;
   agentsById?: ReadonlyMap<string, { name: string }>;
+  providersById?: ReadonlyMap<string, { id: string; name?: string; preset?: string; kind?: string }>;
 }
 
 const RESUME_INTERRUPTED_LEGACY_RE = /^请承接上次中断前的上下文与工作区现状/;
@@ -88,6 +91,19 @@ function extractApprovalIdFromDecisionItem(ev: MatterTimelineItem): string {
   const fromMeta = asTrimmedString(ev.metadata?.approvalId);
   if (fromMeta) return fromMeta;
   return ev.id.startsWith("decision:") ? ev.id.slice("decision:".length) : ev.id;
+}
+
+export function isDelegatedCrossEngineTurn(item: {
+  kind: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  if (item.kind !== "followup" && item.kind !== "subtask_event") return false;
+  const meta = item.metadata;
+  if (!meta) return false;
+  const returnToProviderId = typeof meta.returnToProviderId === "string" && meta.returnToProviderId.trim()
+    ? meta.returnToProviderId.trim()
+    : undefined;
+  return Boolean(returnToProviderId) && meta.autoReturn !== true;
 }
 
 /**
@@ -986,21 +1002,71 @@ export function classifyMatterTimelineItem(
       const isReturn = ev.metadata?.autoReturn === true
         || relayIntent === "report_back"
         || relayIntent === "revision";
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? (isReturn
-          ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
-          : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || (ev.fromAgentId && ev.fromAgentId === ev.toAgentId));
+      const hasWokenSubtaskInThread = Boolean(
+        wokenTaskId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenTaskId),
+      );
+      if (isCrossEngine && hasWokenSubtaskInThread) {
+        // Outbound delegated sub-agent turns render as an inline collapsible sub-agent card,
+        // and auto-return report_back turns resume the main brain seamlessly — hide both split notices.
+        if ((returnToProvId && !isReturn) || (isReturn && ev.metadata?.autoReturn === true)) {
+          return { kind: "hidden" };
+        }
+      }
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
+        if (isReturn) {
+          label = fromEngine && toEngine && !sameEngineBase
+            ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
+            : toEngine
+              ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
+              : tr("已切回原引擎", "Returned to original engine");
+        } else {
+          label = fromEngine && toEngine && !sameEngineBase
+            ? `${fromEngine} → ${toEngine}`
+            : toEngine
+              ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+              : tr("已转交处理", "Handed off");
+        }
+      } else {
+        label = from && to && ev.fromAgentId !== ev.toAgentId
+          ? (isReturn
+            ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
+            : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
           : (ev.title || tr("已转交处理", "Handed off"));
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
@@ -1048,19 +1114,56 @@ export function classifyMatterTimelineItem(
     if (isSystemDispatch) {
       const from = agentName(ev.fromAgentId);
       const to = agentName(ev.toAgentId);
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to })
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
-          : (ev.title || tr("已邀请伙伴处理", "Invited a Partner to handle"));
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId) ?? asTrimmedString(ev.metadata?.reviewerProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || !from || !to || ev.fromAgentId === ev.toAgentId);
+      const wokenReviewId = asTrimmedString(ev.metadata?.wokenTaskId) ?? asTrimmedString(ev.metadata?.reviewTaskId);
+      const hasWokenReviewInThread = Boolean(
+        wokenReviewId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenReviewId),
+      );
+      if (isCrossEngine && returnToProvId && hasWokenReviewInThread) {
+        return { kind: "hidden" };
+      }
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
+        label = fromEngine && toEngine && !sameEngineBase
+          ? `${fromEngine} → ${toEngine}`
+          : toEngine
+            ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+            : tr("已转交处理", "Handed off");
+      } else {
+        label = tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to });
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,

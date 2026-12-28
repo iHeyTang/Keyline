@@ -235,6 +235,22 @@ function WikiDocWidthGlyph({ fullWidth }: { fullWidth: boolean }) {
   );
 }
 
+function ProjectLibraryFolderGlyph({ open = false }: { open?: boolean }) {
+  if (open) {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.2 11.7V4.3a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.4h4.7a1.3 1.3 0 0 1 1.3 1.3v1.4" />
+        <path d="M2.2 11.7 3.2 8a1.2 1.2 0 0 1 1.15-.9h9.25a1 1 0 0 1 .96 1.26l-.96 3.74a1.2 1.2 0 0 1-1.15.9H3.35a1.15 1.3 0 0 1-1.15-1.3Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.3 1.4h5a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
+    </svg>
+  );
+}
+
 function ProjectLibraryFileGlyph({ node }: { node: ProjectWikiNode }) {
   if (node.fileKind !== "asset") {
     return (
@@ -1172,34 +1188,19 @@ export function ProjectWikiView({
       {nodes.map((node) => {
         const nodeKey = `${node.rootKey}:${node.relativePath}`;
         if (node.kind === "dir") {
+          const hasChildren = Boolean(node.children && node.children.length > 0);
           const isCollapsed = Boolean(collapsedDirs[nodeKey]) && !treeQuery.trim();
+          const isExpanded = !isCollapsed;
           return (
             <div key={nodeKey} className="pw-tree-folder-wrap">
               <div className="pw-tree-row-wrap" style={{ paddingLeft: 8 + depth * 12 }}>
                 <button
                   type="button"
                   className="pw-tree-row pw-tree-dir-row"
-                  aria-expanded={!isCollapsed}
+                  aria-expanded={isExpanded}
                   onClick={() => setCollapsedDirs((prev) => ({ ...prev, [nodeKey]: !isCollapsed }))}
                 >
-                  <svg
-                    className="pw-tree-chevron"
-                    data-expanded={!isCollapsed || undefined}
-                    width="10"
-                    height="10"
-                    viewBox="0 0 12 12"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                  </svg>
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.7l1.3 1.4h5a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3Z" />
-                  </svg>
+                  <ProjectLibraryFolderGlyph open={isExpanded && hasChildren} />
                   <span className="pw-tree-label">{node.name}</span>
                 </button>
                 {!node.readonly && (

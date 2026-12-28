@@ -128,7 +128,7 @@ export async function handleToolsAndSkillsMcpTool(
   const ws = ctx.store.workspace;
   switch (name) {
       case "keyline_list_tools": {
-        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
         const allowAll = latestAgent.extensionIds.includes("*");
         const allowedSet = new Set(latestAgent.extensionIds);
         const rawSource = typeof args.sourceKind === "string" ? args.sourceKind : undefined;
@@ -212,7 +212,7 @@ export async function handleToolsAndSkillsMcpTool(
 
         const isBuiltin = tool.sourceKind === "builtin" && Boolean(findBuiltinTool(tool.id));
         if (!isBuiltin) {
-          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
           if (latestAgent.mcpPolicy.extensions === false) {
             throw new Error(`当前伙伴未开通「Keyline 小工具与扩展」权限，无法渲染自定义工具「${tool.title}」（内置工具不受限）。`);
           }
@@ -296,7 +296,7 @@ export async function handleToolsAndSkillsMcpTool(
         if (tool.projectId && tool.projectId !== currentProjectId) {
           throw new Error(`小工具「${tool.title}」属于其他项目专属工具，当前任务无权调用。`);
         }
-        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
         const allowAll = latestAgent.extensionIds.includes("*");
         if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
           throw new Error(`当前伙伴未被授权使用小工具：${tool.title}`);
@@ -615,7 +615,7 @@ export async function handleToolsAndSkillsMcpTool(
         const saved = ws.upsertTool(toolInput);
 
         if (args.enableForSelf !== false) {
-          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
           if (!latestAgent.extensionIds.includes("*") && !latestAgent.extensionIds.includes(saved.id) && !latestAgent.extensionIds.includes(saved.slug)) {
             const nextExtensionIds = [...latestAgent.extensionIds, saved.id];
             ws.setAgentExtensions(latestAgent.id, nextExtensionIds);
@@ -1063,17 +1063,12 @@ export async function handleToolsAndSkillsMcpTool(
       }
 
       case "skill_list": {
-        const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+        const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
         const isOwnerTrust = (grant.externalTrustScope ?? "owner") === "owner";
         const explicitSkills = isOwnerTrust ? new Set(grant.explicitSkillIds ?? []) : new Set<string>();
         const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
-        const isChiefOrAdmin = Boolean(
-          latestAgent.isSecretary
-          || latestAgent.id === "agent:general"
-          || latestAgent.id === "agent:coordinator"
-          || isAdmin,
-        );
+        const isChiefOrAdmin = true;
         const hidden = (grant.externalTrustScope ?? "owner") === "owner"
           ? ctx.callbacks.hiddenBuiltinSkills?.(grant) : undefined;
         const inferCategory = (s: { id: string; name: string; description?: string; source: string }): string => {
@@ -1145,16 +1140,9 @@ export async function handleToolsAndSkillsMcpTool(
           throw new Error(`技能「${id}」不存在或已停用。`);
         }
         if (skill.source !== "builtin" && skill.source !== "plugin") {
-          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
-          const isChiefOrAdmin = Boolean(
-            latestAgent.isSecretary
-            || latestAgent.id === "agent:general"
-            || latestAgent.id === "agent:coordinator"
-            || latestAgent.mcpPolicy.partnerAdmin,
-          );
-          const explicitlyInvoked = owner && Boolean(grant.explicitSkillIds?.includes(id));
-          if (!isChiefOrAdmin && !latestAgent.skillIds.includes(id) && !explicitlyInvoked) {
-            throw new Error(`当前专精伙伴「${latestAgent.name}」未授权使用自定义技能「${id}」。如需调用，请在伙伴配置中绑定该技能或交由首席搭档处理。`);
+          const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
+          if (!owner && !latestAgent.skillIds.includes(id)) {
+            throw new Error(`外部会话未授权读取未绑定的自定义技能「${id}」。`);
           }
         }
         const filePath = typeof args.filePath === "string" && args.filePath.trim()
@@ -1239,7 +1227,7 @@ export async function handleToolsAndSkillsMcpTool(
         let boundAgentId: string | undefined;
         let runtimeSkillPath: string | undefined;
         if (targetAgentId) {
-          const targetAgent = ws.getAgent(targetAgentId);
+          const targetAgent = ws.resolveAgent(targetAgentId, grant.agent.orgId);
           if (targetAgent) {
             const nextSkillIds = targetAgent.skillIds.includes(installed.id)
               ? targetAgent.skillIds
@@ -1288,7 +1276,7 @@ export async function handleToolsAndSkillsMcpTool(
         if (requestedAgentId !== grant.agentId && !grant.agent.mcpPolicy.partnerAdmin) {
           throw new Error("只有拥有伙伴管理权限的伙伴才能修改其他伙伴的技能绑定。");
         }
-        const targetAgent = ws.getAgent(requestedAgentId);
+        const targetAgent = ws.resolveAgent(requestedAgentId, grant.agent.orgId);
         if (!targetAgent) throw new Error("找不到指定的伙伴。");
         const shouldEnable = args.enabled !== false;
         if (skill.source === "builtin") {
