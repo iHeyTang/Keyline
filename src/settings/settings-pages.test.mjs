@@ -21,6 +21,7 @@ const { outputFiles } = await build({
       'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
       'export { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";',
       'export { AppearanceSettings } from "./AppearanceSettings";',
+      'export { ConnectionsSettings } from "./ConnectionsSettings";',
       'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
       'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
       'export { SettingsRail } from "./SettingsRail";',
@@ -28,7 +29,7 @@ const { outputFiles } = await build({
     resolveDir: import.meta.dirname,
   },
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
-  external: ["react", "react-dom"],
+  external: ["react", "react-dom", "vega", "vega-lite", "vega-canvas", "mermaid"],
   loader: { ".css": "empty", ".svg": "empty", ".png": "empty" },
   define: { "import.meta.env.DEV": "false", "navigator.platform": '"MacIntel"' },
 });
@@ -36,7 +37,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
-const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, ConnectionsSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -406,9 +407,20 @@ test("progressive disclosure collapses empty custom themes and runtime assistant
   assert.match(securitySrc, /if \(activeTab === "permissions"\) return;\s*void loadAll\(\);/);
   const permSrc = readFileSync(new URL("./SystemPermissionsPreferences.tsx", import.meta.url), "utf8");
   assert.match(permSrc, /perm-summary-card[\s\S]*onClick=\{\(\) => refresh\(false\)\}/);
+  assert.doesNotMatch(permSrc, /<SettingsHeading[\s\S]*?actions=/);
+  assert.match(permSrc, /未能读取系统权限状态|Could not read system permission status/);
+
+  // ConnectionsSettings keeps data-settings-target="accounts" strictly on the section (not duplicated on the tab button)
+  const connHtml = renderToStaticMarkup(createElement(ConnectionsSettings, {
+    primaryPartner: { id: "agent:main", name: "Keyline" },
+  }));
+  assert.equal(connHtml.split('data-settings-target="accounts"').length - 1, 1);
+  assert.doesNotMatch(connHtml, /role="tab"[^>]*data-settings-target=/);
 
   const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   assert.match(workspaceSrc, /const resolvedSettingsLocation = useMemo\(\(\) => resolveSettingsLocation\(settingsLocation\), \[settingsLocation\]\);/);
   assert.match(workspaceSrc, /const settingsPage = resolvedSettingsLocation\.page;/);
-  assert.match(workspaceSrc, /sectionRequestSeq=\{resolvedSectionSeq\}/);
+  assert.match(workspaceSrc, /clearPartnerConfigModeOnSettingsNavigate/);
+  assert.match(workspaceSrc, /resolvePartnerSettingsNavigation/);
+  assert.doesNotMatch(workspaceSrc, /设置 → 执行引擎|Settings → Runtimes/);
 });

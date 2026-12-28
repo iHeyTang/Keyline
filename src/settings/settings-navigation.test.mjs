@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  clearPartnerConfigModeOnSettingsNavigate,
   getSettingsGroups,
   isAdvancedSettingsPage,
+  isPureSubtabTarget,
   resolveAccountTab,
   resolveDataTab,
   resolveDesktopTab,
   resolveExtensionsTab,
   resolveGeneralTab,
+  resolvePartnerSettingsNavigation,
   resolveSecurityTab,
   resolveSettingsLocation,
   searchSettings,
@@ -52,8 +55,9 @@ test("new and previous terms locate settings without changing the interface lang
     ["内置浏览器", "data", "browser"], ["书签", "data", "browsing"],
     ["我的设备", "account", "profile"], ["近期记录", "account", "profile"],
     ["余额", "account", "benefits"], ["Balance", "account", "benefits"],
-    ["用量统计", "account", "usage"],
-    ["系统辅助模型", "runtimes", "assistant-model"], ["执行引擎", "runtimes", undefined],
+    ["用量", "account", "usage"], ["Usage", "account", "usage"], ["用量统计", "account", "usage"],
+    ["AI", "runtimes", undefined], ["系统辅助模型", "runtimes", "assistant-model"], ["执行引擎", "runtimes", undefined],
+    ["伙伴", "partner", undefined], ["形象", "partner", "appearance"], ["avatar", "partner", "appearance"],
     ["提醒", "desktop", "notifications"], ["Alerts", "desktop", "notifications"],
     ["审批", "security", "approvals"], ["手机审批", "desktop", "mobile-approval"],
     ["远程拍板", "desktop", "mobile-approval"], ["桌宠提醒", "desktop", "pet-alerts"],
@@ -132,4 +136,64 @@ test("legacy page IDs and retired partner sub-section links redirect cleanly to 
   assert.equal(resolveSecurityTab("approvals"), "approvals");
   assert.equal(resolveDataTab("browsing"), "browser");
   assert.equal(resolveDataTab("backup-sync"), "backup");
+});
+
+test("isPureSubtabTarget suppresses tab-button highlights without blocking in-page targets", () => {
+  assert.equal(isPureSubtabTarget("partner", "appearance"), false);
+  assert.equal(isPureSubtabTarget("general", "appearance"), true);
+  assert.equal(isPureSubtabTarget("general", "appearance-mode"), false);
+  assert.equal(isPureSubtabTarget("connections", "accounts"), true);
+  assert.equal(isPureSubtabTarget("connections", "channels"), true);
+  assert.equal(isPureSubtabTarget("connections", "add-connection"), false);
+  for (const tab of ["permissions", "approvals", "sandbox", "audit"]) {
+    assert.equal(isPureSubtabTarget("security", tab), true, tab);
+  }
+  assert.equal(isPureSubtabTarget("security", "execution"), false);
+  assert.equal(isPureSubtabTarget("security", "permission-notifications"), false);
+});
+
+test("partner rail/search navigation clears stale edit partnerConfigMode and advances repeat scroll seq", () => {
+  const validSections = ["appearance", "instructions", "memory", "general", "prompt", "workspace"];
+  const editMode = { mode: "edit", initialSection: "memory", sectionRequestSeq: 3 };
+
+  // Explicit navigation from Settings rail or search clears stale edit mode even when staying on partner
+  const clearedForPartnerSearch = clearPartnerConfigModeOnSettingsNavigate(editMode, "partner", "instructions");
+  assert.equal(clearedForPartnerSearch, null);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(editMode, "general"), null);
+
+  // Create mode without a target remains active; with a target or another page it clears
+  const createMode = { mode: "create" };
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "partner"), createMode);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "partner", "appearance"), null);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "runtimes"), null);
+
+  // After clearing editMode, repeat search to the same partner section advances sectionRequestSeq
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: clearedForPartnerSearch,
+      location: { page: "partner", target: "instructions" },
+      settingsNavSeq: 4,
+      validSections,
+    }),
+    { initialSection: "instructions", sectionRequestSeq: 4 },
+  );
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: clearedForPartnerSearch,
+      location: { page: "partner", target: "instructions" },
+      settingsNavSeq: 5,
+      validSections,
+    }),
+    { initialSection: "instructions", sectionRequestSeq: 5 },
+  );
+  // While still in active editMode (opened from external shortcut before rail navigation), editMode wins
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: editMode,
+      location: { page: "partner" },
+      settingsNavSeq: 1,
+      validSections,
+    }),
+    { initialSection: "memory", sectionRequestSeq: 3 },
+  );
 });

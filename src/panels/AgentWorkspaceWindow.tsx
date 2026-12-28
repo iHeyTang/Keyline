@@ -135,7 +135,12 @@ import {
   SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
-import { resolveSettingsLocation, type SettingsLocation } from "../settings/settings-navigation";
+import {
+  clearPartnerConfigModeOnSettingsNavigate,
+  resolvePartnerSettingsNavigation,
+  resolveSettingsLocation,
+  type SettingsLocation,
+} from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload, type PartnerSettingSectionId } from "./PartnerSettingsView";
 import { MatterXrayView, type MatterCompanionToolRequest } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
@@ -8990,16 +8995,13 @@ export function AgentWorkspaceWindow({
               const targetPartner = (partnerConfigMode?.mode === "edit"
                 ? activeAgents.find((a) => a.id === partnerConfigMode.agentId)
                 : undefined) ?? chiefAgent ?? activeAgents[0];
-              const targetSectionFromLocation = resolvedSettingsLocation.page === "partner" && resolvedSettingsLocation.target
-                && (["appearance", "instructions", "memory", "general", "prompt", "workspace"] as readonly string[]).includes(resolvedSettingsLocation.target)
-                ? (resolvedSettingsLocation.target as PartnerSettingSectionId)
-                : undefined;
-              const resolvedInitialSection = partnerConfigMode?.mode === "edit"
-                ? (partnerConfigMode.initialSection ?? targetSectionFromLocation)
-                : targetSectionFromLocation;
-              const resolvedSectionSeq = partnerConfigMode?.mode === "edit"
-                ? partnerConfigMode.sectionRequestSeq
-                : (targetSectionFromLocation ? settingsNavSeq : undefined);
+              const { initialSection: resolvedInitialSection, sectionRequestSeq: resolvedSectionSeq } =
+                resolvePartnerSettingsNavigation<PartnerSettingSectionId>({
+                  partnerConfigMode,
+                  location: resolvedSettingsLocation,
+                  settingsNavSeq,
+                  validSections: ["appearance", "instructions", "memory", "general", "prompt", "workspace"],
+                });
               return (
                 <PartnerSettingsView
                   key={partnerConfigMode?.mode === "create" ? "settings:create" : `settings:edit:${targetPartner?.id ?? "none"}`}
@@ -9067,7 +9069,7 @@ export function AgentWorkspaceWindow({
               );
             })()}
             onChangePage={(nextPage, nextTarget) => {
-              if (nextPage !== "partner") setPartnerConfigMode(null);
+              setPartnerConfigMode((prev) => clearPartnerConfigModeOnSettingsNavigate(prev, nextPage, nextTarget));
               setSettingsPage(nextPage, nextTarget);
             }}
             localWorkspace={activeOrg && !workstationOffline ? {
@@ -10357,7 +10359,7 @@ export function AgentWorkspaceWindow({
                             {tr("这台电脑暂时用不了「{provider}」", "“{provider}” is unavailable on this computer", { provider: primaryAgentEngineConsistency.primaryProviderName })}
                           </span>
                           <span className="pp-cloud-banner-sub">
-                            {tr("请在「设置 → 执行引擎」检查配置。未经你确认，伙伴不会切换引擎。", "Check Settings → Runtimes. Your partner will only switch runtimes with your approval.")}
+                            {tr("请在「设置 → AI 与模型」检查配置。未经你确认，伙伴不会切换引擎。", "Check Settings → AI & Models. Your partner will only switch runtimes with your approval.")}
                           </span>
                           {isKeylineRuntime(primaryAgentEngineConsistency.localAlternatives[0]) && (
                             <span className="pp-cloud-banner-sub">{keylineAiDisclosure()}</span>

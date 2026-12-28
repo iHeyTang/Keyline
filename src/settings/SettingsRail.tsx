@@ -7,6 +7,7 @@ import { trFor, useI18n } from "../shared/i18n";
 import {
   getSettingsGroups,
   isAdvancedSettingsPage,
+  isPureSubtabTarget,
   resolveSettingsLocation,
   searchSettings,
   type CanonicalSettingsPageId,
@@ -185,28 +186,6 @@ export function SettingsRail({ page, onNavigate }: {
       </nav>
     </aside>
   );
-}
-
-function isPureSubtabTarget(page: CanonicalSettingsPageId, target?: string): boolean {
-  if (!target) return true;
-  switch (page) {
-    case "general":
-      return target === "appearance";
-    case "account":
-      return target === "profile" || target === "benefits" || target === "usage";
-    case "connections":
-      return target === "accounts" || target === "channels";
-    case "desktop":
-      return target === "shortcuts" || target === "context" || target === "dynamic-island" || target === "desktop-pet" || target === "notifications";
-    case "extensions":
-      return target === "skills" || target === "plugins" || target === "mcp";
-    case "security":
-      return target === "permissions" || target === "approvals" || target === "sandbox" || target === "audit";
-    case "data":
-      return target === "backup" || target === "browser";
-    default:
-      return false;
-  }
 }
 
 // Suspense and IPC-backed lists can mount the destination after the page itself.

@@ -237,15 +237,6 @@ export function SystemPermissionsPreferences() {
       <SettingsHeading
         id="permissions-settings-heading"
         title={tr("系统权限", "System Permissions")}
-        actions={
-          <Button
-            variant="capsule"
-            disabled={refreshing}
-            onClick={() => refresh(false)}
-          >
-            {refreshing ? tr("检测中…", "Checking…") : tr("刷新状态", "Refresh")}
-          </Button>
-        }
       />
 
       {loading && !snapshot ? (
@@ -322,9 +313,26 @@ export function SystemPermissionsPreferences() {
             </div>
           </div>
         </SettingsGroup>
-      ) : null}
+      ) : (
+        <SettingsGroup>
+          <div className="perm-summary-card">
+            <div className="perm-summary-copy">
+              <div className="perm-summary-title">{tr("未能读取系统权限状态", "Could not read system permission status")}</div>
+              <div className="perm-summary-sub" role="alert">{error}</div>
+            </div>
+            <Button
+              variant="capsule"
+              size="small"
+              disabled={refreshing}
+              onClick={() => refresh(false)}
+            >
+              {refreshing ? tr("检测中…", "Checking…") : tr("重试", "Retry")}
+            </Button>
+          </div>
+        </SettingsGroup>
+      )}
 
-      {error && (
+      {error && snapshot && (
         <p className="settings-error keyline-error-text" role="alert">{error}</p>
       )}
     </section>

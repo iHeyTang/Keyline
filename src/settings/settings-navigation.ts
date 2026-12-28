@@ -305,8 +305,8 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["shortcuts", "快捷键", "Hotkeys", "快捷方式 全局热键 截屏 shortcuts"],
     ["context", "闪派", "Quick Dispatch", "右键 截屏 浮窗 默认伙伴 launcher screenshot"],
     ["dynamic-island", "灵动岛", "Dynamic Island", "刘海 悬停 模块 排序 notch hover widgets"],
-    ["desktop-pet", "桌面宠物", "Desktop Pet", "桌宠 形象 悬浮 avatar"],
-    ["notifications", "通知与提醒", "Notifications", "通知 提醒 alerts"],
+    ["desktop-pet", "桌面宠物", "Desktop Pet", "桌宠 悬浮 mascot pet"],
+    ["notifications", "通知与提醒", "Notifications & Alerts", "通知 提醒 alerts"],
     ["mobile-approval", "手机审批通知", "Mobile Approval Notifications", "远程拍板 异机审批 审批通道 审批通知 延时 remote approval"],
     ["alert-routing", "提醒优先级", "Alert Priority", "顺序 routing"],
     ["system-alerts", "系统通知", "System Notifications", "横幅 banner"],
@@ -372,6 +372,62 @@ export interface SearchResult {
   section: string;
 }
 
+export function isPureSubtabTarget(page: CanonicalSettingsPageId, target?: string): boolean {
+  if (!target) return true;
+  switch (page) {
+    case "general":
+      return target === "appearance";
+    case "account":
+      return target === "profile" || target === "benefits" || target === "usage";
+    case "connections":
+      return target === "accounts" || target === "channels";
+    case "desktop":
+      return target === "shortcuts" || target === "context" || target === "dynamic-island" || target === "desktop-pet" || target === "notifications";
+    case "extensions":
+      return target === "skills" || target === "plugins" || target === "mcp";
+    case "security":
+      return target === "permissions" || target === "approvals" || target === "sandbox" || target === "audit";
+    case "data":
+      return target === "backup" || target === "browser";
+    default:
+      return false;
+  }
+}
+
+export function resolvePartnerSettingsNavigation<TSection extends string>(params: {
+  partnerConfigMode: { mode: "create" | "edit"; initialSection?: TSection; sectionRequestSeq?: number } | null;
+  location: SettingsLocation;
+  settingsNavSeq: number;
+  validSections: readonly TSection[];
+}): { initialSection?: TSection; sectionRequestSeq?: number } {
+  const resolved = resolveSettingsLocation(params.location);
+  const targetSectionFromLocation = resolved.page === "partner" && resolved.target
+    && (params.validSections as readonly string[]).includes(resolved.target)
+    ? (resolved.target as TSection)
+    : undefined;
+  if (params.partnerConfigMode?.mode === "edit") {
+    return {
+      initialSection: params.partnerConfigMode.initialSection ?? targetSectionFromLocation,
+      sectionRequestSeq: params.partnerConfigMode.sectionRequestSeq,
+    };
+  }
+  return {
+    initialSection: targetSectionFromLocation,
+    sectionRequestSeq: targetSectionFromLocation ? params.settingsNavSeq : undefined,
+  };
+}
+
+export function clearPartnerConfigModeOnSettingsNavigate<T extends { mode: "create" | "edit" }>(
+  current: T | null,
+  nextPage: SettingsPageId,
+  nextTarget?: string,
+): T | null {
+  const canonical = resolveSettingsLocation({ page: nextPage, target: nextTarget }).page;
+  if (canonical !== "partner") return null;
+  if (current?.mode === "create" && !nextTarget) return current;
+  return null;
+}
+
 const SUBTAB_TARGET_KEYS = new Set([
   "general:appearance",
   "account:profile",
@@ -409,10 +465,13 @@ export function searchSettings(
   }
   const exactPages: SearchResult[] = [];
   const exactTargets: SearchResult[] = [];
-  const subtabTargets: SearchResult[] = [];
-  const directTargets: SearchResult[] = [];
+  const subtabTitleTargets: SearchResult[] = [];
+  const pageTitleFallbacks: SearchResult[] = [];
+  const directTitleTargets: SearchResult[] = [];
+  const subtabAliasTargets: SearchResult[] = [];
+  const directAliasTargets: SearchResult[] = [];
   const contextualTargets: SearchResult[] = [];
-  const fallbackPages: SearchResult[] = [];
+  const groupOrAliasFallbackPages: SearchResult[] = [];
 
   for (const [, zh, en, , items] of groups) {
     for (const [page, name, title, , , aliases] of items) {
@@ -422,32 +481,52 @@ export function searchSettings(
       if (exactPageMatch) {
         exactPages.push({ page, label, section });
       }
-      const pageTitleMatches = matches([zh, en, name, title].join(" "));
+      const ownTitleMatches = matches([name, title].join(" "));
+      const groupTitleMatches = matches([zh, en, name, title].join(" "));
       let targetHitCount = 0;
       for (const [target, cn, english, extraTerms] of [...targets[page] ?? [], ...mergedExtra[page] ?? []]) {
-        if (matches([cn, english, extraTerms].filter(Boolean).join(" "))) {
+        const titleMatched = matches([cn, english].join(" "));
+        const fullTargetMatched = titleMatched || matches([cn, english, extraTerms].filter(Boolean).join(" "));
+        if (fullTargetMatched) {
           const hit: SearchResult = { page, target, label: locale === "zh-CN" ? cn : english, section: label };
+          const isSubtab = SUBTAB_TARGET_KEYS.has(`${page}:${target}`);
           if (normalized === cn.toLowerCase() || normalized === english.toLowerCase()) {
             exactTargets.push(hit);
-          } else if (SUBTAB_TARGET_KEYS.has(`${page}:${target}`)) {
-            subtabTargets.push(hit);
+          } else if (titleMatched && isSubtab) {
+            subtabTitleTargets.push(hit);
+          } else if (titleMatched) {
+            directTitleTargets.push(hit);
+          } else if (isSubtab) {
+            subtabAliasTargets.push(hit);
           } else {
-            directTargets.push(hit);
+            directAliasTargets.push(hit);
           }
           targetHitCount += 1;
-        } else if (!pageTitleMatches && matches([name, title, cn, english, extraTerms].filter(Boolean).join(" "))) {
+        } else if (!groupTitleMatches && matches([name, title, cn, english, extraTerms].filter(Boolean).join(" "))) {
           contextualTargets.push({ page, target, label: locale === "zh-CN" ? cn : english, section: label });
           targetHitCount += 1;
         }
       }
       if (!exactPageMatch) {
-        if (pageTitleMatches) {
-          fallbackPages.push({ page, label, section });
+        if (ownTitleMatches) {
+          pageTitleFallbacks.push({ page, label, section });
+        } else if (groupTitleMatches) {
+          groupOrAliasFallbackPages.push({ page, label, section });
         } else if (targetHitCount === 0 && aliases && matches([name, title, aliases].join(" "))) {
-          fallbackPages.push({ page, label, section });
+          groupOrAliasFallbackPages.push({ page, label, section });
         }
       }
     }
   }
-  return [...exactPages, ...exactTargets, ...subtabTargets, ...directTargets, ...contextualTargets, ...fallbackPages];
+  return [
+    ...exactPages,
+    ...exactTargets,
+    ...subtabTitleTargets,
+    ...pageTitleFallbacks,
+    ...directTitleTargets,
+    ...subtabAliasTargets,
+    ...directAliasTargets,
+    ...contextualTargets,
+    ...groupOrAliasFallbackPages,
+  ];
 }
