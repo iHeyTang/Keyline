@@ -2613,20 +2613,21 @@ export class AgentStore {
       : this.background.hasActiveMatterWork(task.id);
     const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasActiveWakeupWatches;
     const rawPhase = enriched.matterPhase;
-    const isRawActivePhase = rawPhase === "running"
-      || rawPhase === "planning"
-      || rawPhase === "triaged"
-      || rawPhase === "recovering"
-      || rawPhase === "finalizing";
+    const normalizedRawPhase: MatterPhase | undefined = rawPhase === "planning" || rawPhase === "triaged"
+      ? "running"
+      : rawPhase;
+    const isRawActivePhase = normalizedRawPhase === "running"
+      || normalizedRawPhase === "recovering"
+      || normalizedRawPhase === "finalizing";
     const matterPhase: MatterPhase = (
-      pendingDecisionCount > 0 && rawPhase !== "cancelled"
+      pendingDecisionCount > 0 && normalizedRawPhase !== "cancelled"
     )
       ? "needs_boss"
-      : ((hasWakeAsyncCommands || hasActiveWakeupWatches) && rawPhase !== "cancelled")
-        ? (isRawActivePhase ? rawPhase : "running")
-        : (!hasLiveWork && (!rawPhase || isRawActivePhase))
+      : ((hasWakeAsyncCommands || hasActiveWakeupWatches) && normalizedRawPhase !== "cancelled")
+        ? (isRawActivePhase ? normalizedRawPhase : "running")
+        : (!hasLiveWork && (!normalizedRawPhase || isRawActivePhase))
           ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
-          : (rawPhase ?? (
+          : (normalizedRawPhase ?? (
             enriched.status === "completed" ? "completed"
               : enriched.status === "stopped" ? (enriched.disposition === "closed" ? "cancelled" : "stopped")
               : enriched.status === "failed" ? "needs_boss"
@@ -2705,7 +2706,6 @@ export class AgentStore {
         return `等待唤醒中（${activeWatches.length} 项监听，命中后自动续跑）`;
       }
       if (activeSubtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
-      if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
       return "负责人正在推进执行";
     })();
 
@@ -4650,30 +4650,7 @@ export class AgentStore {
       });
     }
 
-    // 2. Plan documents awaiting Boss review (or approved/changes_requested history)
-    const plans = this.workspace.listDocuments({ ...(orgId ? { orgId } : {}), kind: "plan", limit: 40 });
-    for (const doc of plans) {
-      const id = `inbox:plan:${doc.id}:v${doc.currentRevision}`;
-      const isPending = doc.status === "proposed";
-      if (!includeResolved && (!isPending || dismissed.has(id))) continue;
-      if (!isPending && doc.status !== "approved" && doc.status !== "changes_requested") continue;
-      const firstLine = extractReadableSummary(doc.content, 160) || "点击在右侧栏审阅执行计划";
-      items.push({
-        id,
-        kind: "plan_review",
-        title: doc.title,
-        summary: firstLine,
-        status: isPending ? "pending" : "resolved",
-        ...(doc.channelId ? { channelId: doc.channelId } : {}),
-        ...(doc.rootTaskId ? { rootTaskId: doc.rootTaskId } : {}),
-        ...(doc.authorAgentId ? { agentId: doc.authorAgentId } : {}),
-        document: doc,
-        createdAt: doc.createdAt,
-        updatedAt: doc.updatedAt,
-      });
-    }
-
-    // 3. Delivered Matters awaiting user action (aligned with `disposition`)
+    // 2. Delivered Matters awaiting user action (aligned with `disposition`)
     const precomputedById = precomputedMatters?.length
       ? new Map(precomputedMatters.map((m) => [m.task.id, m]))
       : undefined;
@@ -8185,7 +8162,7 @@ export class AgentStore {
             Number(t.priority ?? 0) || 0,
             t.task_kind ?? "matter",
             t.root_task_id ?? null,
-            t.matter_phase ?? null,
+            t.matter_phase === "planning" || t.matter_phase === "triaged" ? "running" : (t.matter_phase ?? null),
             Number(t.progress_done ?? 0) || 0,
             Number(t.progress_total ?? 0) || 0,
             t.boss_summary ?? null,
@@ -8217,7 +8194,7 @@ export class AgentStore {
             t.error ?? null,
             t.finished_at ?? null,
             Number(t.updated_at),
-            t.matter_phase ?? null,
+            t.matter_phase === "planning" || t.matter_phase === "triaged" ? "running" : (t.matter_phase ?? null),
             Number(t.progress_done ?? 0) || 0,
             Number(t.progress_total ?? 0) || 0,
             t.boss_summary ?? null,
@@ -8325,7 +8302,7 @@ export class AgentStore {
             doc.kind || "doc",
             doc.format || "markdown",
             doc.content ?? "",
-            doc.status || "draft",
+            doc.status === "archived" ? "archived" : "draft",
             doc.author_type || "agent",
             resolveAgent(doc.author_agent_id),
             hasRun(doc.source_run_id),
@@ -8382,7 +8359,7 @@ export class AgentStore {
           updateDocStmt.run(
             doc.title,
             doc.content ?? "",
-            doc.status || existing.status,
+            (doc.status || existing.status) === "archived" ? "archived" : "draft",
             Math.max(Number(existing.current_revision) + 1, Number(doc.current_revision) || 1),
             Math.max(Number(existing.updated_at), Number(doc.updated_at) || Date.now()),
             existing.id,

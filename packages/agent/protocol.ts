@@ -92,6 +92,11 @@ export type ChannelKind = "direct" | "team";
 export type ChannelRole = "leader" | "worker" | "reviewer";
 export type ChannelSessionStatus = "active" | "reset" | "expired";
 export type TaskKind = "matter" | "subtask" | "review" | "recovery" | "followup";
+/**
+ * Lifecycle phase of a top-level Matter.
+ * Legacy `"triaged"` and `"planning"` values are retained only for reading old databases / older clients
+ * and are normalized to `"running"` at runtime.
+ */
 export type MatterPhase =
   | "triaged"
   | "planning"
@@ -765,6 +770,11 @@ export interface ExtensionCommandDescriptor {
 
 export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
 export type MatterDocumentFormat = "markdown" | "text" | "json";
+/**
+ * Versioned document lifecycle status.
+ * Active documents use `"draft"` or `"archived"`; legacy `"proposed" | "approved" | "changes_requested"`
+ * values are retained for additive backwards compatibility only and normalize to `"draft"`.
+ */
 export type MatterDocumentStatus = "draft" | "proposed" | "approved" | "changes_requested" | "archived";
 
 export type CloudSpaceRole = "owner" | "admin" | "member";
@@ -1139,6 +1149,7 @@ export interface MatterDocumentRevision {
   createdAt: number;
 }
 
+/** Legacy `"plan_review"` is retained for additive compatibility only and is no longer emitted by the inbox. */
 export type InboxItemKind = "decision" | "plan_review" | "matter_completed" | "staged_action";
 
 export interface InboxItem {

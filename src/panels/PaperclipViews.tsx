@@ -1561,7 +1561,7 @@ export const TasksView = memo(function TasksView({
           badge={(
             <span className="pp-phase-pill" data-tone="warn">
               <span className="pp-dot" data-state="warn" />
-              <span>{activeStage.item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}</span>
+              <span>{tr("待确认", "Needs Decision")}</span>
             </span>
           )}
           actions={projectWikiHeaderButton ?? undefined}
@@ -1798,7 +1798,7 @@ export const TasksView = memo(function TasksView({
                               </div>
                               <div className="pp-task-rail-sub">
                                 <span className="pp-task-rail-tag" data-tone="warn">
-                                  {item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}
+                                  {tr("待确认", "Needs Decision")}
                                 </span>
                                 <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
                               </div>
@@ -2000,7 +2000,7 @@ export const TasksView = memo(function TasksView({
                           }
                         }}
                       >
-                        {tr("审阅方案 →", "Review Plan →")}
+                        {tr("查看文档 →", "View Document →")}
                       </Button>
                     )}
                   </div>

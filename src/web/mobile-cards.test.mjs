@@ -1267,13 +1267,14 @@ test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receip
       })),
   );
 
-  // Inline PLAN & DOC cards render with correct status semantics (plan shows 待批准, review doc does NOT)
+  // Inline PLAN & DOC cards render uniformly without retired approval status badges
   assert.match(html, /class="m-inline-doc-card is-plan"/);
   assert.match(html, /P2 实施计划/);
-  assert.match(html, /待批准/);
+  assert.doesNotMatch(html, /待批准/);
   assert.match(html, /排查报告/);
-  assert.equal(getMobileDocStatusMeta(planDoc)?.label, "待批准");
+  assert.equal(getMobileDocStatusMeta(planDoc), null);
   assert.equal(getMobileDocStatusMeta(reviewDoc), null);
+  assert.equal(getMobileDocStatusMeta({ ...planDoc, status: "archived" })?.label, "已归档");
 
   // Interleaved wiki update & staged action receipts render inline
   assert.match(html, /class="m-thread-receipt" data-kind="wiki_update"/);

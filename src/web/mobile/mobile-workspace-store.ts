@@ -818,14 +818,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       status,
       ...(note?.trim() ? { note: note.trim() } : {}),
     });
-    showToast(
-      status === "approved"
-        ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
-        : status === "changes_requested"
-          ? tr("已退回修改并附带你的意见", "Changes requested with your feedback")
-          : tr("文档状态已更新", "Document status updated"),
-      "ok",
-    );
+    showToast(tr("文档状态已更新", "Document status updated"), "ok");
     void refreshWorkspace({ silent: true });
     return updated;
   }, [refreshWorkspace, showToast, tr]);

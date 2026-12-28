@@ -1164,3 +1164,112 @@ test("v37 upgrade merges legacy grouped async_wakeup_watches into single wakeup_
     unregisterUpgradedCleanup();
   }
 });
+
+test("migration v38 normalizes legacy planning/triaged matters to running and retires plan document approval statuses", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v38-");
+  const now = Date.now();
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v37空间", activate: true }, now);
+  const partner = before.workspace.upsertAgent({ orgId: org.id, name: "幕僚长" }, now);
+  const channelId = before.workspace.listChannels(false, org.id)[0]?.id ?? "channel:general";
+
+  const mPlan = before.createBackgroundTask({
+    requestId: "req:legacy-planning",
+    orgId: org.id,
+    title: "旧规划中任务",
+    text: "测试旧 planning 任务",
+    channelId,
+    assigneeAgentId: partner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const mTriaged = before.createBackgroundTask({
+    requestId: "req:legacy-triaged",
+    orgId: org.id,
+    title: "旧已立项任务",
+    text: "测试旧 triaged 任务",
+    channelId,
+    assigneeAgentId: partner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const docProposed = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan",
+    title: "旧待审计划",
+    kind: "plan",
+    content: "# Legacy Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docApproved = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-approved.md",
+    title: "旧已批计划",
+    kind: "plan",
+    content: "# Legacy Approved Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docChanges = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-changes.md",
+    title: "旧待改计划",
+    kind: "plan",
+    content: "# Legacy Changes Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docArchived = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "old.md",
+    title: "旧归档文档",
+    kind: "doc",
+    status: "archived",
+    content: "# Archived",
+    authorType: "user",
+  }, now);
+
+  before.db.prepare("UPDATE background_tasks SET matter_phase = 'planning' WHERE id = ?").run(mPlan.id);
+  before.db.prepare("UPDATE background_tasks SET matter_phase = 'triaged' WHERE id = ?").run(mTriaged.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'proposed' WHERE id = ?").run(docProposed.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'approved' WHERE id = ?").run(docApproved.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'changes_requested' WHERE id = ?").run(docChanges.id);
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 37;
+    UPDATE schema_meta SET value = '37' WHERE key = 'schema_version';
+    PRAGMA user_version = 37;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 38).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.equal(upgraded.background.findTask(mPlan.id)?.matterPhase, "running");
+    assert.equal(upgraded.background.findTask(mTriaged.id)?.matterPhase, "running");
+    const migratedDoc = upgraded.workspace.getDocument(docProposed.id);
+    assert.equal(migratedDoc.status, "draft");
+    assert.equal(migratedDoc.content, "# Legacy Plan");
+    assert.equal(upgraded.workspace.getDocument(docApproved.id).status, "draft");
+    assert.equal(upgraded.workspace.getDocument(docChanges.id).status, "draft");
+    assert.equal(upgraded.workspace.getDocument(docArchived.id).status, "archived");
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

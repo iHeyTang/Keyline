@@ -506,7 +506,7 @@ export async function handleTeamMcpTool(
           channelId: grant.channelId,
           assigneeAgentId: ownerAgent.id,
           taskKind: "matter",
-          matterPhase: "planning",
+          matterPhase: "running",
           bossSummary,
         });
         ws.sendMail({

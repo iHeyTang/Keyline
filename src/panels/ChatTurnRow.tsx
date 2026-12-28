@@ -48,7 +48,6 @@ import {
 import {
   formatRelativeDay,
   InlineDocAttachmentCard,
-  InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { SelectableMessageFrame } from "./ConversationShareSelectBar";
@@ -633,25 +632,16 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             );
           })}
 
-          {/* Inline Paperclip-style Plan Pill & DOC Attachment Cards */}
+          {/* Inline Versioned DOC Attachment Cards */}
           {runDocs.length > 0 && (
             <div className="pp-inline-doc-stack">
               {runDocs.map((doc) => (
-                doc.kind === "plan" ? (
-                  <InlinePlanSidebarButton
-                    key={doc.id}
-                    doc={doc}
-                    active={activeDocId === doc.id}
-                    onOpen={onOpenDocumentInSidebar}
-                  />
-                ) : (
-                  <InlineDocAttachmentCard
-                    key={doc.id}
-                    doc={doc}
-                    active={activeDocId === doc.id}
-                    onOpen={onOpenDocumentInSidebar}
-                  />
-                )
+                <InlineDocAttachmentCard
+                  key={doc.id}
+                  doc={doc}
+                  active={activeDocId === doc.id}
+                  onOpen={onOpenDocumentInSidebar}
+                />
               ))}
             </div>
           )}
@@ -696,15 +686,16 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                       scene={
                         matter.matterPhase === "needs_boss"
                           ? "waiting"
-                          : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
-                            ? "thinking"
-                            : matter.matterPhase === "finalizing"
-                              ? "responding"
-                              : matter.matterPhase === "running" || matter.matterPhase === "recovering"
-                                ? "tooling"
-                                : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
-                                  ? "interrupted"
-                                  : "idle"
+                          : matter.matterPhase === "finalizing"
+                            ? "responding"
+                            : matter.matterPhase === "running"
+                              || matter.matterPhase === "planning"
+                              || matter.matterPhase === "triaged"
+                              || matter.matterPhase === "recovering"
+                              ? "tooling"
+                              : matter.matterPhase === "interrupted" || matter.matterPhase === "cancelled"
+                                ? "interrupted"
+                                : "idle"
                       }
                       fallbackLabel="AI"
                     />

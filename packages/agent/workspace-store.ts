@@ -3894,7 +3894,7 @@ export class WorkspaceStore {
               ${filter.metadataOnly ? "'' AS content" : "content"}, status,
               author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
        FROM matter_documents ${where}
-       ORDER BY (kind = 'plan') DESC, updated_at DESC LIMIT ?`,
+       ORDER BY updated_at DESC LIMIT ?`,
     ).all(...params, cap) as unknown as MatterDocumentRow[];
     return rows.map((row) => ({ ...matterDocumentFromRow(row), ...(filter.metadataOnly ? { contentDeferred: true } : {}) }));
   }
@@ -4028,7 +4028,7 @@ export class WorkspaceStore {
     const id = input.id?.trim() || `doc:${randomUUID()}`;
     const initialStatus: MatterDocumentStatus = normalizeDocumentStatusForKind(
       kind,
-      input.status ?? (kind === "plan" ? "proposed" : "draft"),
+      input.status ?? "draft",
     );
     this.db.prepare(`
       INSERT INTO matter_documents (
@@ -4086,11 +4086,9 @@ export class WorkspaceStore {
       throw new Error("文档状态无效。");
     }
     const existing = this.getDocument(documentId);
-    if (existing.kind !== "plan" && status !== "draft" && status !== "archived") {
-      throw new Error("仅执行计划（Plan）支持审批状态流转。");
-    }
+    const normalized = normalizeDocumentStatusForKind(existing.kind, status);
     this.db.prepare("UPDATE matter_documents SET status = ?, updated_at = ? WHERE id = ?")
-      .run(status, at, existing.id);
+      .run(normalized, at, existing.id);
     return this.getDocument(existing.id);
   }
 
@@ -5001,10 +4999,9 @@ interface MatterDocumentRevisionRow {
 }
 
 function normalizeDocumentStatusForKind(
-  kind: MatterDocumentKind,
+  _kind: MatterDocumentKind,
   status: MatterDocumentStatus,
 ): MatterDocumentStatus {
-  if (kind === "plan") return status;
   return status === "archived" ? "archived" : "draft";
 }
 

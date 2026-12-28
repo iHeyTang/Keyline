@@ -449,8 +449,17 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
     });
     engine.orchestrator.resolveApproval(approval.id, "approved", "注意用防抖和冷却控制消耗", "realtime", "desktop");
 
-    // 3) User approves the plan doc right after
-    engine.handle("doc_set_status", { documentId: doc.id, status: "approved", note: "按这个方案推进" });
+    // 3) Agent writes a companion spec document right after (burst of 3 signals must coalesce into 1 LLM call)
+    engine.handle("doc_upsert", {
+      channelId: "channel:general",
+      rootTaskId: matter.id,
+      docKey: "spec.md",
+      title: "资料库防抖与冷却参数规范",
+      kind: "spec",
+      content: "# 资料库防抖与冷却参数规范\n\n- 推进中近实时防抖 40ms，冷却 220ms，合并批处理避免重复调用。",
+      summary: "补充防抖冷却规范",
+      authorType: "agent",
+    });
 
     // Wait for debounced coalesced curation to complete (Matter is STILL running!)
     const ranFirst = await waitFor(() => completerPrompts.length >= 1, 1_500);

@@ -5091,30 +5091,8 @@ export class AgentEngine {
       case "doc_set_status": {
         const documentId = validation(args.documentId, "文档标识", 120);
         const status = args.status as MatterDocumentStatus;
-        const note = typeof args.note === "string" ? args.note.trim() : "";
         const updated = this.store.workspace.setDocumentStatus(documentId, status);
-        if (updated.rootTaskId && (status === "approved" || status === "changes_requested")) {
-          const instruction = status === "approved"
-            ? `老板已批准文档「${updated.title}」(v${updated.currentRevision})${note ? `，补充说明：${note}` : "，请按此计划推进执行。"}`
-            : `老板退回修改文档「${updated.title}」(v${updated.currentRevision})${note ? `，修改意见：${note}` : "，请修订后重新提交审阅。"}`;
-          try {
-            this.orchestrator.instructMatter(updated.rootTaskId, instruction, [], {
-              deferTick: true,
-              triggerMeta: {
-                triggerKind: status === "approved" ? "plan_approved" : "plan_changes_requested",
-                documentId: updated.id,
-                documentTitle: updated.title,
-                documentRevision: updated.currentRevision,
-                ...(note ? { note } : {}),
-              },
-            });
-            this.tickBackground();
-          } catch { /* non-fatal if matter already finished */ }
-        }
         this.publish(this.snapshot(undefined, updated.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID));
-        if (status === "approved") {
-          this.scheduleProjectWikiSignalForDocument(updated, "doc_approved");
-        }
         return updated;
       }
       case "doc_delete": {
@@ -5753,7 +5731,7 @@ export class AgentEngine {
           }
           if (rootBefore.status === "queued" || rootBefore.matterPhase === "needs_boss") {
             this.store.updateMatterMeta(rootId, {
-              matterPhase: "planning",
+              matterPhase: "running",
               disposition: "in_progress",
               waitingMeta: null,
               bossSummary: boundProject
@@ -6480,7 +6458,7 @@ export class AgentEngine {
             channelId,
             assigneeAgentId: owner.id,
             taskKind: "matter",
-            matterPhase: "planning",
+            matterPhase: "running",
             bossSummary: explicitSummary ?? boundText(decision.reason, 180),
             ...(sourceRunId ? { sourceRunId } : {}),
             ...(requestedSafetyMode ? { executionSafetyMode: requestedSafetyMode } : {}),
@@ -17988,7 +17966,7 @@ export class AgentEngine {
       );
       if (rootBefore && (rootBefore.status === "queued" || rootBefore.matterPhase === "needs_boss")) {
         this.store.updateMatterMeta(pendingBefore.rootTaskId, {
-          matterPhase: "planning",
+          matterPhase: "running",
           disposition: "in_progress",
           waitingMeta: null,
           bossSummary: boundProjectName

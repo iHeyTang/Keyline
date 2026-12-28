@@ -177,8 +177,8 @@ function phaseLabel(phase: RunPhase): string {
 
 function localizeMatterPhaseLabel(phase: MatterSummary["matterPhase"]): string {
   switch (phase) {
-    case "triaged": return i18nTr("已立项", "Triaged");
-    case "planning": return i18nTr("规划中", "Planning");
+    case "triaged":
+    case "planning":
     case "running": return i18nTr("推进中", "In Progress");
     case "recovering": return i18nTr("排查中", "Recovering");
     case "needs_boss": return i18nTr("待确认", "Needs Decision");

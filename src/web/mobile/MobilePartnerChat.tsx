@@ -5,7 +5,6 @@ import type {
   Artifact,
   ConversationMessage,
   MatterDocument,
-  MatterDocumentStatus,
   MatterSummary,
   Run,
   Snapshot,
@@ -965,16 +964,6 @@ export function MobilePartnerChat({
         workstationOnline={store.workstationOnline}
         onClose={closeDocument}
         onRetryLoad={(doc) => { void openDocument(doc); }}
-        onSetStatus={async (doc, status: MatterDocumentStatus, note?: string) => {
-          try {
-            const updated = await store.setDocumentStatus(doc.id, status, note);
-            setActiveDoc((curr) => (curr?.id === updated.id ? { ...curr, ...updated } : curr));
-            setChannelDocs((prev) => prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)));
-            await loadSnapshot(true);
-          } catch (err) {
-            store.showToast(err instanceof Error ? err.message : tr("更新文档状态失败", "Failed to update document status"), "error");
-          }
-        }}
         onOpenLink={handleOpenChatLink}
       />
 

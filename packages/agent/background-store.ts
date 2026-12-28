@@ -215,10 +215,6 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
         AND action.status IN ('staged', 'failed')
     )
     AND NOT EXISTS (
-      SELECT 1 FROM matter_documents plan WHERE plan.root_task_id = occurrence.id
-        AND plan.kind = 'plan' AND plan.status = 'proposed'
-    )
-    AND NOT EXISTS (
       SELECT 1 FROM agent_mailbox mail WHERE mail.root_task_id = occurrence.id
         AND mail.kind = 'boss_instruction' AND mail.from_agent_id IS NULL
         AND COALESCE(json_extract(mail.metadata_json, '$.triggerKind'), '')
@@ -1682,7 +1678,7 @@ export class BackgroundStore {
       SET status = 'running',
           run_id = ?,
           matter_phase = CASE
-            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss')
+            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'planning', 'triaged')
               THEN 'running'
             ELSE matter_phase
           END,
@@ -1698,7 +1694,7 @@ export class BackgroundStore {
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
       this.db.prepare(`UPDATE background_tasks
         SET matter_phase = CASE
-              WHEN matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'completed')
+              WHEN matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'completed', 'planning', 'triaged')
                 THEN 'running'
               ELSE matter_phase
             END,

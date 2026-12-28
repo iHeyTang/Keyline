@@ -548,7 +548,7 @@ export class PiTools {
               const receipt = tryParseJsonObject(text);
               if (typeof receipt?.matterId === "string" && receipt.matterId.trim()
                   && typeof receipt.ownerAgentId === "string" && receipt.ownerAgentId.trim()
-                  && (receipt.matterPhase === "planning" || receipt.reused === true) && receipt.ok !== false) {
+                  && (receipt.matterPhase === "running" || receipt.matterPhase === "planning" || receipt.reused === true) && receipt.ok !== false) {
                 const owner = typeof receipt.ownerName === "string"
                   ? boundText(redact(receipt.ownerName, endpoint.token).replace(/\s+/g, " ").trim(), 90) : "";
                 this.handoff = owner ? `已启动后台任务，由${owner}负责。完成后可在任务中查看结果。`
