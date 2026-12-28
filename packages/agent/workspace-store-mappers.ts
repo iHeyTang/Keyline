@@ -556,14 +556,68 @@ export type ApprovalRow = {
   decision_note: string | null; created_at: number; resolved_at: number | null;
 };
 
+function upgradeLegacyRuntimeProvider(
+  row: ProviderRow,
+  rawConfig: Record<string, unknown>,
+): { kind: RuntimeProviderRecord["kind"]; config: Record<string, unknown> } {
+  if (row.kind !== "cli_process" || rawConfig.manualCommand === true) {
+    return { kind: row.kind, config: rawConfig };
+  }
+  const preset = row.preset
+    ?? (row.id === "rt:qoder" || row.id.startsWith("rt:qoder:") ? "qoder"
+      : row.id === "rt:crush" || row.id.startsWith("rt:crush:") ? "crush"
+        : row.id === "rt:pi" || row.id.startsWith("rt:pi:") ? "pi"
+          : undefined);
+  if (preset === "pi") {
+    const argsTemplate = Array.isArray(rawConfig.argsTemplate) ? rawConfig.argsTemplate : undefined;
+    const isDefaultPiTemplate = !argsTemplate
+      || argsTemplate.length === 0
+      || (argsTemplate.length === 4 && argsTemplate[0] === "--mode" && argsTemplate[1] === "json" && argsTemplate[2] === "-p" && argsTemplate[3] === "{{prompt}}");
+    const needsMcpUpgrade = rawConfig.mcpInjectMode === undefined || rawConfig.mcpInjectMode === "env_only";
+    const needsResumeUpgrade = isDefaultPiTemplate && !Array.isArray(rawConfig.resumeArgsTemplate);
+    if (!needsMcpUpgrade && !needsResumeUpgrade) {
+      return { kind: row.kind, config: rawConfig };
+    }
+    const nextConfig: Record<string, unknown> = { ...rawConfig };
+    if (needsMcpUpgrade) {
+      nextConfig.mcpInjectMode = "pi_extension";
+    }
+    if (needsResumeUpgrade) {
+      nextConfig.resumeArgsTemplate = ["--mode", "json", "--session-id", "{{sessionId}}", "-p", "{{prompt}}"];
+    }
+    return { kind: row.kind, config: nextConfig };
+  }
+  if (preset !== "qoder" && preset !== "crush") {
+    return { kind: row.kind, config: rawConfig };
+  }
+  const argsTemplate = Array.isArray(rawConfig.argsTemplate) ? rawConfig.argsTemplate : undefined;
+  const isLegacyTemplate = !argsTemplate
+    || argsTemplate.length === 0
+    || (preset === "qoder" && argsTemplate[0] === "-p")
+    || (preset === "crush" && argsTemplate[0] === "run");
+  if (!isLegacyTemplate) {
+    return { kind: row.kind, config: rawConfig };
+  }
+  const nextConfig: Record<string, unknown> = { ...rawConfig };
+  delete nextConfig.argsTemplate;
+  delete nextConfig.resumeArgsTemplate;
+  delete nextConfig.promptMode;
+  delete nextConfig.outputMode;
+  delete nextConfig.mcpInjectMode;
+  nextConfig.args = preset === "qoder" ? ["--acp"] : ["acp"];
+  return { kind: "acp_local", config: nextConfig };
+}
+
 export function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
+  const rawConfig = parseJson<Record<string, unknown>>(row.config_json, {});
+  const normalized = upgradeLegacyRuntimeProvider(row, rawConfig);
   return {
     id: row.id,
     name: row.name,
-    kind: row.kind,
+    kind: normalized.kind,
     ...(row.preset ? { preset: row.preset } : {}),
     ...(row.command ? { command: localRuntimePath(row.command) } : {}),
-    config: parseJson<Record<string, unknown>>(row.config_json, {}),
+    config: normalized.config,
     available: Boolean(row.available),
     ...(row.detected_version ? { detectedVersion: row.detected_version } : {}),
     ...(row.last_checked_at !== null ? { lastCheckedAt: row.last_checked_at } : {}),

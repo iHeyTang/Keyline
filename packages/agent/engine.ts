@@ -14207,13 +14207,20 @@ export class AgentEngine {
         if (this.store.workspace.findProvider(provider.id)?.updatedAt !== provider.updatedAt) continue;
         const siblingDiscovered = !manual && provider.preset ? discoveredByPreset.get(provider.preset) : undefined;
         const nextAvailable = probe.available || Boolean(siblingDiscovered?.available && !provider.command);
+        const upgradeSiblingKind = Boolean(
+          siblingDiscovered
+          && !manual
+          && provider.kind !== siblingDiscovered.kind,
+        );
         this.store.workspace.upsertProvider({
           id: provider.id,
           name: provider.name,
-          kind: provider.kind,
+          kind: upgradeSiblingKind ? siblingDiscovered!.kind : provider.kind,
           preset: provider.preset,
           command: probe.resolvedPath ?? (probe.available ? provider.command : (siblingDiscovered?.command ?? provider.command)),
-          config: provider.config,
+          config: upgradeSiblingKind
+            ? mergePreservedProviderConfig(siblingDiscovered!.config ?? {}, provider.config)
+            : provider.config,
           available: nextAvailable,
           detectedVersion: probe.available ? probe.version : (nextAvailable ? siblingDiscovered?.detectedVersion : undefined),
           lastCheckedAt: now,

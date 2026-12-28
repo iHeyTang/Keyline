@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { buildCliProcessArgs, BUILTIN_CLI_PRESETS, discoverRuntimeModels } from "./runtime-adapter.ts";
+import { BUILTIN_CLI_PRESETS, discoverRuntimeModels, resolveAcpLaunchArgs } from "./runtime-adapter.ts";
 import { RUNTIME_CATALOG_BY_PRESET } from "./runtime-catalog.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import { RuntimeQuotaService } from "./runtime-quota.ts";
@@ -97,7 +97,7 @@ if (args === "status --output json") {
   assert.doesNotMatch(JSON.stringify([before, job, after, unknown]), /example\.test/);
 });
 
-test("Qoder lists model names and custom IDs and passes the selection for new and resumed sessions", async t => {
+test("Qoder lists model names and custom IDs and passes the selection via ACP launch args", async t => {
   const { dir } = createTemporaryDirectory(t, "keyline-qoder-models-");
   const command = writeMockRuntime(dir, "qodercli", `#!/usr/bin/env node
 if (process.argv.slice(2).join(" ") !== "--list-models") process.exit(1);
@@ -108,11 +108,12 @@ console.log(process.env.MODEL_OUTPUT);
   assert.equal(catalog.source, "live_cli");
   assert.deepEqual(catalog.models, [{ id: "fast", displayName: "fast" }, { id: "my/model", displayName: "Custom" }]);
   assert.deepEqual((await inspect("Not logged in.")).models, []);
-  for (const useResume of [false, true]) {
-    const args = buildCliProcessArgs({
-      executable: command, provider: qoder, cfg: { ...BUILTIN_CLI_PRESETS.qoder.config, model: "my/model" },
-      vars: { prompt: "test", cwd: dir, sessionId: "test-session" }, useResume,
-    });
-    assert.deepEqual(args.slice(-2), ["--model", "my/model"]);
-  }
+  assert.equal(qoder.kind, "acp_local");
+  assert.equal(qoder.supportsMcp, true);
+  assert.equal(qoder.supportsResume, true);
+  assert.equal(BUILTIN_CLI_PRESETS.qoder.kind, "acp_local");
+  assert.deepEqual(
+    resolveAcpLaunchArgs(qoder, { ...BUILTIN_CLI_PRESETS.qoder.config, model: "my/model" }),
+    ["--model", "my/model", "--acp"],
+  );
 });

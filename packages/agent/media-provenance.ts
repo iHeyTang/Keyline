@@ -1041,7 +1041,7 @@ export function canonicalOfficialMediaToolName(
 ): string | undefined {
   const lower = rawName.trim().toLowerCase();
   if (Object.hasOwn(KEYLINE_MEDIA_TOOL_MAP, lower)) return lower;
-  const mcpMatch = /^(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)$/.exec(lower);
+  const mcpMatch = /^(?:mcp__keyline(?:-[0-9a-f]{8})?__|mcp_keyline_)([a-z0-9_]+)$/.exec(lower);
   if (mcpMatch && Object.hasOwn(KEYLINE_MEDIA_TOOL_MAP, mcpMatch[1]!)) return mcpMatch[1]!;
   if (lower === "call_mcp_tool" && rawInput) {
     const server = readString(rawInput, "ServerName", "server")?.toLowerCase();
