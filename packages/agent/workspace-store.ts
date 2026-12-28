@@ -698,6 +698,7 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
+      CREATE INDEX IF NOT EXISTS channel_sessions_provider_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, runtime_provider_id, status);
       CREATE INDEX IF NOT EXISTS idx_channel_sessions_provider_ext ON channel_sessions(runtime_provider_id, external_session_id);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
@@ -2552,11 +2553,28 @@ export class WorkspaceStore {
 
   // --- Channel Sessions (External CLI Resume Binding) ---
 
-  getActiveSession(channelId: string, agentId: string, taskId?: string): ChannelSession | undefined {
-    const row = this.db.prepare(`SELECT * FROM channel_sessions
-      WHERE channel_id = ? AND agent_id = ? AND task_id IS ? AND status = 'active'
-      ORDER BY updated_at DESC LIMIT 1`).get(channelId, agentId, taskId ?? null) as SessionRow | undefined;
+  getActiveSession(
+    channelId: string,
+    agentId: string,
+    taskId?: string,
+    runtimeProviderId?: string,
+  ): ChannelSession | undefined {
+    const cleanProviderId = runtimeProviderId?.trim() || undefined;
+    const row = (cleanProviderId
+      ? this.db.prepare(`SELECT * FROM channel_sessions
+          WHERE channel_id = ? AND agent_id = ? AND task_id IS ? AND runtime_provider_id = ? AND status = 'active'
+          ORDER BY updated_at DESC LIMIT 1`).get(channelId, agentId, taskId ?? null, cleanProviderId)
+      : this.db.prepare(`SELECT * FROM channel_sessions
+          WHERE channel_id = ? AND agent_id = ? AND task_id IS ? AND status = 'active'
+          ORDER BY updated_at DESC LIMIT 1`).get(channelId, agentId, taskId ?? null)) as SessionRow | undefined;
     return row ? sessionFromRow(row) : undefined;
+  }
+
+  listActiveSessionsForScope(channelId: string, agentId: string, taskId?: string): ChannelSession[] {
+    const rows = this.db.prepare(`SELECT * FROM channel_sessions
+      WHERE channel_id = ? AND agent_id = ? AND task_id IS ? AND status = 'active'
+      ORDER BY updated_at DESC`).all(channelId, agentId, taskId ?? null) as unknown as SessionRow[];
+    return rows.map(sessionFromRow);
   }
 
   listSessions(channelId: string): ChannelSession[] {
@@ -2579,7 +2597,9 @@ export class WorkspaceStore {
     const externalSessionId = assertText(input.externalSessionId, "外部会话标识", 512);
     const cwd = assertText(input.cwd, "工作目录", 2_048);
 
-    const existing = this.getActiveSession(input.channelId, agent.id, input.taskId);
+    // Isolate sessions per (channel_id, agent_id, task_id, runtime_provider_id) so switching engines
+    // within a Matter never overwrites another engine's external_session_id or systemContextDigest.
+    const existing = this.getActiveSession(input.channelId, agent.id, input.taskId, input.runtimeProviderId);
     if (existing) {
       const sameExtSession = existing.runtimeProviderId === input.runtimeProviderId
         && existing.externalSessionId === externalSessionId;
@@ -2604,7 +2624,7 @@ export class WorkspaceStore {
         nextDigest, nextInputTokens, nextWindowTokens, nextTurnCount,
         at, existing.id,
       );
-      return this.getActiveSession(input.channelId, agent.id, input.taskId)!;
+      return this.getActiveSession(input.channelId, agent.id, input.taskId, input.runtimeProviderId)!;
     }
     const id = randomUUID();
     this.db.prepare(`INSERT INTO channel_sessions
@@ -2619,7 +2639,7 @@ export class WorkspaceStore {
         input.incrementTurns ? 1 : 0,
         at,
       );
-    return this.getActiveSession(input.channelId, agent.id, input.taskId)!;
+    return this.getActiveSession(input.channelId, agent.id, input.taskId, input.runtimeProviderId)!;
   }
 
   getPersistedSystemContextDigest(runtimeProviderId: string, externalSessionId: string): string | undefined {

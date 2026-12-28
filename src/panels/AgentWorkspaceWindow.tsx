@@ -23,7 +23,7 @@ import { createPortal } from "react-dom";
 import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
-import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
+import { isRepositoryMaintenanceApproval, normalizeReasoningEffort } from "../../packages/agent/protocol.ts";
 import type {
   AbnormalExitRecoveryItem, AbnormalExitRecoveryResumeResult,
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
@@ -143,10 +143,9 @@ import { useTaskProjectDrag } from "./useTaskProjectDrag";
 import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-model";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { isExternalRuntimeProvider, isKeylineRuntime, providerDisplayLabel } from "./runtime-provider-picker";
-import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { newestPartnerTask } from "./partner-creation-navigation";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
-import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
+import { ComposerRuntimePicker, RuntimeSelectionPicker } from "./ComposerRuntimePicker";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { resolveRuntimeInheritance, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import {
@@ -1056,6 +1055,9 @@ export function AgentWorkspaceWindow({
   const [schedRuntimeModel, setSchedRuntimeModel] = useState("");
   const [schedReasoningEffort, setSchedReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [watchProjectId, setWatchProjectId] = useState("");
+  const [watchRuntimeProviderId, setWatchRuntimeProviderId] = useState("");
+  const [watchRuntimeModel, setWatchRuntimeModel] = useState("");
+  const [watchReasoningEffort, setWatchReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
   const newTaskContext = useWorkbenchContext(
@@ -4912,12 +4914,27 @@ export function AgentWorkspaceWindow({
     }
   }, [bundle?.matters, dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, tr, xrayByMatter, xrayMatterId]);
 
-  const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
+  const handleRetryMatterWithRuntime = useCallback(async (
+    rootTaskId: string,
+    runtimeProviderId: string,
+    opts?: {
+      runtimeModel?: string;
+      reasoningEffort?: ReasoningEffortLevel;
+      sourceTurnText?: string;
+      sourceProviderId?: string;
+      sourceModel?: string;
+    },
+  ) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_retry_with_runtime", {
         threadPage: {},
         taskId: rootTaskId,
         runtimeProviderId,
+        ...(opts?.runtimeModel ? { runtimeModel: opts.runtimeModel } : {}),
+        ...(opts?.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
+        ...(opts?.sourceTurnText ? { sourceTurnText: opts.sourceTurnText } : {}),
+        ...(opts?.sourceProviderId ? { sourceProviderId: opts.sourceProviderId } : {}),
+        ...(opts?.sourceModel ? { sourceModel: opts.sourceModel } : {}),
       });
       if (xray) {
         applyMatterUpdate(rootTaskId, xray);
@@ -4925,7 +4942,8 @@ export function AgentWorkspaceWindow({
       }
       await loadBundle();
       const targetName = providersById.get(runtimeProviderId)?.name ?? tr("备选引擎", "Fallback Runtime");
-      showDotWhisper(tr("已切换至 {name} 重新推进", "Switched to {name} and resumed", { name: targetName }));
+      const label = opts?.runtimeModel ? `${targetName} · ${opts.runtimeModel}` : targetName;
+      showDotWhisper(tr("已切换至 {name} 重答本轮", "Re-answering with {name}", { name: label }));
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -5742,6 +5760,9 @@ export function AgentWorkspaceWindow({
         ? taskProjectFilter
         : "";
     setWatchProjectId(inheritedProjectId);
+    setWatchRuntimeProviderId("");
+    setWatchRuntimeModel("");
+    setWatchReasoningEffort("");
     setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId("");
     setWatchNotifyChatId("");
@@ -5762,6 +5783,13 @@ export function AgentWorkspaceWindow({
     setWatchToolId(watcher.toolId ?? "");
     setWatchToolGateMode(watcher.toolGateMode ?? "always");
     setWatchProjectId(watcher.projectId ?? "");
+    setWatchRuntimeProviderId(watcher.runtimeProviderId ?? "");
+    setWatchRuntimeModel(
+      typeof watcher.runtimeOverride?.model === "string" ? watcher.runtimeOverride.model.trim() : "",
+    );
+    setWatchReasoningEffort(
+      normalizeReasoningEffort(watcher.runtimeOverride?.reasoningEffort) ?? "",
+    );
     const initialAgent = secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "";
     setOriginalWatchAgent(initialAgent);
     setWatchAgentId(initialAgent);
@@ -6223,6 +6251,13 @@ export function AgentWorkspaceWindow({
         channelId: (editingWatcherId ? watchBase?.channelId : undefined) ?? currentChannel?.id ?? DEFAULT_CHANNEL,
         notifyConnectorBindingId: watchNotifyBindingId,
         notifyExternalChatId: watchNotifyBindingId && watchNotifyChatId.trim() ? watchNotifyChatId.trim() : "",
+        runtimeProviderId: watchRuntimeProviderId.trim() || null,
+        runtimeOverride: (watchRuntimeModel.trim() || watchReasoningEffort)
+          ? {
+              ...(watchRuntimeModel.trim() ? { model: watchRuntimeModel.trim() } : {}),
+              ...(watchReasoningEffort ? { reasoningEffort: watchReasoningEffort } : {}),
+            }
+          : null,
       };
       if (editingWatcherId) {
         await workspaceRpc("watcher_update", { watcherId: editingWatcherId, editingBase:watchBase, ...payload });
@@ -7861,6 +7896,7 @@ export function AgentWorkspaceWindow({
         runtimeOverride={resolveTaskRuntimeOverride(matterId, activeMatterSummary)}
         onSelectRuntime={(next) => { void handleSetMatterRuntime(matterId, next); }}
         onResetRuntime={() => { void handleSetMatterRuntime(matterId, null); }}
+        onOpenRuntimeSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
         onChangeProject={handleMoveMatterToProject}
         onRenameMatter={handleRenameMatter}
         onShareMatter={isTauri() ? (targetMatter, options) => {
@@ -9091,6 +9127,11 @@ export function AgentWorkspaceWindow({
                     setSettingsPage("notifications", "mobile-approval");
                     setSection("settings");
                   }}
+                  onOpenRuntimeSettings={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("runtimes");
+                    setSection("settings");
+                  }}
                   onOpenGlobalConnections={() => {
                     setPartnerConfigMode(null);
                     setSettingsPage("connections");
@@ -9151,6 +9192,8 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "automations" && (
           <AutomationsWorkspaceView
+            providers={bundle?.providers ?? []}
+            onOpenRuntimeSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
             onSetupSource={(page) => {
               setSettingsResource(null);
               setSettingsPage(page === "plugins" ? "plugins" : "connections");
@@ -9715,6 +9758,11 @@ export function AgentWorkspaceWindow({
                     setSettingsPage("notifications", "mobile-approval");
                     setSection("settings");
                   }}
+                  onOpenRuntimeSettings={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("runtimes");
+                    setSection("settings");
+                  }}
                   onOpenGlobalConnections={() => {
                     setPartnerConfigMode(null);
                     setSettingsPage("connections");
@@ -10213,6 +10261,7 @@ export function AgentWorkspaceWindow({
                     disabled={sending || Boolean(runningRun)}
                     onChange={(next) => setChatRuntimeOverride(next)}
                     onResetToDefault={() => setChatRuntimeOverride(null)}
+                    onOpenRuntimeSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
                   />
                 </div>
               ) : undefined}
@@ -10629,6 +10678,11 @@ export function AgentWorkspaceWindow({
                           disabled={submittingTask}
                           onChange={(next) => setNewTaskRuntimeOverride(next)}
                           onResetToDefault={() => setNewTaskRuntimeOverride(null)}
+                          onOpenRuntimeSettings={() => {
+                            setModal(null);
+                            setSettingsPage("runtimes");
+                            setSection("settings");
+                          }}
                         />
                       )}
                     </>
@@ -10954,32 +11008,35 @@ export function AgentWorkspaceWindow({
                         <div className="pp-space-runtime-header">
                           <label className="pp-onboard-label">
                             {tr("执行引擎与基模", "Runtime & Model")}
-                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或伙伴默认", "Optional · Follows Space or Partner default")}</span>
+                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
                           </label>
-                          {schedRuntimeProviderId && (
-                            <button
-                              type="button"
-                              className="pp-text-link pp-runtime-reset-link"
-                              onClick={() => {
-                                setSchedRuntimeProviderId("");
-                                setSchedRuntimeModel("");
-                                setSchedReasoningEffort("");
-                              }}
-                            >
-                              {tr("恢复跟随默认", "Follow default")}
-                            </button>
-                          )}
                         </div>
-                        <RuntimeEngineModelField
+                        <RuntimeSelectionPicker
                           providers={(bundle?.providers ?? []).filter(isExternalRuntimeProvider)}
-                          providerId={schedRuntimeProviderId}
-                          modelId={schedRuntimeModel}
-                          reasoningEffort={schedReasoningEffort}
-                          showReasoningControl
-                          onChange={(nextProviderId, nextModelId, _pinSlot, extras) => {
-                            setSchedRuntimeProviderId(nextProviderId);
-                            setSchedRuntimeModel(nextModelId);
-                            setSchedReasoningEffort(extras?.reasoningEffort ?? "");
+                          space={selectedSchedProject ?? null}
+                          partner={secretaryAgent ?? activeAgents[0] ?? null}
+                          variant="field"
+                          popoverPlacement="down"
+                          scopeLabel={tr("此定时任务", "this schedule")}
+                          value={{
+                            runtimeProviderId: schedRuntimeProviderId || null,
+                            runtimeModel: schedRuntimeModel || null,
+                            reasoningEffort: schedReasoningEffort || null,
+                          }}
+                          onChange={(next) => {
+                            setSchedRuntimeProviderId(next.runtimeProviderId ?? "");
+                            setSchedRuntimeModel(next.runtimeModel ?? "");
+                            setSchedReasoningEffort(next.reasoningEffort ?? "");
+                          }}
+                          onResetToDefault={() => {
+                            setSchedRuntimeProviderId("");
+                            setSchedRuntimeModel("");
+                            setSchedReasoningEffort("");
+                          }}
+                          onOpenRuntimeSettings={() => {
+                            setModal(null);
+                            setSettingsPage("runtimes");
+                            setSection("settings");
                           }}
                         />
                       </div>
@@ -11271,6 +11328,45 @@ export function AgentWorkspaceWindow({
                             <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                           ))}
                         </CapsuleSelect>
+                      </div>
+                    )}
+
+                    {(bundle?.providers ?? []).some(isExternalRuntimeProvider) && (
+                      <div className="pp-onboard-field">
+                        <div className="pp-space-runtime-header">
+                          <label className="pp-onboard-label">
+                            {tr("执行引擎与基模", "Runtime & Model")}
+                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
+                          </label>
+                        </div>
+                        <RuntimeSelectionPicker
+                          providers={(bundle?.providers ?? []).filter(isExternalRuntimeProvider)}
+                          space={selectedWatchProject ?? null}
+                          partner={secretaryAgent ?? activeAgents[0] ?? null}
+                          variant="field"
+                          popoverPlacement="down"
+                          scopeLabel={tr("此监听规则", "this watcher")}
+                          value={{
+                            runtimeProviderId: watchRuntimeProviderId || null,
+                            runtimeModel: watchRuntimeModel || null,
+                            reasoningEffort: watchReasoningEffort || null,
+                          }}
+                          onChange={(next) => {
+                            setWatchRuntimeProviderId(next.runtimeProviderId ?? "");
+                            setWatchRuntimeModel(next.runtimeModel ?? "");
+                            setWatchReasoningEffort(next.reasoningEffort ?? "");
+                          }}
+                          onResetToDefault={() => {
+                            setWatchRuntimeProviderId("");
+                            setWatchRuntimeModel("");
+                            setWatchReasoningEffort("");
+                          }}
+                          onOpenRuntimeSettings={() => {
+                            setModal(null);
+                            setSettingsPage("runtimes");
+                            setSection("settings");
+                          }}
+                        />
                       </div>
                     )}
 
@@ -11674,6 +11770,11 @@ export function AgentWorkspaceWindow({
           externalChannels={bundle?.externalChannelLinks ?? []}
           providers={bundle?.providers ?? []}
           existingProjectColors={(bundle?.projects ?? []).filter((p) => !p.archived).map((p) => p.color)}
+          onOpenRuntimeSettings={() => {
+            setProjectModal(null);
+            setSettingsPage("runtimes");
+            setSection("settings");
+          }}
           onClose={() => setProjectModal(null)}
           onSave={handleSaveProject}
           onOpenWiki={(proj) => openProjectNav(proj.id, { openWiki: true, wikiPath: "AGENTS.md" })}

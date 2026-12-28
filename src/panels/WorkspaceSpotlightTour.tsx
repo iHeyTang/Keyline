@@ -64,8 +64,8 @@ export function WorkspaceSpotlightTour({
       tag: tr("核心 2 / 4 · 任务", "Core 2 / 4 · Tasks"),
       title: tr("复杂事项交给后台追踪交付", "Tracked Background Tasks"),
       body: tr(
-        "需要多步执行、产出文件、跨引擎复核，或涉及关键步骤等你审批的复杂事项，放到「任务」里推进，过程和结果一目了然。",
-        "Move multi-step work, deliverables, cross-engine verification, and approval gates into Tasks so progress stays traceable.",
+        "需要多步执行、产出文件、跨引擎自动接力，或涉及关键步骤等你审批的复杂事项，放到「任务」里推进，过程和结果一目了然。",
+        "Move multi-step work, deliverables, cross-engine handoff, and approval gates into Tasks so progress stays traceable.",
       ),
     },
     {

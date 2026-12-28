@@ -13,7 +13,7 @@ import {
 import type { ExecutionBackendDescriptor, ResolvedProjectSettingsSection } from "../../packages/agent/plugins/types.ts";
 import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { RuntimeEngineModelField } from "./RuntimeModelSelect";
+import { RuntimeSelectionPicker } from "./ComposerRuntimePicker";
 import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import {
   DEFAULT_PROJECT_COLOR,
@@ -60,6 +60,7 @@ export function ProjectEditorModal({
   onBootstrapProject,
   onToggleArchived,
   onDelete,
+  onOpenRuntimeSettings,
 }: {
   open: boolean;
   project: TaskProject | null;
@@ -74,6 +75,7 @@ export function ProjectEditorModal({
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleArchived?: (project: TaskProject) => Promise<void> | void;
   onDelete?: (project: TaskProject) => Promise<void> | void;
+  onOpenRuntimeSettings?: () => void;
 }) {
   const { tr, isEn, locale } = useI18n();
   const isEditing = Boolean(project);
@@ -432,39 +434,45 @@ export function ProjectEditorModal({
     );
   };
 
+  const primaryPartner = useMemo(
+    () => agents.find((a) => !a.archived) ?? agents[0] ?? null,
+    [agents],
+  );
+
   const renderSpaceRuntimeField = () => (
     externalProviders.length > 0 ? (
       <div className="pp-onboard-field">
         <div className="pp-space-runtime-header">
           <label className="pp-onboard-label">
             {tr("空间专属引擎与基模", "Space Engine & Model")}
-            <span className="pp-onboard-optional">{tr("选填 · 留空跟随伙伴全局默认", "Optional · Follows Partner default when unset")}</span>
+            <span className="pp-onboard-optional">{tr("选填 · 留空跟随全局主力大脑", "Optional · Follows global primary brain when unset")}</span>
           </label>
-          {runtimeProviderId && (
-            <button
-              type="button"
-              className="pp-text-link pp-runtime-reset-link"
-              onClick={() => {
-                setRuntimeProviderId("");
-                setRuntimeModel("");
-                setRuntimeReasoningEffort("");
-              }}
-            >
-              {tr("恢复跟随默认", "Follow default")}
-            </button>
-          )}
         </div>
-        <RuntimeEngineModelField
+        <RuntimeSelectionPicker
           providers={externalProviders}
-          providerId={runtimeProviderId}
-          modelId={runtimeModel}
-          reasoningEffort={runtimeReasoningEffort}
-          showReasoningControl
-          onChange={(nextProviderId, nextModelId, _pinSlot, extras) => {
-            setRuntimeProviderId(nextProviderId);
-            setRuntimeModel(nextModelId);
-            setRuntimeReasoningEffort(extras?.reasoningEffort ?? "");
+          partner={primaryPartner}
+          variant="field"
+          popoverPlacement="down"
+          scopeLabel={tr("当前空间", "this Space")}
+          value={{
+            runtimeProviderId: runtimeProviderId || null,
+            runtimeModel: runtimeModel || null,
+            reasoningEffort: runtimeReasoningEffort || null,
           }}
+          onChange={(next) => {
+            setRuntimeProviderId(next.runtimeProviderId ?? "");
+            setRuntimeModel(next.runtimeModel ?? "");
+            setRuntimeReasoningEffort(next.reasoningEffort ?? "");
+          }}
+          onResetToDefault={() => {
+            setRuntimeProviderId("");
+            setRuntimeModel("");
+            setRuntimeReasoningEffort("");
+          }}
+          onOpenRuntimeSettings={onOpenRuntimeSettings ? () => {
+            onClose();
+            onOpenRuntimeSettings();
+          } : undefined}
         />
       </div>
     ) : null

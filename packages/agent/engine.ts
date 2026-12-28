@@ -33,7 +33,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DE
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type BrowserClosedTabSnapshot, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReasoningEffortLevel, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeRoutingMeta, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   isRepositoryMaintenanceApproval, type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRule, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo, type PartnerCreationAction,
@@ -2371,6 +2371,11 @@ export class AgentEngine {
       createMatter: async ({ flow, orgId, projectId, ownerAgentId, title, text, safetyMode, flowId, signal, pluginOrigin }) => {
         const linked = flow && this.repositoryDelivery.dispatch(flow,signal);
         if (linked) return linked;
+        const flowProviderId = flow?.runtimeProviderId?.trim() || undefined;
+        const flowModel = typeof flow?.runtimeOverride?.model === "string" && flow.runtimeOverride.model.trim()
+          ? flow.runtimeOverride.model.trim()
+          : undefined;
+        const flowEffort = normalizeReasoningEffort(flow?.runtimeOverride?.reasoningEffort);
         const created = await Promise.resolve(this.handle("matter_create", {
           requestId: pluginOrigin?.requestId ?? `sflow:${flowId}:${Date.now()}:${randomUUID().slice(0, 8)}`,
           ...(pluginOrigin ? { channelId: pluginOrigin.channelId } : {}),
@@ -2380,6 +2385,12 @@ export class AgentEngine {
           title,
           text,
           ...(safetyMode ? { executionSafetyMode: safetyMode } : {}),
+          ...(flowProviderId ? { runtimeProviderId: flowProviderId } : {}),
+          ...(flowModel ? { runtimeModel: flowModel } : {}),
+          ...(flowEffort ? { reasoningEffort: flowEffort } : {}),
+          ...(flowProviderId || flowModel || flowEffort
+            ? { runtimeRoutingMeta: { source: "automation", ruleId: flowId, decidedAt: Date.now() } }
+            : {}),
           bossSummary: boundText(`来自连线流信号：${signal.title || signal.entityKey}`, 160),
         })) as MatterSummary;
         this.tickBackground();
@@ -5814,10 +5825,15 @@ export class AgentEngine {
             ? null
             : parseOptionalReasoningEffort(rawEffort) ?? null;
         }
+        const hasExplicitRuntime = Boolean(runtimeProviderId || runtimeModel || reasoningEffort);
+        const clearedAll = runtimeProviderId === null && runtimeModel === null && reasoningEffort === null;
         const updated = this.store.setMatterRuntime(taskId, {
           ...(runtimeProviderId !== undefined ? { runtimeProviderId } : {}),
           ...(runtimeModel !== undefined ? { runtimeModel } : {}),
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          runtimeRoutingMeta: hasExplicitRuntime
+            ? { source: "manual", decidedAt: Date.now() }
+            : (clearedAll ? null : undefined),
         });
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
@@ -6401,6 +6417,15 @@ export class AgentEngine {
         const requestedRuntimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
           ? validation(args.runtimeModel, "模型标识", 160).trim()
           : undefined;
+        const explicitRoutingMeta = args.runtimeRoutingMeta && typeof args.runtimeRoutingMeta === "object" && !Array.isArray(args.runtimeRoutingMeta)
+          ? args.runtimeRoutingMeta as RuntimeRoutingMeta
+          : undefined;
+        const resolvedRoutingMeta: RuntimeRoutingMeta = explicitRoutingMeta
+          ?? (requestedRuntimeProviderId || requestedRuntimeModel || requestedReasoningEffort
+            ? { source: "manual", decidedAt: Date.now() }
+            : resolvedProject?.runtimeProviderId || resolvedProject?.runtimeOverride?.model
+              ? { source: "space", ruleId: resolvedProject.id, decidedAt: Date.now() }
+              : { source: "default", decidedAt: Date.now() });
         const mentionedCreateIds: string[] = [];
         if (intentText.includes("@")) {
           const activeOrgAgents = agents.filter((a) => !a.archived);
@@ -6434,6 +6459,7 @@ export class AgentEngine {
                 ? { runtimeProviderId: requestedRuntimeProviderId }
                 : {}),
             ...(requestedRuntimeModel ? { runtimeModel: requestedRuntimeModel } : {}),
+            runtimeRoutingMeta: resolvedRoutingMeta,
             ...(attachments.length > 0 ? { attachments } : {}),
             channelId,
             assigneeAgentId: owner.id,
@@ -6634,10 +6660,17 @@ export class AgentEngine {
             : (args.reasoningEffort === null || args.reasoningEffort === ""
               ? null
               : parseOptionalReasoningEffort(args.reasoningEffort) ?? null);
+          const hasExplicitRuntime = Boolean(nextProviderId || nextModel || nextEffort);
+          const clearedAll = nextProviderId === null && nextModel === null && nextEffort === null;
           this.store.setMatterRuntime(matterTaskId, {
             ...(nextProviderId !== undefined ? { runtimeProviderId: nextProviderId } : {}),
             ...(nextModel !== undefined ? { runtimeModel: nextModel } : {}),
             ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
+            ...(hasExplicitRuntime
+              ? { runtimeRoutingMeta: { source: "manual", decidedAt: Date.now() } }
+              : clearedAll
+                ? { runtimeRoutingMeta: null }
+                : {}),
           });
         } else if (args.reasoningEffort !== undefined) {
           const overrideEffort = args.reasoningEffort === null || args.reasoningEffort === ""
@@ -6966,22 +6999,38 @@ export class AgentEngine {
         const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
           ? validation(args.runtimeProviderId, "执行引擎标识", 64)
           : undefined;
+        const runtimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
+          ? validation(args.runtimeModel, "模型标识", 160).trim()
+          : undefined;
         const agentId = typeof args.agentId === "string" && args.agentId.trim()
           ? validation(args.agentId, "伙伴标识", 64)
           : undefined;
         const instruction = typeof args.instruction === "string" && args.instruction.trim()
           ? validation(args.instruction, "补充说明", MAX_TEXT_BYTES)
           : undefined;
+        const sourceTurnText = typeof args.sourceTurnText === "string" && args.sourceTurnText.trim()
+          ? validation(args.sourceTurnText, "原轮次问题", MAX_TEXT_BYTES)
+          : undefined;
+        const sourceProviderId = typeof args.sourceProviderId === "string" && args.sourceProviderId.trim()
+          ? validation(args.sourceProviderId, "原引擎标识", 64).trim()
+          : undefined;
+        const sourceModel = typeof args.sourceModel === "string" && args.sourceModel.trim()
+          ? validation(args.sourceModel, "原模型标识", 160).trim()
+          : undefined;
         const requestedReasoningEffort = parseOptionalReasoningEffort(args.reasoningEffort);
-        if (!runtimeProviderId && !agentId) {
-          throw new Error("请至少指定一个备选执行引擎或伙伴。");
+        if (!runtimeProviderId && !runtimeModel && !agentId) {
+          throw new Error("请至少指定一个备选执行引擎、模型或伙伴。");
         }
         const created = this.orchestrator.retryMatterWithRuntime({
           rootTaskId: id,
           threadPage: matterReplyPage(args),
           runtimeProviderId,
+          ...(runtimeModel ? { runtimeModel } : {}),
           agentId,
           instruction,
+          ...(sourceTurnText ? { sourceTurnText } : {}),
+          ...(sourceProviderId ? { sourceProviderId } : {}),
+          ...(sourceModel ? { sourceModel } : {}),
           ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
           deferTick: true,
         });
@@ -7548,6 +7597,16 @@ export class AgentEngine {
           ...(rawInput.governor && typeof rawInput.governor === "object" ? { governor: rawInput.governor as SignalFlowRuleInput["governor"] } : {}),
           target: rawInput.target as SignalFlowRuleInput["target"],
           ...(rawInput.effectPolicy && typeof rawInput.effectPolicy === "object" ? { effectPolicy: rawInput.effectPolicy as SignalFlowRuleInput["effectPolicy"] } : {}),
+          ...(rawInput.runtimeProviderId === null || (typeof rawInput.runtimeProviderId === "string" && !rawInput.runtimeProviderId.trim())
+            ? { runtimeProviderId: null }
+            : typeof rawInput.runtimeProviderId === "string" && rawInput.runtimeProviderId.trim()
+              ? { runtimeProviderId: rawInput.runtimeProviderId.trim() }
+              : {}),
+          ...(rawInput.runtimeOverride === null
+            ? { runtimeOverride: null }
+            : rawInput.runtimeOverride && typeof rawInput.runtimeOverride === "object" && !Array.isArray(rawInput.runtimeOverride)
+              ? { runtimeOverride: rawInput.runtimeOverride as Record<string, unknown> }
+              : {}),
         }));
         this.signalFlows.sync();
         this.publish(this.snapshot());
@@ -15679,9 +15738,6 @@ export class AgentEngine {
         const taskReqId = this.store.background.getTaskRequestId(task.id);
         const freshContext = usesTemporaryMatterSession(task.taskKind, taskReqId, task.executionSafetyMode);
         const taskSessionScope = task.rootTaskId ?? task.id;
-        const stickySession = freshContext
-          ? undefined
-          : this.store.workspace.getActiveSession(channelId, agent.id, taskSessionScope);
         const rootTask = task.rootTaskId && task.rootTaskId !== task.id
           ? this.store.background.findTask(task.rootTaskId)
           : undefined;
@@ -15702,19 +15758,14 @@ export class AgentEngine {
         });
         effectiveAgent = runtimeResolution.effectiveAgent;
         effectiveReasoningEffort = runtimeResolution.effectiveReasoningEffort;
-        const stickyProvider = stickySession?.runtimeProviderId
-          ? this.store.workspace.findProvider(stickySession.runtimeProviderId)
-          : undefined;
         const targetProvider = effectiveAgent.runtimeProviderId
           ? this.store.workspace.findProvider(effectiveAgent.runtimeProviderId)
           : undefined;
-        const stickyCompatible = Boolean(
-          stickySession?.runtimeProviderId
-          && (!explicitTaskProviderId || !stickyProvider || !targetProvider
-            || runtimeEngineKey(stickyProvider) === runtimeEngineKey(targetProvider)),
-        );
+        const stickySession = freshContext
+          ? undefined
+          : this.findStickySessionForTarget(channelId, agent.id, taskSessionScope, targetProvider);
         const resolved = this.resolveExternalProviderChain(effectiveAgent, runtimeResolution.overrideProviderId, {
-          stickyProviderId: stickyCompatible ? stickySession?.runtimeProviderId : undefined,
+          stickyProviderId: stickySession?.runtimeProviderId,
           advanceCursor: true,
         });
         providerChain = resolved.chain;
@@ -15757,6 +15808,114 @@ export class AgentEngine {
       }
     }
     return { needsConnection: false };
+  }
+
+  /**
+   * Finds the sticky active session for a target engine without leaking across different engines.
+   * Exact providerId wins; otherwise another slot of the same engine family keeps multi-slot pool affinity.
+   */
+  private findStickySessionForTarget(
+    channelId: string,
+    agentId: string,
+    taskScope: string | undefined,
+    targetProvider: RuntimeProviderRecord | undefined,
+  ) {
+    if (!targetProvider) {
+      return this.store.workspace.getActiveSession(channelId, agentId, taskScope);
+    }
+    const exact = this.store.workspace.getActiveSession(channelId, agentId, taskScope, targetProvider.id);
+    if (exact) return exact;
+    const targetKey = runtimeEngineKey(targetProvider);
+    const activeSessions = this.store.workspace.listActiveSessionsForScope(channelId, agentId, taskScope);
+    return activeSessions.find((session) => {
+      const prov = this.store.workspace.findProvider(session.runtimeProviderId);
+      return Boolean(prov && runtimeEngineKey(prov) === targetKey);
+    });
+  }
+
+  /**
+   * Builds cross-engine continuity context for a Matter turn:
+   * - When resuming an engine's existing session after ANOTHER engine completed intervening turns,
+   *   injects ONLY an incremental delta of the turns completed by other engines since that session last ran.
+   * - When cold-starting a new engine inside an ongoing Matter (manual follow-up switch),
+   *   injects a concise summary of recent turns completed on other engines plus linked Matter docs.
+   */
+  private buildCrossEngineContinuityCue(params: {
+    rootTaskId: string;
+    currentTaskId?: string;
+    currentTask?: BackgroundTask;
+    currentProvider: RuntimeProviderRecord;
+    resumeSession?: import("./protocol.ts").ChannelSession;
+  }): string | undefined {
+    const { rootTaskId, currentTaskId, currentProvider, resumeSession } = params;
+    const rootTask = this.store.background.findTask(rootTaskId);
+    if (!rootTask) return undefined;
+    const allTasks: BackgroundTask[] = [
+      rootTask,
+      ...this.store.background.listSubtasksForMatter(rootTaskId, true),
+    ].filter((t) => t.id !== currentTaskId && t.status === "completed");
+    if (allTasks.length === 0) return undefined;
+
+    allTasks.sort((a, b) => (a.finishedAt ?? a.updatedAt) - (b.finishedAt ?? b.updatedAt));
+    const cutoffAt = resumeSession ? resumeSession.updatedAt : 0;
+    const crossEngineEntries: Array<{
+      providerLabel: string;
+      model?: string;
+      title: string;
+      answer: string;
+      finishedAt: number;
+    }> = [];
+
+    // Inspect recent completed turns to identify turns executed by OTHER engines.
+    for (const t of allTasks.slice(-16)) {
+      const finishedAt = t.finishedAt ?? t.updatedAt;
+      if (resumeSession && finishedAt < cutoffAt) continue;
+      let detail: ReturnType<AgentStore["backgroundDetail"]> | undefined;
+      try {
+        detail = this.store.backgroundDetail(t.id, false);
+      } catch {
+        continue;
+      }
+      const executedProviderId = detail.run?.runtimeProviderId ?? t.runtimeProviderId;
+      if (!executedProviderId || executedProviderId === currentProvider.id) continue;
+      const executedProvider = this.store.workspace.findProvider(executedProviderId);
+      const executedKey = executedProvider ? runtimeEngineKey(executedProvider) : executedProviderId;
+      const currentKey = runtimeEngineKey(currentProvider);
+      // Treat different slots of the same providerId as same engine only if same session; different providerId counts as cross-engine if engine differs or session differs.
+      if (executedKey === currentKey && executedProviderId === currentProvider.id) continue;
+      const answerText = (detail.task.result?.text ?? detail.messages.filter((m) => m.role === "assistant").at(-1)?.text ?? "").trim();
+      if (!answerText) continue;
+      crossEngineEntries.push({
+        providerLabel: executedProvider?.name ?? executedProviderId,
+        model: detail.run?.runtimeModel ?? t.runtimeModel,
+        title: t.title,
+        answer: boundText(answerText, 900),
+        finishedAt,
+      });
+    }
+
+    if (crossEngineEntries.length === 0) return undefined;
+    const recent = crossEngineEntries.slice(-4);
+    const lines = recent.map((entry, idx) => {
+      const modelTag = entry.model ? ` · ${entry.model}` : "";
+      return `${idx + 1}. [${entry.providerLabel}${modelTag}] ${entry.title}\n${entry.answer}`;
+    });
+
+    if (resumeSession) {
+      return [
+        "【跨引擎续跑增量同步】在你上次会话之后，以下轮次由其他执行引擎完成（你的独立底层会话已直接续接，以下为期间新增进展，请在此基础上继续推进）：",
+        ...lines,
+      ].join("\n\n");
+    }
+
+    const docs = this.store.workspace.listDocuments({ rootTaskId, limit: 6, metadataOnly: true });
+    const docSection = docs.length > 0
+      ? `\n\n当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`
+      : "";
+    return [
+      `【跨引擎切换上下文交接】本任务先前由其他引擎推进，本轮已切换为「${currentProvider.name}」首次接手。请结合上方工作账本与下列近期轮次摘要直接无缝续做：`,
+      ...lines,
+    ].join("\n\n") + docSection;
   }
 
   /**
@@ -15879,28 +16038,20 @@ export class AgentEngine {
         this.store.workspace.updateChannel(channel.id, { primaryAgentId: agentId });
       } catch { /* ignore non-fatal self-heal failure */ }
     }
-    const stickySession = this.store.workspace.getActiveSession(channel.id, agent.id, undefined);
     const runtimeResolution = this.resolveEffectiveRuntimeAgent(agent, undefined, {
       runtimeProviderId: request.runtimeProviderId,
       runtimeModel: request.runtimeModel,
       reasoningEffort: request.reasoningEffort,
     });
-    const stickyProvider = stickySession?.runtimeProviderId
-      ? this.store.workspace.findProvider(stickySession.runtimeProviderId)
-      : undefined;
     const targetProvider = runtimeResolution.effectiveAgent.runtimeProviderId
       ? this.store.workspace.findProvider(runtimeResolution.effectiveAgent.runtimeProviderId)
       : undefined;
-    const stickyCompatible = Boolean(
-      stickySession?.runtimeProviderId
-      && (!request.runtimeProviderId || !stickyProvider || !targetProvider
-        || runtimeEngineKey(stickyProvider) === runtimeEngineKey(targetProvider)),
-    );
+    const stickySession = this.findStickySessionForTarget(channel.id, agent.id, undefined, targetProvider);
     const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(
       runtimeResolution.effectiveAgent,
       runtimeResolution.overrideProviderId,
       {
-        stickyProviderId: stickyCompatible ? stickySession?.runtimeProviderId : undefined,
+        stickyProviderId: stickySession?.runtimeProviderId,
         advanceCursor: true,
       },
     );
@@ -18235,9 +18386,11 @@ export class AgentEngine {
       ? (isFreshContextTask ? backgroundTaskId : (rootTaskIdEarly ?? backgroundTaskId))
       : undefined;
     // An isolated run neither resumes nor replaces the partner's regular task session.
+    // Lookup is scoped per (channel, agent, task, runtime_provider_id) so distinct engines
+    // preserve independent external_session_id and systemContextDigest within the same Matter.
     let candidateResumeSession = isFreshContextTask
       ? undefined
-      : this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
+      : this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope, provider.id);
     let softRotationNote: string | undefined;
     const isBuiltinRuntime = provider.id === KEYLINE_RUNTIME_ID
       || candidateResumeSession?.runtimeProviderId === KEYLINE_RUNTIME_ID;
@@ -18866,6 +19019,15 @@ export class AgentEngine {
       // cannot stand in for the interrupted one; rebuild from the full recovery brief.
       const resumeSession = backgroundTaskId && externalLink?.sourceKind === "group" && pendingResumeBrief?.externalSessionId
         && pendingResumeBrief.externalSessionId !== matchingSession?.externalSessionId ? undefined : matchingSession;
+      const crossEngineContinuityCue = rootTaskId && !isFreshContextTask && !isRelayTaskRequestId(taskRequestId)
+        ? this.buildCrossEngineContinuityCue({
+            rootTaskId,
+            currentTaskId: backgroundTaskId,
+            currentTask: task,
+            currentProvider: provider,
+            resumeSession,
+          })
+        : undefined;
       const interruptedResumeWorkspaceStatus = pendingResumeBrief
         ? await captureWorkspaceGitStatusSummary(executionWorkspace.cwd)
         : undefined;
@@ -18911,6 +19073,7 @@ export class AgentEngine {
         return [
           ...(sideChatContextCue ? [sideChatContextCue] : []),
           ...(interruptedResumeTurnCue ? [interruptedResumeTurnCue] : []),
+          ...(crossEngineContinuityCue ? [crossEngineContinuityCue] : []),
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
           ...(activeWakeupWatchesNote ? [activeWakeupWatchesNote] : []),
@@ -19331,6 +19494,8 @@ export class AgentEngine {
           runId,
           channelId: channel.id,
           agentId: agent.id,
+          runtimeProviderId: currentProvider.id,
+          ...(attemptConfiguredModel ? { runtimeModel: attemptConfiguredModel } : {}),
           taskId: backgroundTaskId,
           rootTaskId,
           role,
@@ -22110,6 +22275,11 @@ export class AgentEngine {
     }
 
     try {
+      const watcherProviderId = watcher.runtimeProviderId?.trim() || undefined;
+      const watcherModel = typeof watcher.runtimeOverride?.model === "string" && watcher.runtimeOverride.model.trim()
+        ? watcher.runtimeOverride.model.trim()
+        : undefined;
+      const watcherEffort = normalizeReasoningEffort(watcher.runtimeOverride?.reasoningEffort);
       const task = this.store.createBackgroundTask({
         orgId: watcher.orgId,
         ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
@@ -22118,6 +22288,12 @@ export class AgentEngine {
         text: promptText,
         channelId,
         assigneeAgentId: targetAgentId,
+        ...(watcherProviderId ? { runtimeProviderId: watcherProviderId } : {}),
+        ...(watcherModel ? { runtimeModel: watcherModel } : {}),
+        ...(watcherEffort ? { reasoningEffort: watcherEffort } : {}),
+        ...(watcherProviderId || watcherModel || watcherEffort
+          ? { runtimeRoutingMeta: { source: "automation", ruleId: watcher.id, decidedAt: Date.now() } }
+          : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       });
       captureFileDecision(this.store,account,event,"dispatched",task.id,resultHash,observation);

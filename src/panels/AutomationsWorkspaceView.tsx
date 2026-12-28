@@ -7,6 +7,7 @@ import type {
   FolderWatcher,
   MatterSummary,
   PlatformEndpoint,
+  RuntimeProviderRecord,
   SignalFlowRule,
   SignalFlowRuleInput,
   TaskProject,
@@ -76,6 +77,7 @@ export interface AutomationsWorkspaceViewProps {
   tools?: readonly ToolRegistryRecord[];
   connectors?: readonly PartnerConnectorRecord[];
   endpoints?: readonly PlatformEndpoint[];
+  providers?: readonly RuntimeProviderRecord[];
   activeChannelId?: string;
   revealListSeq?: number;
   launchRequest?: AutomationsLaunchRequest | null;
@@ -101,6 +103,7 @@ export interface AutomationsWorkspaceViewProps {
   onProjectsChanged?: () => void;
   onDiscover?: () => void;
   onSetupSource?: (page: "plugins" | "connectors") => void;
+  onOpenRuntimeSettings?: () => void;
   onShareSchedule?: (schedule: TaskSchedule) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
@@ -174,6 +177,7 @@ export function AutomationsWorkspaceView({
   tools = [],
   connectors = [],
   endpoints = [],
+  providers = [],
   activeChannelId,
   revealListSeq = 0,
   launchRequest,
@@ -191,6 +195,7 @@ export function AutomationsWorkspaceView({
   onProjectsChanged,
   onDiscover,
   onSetupSource,
+  onOpenRuntimeSettings,
   onShareSchedule,
   onCreateSchedule,
   onEditSchedule,
@@ -1094,6 +1099,8 @@ export function AutomationsWorkspaceView({
         projects={projects}
         agents={agents}
         endpoints={endpoints}
+        providers={providers}
+        onOpenRuntimeSettings={onOpenRuntimeSettings}
         tools={tools}
         onClose={() => {
           setFlowEditorOpen(false);

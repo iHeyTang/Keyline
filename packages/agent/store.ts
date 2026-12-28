@@ -2992,6 +2992,7 @@ export class AgentStore {
       runtimeProviderId?: string | null;
       runtimeModel?: string | null;
       reasoningEffort?: ReasoningEffortLevel | null;
+      runtimeRoutingMeta?: import("./protocol.ts").RuntimeRoutingMeta | null;
     },
   ): MatterSummary {
     const target = this.background.task(taskOrRootId);
@@ -6206,7 +6207,7 @@ export class AgentStore {
     const { prior, resumeSessionId, externalSessionId = resumeSessionId, cwd, providerId, matterId, ...state } = attempt;
     if (!externalSessionId?.trim() || Buffer.byteLength(externalSessionId) > 512 || !cwd?.trim()
       || Buffer.byteLength(cwd) > 2048 || !this.workspace.findProvider(providerId)) return;
-    const current = this.workspace.getActiveSession(channelId, agentId, matterId);
+    const current = this.workspace.getActiveSession(channelId, agentId, matterId, providerId);
     if (current?.id !== prior?.id || current?.externalSessionId !== prior?.externalSessionId
       || current?.updatedAt !== prior?.updatedAt) return;
     if (resumeSessionId && externalSessionId !== resumeSessionId) state.turns = 1;

@@ -122,15 +122,56 @@ test("formatCompactModelLabel keeps long vendor-prefixed model names concise", (
   assert.equal(formatCompactModelLabel("models/gemini-2.5-pro", "Gemini 2.5 Pro"), "Gemini 2.5 Pro");
 });
 
-test("ComposerRuntimePicker and Space/Schedule RuntimeEngineModelField are wired into desktop surfaces", () => {
+test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution, and review entry removal are wired across surfaces", () => {
   const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   const projectModalSrc = readFileSync(new URL("../panels/ProjectEditorModal.tsx", import.meta.url), "utf8");
+  const signalFlowSrc = readFileSync(new URL("../panels/SignalFlowEditorModal.tsx", import.meta.url), "utf8");
+  const launcherSrc = readFileSync(new URL("../panels/Launcher.tsx", import.meta.url), "utf8");
+  const runtimeSettingsSrc = readFileSync(new URL("../settings/AgentRuntimeSettings.tsx", import.meta.url), "utf8");
+  const partnerSettingsSrc = readFileSync(new URL("../panels/PartnerSettingsView.tsx", import.meta.url), "utf8");
+  const badgeSrc = readFileSync(new URL("../panels/TurnRuntimeBadge.tsx", import.meta.url), "utf8");
+  const mobileDetailSrc = readFileSync(new URL("../web/mobile/MobileMatterDetail.tsx", import.meta.url), "utf8");
+  const mobileNewTaskSrc = readFileSync(new URL("../web/mobile/MobileNewTaskPage.tsx", import.meta.url), "utf8");
 
+  // Unified RuntimeSelectionPicker / ComposerRuntimePicker across desktop + launcher + modals
   assert.match(xraySrc, /<ComposerRuntimePicker\b/);
   assert.match(workspaceSrc, /<ComposerRuntimePicker\b/);
+  assert.match(workspaceSrc, /<RuntimeSelectionPicker\b/);
   assert.match(workspaceSrc, /"matter_set_runtime"/);
-  assert.match(workspaceSrc, /<RuntimeEngineModelField[\s\S]*showReasoningControl/);
-  assert.match(projectModalSrc, /<RuntimeEngineModelField[\s\S]*showReasoningControl/);
+  assert.match(projectModalSrc, /<RuntimeSelectionPicker\b/);
   assert.match(projectModalSrc, /runtimeOverride:/);
+  assert.match(signalFlowSrc, /<RuntimeSelectionPicker\b/);
+  assert.match(launcherSrc, /<ComposerRuntimePicker\b/);
+
+  // Sole editable Global Primary Brain entry in AgentRuntimeSettings, read-only link in PartnerSettingsView
+  assert.match(runtimeSettingsSrc, /全局主力大脑/);
+  assert.match(partnerSettingsSrc, /onOpenRuntimeSettings/);
+  assert.match(partnerSettingsSrc, /前往执行引擎设置修改/);
+
+  // Reply attribution badge + one-click re-answer + switch divider
+  assert.match(badgeSrc, /换引擎重答本轮/);
+  assert.match(badgeSrc, /export function EngineSwitchDivider/);
+  assert.match(xraySrc, /<TurnRuntimeBadge\b/);
+  assert.match(xraySrc, /<EngineSwitchDivider\b/);
+
+  // Mobile runtime selection & attribution
+  assert.match(mobileNewTaskSrc, /selectedRuntimeProviderId/);
+  assert.match(mobileDetailSrc, /切换执行引擎/);
+  assert.match(mobileDetailSrc, /换引擎重答本轮/);
+
+  // Independent review initiation UI removed, historical read-only verdict bar preserved
+  assert.doesNotMatch(xraySrc, /IndependentVerifyButton/);
+  assert.match(xraySrc, /ReviewVerdictActionBar/);
+  assert.doesNotMatch(mobileDetailSrc, /MobileIndependentVerifySheet/);
+  assert.match(mobileDetailSrc, /MobileReviewVerdictBox/);
+
+  // ComposerRuntimePicker descender clipping and narrow single-row footer invariants
+  const agentCss = readFileSync(new URL("../panels/agent.css", import.meta.url), "utf8");
+  const railCss = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
+  assert.match(agentCss, /\.agent-composer-footer\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(agentCss, /\.agent-composer-submit\s*\{[^}]*flex:\s*none/);
+  assert.match(railCss, /\.pp-runtime-trigger\s*\{[^}]*line-height:\s*1\.35/);
+  assert.match(railCss, /\.pp-runtime-trigger-label\s*\{[^}]*line-height:\s*1\.35/);
+  assert.match(railCss, /\.pp-composer-leading-group\s*\{[^}]*flex:\s*1 1 0/);
 });

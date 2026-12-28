@@ -760,8 +760,8 @@ function CoreConceptsPanel({
       name: tr("任务", "Tasks"),
       tagline: tr("后台追踪与审批交付", "Tracked deliverables & approvals"),
       detail: tr(
-        "复杂事项转到这里后台推进：支持独立复核、查看执行轨迹，关键操作先等你确认。",
-        "Hand off multi-step work for background execution, independent reviews, traceable logs, and approval gates.",
+        "复杂事项转到这里后台推进：支持多引擎自由切换与自动接力、查看执行轨迹，关键操作先等你确认。",
+        "Hand off multi-step work for background execution, multi-engine switching and automatic handoff, traceable logs, and approval gates.",
       ),
     },
     {

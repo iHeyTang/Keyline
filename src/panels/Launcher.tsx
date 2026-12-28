@@ -62,6 +62,8 @@ import type {
   AgentProfile, ApprovalRequest, Channel, LiveRunSummary, MatterSummary, MatterXray, Organization, QuickAction, RuntimeProviderRecord, Snapshot, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
+import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
+import type { RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import { resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields } from "../shared/task-dispatch";
 import { findCanonicalDirectChannel } from "./chat-channel-model";
 import {
@@ -602,6 +604,7 @@ export function Launcher() {
   const [appCatalog, setAppCatalog] = useState<LauncherAppItem[]>([]);
   const [localFiles, setLocalFiles] = useState<LauncherFileItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [launcherRuntimeOverride, setLauncherRuntimeOverride] = useState<RuntimeSelectionValue | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: "ok" | "error";
@@ -2416,6 +2419,9 @@ export function Launcher() {
               taskId: currentMatterId,
               instruction: effectiveText,
               deliveryMode: "queue",
+              ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+              ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+              ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
               ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
             },
           });
@@ -2432,6 +2438,9 @@ export function Launcher() {
             autoTitle: true,
             text: effectiveText,
             ownerAgentId: targetAgent.id,
+            ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+            ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+            ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
             ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
           },
         });
@@ -2460,6 +2469,9 @@ export function Launcher() {
             taskId: currentMatterId,
             instruction: effectiveText,
             deliveryMode: "queue",
+            ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+            ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+            ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
             ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
           },
         });
@@ -2495,6 +2507,9 @@ export function Launcher() {
           autoTitle: true,
           text: effectiveText,
           ownerAgentId: targetAgent.id,
+          ...(launcherRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: launcherRuntimeOverride.runtimeProviderId } : {}),
+          ...(launcherRuntimeOverride?.runtimeModel ? { runtimeModel: launcherRuntimeOverride.runtimeModel } : {}),
+          ...(launcherRuntimeOverride?.reasoningEffort ? { reasoningEffort: launcherRuntimeOverride.reasoningEffort } : {}),
           ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
         },
       });
@@ -2522,7 +2537,7 @@ export function Launcher() {
     } finally {
       setBusy(false);
     }
-  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, loadMatterXray, openDesk, refreshOverview, tr]);
+  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, launcherRuntimeOverride, loadMatterXray, openDesk, refreshOverview, tr]);
 
   const dispatchTaskPlaybook = useCallback(async (opts: {
     body: string;
@@ -4471,6 +4486,18 @@ export function Launcher() {
               <span className="dispatch-unread-dot" aria-hidden="true" />
               <span>{tr("{name} 有新回复", "{name} replied", { name: unreadShortcut.agent.name })}</span>
             </button>
+          ) : !hasNoAgents && (overview?.providers?.length ?? 0) > 0 ? (
+            <ComposerRuntimePicker
+              providers={overview?.providers ?? []}
+              value={launcherRuntimeOverride}
+              space={matchedDesktopProject?.project ?? null}
+              partner={displayAgent ?? defaultAgent ?? null}
+              scopeLabel={tr("本次闪派", "this quick dispatch")}
+              popoverPlacement="up"
+              disabled={busy}
+              onChange={(next) => setLauncherRuntimeOverride(next)}
+              onResetToDefault={() => setLauncherRuntimeOverride(null)}
+            />
           ) : null}
         </div>
 
