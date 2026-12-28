@@ -37,8 +37,10 @@ import {
   buildMatterAutonomousWorkModel,
   formatAutonomousDurationLabel,
   formatAutonomousRoundTime,
+  isEngineRelayTriggerKind,
   type MatterAutonomousWorkGroup,
 } from "../../shared/matter-autonomous-work.ts";
+import { findRuntimeCatalogEntry } from "../../../packages/agent/runtime-catalog.ts";
 import { formatCompactTokens } from "../../../packages/agent/execution-trace.ts";
 import {
   canMarkMatterComplete,
@@ -229,6 +231,7 @@ function MobileAutonomousWorkRow({
   group,
   sender,
   authorName,
+  providers = [],
   matterDocs,
   artifactsById,
   entryDocsById,
@@ -244,6 +247,7 @@ function MobileAutonomousWorkRow({
   group: MatterAutonomousWorkGroup;
   sender?: ReturnType<MobileWorkspaceStore["agentsById"]["get"]>;
   authorName: string;
+  providers?: MobileWorkspaceStore["providers"];
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
   entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
@@ -324,6 +328,18 @@ function MobileAutonomousWorkRow({
           : { label: tr("失败前输出", "Before failure"), tone: "is-danger" })
     : null;
 
+  const resolveStepEngineLabel = useCallback((round: MatterAutonomousWorkGroup["rounds"][number]): string => {
+    const provId = round.runtimeProviderId ?? round.runSummary?.runtimeProviderId ?? round.relay?.toProviderId ?? sender?.runtimeProviderId;
+    const prov = provId ? providers.find((p) => p.id === provId) : undefined;
+    const engineName = prov ? (findRuntimeCatalogEntry(prov)?.shortName ?? prov.name ?? "") : "";
+    const modelId = round.runtimeModel ?? round.runSummary?.runtimeModel ?? round.relay?.toModel;
+    const compactModel = modelId ? formatCompactModelLabel(modelId) : "";
+    if (compactModel && engineName && !compactModel.toLowerCase().includes(engineName.toLowerCase())) {
+      return `${engineName} · ${compactModel}`;
+    }
+    return compactModel || engineName;
+  }, [providers, sender?.runtimeProviderId]);
+
   const liveRoundSummary = useMemo(() => {
     if (!isInProgress || showMainBody) return "";
     const fromTail = mobileCardSummary(tail.body ?? "");
@@ -333,10 +349,16 @@ function MobileAutonomousWorkRow({
         ? tr("后台命令运行中，完成后自动续跑…", "Background command running; will resume automatically…")
         : tr("异步监听等待中，触发后自动续跑…", "Waiting for trigger to resume automatically…");
     }
+    if (tail.wokenBy && isEngineRelayTriggerKind(tail.wokenBy.kind)) {
+      const engineLabel = resolveStepEngineLabel(tail);
+      return engineLabel
+        ? tr("已切至 {engine} · {action}…", "Switched to {engine} · {action}…", { engine: engineLabel, action: tail.wokenBy.shortLabel })
+        : tr("正在执行{action}…", "Running {action}…", { action: tail.wokenBy.shortLabel });
+    }
     return tail.status === "queued"
       ? tr("排队等待开始推进…", "Queued to continue…")
       : tr("正在自主推进中…", "Working autonomously…");
-  }, [isInProgress, showMainBody, tail.body, tail.status, isWaitingPhase, group.activeCommands.length, tr]);
+  }, [isInProgress, showMainBody, tail, isWaitingPhase, group.activeCommands.length, resolveStepEngineLabel, tr]);
 
   return (
     <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
@@ -461,6 +483,13 @@ function MobileAutonomousWorkRow({
               const roundTime = formatAutonomousRoundTime(round);
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
+              const stepEngine = group.hasEngineSwitch ? resolveStepEngineLabel(round) : "";
+              const relayTag = round.wokenBy && isEngineRelayTriggerKind(round.wokenBy.kind)
+                ? round.wokenBy.shortLabel
+                : undefined;
+              const cleanTag = (round.relay?.contextMode === "clean" || round.runSummary?.sessionMode === "clean")
+                ? tr("干净上下文", "Clean context")
+                : undefined;
               const metaTag = isTailRound && isWaitingPhase
                 ? (group.activeCommands.length === 1
                     ? tr("后台 · {label}", "Bg · {label}", { label: group.activeCommands[0]!.label })
@@ -493,6 +522,9 @@ function MobileAutonomousWorkRow({
                           <>
                             <div className="m-autowork-step-head">
                               {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                              {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
+                              {relayTag && <span className="m-autowork-meta-tag">{relayTag}</span>}
+                              {cleanTag && <span className="m-autowork-meta-tag">{cleanTag}</span>}
                               {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
                               {trigger}
                               {(roundDur || roundTok) && !trigger && (
@@ -510,6 +542,9 @@ function MobileAutonomousWorkRow({
                     ) : (
                       <div className="m-autowork-step-head">
                         {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                        {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
+                        {relayTag && <span className="m-autowork-meta-tag">{relayTag}</span>}
+                        {cleanTag && <span className="m-autowork-meta-tag">{cleanTag}</span>}
                         {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
                       </div>
                     )}
@@ -907,6 +942,7 @@ export function MobileMatterThread({
               group={autonomousGroup}
               sender={sender}
               authorName={authorName}
+              providers={store.providers}
               matterDocs={matterDocs}
               artifactsById={artifactsById}
               entryDocsById={entryDocsById}

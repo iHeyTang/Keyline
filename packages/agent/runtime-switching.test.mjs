@@ -822,3 +822,90 @@ test("matter_xray engineSessions, clean-context followup, one-shot autoReturn, a
     oneShotRuntime: { runtimeProviderId: astra.id },
   });
 });
+
+test("engine_handoff preserves calling followup grant.taskId as sourceTaskId even when caller passes root Matter ID as taskId", async (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+  engine.tickBackground = () => ({ needsConnection: false });
+
+  const agy = store.workspace.upsertProvider({
+    id: "rt:agy",
+    kind: "cli_process",
+    preset: "agy",
+    name: "Antigravity",
+    command: "agy",
+    available: true,
+    config: { model: "gemini-4-neon-xhigh" },
+  });
+  const codex = store.workspace.upsertProvider({
+    id: "rt:codex",
+    kind: "cli_process",
+    preset: "codex",
+    name: "Codex CLI",
+    command: "codex",
+    available: true,
+    config: { model: "gpt-6.3-astra" },
+  });
+  const org = engine.handle("organization_upsert", { name: "溯源测试", mission: "核验 follow-up 交接 sourceTaskId" });
+  const partner = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "幕僚长",
+    runtimeProviderId: agy.id,
+  });
+  const created = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "长对话滚动优化",
+    text: "首轮排查",
+    runtimeProviderId: agy.id,
+  });
+  const matter = created.task;
+  const rRoot = store.begin({
+    requestId: "run-root-src",
+    text: matter.text,
+    channelId: matter.channelId,
+    agentId: partner.id,
+  }, matter.text, matter.id);
+  completeTaskForTest(store, matter.id, rRoot, "首轮完成");
+
+  engine.handle("matter_instruct", { taskId: matter.id, instruction: "修复三轮复审问题并让 Codex 复审" });
+  const followup = store.background.listFollowupsForMatter(matter.id).at(-1);
+  assert.ok(followup && followup.id !== matter.id);
+
+  const grant = {
+    token: "tok-followup-handoff",
+    runId: "run-followup-handoff",
+    channelId: matter.channelId,
+    agentId: partner.id,
+    agent: partner,
+    taskId: followup.id,
+    rootTaskId: matter.id,
+    runtimeProviderId: agy.id,
+    runtimeModel: "gemini-4-neon-xhigh",
+    unlockedToolsets: new Set(["team"]),
+  };
+  const mcpCtx = engine.mcp.createToolContext();
+
+  // Model passes root Matter ID as `taskId` (common LLM pattern)
+  const receipt = await handleTeamMcpTool(mcpCtx, grant, "engine_handoff", {
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    runtimeProviderId: codex.id,
+    model: "gpt-6.3-astra",
+    intent: "review",
+    contextMode: "clean",
+    subject: "Round 4 Review",
+    summary: "已完成整改，请只读复审。",
+  });
+  const reviewTaskId = receipt.wokenTaskId;
+  assert.ok(reviewTaskId);
+  const reviewTask = store.background.task(reviewTaskId);
+  assert.equal(reviewTask.parentTaskId, followup.id, "reviewTask.parentTaskId must point to the calling followup turn");
+  const relayMails = store.workspace.listMatterRelayMail(matter.id);
+  const reviewMail = relayMails.find((m) => m.metadata?.wokenTaskId === reviewTaskId);
+  assert.equal(reviewMail?.metadata?.sourceTaskId, followup.id, "relay mail sourceTaskId must preserve calling followup grant.taskId");
+});

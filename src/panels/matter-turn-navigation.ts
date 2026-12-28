@@ -70,9 +70,13 @@ export function prepareMatterTurns(
       presentations.set(ev.id, presentation);
       const autoTrigger = detectAutonomousTriggerKind(ev);
       if (autoTrigger) {
-        const linkedFollowup = typeof ev.metadata?.followupTaskId === "string" && ev.metadata.followupTaskId.trim()
+        const linkedFollowup = (typeof ev.metadata?.followupTaskId === "string" && ev.metadata.followupTaskId.trim())
           ? ev.metadata.followupTaskId.trim()
-          : undefined;
+          : (typeof ev.metadata?.wokenTaskId === "string" && ev.metadata.wokenTaskId.trim())
+            ? ev.metadata.wokenTaskId.trim()
+            : (typeof ev.metadata?.reviewTaskId === "string" && ev.metadata.reviewTaskId.trim())
+              ? ev.metadata.reviewTaskId.trim()
+              : undefined;
         if (linkedFollowup) pendingAutoFollowupIds.add(linkedFollowup);
         else pendingUnlinkedAutoTrigger = true;
         continue;
@@ -94,6 +98,16 @@ export function prepareMatterTurns(
           if (activeTurnForAutonomous && nextReply) {
             activeTurnForAutonomous.reply = nextReply;
           }
+        }
+        continue;
+      }
+      if (ev.kind === "subtask_event" && ev.taskId && (pendingAutoFollowupIds.delete(ev.taskId) || pendingUnlinkedAutoTrigger)) {
+        pendingUnlinkedAutoTrigger = false;
+        const nextReply = ev.body.trim()
+          || ev.artifactIds?.map((id) => artifacts.get(id)?.name).filter(Boolean).join(", ")
+          || ((ev.subKind.endsWith("_running") || ev.subKind === "running") ? tr("正在回复…", "Replying…") : undefined);
+        if (activeTurnForAutonomous && nextReply) {
+          activeTurnForAutonomous.reply = nextReply;
         }
         continue;
       }
