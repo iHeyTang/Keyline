@@ -423,7 +423,7 @@ export function formatAutonomousTriggerShortLabel(
   }
 
   if (kind === "engine_return") {
-    return tr("交回续跑", "Returned to main");
+    return tr("继续推进", "Continuing");
   }
 
   if (kind === "engine_handoff") {
@@ -432,14 +432,12 @@ export function formatAutonomousTriggerShortLabel(
       || relayIntent === "review"
       || meta?.independentReview === true;
     if (isReview) {
-      return (meta?.independentReview === true || meta?.contextMode === "clean" || meta?.freshContext === true)
-        ? tr("独立复核", "Independent review")
-        : tr("复核", "Review");
+      return tr("检查成果", "Checking work");
     }
     if (relayIntent === "revision") {
-      return tr("接力修改", "Revision handoff");
+      return tr("修订调整", "Revising");
     }
-    return tr("引擎接力", "Engine handoff");
+    return tr("继续处理", "Continuing");
   }
 
   return tr("订阅信号触发", "Signal wake");

@@ -985,11 +985,13 @@ test("unifies same-partner cross-engine review handoff (without autoReturn) into
   assert.equal(group.rounds[1].runtimeModel, "gpt-6.3-astra");
   assert.equal(group.rounds[1].relay?.contextMode, "clean");
   assert.equal(group.rounds[1].wokenBy?.kind, "engine_handoff");
-  assert.equal(group.rounds[1].wokenBy?.shortLabel, "独立复核");
+  assert.equal(group.rounds[1].wokenBy?.shortLabel, "检查成果");
+  assert.doesNotMatch(group.rounds[1].wokenBy?.shortLabel ?? "", /独立复核|干净上下文|引擎接力/);
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.equal(headline.primary, "自主推进中");
-  assert.match(headline.secondary ?? "", /独立复核/);
+  assert.match(headline.secondary ?? "", /检查成果/);
+  assert.doesNotMatch(headline.secondary ?? "", /独立复核|干净上下文|引擎接力/);
 
   // Verify matterThreadRows renders an unbroken 2-step vertical rail and omits the folded relay mail row
   const threadModel = buildMatterThreadModel({ matter, timeline, rootRunSummary: undefined, runsByTask: {} });
@@ -1116,7 +1118,8 @@ test("unifies 3-step cross-engine auto-return relay (Lead -> Codex -> Return to 
   assert.deepEqual(group.taskIds, ["root-1", "sub-codex", "sub-return"]);
   assert.equal(group.rounds[1].wokenBy?.kind, "engine_handoff");
   assert.equal(group.rounds[2].wokenBy?.kind, "engine_return");
-  assert.equal(group.rounds[2].wokenBy?.shortLabel, "交回续跑");
+  assert.equal(group.rounds[2].wokenBy?.shortLabel, "继续推进");
+  assert.doesNotMatch(group.rounds[2].wokenBy?.shortLabel ?? "", /交回续跑/);
   assert.equal(autoModel.roundByEntryId.get("root-report")?.role, "head");
   assert.equal(autoModel.roundByEntryId.get("review-turn:sub-codex")?.role, "middle");
   assert.equal(autoModel.roundByEntryId.get("subtask-done:sub-return")?.role, "tail");

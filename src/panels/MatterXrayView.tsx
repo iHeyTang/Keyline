@@ -3827,7 +3827,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {subReviews.length > 0 && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "6px 0", fontSize: 11.5 }}>
                     {subReviews.map((rev) => {
-                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("独立复核", "Independent review");
+                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("核查", "Review");
                       const vLabel = rev.verdict === "approved"
                         ? tr("通过", "Approved")
                         : rev.verdict === "changes_requested"
@@ -4840,7 +4840,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                     provider={followupTurnProvider}
                     modelId={followupRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
                     returnToProvider={returnProv}
-                    contextMode={ev.metadata?.contextMode === "clean" || followupRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
                     status={followupStatus as BackgroundTask["status"]}
                     title={ev.title}
                     bodyText={followupBody}
@@ -5193,7 +5192,10 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
             const normalizedItemTitle = (ev.title ?? "").trim();
             const isRelayTurn = typeof ev.metadata?.relayIntent === "string" && ev.metadata.relayIntent.length > 0;
-            const redundantReviewTitle = isReviewTurn && normalizedItemTitle === `独立复核：${matter.task.title}`.trim();
+            const redundantReviewTitle = isReviewTurn && (
+              normalizedItemTitle === `独立复核：${matter.task.title}`.trim()
+              || normalizedItemTitle === `检查成果：${matter.task.title}`.trim()
+            );
             const showItemTitle = Boolean(
               normalizedItemTitle
               && normalizedItemTitle !== bodyText
@@ -5223,7 +5225,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   provider={actorTurnProvider}
                   modelId={linkedRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
                   returnToProvider={returnProv}
-                  contextMode={ev.metadata?.contextMode === "clean" || linkedRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
                   status={(turnStatus ?? "completed") as BackgroundTask["status"]}
                   title={normalizedItemTitle}
                   bodyText={bodyText}

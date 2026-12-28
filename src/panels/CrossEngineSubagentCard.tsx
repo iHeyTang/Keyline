@@ -38,7 +38,6 @@ export interface CrossEngineSubagentCardProps {
   provider?: RuntimeProviderRecord;
   modelId?: string;
   returnToProvider?: RuntimeProviderRecord;
-  contextMode?: "continue" | "clean";
   status: BackgroundTask["status"];
   title?: string;
   bodyText: string;
@@ -80,7 +79,6 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
   provider,
   modelId,
   returnToProvider,
-  contextMode = "continue",
   status,
   title,
   bodyText,
@@ -183,7 +181,6 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
               ? tr("已完成 · {d}", "Done · {d}", { d: durationLabel })
               : tr("已完成", "Done"));
 
-  const isClean = contextMode === "clean" || matterRun?.sessionMode === "clean";
   const compactTokenLabel = useMemo(() => {
     if (!matterRun?.usage) return undefined;
     return buildTurnDetailsFromMatterRun(matterRun, { provider, agent }).tokens.totalCompactLabel;
@@ -197,7 +194,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
       data-status={status}
       data-expanded={expanded || undefined}
       data-ledger-highlighted={highlighted || undefined}
-      aria-label={tr("跨引擎子任务：{engine}", "Cross-engine sub-task: {engine}", { engine: engineHeadline })}
+      aria-label={tr("任务步骤：{engine}", "Task step: {engine}", { engine: engineHeadline })}
     >
       <div className="pp-subagent-head-row">
         <button
@@ -212,11 +209,6 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
             </span>
           )}
           <span className="pp-subagent-engine-name">{engineHeadline}</span>
-          {isClean && (
-            <span className="pp-subagent-context-pill">
-              {tr("干净上下文", "Clean context")}
-            </span>
-          )}
           {!expanded && previewLine && (
             <span className="pp-subagent-preview" title={previewLine}>
               {previewLine}
@@ -290,7 +282,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
             </div>
           ) : isActive && !run ? (
             <div className="pp-assistant-terminal-note" role="status">
-              {status === "queued" ? tr("排队等待开始处理…", "Queued to start…") : tr("正在独立上下文中执行…", "Running in isolated context…")}
+              {status === "queued" ? tr("排队等待开始处理…", "Queued to start…") : tr("正在推进…", "Working…")}
             </div>
           ) : isIncompleteTerminal && !showRecoveryCard ? (
             <div className="pp-assistant-terminal-note" role="status">

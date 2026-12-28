@@ -2094,7 +2094,7 @@ test("unified workstation v2: MobileMatterThread renders review verdict actions,
   assert.match(html, /2 条意见/);
   assert.match(html, /缺少离线状态按钮禁用校验/);
   assert.doesNotMatch(html, /暗色模式下徽章对比度偏低/, "full findings list lives in review detail bottom sheet");
-  assert.match(html, /class="m-review-detail-trigger" aria-haspopup="dialog" aria-expanded="false"><span>查看 2 条复核详情</);
+  assert.match(html, /class="m-review-detail-trigger" aria-haspopup="dialog" aria-expanded="false"><span>查看 2 条核查详情</);
   assert.match(html, /按意见修订/);
   assert.match(html, /忽略，直接采用/);
 
@@ -2285,11 +2285,12 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
   }));
   assert.match(html, /role="radiogroup"/);
   assert.match(html, /role="radio"/);
-  assert.match(html, /自动选择（优先跨引擎）/);
-  assert.match(html, /将自动切换至异构引擎「Codex」在干净上下文复核/);
-  assert.match(html, /当前引擎 · 干净上下文/);
-  assert.match(html, /跨引擎/);
+  assert.match(html, /自动选择/);
+  assert.match(html, /将由「Codex」检查当前成果/);
+  assert.match(html, /当前引擎/);
+  assert.match(html, /其他引擎/);
   assert.match(html, /gpt-5\.4/);
+  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|跨引擎/);
   assert.doesNotMatch(html, /架构专家/, "single-partner cross-engine verify selects engines directly without peer specialist agents");
   assert.doesNotMatch(html, /m-verify-note/, "single-engine note stays hidden when multiple engines are available");
 
@@ -2302,8 +2303,9 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
     onSelectionChange: () => {},
     onFocusPointsChange: () => {},
   }));
-  assert.match(singleHtml, /在干净只读隔离上下文中独立检验当前交付/);
-  assert.doesNotMatch(singleHtml, /is-purple">跨引擎</);
+  assert.match(singleHtml, /对照原始要求检查当前交付/);
+  assert.doesNotMatch(singleHtml, /is-purple">其他引擎</);
+  assert.doesNotMatch(singleHtml, /独立复核|干净上下文|异构引擎|只读隔离|无偏见/);
   assert.match(singleHtml, /m-verify-note/);
   assert.match(singleHtml, /当前仅配置了 1 个可用引擎/);
 });

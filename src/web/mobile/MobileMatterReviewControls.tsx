@@ -66,12 +66,12 @@ export function MobileReviewVerdictBox({
   }
 
   const verdictBadge = resolvedVerdict === "approved"
-    ? { label: tr("独立复核通过", "Verified"), tone: "is-ready" }
+    ? { label: tr("核查通过", "Passed"), tone: "is-ready" }
     : resolvedVerdict === "escalated"
       ? { label: tr("需拍板确认", "Needs Decision"), tone: "is-warn" }
       : resolvedVerdict === "changes_requested" || resolvedVerdict === "needs_changes" || resolvedVerdict === "rejected"
         ? { label: tr("发现需修订项", "Changes Requested"), tone: "is-warn" }
-        : { label: tr("独立复核", "Independent Verify"), tone: "is-purple" };
+        : { label: tr("成果核查", "Review"), tone: "is-purple" };
 
   const triggerAction = async (action: "revise" | "accept", closeSheetAfter = false) => {
     if (!resolvedReviewId || !onAction || !workstationOnline || isBusy) return;
@@ -84,7 +84,7 @@ export function MobileReviewVerdictBox({
       <span className={`m-pill ${verdictBadge.tone}`}>{verdictBadge.label}</span>
       {reviewerName && <span>{reviewerName}</span>}
       {issues.length > 0 && (
-        <span>· {tr("{n} 条复核意见", "{n} findings", { n: issues.length })}</span>
+        <span>· {tr("{n} 条核查意见", "{n} findings", { n: issues.length })}</span>
       )}
     </>
   );
@@ -112,7 +112,7 @@ export function MobileReviewVerdictBox({
               aria-expanded={detailOpen}
               onClick={() => setDetailOpen(true)}
             >
-              <span>{tr("查看 {n} 条复核详情", "View {n} review findings", { n: issues.length })}</span>
+              <span>{tr("查看 {n} 条核查详情", "View {n} review findings", { n: issues.length })}</span>
               <span className="m-sys-notice-chev" aria-hidden="true">›</span>
             </button>
           </div>
@@ -151,7 +151,7 @@ export function MobileReviewVerdictBox({
       {issues.length > 0 && (
         <MobileBottomSheet
           open={detailOpen}
-          title={tr("独立复核意见", "Review Findings")}
+          title={tr("核查意见", "Review Findings")}
           subtitle={sheetSubtitle}
           onClose={() => setDetailOpen(false)}
           footer={
@@ -185,7 +185,7 @@ export function MobileReviewVerdictBox({
             ) : undefined
           }
         >
-          <ol className="m-review-issues-list is-sheet" aria-label={tr("复核发现要点", "Review findings")}>
+          <ol className="m-review-issues-list is-sheet" aria-label={tr("核查要点", "Review findings")}>
             {issues.map((issue, idx) => (
               <li key={idx}>{issue}</li>
             ))}
@@ -232,14 +232,14 @@ export function MobileIndependentVerifyContent({
   const autoDescription = useMemo(() => {
     if (suggested?.kind === "provider" && suggested.crossEngine && suggestedProviderName) {
       return tr(
-        "将自动切换至异构引擎「{engine}」在干净上下文复核",
-        "Switches to alternate engine “{engine}” in a fresh context",
+        "将由「{engine}」检查当前成果",
+        "Will review current work with “{engine}”",
         { engine: suggestedProviderName },
       );
     }
     return tr(
-      "在干净只读隔离上下文中独立检验当前交付",
-      "Runs an isolated read-only review in a fresh context",
+      "对照原始要求检查当前交付",
+      "Check current deliverables against the original goal",
     );
   }, [suggested, suggestedProviderName, tr]);
 
@@ -247,14 +247,14 @@ export function MobileIndependentVerifyContent({
     <>
       <p className="m-verify-sheet-hint">
         {tr(
-          "使用全新只读隔离上下文交叉审视当前交付与文档，不污染主线程上下文，完成后可一键按意见修订或直接采用。",
-          "Reviews current deliverables in a clean, isolated read-only context without polluting the main thread.",
+          "对照原始要求核查当前交付与文档，完成后可直接按意见修订或采用。",
+          "Reviews current deliverables and documents against your original goal, then lets you revise or accept.",
         )}
       </p>
 
       <div className="m-field">
-        <span className="m-field-label">{tr("复核引擎", "Verification Engine")}</span>
-        <div className="m-list-group" role="radiogroup" aria-label={tr("选择复核方式", "Choose verification engine")}>
+        <span className="m-field-label">{tr("检查引擎", "Engine")}</span>
+        <div className="m-list-group" role="radiogroup" aria-label={tr("选择检查方式", "Choose review engine")}>
           <button
             type="button"
             role="radio"
@@ -264,7 +264,7 @@ export function MobileIndependentVerifyContent({
           >
             <span className="m-cell-body">
               <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
-                <span className="m-cell-title">{tr("自动选择（优先跨引擎）", "Auto (Cross-Engine Preferred)")}</span>
+                <span className="m-cell-title">{tr("自动选择", "Auto")}</span>
                 <span className="m-pill is-accent">{tr("推荐", "Recommended")}</span>
               </span>
               <span className="m-cell-sub">{autoDescription}</span>
@@ -290,9 +290,9 @@ export function MobileIndependentVerifyContent({
                   <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
                     <span className="m-cell-title">{label}</span>
                     {isCrossEngine ? (
-                      <span className="m-pill is-purple">{tr("跨引擎", "Cross-engine")}</span>
+                      <span className="m-pill is-purple">{tr("其他引擎", "Other engine")}</span>
                     ) : (
-                      <span className="m-pill is-muted">{tr("当前引擎 · 干净上下文", "Current Engine · Clean Context")}</span>
+                      <span className="m-pill is-muted">{tr("当前引擎", "Current engine")}</span>
                     )}
                   </span>
                   {prov.defaultModel && <span className="m-cell-sub">{prov.defaultModel}</span>}
@@ -307,8 +307,8 @@ export function MobileIndependentVerifyContent({
       {singleEngine && (
         <p className="m-verify-note">
           {tr(
-            "当前仅配置了 1 个可用引擎，将在全新只读隔离上下文中做无偏见自检。接入第二个引擎后可自动解锁跨引擎交叉验货。",
-            "Only one engine is available, so verification runs in an isolated read-only context. Add a second engine to unlock cross-engine verification.",
+            "当前仅配置了 1 个可用引擎，将直接检查当前成果；接入更多引擎后可切换其他引擎交叉检查。",
+            "Only one engine is available, so review runs on the active engine. Add a second engine to review with another one.",
           )}
         </p>
       )}
@@ -362,7 +362,7 @@ export function MobileIndependentVerifySheet({
   return (
     <MobileBottomSheet
       open={open}
-      title={tr("发起独立复核", "Independent Verify")}
+      title={tr("检查成果", "Review Work")}
       onClose={onClose}
       footer={(
         <div className="m-doc-review-actions">
@@ -380,7 +380,7 @@ export function MobileIndependentVerifySheet({
             disabled={submitting || !workstationOnline}
             onClick={() => { void onConfirm(); }}
           >
-            {submitting ? tr("派发中…", "Starting…") : tr("发起独立复核", "Start Independent Verify")}
+            {submitting ? tr("派发中…", "Starting…") : tr("开始检查", "Start Review")}
           </button>
         </div>
       )}

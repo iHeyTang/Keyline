@@ -132,7 +132,7 @@ export function IndependentVerifyButton({
       setOpen(false);
     } catch (err) {
       setVerifyError(
-        extractErrorMessage(err, tr("发起独立复核失败，请稍后重试。", "Failed to start verification. Please try again.")),
+        extractErrorMessage(err, tr("发起检查失败，请稍后重试。", "Failed to start review. Please try again.")),
       );
     } finally {
       setSubmitting(false);
@@ -143,32 +143,32 @@ export function IndependentVerifyButton({
     if (suggestedChoice?.kind === "agent" && suggestedAgent) {
       if (suggestedChoice.crossEngine) {
         return tr(
-          "优先由异构引擎伙伴「{name}」干净上下文复核",
-          "Prefers cross-engine partner {name} in a fresh context",
+          "优先由「{name}」检查当前成果",
+          "Prefers {name} to review current work",
           { name: suggestedAgent.name },
         );
       }
       if (!suggestedChoice.sameAsOwner) {
         return tr(
-          "默认由「{name}」独立只读上下文复核",
-          "Defaults to {name} in an isolated read-only context",
+          "默认由「{name}」检查当前成果",
+          "Defaults to {name} to review current work",
           { name: suggestedAgent.name },
         );
       }
       return tr(
-        "以「{name}」全新只读隔离上下文独立验货",
-        "Clean read-only self-review by {name} in an isolated context",
+        "由「{name}」对照原始要求检查当前成果",
+        "Review current work against original goal with {name}",
         { name: suggestedAgent.name },
       );
     }
     if (suggestedChoice?.kind === "provider" && suggestedProvider) {
       return tr(
-        "默认切换至异构引擎「{engine}」干净上下文复核",
-        "Switches to alternate engine {engine} in a fresh context",
+        "优先使用「{engine}」检查当前成果",
+        "Prefers {engine} to review current work",
         { engine: suggestedProvider.name },
       );
     }
-    return tr("当前引擎全新只读上下文", "Fresh read-only context on current engine");
+    return tr("使用当前引擎检查当前成果", "Review current work with current engine");
   }, [suggestedChoice, suggestedAgent, suggestedProvider, tr]);
 
   return (
@@ -180,7 +180,7 @@ export function IndependentVerifyButton({
         aria-expanded={open}
         title={isDisabled && disabledTitle
           ? disabledTitle
-          : tr("拉起干净只读上下文进行跨引擎独立复核", "Run an isolated read-only cross-engine independent review")}
+          : tr("对照原始要求检查当前交付", "Review current deliverables against original goal")}
         onClick={() => {
           setVerifyError(null);
           setOpen((v) => !v);
@@ -189,15 +189,15 @@ export function IndependentVerifyButton({
         {suggestedAgent && (
           <PartnerAvatar agent={suggestedAgent} size="xs" animated={false} fallbackLabel="AI" />
         )}
-        <span>{tr("独立复核", "Verify")}</span>
+        <span>{tr("检查成果", "Review")}</span>
       </button>
       {open && (
-        <div className="kl-verify-popover" role="dialog" aria-label={tr("发起跨引擎独立复核", "Start independent verification")}>
+        <div className="kl-verify-popover" role="dialog" aria-label={tr("检查当前成果", "Start review")}>
           <div className="kl-verify-pop-head">
-            <strong>{tr("跨引擎独立复核", "Independent Verification")}</strong>
-            <span>{tr("只读干净上下文，不带作者偏见直接验货", "Fresh read-only context with zero author bias")}</span>
+            <strong>{tr("检查成果", "Review Work")}</strong>
+            <span>{tr("对照原始要求核查当前交付，列出问题与建议", "Check deliverables against the original goal and list concrete findings")}</span>
           </div>
-          <div className="kl-verify-options" role="radiogroup" aria-label={tr("选择复核方式", "Choose reviewer")}>
+          <div className="kl-verify-options" role="radiogroup" aria-label={tr("选择检查方式", "Choose reviewer")}>
             <button
               type="button"
               role="radio"
@@ -209,7 +209,7 @@ export function IndependentVerifyButton({
                 setVerifyError(null);
               }}
             >
-              <span className="kl-verify-opt-title">{tr("智能推荐（优先异构引擎）", "Recommended (alternate engine first)")}</span>
+              <span className="kl-verify-opt-title">{tr("智能推荐", "Recommended")}</span>
               <span className="kl-verify-opt-sub">{autoSubtitle}</span>
             </button>
             {activeAgents.map((ag) => {
@@ -235,10 +235,10 @@ export function IndependentVerifyButton({
                     <PartnerAvatar agent={ag} size="xs" animated={false} fallbackLabel="AI" />
                     <span className="kl-verify-opt-title">{ag.name}</span>
                     {isOwner && (
-                      <span className="kl-verify-tag is-muted">{tr("当前主办 · 干净上下文", "Lead · Clean Context")}</span>
+                      <span className="kl-verify-tag is-muted">{tr("当前伙伴", "Current")}</span>
                     )}
                     {isCrossEngine && (
-                      <span className="kl-verify-tag is-cross">{tr("跨引擎", "Cross-engine")}</span>
+                      <span className="kl-verify-tag is-cross">{tr("其他引擎", "Other engine")}</span>
                     )}
                     <span className="kl-verify-engine-pill">{engineSummary}</span>
                   </span>
@@ -246,7 +246,7 @@ export function IndependentVerifyButton({
               );
             })}
             {availableProviders.length > 0 && activeAgents.length > 0 && (
-              <div className="kl-verify-divider">{tr("或直接指定复核引擎", "Or pick a specific engine")}</div>
+              <div className="kl-verify-divider">{tr("或直接指定检查引擎", "Or pick a specific engine")}</div>
             )}
             {availableProviders.map((prov) => {
               const key = `provider:${prov.id}`;
@@ -268,7 +268,7 @@ export function IndependentVerifyButton({
                     <RuntimeEngineIcon provider={prov} size={14} />
                     <span className="kl-verify-opt-title">{prov.name}</span>
                     {isCrossEngine && (
-                      <span className="kl-verify-tag is-cross">{tr("跨引擎", "Cross-engine")}</span>
+                      <span className="kl-verify-tag is-cross">{tr("其他引擎", "Other engine")}</span>
                     )}
                   </span>
                 </button>
@@ -278,8 +278,8 @@ export function IndependentVerifyButton({
           {singlePartnerSingleEngine && (
             <p className="kl-verify-note">
               {tr(
-                "当前仅配置了 1 位伙伴与 1 个引擎，将在全新只读隔离上下文中做无偏见自检。接入第二个引擎后可自动启用跨引擎交叉验货。",
-                "Only one partner and engine are available, so verification runs in an isolated read-only context. Add a second engine to unlock cross-engine verification.",
+                "当前仅配置了 1 个可用引擎，将直接检查当前成果；接入更多引擎后可切换其他引擎交叉检查。",
+                "Only one engine is available, so review runs on the active engine. Add a second engine to review with another one.",
               )}
             </p>
           )}
@@ -309,7 +309,7 @@ export function IndependentVerifyButton({
               disabled={isDisabled}
               onClick={() => void handleConfirm()}
             >
-              {submitting ? tr("发起中…", "Starting…") : tr("发起独立复核", "Start Verification")}
+              {submitting ? tr("发起中…", "Starting…") : tr("开始检查", "Start Review")}
             </button>
           </div>
         </div>
@@ -350,7 +350,7 @@ export function ReviewVerdictActionBar({
   const canAct = !resolvedAction && canActOnReviewVerdict(review, { latestFollowupCreatedAt });
 
   const badgeText = isApproved
-    ? tr("复核通过", "Approved")
+    ? tr("核查通过", "Passed")
     : review.verdict === "changes_requested" || review.verdict === "needs_changes"
       ? tr("发现 {count} 处风险待修订", "{count} findings to revise", { count: Math.max(1, issues.length) })
       : tr("待你拍板确认", "Needs your decision");
@@ -364,7 +364,7 @@ export function ReviewVerdictActionBar({
       setDoneAction(action);
     } catch (err) {
       setErrorMsg(
-        extractErrorMessage(err, tr("处理复核意见失败，请稍后重试。", "Failed to save review action. Please try again.")),
+        extractErrorMessage(err, tr("处理核查意见失败，请稍后重试。", "Failed to save review action. Please try again.")),
       );
     } finally {
       setBusy(null);
@@ -411,7 +411,7 @@ export function ReviewVerdictActionBar({
       {resolvedAction && (
         <div className="kl-review-verdict-done">
           {resolvedAction === "revise"
-            ? tr("已将复核意见交由主办伙伴修订。", "Sent review feedback to the lead partner for revision.")
+            ? tr("已将核查意见交由主办伙伴修订。", "Sent review feedback to the lead partner for revision.")
             : tr("已确认直接采用当前交付成果。", "Adopted the current deliverable.")}
         </div>
       )}
