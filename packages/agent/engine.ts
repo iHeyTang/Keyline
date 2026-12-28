@@ -19751,7 +19751,10 @@ export class AgentEngine {
               if (event.model) {
                 if (event.model.trim()) active.runtimeModel = event.model.trim();
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
-                if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+                if (externalUsage) {
+                  this.store.event(runId, "run_usage", externalUsage);
+                  publishStep();
+                }
               }
               if (this.sessionModelByExternalId.size > 500) {
                 this.sessionModelByExternalId.clear();
@@ -19857,7 +19860,10 @@ export class AgentEngine {
             case "usage":
               if (event.usage?.model?.trim()) active.runtimeModel = event.usage.model.trim();
               externalUsage = mergeUsage(externalUsage, event.usage);
-              if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+              if (externalUsage) {
+                this.store.event(runId, "run_usage", externalUsage);
+                publishStep();
+              }
               break;
             case "rate_limit":
               this.runtimeQuota.recordStreamQuota(currentProvider.id, event);
@@ -23763,7 +23769,10 @@ export class AgentEngine {
                 this.store.setRunExternalSession(runId, event.externalSessionId);
                 if (event.model) {
                   externalUsage = mergeUsage(externalUsage, { model: event.model });
-                  if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+                  if (externalUsage) {
+                    this.store.event(runId, "run_usage", externalUsage);
+                    publishStep();
+                  }
                 }
                 if (record.groupContext) {
                   record.groupContext.externalSessionId = event.externalSessionId;
@@ -23847,7 +23856,10 @@ export class AgentEngine {
               }
               case "usage":
                 externalUsage = mergeUsage(externalUsage, event.usage);
-                if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
+                if (externalUsage) {
+                  this.store.event(runId, "run_usage", externalUsage);
+                  publishStep();
+                }
                 break;
               case "rate_limit":
                 this.runtimeQuota.recordStreamQuota(provider.id, event);

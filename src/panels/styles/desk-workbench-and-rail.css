@@ -2397,36 +2397,6 @@
   cursor: pointer;
 }
 
-.pp-turn-avatar-trigger.is-interactive:hover .pp-turn-avatar-engine-badge,
-.pp-turn-avatar-trigger[aria-expanded="true"] .pp-turn-avatar-engine-badge {
-  transform: scale(1.16);
-}
-
-.pp-turn-avatar-engine-badge {
-  position: absolute;
-  right: -1px;
-  bottom: 2px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 11px;
-  height: 11px;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  filter: drop-shadow(0 0 1.5px var(--pp-paper-bg, #fff));
-  transition: transform 140ms ease;
-  pointer-events: none;
-}
-
-.pp-turn-avatar-engine-badge[data-compact="true"] {
-  width: 9px;
-  height: 9px;
-  right: -1px;
-  bottom: 0;
-}
-
 .pp-turn-runtime-wrap {
   position: relative;
   display: inline-flex;

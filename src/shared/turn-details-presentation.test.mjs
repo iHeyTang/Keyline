@@ -210,24 +210,62 @@ test("computeTurnDetailsPopoverPosition opens upward near bottom and flips downw
   assert.equal(topPos.left, 1200 - 272 - 12);
 });
 
-test("TurnDetailsButton is wired in assistant footers for both MatterXrayView and ChatTurnRow", () => {
+test("TurnDetails popover lives on TurnAvatarWithEngine for both running and completed turns in MatterXrayView and ChatTurnRow", () => {
   const matterView = readFileSync(join(__dirname, "../panels/MatterXrayView.tsx"), "utf8");
   const chatTurnRow = readFileSync(join(__dirname, "../panels/ChatTurnRow.tsx"), "utf8");
+  const avatarSrc = readFileSync(join(__dirname, "../panels/TurnRuntimeBadge.tsx"), "utf8");
   const buttonSrc = readFileSync(join(__dirname, "../panels/TurnDetailsButton.tsx"), "utf8");
 
-  assert.match(matterView, /import \{ TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
-  assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{rootRunSummary\}/);
-  assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{followupRunSummary\}/);
-  assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{linkedRunSummary\}/);
+  assert.match(matterView, /<TurnAvatarWithEngine[\s\S]*matterRun=\{rootRunSummary\}/);
+  assert.match(matterView, /<TurnAvatarWithEngine[\s\S]*matterRun=\{followupRunSummary\}/);
+  assert.match(matterView, /<TurnAvatarWithEngine[\s\S]*matterRun=\{linkedRunSummary\}/);
+  assert.doesNotMatch(matterView, /<TurnDetailsButton\b/);
 
-  assert.match(chatTurnRow, /import \{ TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
-  assert.match(chatTurnRow, /<TurnDetailsButton[\s\S]*run=\{run\}/);
+  assert.match(chatTurnRow, /<TurnAvatarWithEngine[\s\S]*run=\{run\}/);
+  assert.doesNotMatch(chatTurnRow, /<TurnDetailsButton\b/);
   assert.doesNotMatch(chatTurnRow, /DeepRetryButton/);
   assert.doesNotMatch(matterView, /DeepRetryButton/);
 
-  assert.match(buttonSrc, /pp-msg-action-btn pp-msg-icon-btn/);
-  assert.match(buttonSrc, /pp-turn-details-popover/);
+  assert.match(avatarSrc, /TurnDetailsCardContent/);
+  assert.match(avatarSrc, /pp-turn-details-popover/);
+  assert.match(avatarSrc, /createPortal/);
+  assert.match(buttonSrc, /export function TurnDetailsCardContent/);
   assert.match(buttonSrc, /createPortal/);
+});
+
+test("buildTurnDetails computes live elapsed duration and partial tokens while a turn is still running", () => {
+  const agyProvider = { id: "rt:agy", name: "Antigravity CLI", preset: "agy", kind: "cli_process" };
+  const startedAt = 1_700_000_000_000;
+  const nowMs = startedAt + 65_000;
+
+  const liveRun = buildTurnDetailsFromMatterRun(
+    {
+      runId: "run-live-1",
+      taskId: "task-1",
+      status: "running",
+      runtimeKind: "cli_process",
+      runtimeProviderId: "rt:agy",
+      runtimeModel: "gemini-4-neon-xhigh",
+      usage: { inputTokens: 120_000, outputTokens: 3_400, cachedInputTokens: 90_000, reasoningTokens: 1_200 },
+      startedAt,
+      updatedAt: startedAt + 5_000,
+      durationMs: 5_000,
+      tools: [],
+      cliLogCount: 0,
+    },
+    { provider: agyProvider, nowMs },
+  );
+
+  assert.equal(liveRun.isRunning, true);
+  assert.equal(liveRun.statusTone, "accent");
+  assert.equal(liveRun.modelLabel, "gemini-4-neon-xhigh");
+  assert.equal(liveRun.tokens.hasTokenUsage, true);
+  assert.equal(liveRun.tokens.inputLabel, "120,000");
+  assert.equal(liveRun.tokens.outputLabel, "3,400");
+  assert.equal(liveRun.tokens.reasoningLabel, "1,200");
+  assert.equal(liveRun.finishedAtLabel, undefined);
+  // Uses live nowMs - startedAt (65s) instead of stale 5s snapshot durationMs
+  assert.match(liveRun.durationLabel ?? "", /1 分 5 秒|1m 5s/);
 });
 
 test("buildTurnDetails formats native reasoningEffort values cleanly without synthetic Auto labels", () => {

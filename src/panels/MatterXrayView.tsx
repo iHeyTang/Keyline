@@ -191,7 +191,6 @@ import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
 import { EngineSwitchDivider, TurnAvatarWithEngine, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
@@ -3397,9 +3396,12 @@ export const MatterXrayView = memo(function MatterXrayView({
       animated={isActiveMatter}
       scene={activeOwnerScene}
       fallbackLabel="AI"
+      matterRun={rootRunSummary}
+      status={isActiveMatter ? "running" : matter.task.status === "completed" ? "completed" : matter.task.status === "failed" ? "failed" : "stopped"}
+      startedAt={rootRunSummary?.startedAt ?? matter.task.createdAt}
       provider={rootTurnProvider}
       modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
-      reasoningEffort={matter.task.reasoningEffort}
+      reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
       providers={runtimeProviders}
       canReanswer={false}
     />
@@ -3413,9 +3415,12 @@ export const MatterXrayView = memo(function MatterXrayView({
       animated={isRootActive}
       scene={isRootActive ? activeOwnerScene : rootReportScene}
       fallbackLabel="AI"
+      matterRun={rootRunSummary}
+      status={isRootActive ? "running" : matter.task.status === "completed" ? "completed" : matter.task.status === "failed" ? "failed" : "stopped"}
+      startedAt={rootRunSummary?.startedAt ?? matter.task.createdAt}
       provider={rootTurnProvider}
       modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
-      reasoningEffort={matter.task.reasoningEffort}
+      reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
       providers={runtimeProviders}
       canReanswer={canReanswerMatter && !isRootActive}
       disabled={isActiveMatter}
@@ -4144,6 +4149,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   agent={segAgent}
                   size="xs"
                   fallbackLabel="AI"
+                  matterRun={entry.runSummary}
                   provider={segProvider}
                   modelId={entry.runSummary?.runtimeModel}
                   providers={runtimeProviders}
@@ -4229,26 +4235,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isActiveMatter || (isRootActive && hasParallelActiveTurns)) && (
                     <div className="pp-assistant-foot">
-                      {((!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running")
-                        || (isRootActive && hasParallelActiveTurns)) && (
+                      {isRootActive && hasParallelActiveTurns && (
                         <div className="pp-assistant-actions">
-                          {!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running" && (
-                            <TurnDetailsButton
-                              matterRun={rootRunSummary}
-                              provider={rootTurnProvider}
-                              agent={rootTurnAgent}
-                            />
-                          )}
-                          {isRootActive && hasParallelActiveTurns && (
-                            <button
-                              type="button"
-                              className="pp-xray-mini-btn"
-                              disabled={isStoppingRoot}
-                              onClick={() => { void handleStopTask(matter.task.id); }}
-                            >
-                              {isStoppingRoot ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="pp-xray-mini-btn"
+                            disabled={isStoppingRoot}
+                            onClick={() => { void handleStopTask(matter.task.id); }}
+                          >
+                            {isStoppingRoot ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
+                          </button>
                         </div>
                       )}
                       {!isActiveMatter && (
@@ -4324,13 +4320,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
-                      {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
-                          provider={rootTurnProvider}
-                          agent={rootTurnAgent}
-                        />
-                      )}
                       {canReanswerMatter && !isRootActive && (
                         <TurnRuntimeBadge
                           buttonMode="action"
@@ -4473,13 +4462,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                           <CopyActionIcon copied={copiedId === "final-report"} />
                         </button>
                       )} />
-                      {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
-                          provider={rootTurnProvider}
-                          agent={rootTurnAgent}
-                        />
-                      )}
                       {canReanswerMatter && !isRootActive && (
                         <TurnRuntimeBadge
                           buttonMode="action"
@@ -4672,8 +4654,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                     animated={isFollowupActive}
                     scene={followupScene}
                     fallbackLabel="AI"
+                    matterRun={followupRunSummary}
+                    status={isFollowupActive ? "running" : followupStatus === "failed" ? "failed" : followupStatus === "stopped" ? "stopped" : followupStatus === "interrupted" ? "interrupted" : "completed"}
+                    startedAt={followupRunSummary?.startedAt ?? ev.at}
                     provider={followupTurnProvider}
                     modelId={followupRunSummary?.runtimeModel}
+                    reasoningEffort={followupRunSummary?.reasoningEffort}
                     providers={runtimeProviders}
                     canReanswer={canReanswerMatter && !isFollowupActive}
                     disabled={isActiveMatter}
@@ -4818,13 +4804,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {!isFollowupActive && followupRunSummary && followupRunSummary.status !== "running" && (
-                          <TurnDetailsButton
-                            matterRun={followupRunSummary}
-                            provider={followupTurnProvider}
-                            agent={followupAgent ?? owner}
-                          />
-                        )}
                         {!isFollowupActive && canReanswerMatter && (
                           <TurnRuntimeBadge
                             buttonMode="action"
@@ -4961,8 +4940,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                   animated={isTurnActive}
                   scene={turnScene}
                   fallbackLabel="AI"
+                  matterRun={linkedRunSummary}
+                  status={isTurnActive ? "running" : turnStatus === "failed" ? "failed" : turnStatus === "stopped" ? "stopped" : turnStatus === "interrupted" ? "interrupted" : "completed"}
+                  startedAt={linkedRunSummary?.startedAt ?? ev.at}
                   provider={isSubtaskOrReviewTurn ? actorTurnProvider : undefined}
                   modelId={linkedRunSummary?.runtimeModel}
+                  reasoningEffort={linkedRunSummary?.reasoningEffort}
                   providers={runtimeProviders}
                   canReanswer={isSubtaskOrReviewTurn && canReanswerMatter && !isTurnActive}
                   disabled={isActiveMatter}
@@ -5101,13 +5084,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                             <CopyActionIcon copied={copiedId === ev.id} />
                           </button>
                         )} />
-                      )}
-                      {!isTurnActive && linkedRunSummary && linkedRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={linkedRunSummary}
-                          provider={resolveTurnProvider(linkedRunSummary.runtimeProviderId, providersById, fromAgent)}
-                          agent={fromAgent}
-                        />
                       )}
                       {isTurnActive && hasParallelActiveTurns && ev.taskId && (
                         <button

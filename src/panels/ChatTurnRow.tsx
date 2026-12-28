@@ -52,7 +52,6 @@ import {
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { parseChatSystemNotice, type ChatSystemNotice } from "../shared/chat-system-notice";
 import { useI18n } from "../shared/i18n";
@@ -206,12 +205,14 @@ export const ChatTurnRow = memo(function ChatTurnRow({
         animated={run.status === "running"}
         scene={run.status === "running" ? "thinking" : "idle"}
         fallbackLabel="AI"
+        run={run}
         provider={runProvider}
         modelId={run.runtimeModel}
+        reasoningEffort={run.reasoningEffort}
         canReanswer={false}
       />
     ),
-    [runAgent, run.status, runProvider, run.runtimeModel],
+    [runAgent, run, runProvider],
   );
 
   const runDurationLabel = formatRunElapsedDuration(run, tr);
@@ -568,13 +569,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         text: msg.text,
                         isLatestReply: replyIdx === visibleReplies.length - 1,
                       })}
-                      {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
-                        <TurnDetailsButton
-                          run={run}
-                          provider={runProvider}
-                          agent={runAgent}
-                        />
-                      )}
                       {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
                         <Tooltip
                           content={tr("预览并确认以机器人身份发送到{platform}", "Preview and confirm sending as bot to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
@@ -788,13 +782,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
           )}
           {visibleReplies.length === 0 && run.status !== "running" && (
             <div className="pp-assistant-foot">
-              <div className="pp-assistant-actions">
-                <TurnDetailsButton
-                  run={run}
-                  provider={runProvider}
-                  agent={runAgent}
-                />
-              </div>
               <div className="pp-msg-meta">
                 <time className="pp-msg-rel-time">
                   {formatRelativeDay(run.updatedAt || run.createdAt)}
