@@ -3542,23 +3542,60 @@
 }
 
 /* Project Editor Modal */
-.pp-project-presets {
+.pp-space-linked-picker {
+  margin-top: 2px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
-.pp-project-presets .pp-onboard-chip {
+.pp-space-linked-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-space-linked-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
 }
 
-.pp-project-preset-dot {
+.pp-space-linked-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-space-linked-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
   flex: none;
+}
+
+.pp-space-linked-chip[data-selected="true"] .pp-space-linked-dot {
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 72%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .pp-space-linked-dot {
+    box-shadow: 0 0 0 0.5px rgb(255 255 255 / 20%);
+  }
+
+  :root:not([data-keyline-appearance="light"]) .pp-space-linked-chip[data-selected="true"] .pp-space-linked-dot {
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 18%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .pp-space-linked-dot {
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 20%);
+}
+
+:root[data-keyline-appearance="dark"] .pp-space-linked-chip[data-selected="true"] .pp-space-linked-dot {
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 18%);
 }
 
 .pp-project-name-row {

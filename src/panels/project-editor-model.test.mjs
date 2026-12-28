@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_PROJECT_COLOR,
@@ -95,4 +96,23 @@ test("shortProjectDirLabel compacts long paths to trailing two segments", () => 
   assert.equal(shortProjectDirLabel("/Users/zhangdehui/Documents/CodeRepo/superun"), "…/CodeRepo/superun");
   assert.equal(shortProjectDirLabel("C:\\Work\\ClientApp\\"), "…/Work/ClientApp");
   assert.equal(shortProjectDirLabel("superun"), "superun");
+});
+
+test("ProjectEditorModal keeps new-space form minimal (folder, name, reference scope) without icon picker or presets", () => {
+  const modalSrc = readFileSync(new URL("./ProjectEditorModal.tsx", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("./styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
+
+  assert.doesNotMatch(modalSrc, /SPACE_ICONS|空间图标|Space Icon|pp-project-presets|常见空间场景/);
+  assert.doesNotMatch(cssSrc, /\.pp-project-presets\b/);
+  assert.match(cssSrc, /:root\[data-keyline-appearance="dark"\] \.pp-space-linked-chip\[data-selected="true"\] \.pp-space-linked-dot/);
+  assert.match(modalSrc, /id="pp-project-cwd"/);
+  assert.match(modalSrc, /id="pp-project-name"/);
+  assert.match(modalSrc, /tr\("参考范围",\s*"Reference Scope"\)/);
+  assert.match(modalSrc, /aria-pressed=\{checked\}/);
+  assert.match(modalSrc, /icon:\s*project \? \(project\.icon \?\? ""\) : ""/);
+
+  // AI auto-initialize stays tucked inside collapsible "More Settings"
+  const advancedStart = modalSrc.indexOf("{showMore && (");
+  const bootstrapPos = modalSrc.indexOf('className="pp-project-bootstrap-card"');
+  assert.ok(advancedStart > 0 && bootstrapPos > advancedStart);
 });
