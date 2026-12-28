@@ -465,3 +465,80 @@ test("right-click and contextmenu immediately dismiss visible tooltips so contex
     env.restore();
   }
 });
+
+test("vertical tooltip falls back horizontally in compact viewports without covering icons", () => {
+  const env = createFakeEnv();
+  try {
+    env.document.documentElement = { clientWidth: 640, clientHeight: 64 };
+
+    // Right-side icon inside a trailing action cluster (like compact 64px Launcher)
+    const actionsGroup = {
+      getBoundingClientRect: () => ({ left: 510, top: 17, width: 116, height: 30, right: 626, bottom: 47 }),
+    };
+    const mic = env.makeAnchor({ delay: "instant", placement: "down", text: "语音输入" });
+    mic.anchor.getBoundingClientRect = () => ({ left: 560, top: 17, width: 30, height: 30, right: 590, bottom: 47 });
+    mic.tooltip.getBoundingClientRect = () => ({ left: 0, top: 0, width: 66, height: 30, right: 66, bottom: 30 });
+    mic.anchor.closest = (selector) => (selector === "[data-tooltip-reference]" ? actionsGroup : null);
+    const detachMic = attachTooltip(mic.anchor);
+
+    mic.anchor.dispatch("pointerenter");
+    assert.equal(mic.anchor.dataset.tooltipSide, "left");
+    assert.equal(mic.styleMap.get("--keyline-tooltip-x"), "439px");
+    assert.equal(mic.styleMap.get("--keyline-tooltip-y"), "17px");
+
+    // Once Launcher expands vertically, the same button reverts to normal "down" placement on its own trigger
+    env.document.documentElement.clientHeight = 240;
+    env.viewport.dispatch("resize");
+    assert.equal(mic.anchor.dataset.tooltipSide, "down");
+    assert.equal(mic.styleMap.get("--keyline-tooltip-x"), "542px");
+    assert.equal(mic.styleMap.get("--keyline-tooltip-y"), "52px");
+    detachMic();
+
+    // Left-side icon in compact viewport flips right, and a tall 2-3 line tooltip centers without bottom clipping
+    env.document.documentElement.clientHeight = 64;
+    const avatar = env.makeAnchor({ delay: "instant", placement: "down", text: "当前对话伙伴" });
+    avatar.anchor.getBoundingClientRect = () => ({ left: 15, top: 15, width: 34, height: 34, right: 49, bottom: 49 });
+    avatar.tooltip.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 56, right: 220, bottom: 56 });
+    const detachAvatar = attachTooltip(avatar.anchor);
+    avatar.anchor.dispatch("pointerenter");
+    assert.equal(avatar.anchor.dataset.tooltipSide, "right");
+    assert.equal(avatar.styleMap.get("--keyline-tooltip-x"), "54px");
+    assert.equal(avatar.styleMap.get("--keyline-tooltip-y"), "4px");
+    detachAvatar();
+
+    // If a wider reference leaves no horizontal room, fall back to the trigger rect itself
+    const wideGroup = {
+      getBoundingClientRect: () => ({ left: 40, top: 17, width: 560, height: 30, right: 600, bottom: 47 }),
+    };
+    const inlineBtn = env.makeAnchor({ delay: "instant", placement: "down", text: "语音输入" });
+    inlineBtn.anchor.getBoundingClientRect = () => ({ left: 560, top: 17, width: 30, height: 30, right: 590, bottom: 47 });
+    inlineBtn.tooltip.getBoundingClientRect = () => ({ left: 0, top: 0, width: 66, height: 30, right: 66, bottom: 30 });
+    inlineBtn.anchor.closest = (selector) => (selector === "[data-tooltip-reference]" ? wideGroup : null);
+    const detachInline = attachTooltip(inlineBtn.anchor);
+    inlineBtn.anchor.dispatch("pointerenter");
+    assert.equal(inlineBtn.anchor.dataset.tooltipSide, "left");
+    assert.equal(inlineBtn.styleMap.get("--keyline-tooltip-x"), "489px");
+    assert.equal(inlineBtn.styleMap.get("--keyline-tooltip-y"), "17px");
+    detachInline();
+
+    // Non-popover fallback also moves horizontally in compact viewports and clears Y on vertical restore
+    const legacy = env.makeAnchor({ delay: "instant", placement: "down", popover: false, text: "语音输入" });
+    legacy.anchor.getBoundingClientRect = () => ({ left: 560, top: 17, width: 30, height: 30, right: 590, bottom: 47 });
+    legacy.tooltip.getBoundingClientRect = () => ({ left: 0, top: 0, width: 66, height: 30, right: 66, bottom: 30 });
+    legacy.anchor.closest = (selector) => (selector === "[data-tooltip-reference]" ? actionsGroup : null);
+    const detachLegacy = attachTooltip(legacy.anchor);
+    legacy.anchor.dispatch("pointerenter");
+    assert.equal(legacy.anchor.dataset.tooltipSide, "left");
+    assert.equal(legacy.styleMap.get("--keyline-tooltip-x"), "-121px");
+    assert.equal(legacy.styleMap.get("--keyline-tooltip-y"), "0px");
+
+    env.document.documentElement.clientHeight = 240;
+    env.viewport.dispatch("resize");
+    assert.equal(legacy.anchor.dataset.tooltipSide, "down");
+    assert.equal(legacy.styleMap.get("--keyline-tooltip-x"), "-18px");
+    assert.equal(legacy.styleMap.get("--keyline-tooltip-y"), undefined);
+    detachLegacy();
+  } finally {
+    env.restore();
+  }
+});

@@ -3197,7 +3197,7 @@ export function Launcher() {
 
       {!materialPicker && !pendingPlaybookVars && <div className="dispatch-input-row search-field">
         {isCustomPartnerSelected && displayAgent ? (
-          <div key={`chip:${displayAgent.id}`} className="dispatch-target-chip">
+          <div key={`chip:${displayAgent.id}`} className="dispatch-target-chip" data-tooltip-reference="">
             <button
               type="button"
               className="dispatch-target-chip-main"
@@ -3296,7 +3296,7 @@ export function Launcher() {
           }}
         />
 
-        <div className="dispatch-input-actions">
+        <div className="dispatch-input-actions" data-tooltip-reference="">
           {isEmptyInput && !conversationOpen && (overview?.organizations?.length ?? 0) > 1 && (() => {
             const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
             return activeOrg ? (

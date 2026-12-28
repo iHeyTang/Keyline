@@ -54,6 +54,11 @@
   inset-block: auto calc(100% + var(--keyline-tooltip-gap));
 }
 
+.keyline-tooltip-anchor[data-tooltip-side="left"] > .keyline-tooltip:not([popover]),
+.keyline-tooltip-anchor[data-tooltip-side="right"] > .keyline-tooltip:not([popover]) {
+  inset-block: var(--keyline-tooltip-y, 0px) auto;
+}
+
 .keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip,
 .keyline-tooltip-anchor[data-tooltip-visible] > .keyline-tooltip[popover]:popover-open {
   display: block;
