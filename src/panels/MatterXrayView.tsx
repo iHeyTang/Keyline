@@ -736,8 +736,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn?: (rootTaskId: string) => Promise<void> | void;
   onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
-  onCancelWakeupWatch?: (watchId: string, rootTaskId: string) => Promise<void> | void;
-  onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onCancelWakeupWatch?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<void> | void;
+  onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<void> | void;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
@@ -1897,8 +1897,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     onResolveApproval,
     onCancelAsyncCommand: onCancelAsyncCommand && matterId ? (jobId) => onCancelAsyncCommand(jobId, matterId) : undefined,
     onFetchAsyncCommandStatus,
-    onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId) => onCancelWakeupWatch(watchId, matterId) : undefined,
-    onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId) => onCheckWakeupWatchNow(watchId, matterId) : undefined,
+    onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId, triggerId) => onCancelWakeupWatch(watchId, matterId, triggerId) : undefined,
+    onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId, triggerId) => onCheckWakeupWatchNow(watchId, matterId, triggerId) : undefined,
     onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
     onBindSideChatTab: handleBindTaskSideChatTab,
     onReferenceToMainTask: handleReferenceFromSideChat,
@@ -5652,21 +5652,24 @@ export const MatterXrayView = memo(function MatterXrayView({
             className="pp-matter-async-dock"
             watches={activeWakeupWatches}
             partnerName={owner?.name}
-            onCancelWatch={async (watchId) => {
+            onCancelWatch={async (watchId, triggerId) => {
               if (onCancelWakeupWatch) {
-                await onCancelWakeupWatch(watchId, matter.task.id);
+                await onCancelWakeupWatch(watchId, matter.task.id, triggerId);
               } else {
-                await invoke("agent_workspace_rpc", { method: "wakeup_watch_cancel", args: { watchId } });
+                await invoke("agent_workspace_rpc", {
+                  method: "wakeup_watch_cancel",
+                  args: { watchId, ...(triggerId ? { triggerId } : {}) },
+                });
                 onRefresh(matter.task.id);
               }
             }}
-            onCheckWatchNow={async (watchId) => {
+            onCheckWatchNow={async (watchId, triggerId) => {
               if (onCheckWakeupWatchNow) {
-                return onCheckWakeupWatchNow(watchId, matter.task.id);
+                return onCheckWakeupWatchNow(watchId, matter.task.id, triggerId);
               }
               const res = await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
                 method: "wakeup_watch_check_now",
-                args: { watchId },
+                args: { watchId, ...(triggerId ? { triggerId } : {}) },
               });
               onRefresh(matter.task.id);
               return res;

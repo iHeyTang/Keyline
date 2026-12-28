@@ -207,7 +207,7 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
         AND child.id != occurrence.id AND child.status IN ('queued', 'running')
     )
     AND NOT EXISTS (
-      SELECT 1 FROM async_wakeup_watches watch WHERE watch.status = 'active'
+      SELECT 1 FROM wakeup_waits watch WHERE watch.status = 'active'
         AND (watch.root_task_id = occurrence.id OR watch.task_id = occurrence.id)
     )
     AND NOT EXISTS (
@@ -899,7 +899,7 @@ export class BackgroundStore {
         WHEN matter_phase = 'recovering' THEN 2
         WHEN matter_phase = 'running' THEN 3
         WHEN EXISTS (
-          SELECT 1 FROM async_wakeup_watches w
+          SELECT 1 FROM wakeup_waits w
           WHERE w.status = 'active'
             AND (w.root_task_id = background_tasks.id OR w.task_id = background_tasks.id)
         ) THEN 3

@@ -31,6 +31,14 @@ function command(row: Row) {
   return pick(row, ["jobId", "label", "agentId", "channelId", "taskId", "rootTaskId", "startedAt", "wakeOnComplete"]);
 }
 
+function wakeupWatch(row: Row) {
+  const out = pick(row, ["watchId", "label", "status", "kind", "convergenceMode", "expiresAt", "nextCheckAt"]);
+  if (Array.isArray(row.triggers)) {
+    out.triggers = rows(row.triggers).map(trigger => pick(trigger, ["triggerId", "role", "kind", "status", "label", "nextCheckAt"]));
+  }
+  return out;
+}
+
 function externalChannelLink(row: Row) {
   return pick(row, [
     "id", "channelId", "agentId", "endpointId", "platform",
@@ -59,7 +67,7 @@ function matter(row: Row) {
   ]);
   if (Array.isArray(row.activeAsyncCommands)) summary.activeAsyncCommands = rows(row.activeAsyncCommands).map(command);
   if (Array.isArray(row.activeWakeupWatches)) {
-    summary.activeWakeupWatches = rows(row.activeWakeupWatches).map(watch => pick(watch, ["watchId", "label", "status"]));
+    summary.activeWakeupWatches = rows(row.activeWakeupWatches).map(wakeupWatch);
   }
   if (Array.isArray(row.subtasksPreview)) {
     summary.subtasksPreview = rows(row.subtasksPreview).map(item => pick(item, ["id", "status"]));

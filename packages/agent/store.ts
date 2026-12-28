@@ -2695,9 +2695,14 @@ export class AgentStore {
       }
       if (!hasDbLiveWork && hasActiveWakeupWatches) {
         const activeWatches = activeWakeupWatches.filter((w) => w.status === "active");
-        return activeWatches.length === 1
-          ? `等待唤醒中：${activeWatches[0]!.label}（命中后自动续跑）`
-          : `等待唤醒中（${activeWatches.length} 项监听，命中后自动续跑）`;
+        if (activeWatches.length === 1) {
+          const only = activeWatches[0]!;
+          const activeTriggerCount = (only.triggers ?? []).filter((t) => t.status === "active").length;
+          return activeTriggerCount > 1
+            ? `等待唤醒中：${only.label}（${activeTriggerCount} 路监听，命中后自动续跑）`
+            : `等待唤醒中：${only.label}（命中后自动续跑）`;
+        }
+        return `等待唤醒中（${activeWatches.length} 项监听，命中后自动续跑）`;
       }
       if (activeSubtaskCount > 0) return `已完成 ${progressDone}/${progressTotal} 项内部协作步骤`;
       if (matterPhase === "triaged" || matterPhase === "planning") return "负责人已接单，正在制定执行计划";
@@ -5778,6 +5783,13 @@ export class AgentStore {
       }
       if (hasTable("web_watchers")) {
         this.db.prepare("DELETE FROM web_watchers WHERE org_id = ?").run(cleanId);
+      }
+      if (hasTable("wakeup_waits")) {
+        deleteByIds("wakeup_waits", "root_task_id", taskIds);
+        deleteByIds("wakeup_waits", "task_id", taskIds);
+        deleteByIds("wakeup_waits", "channel_id", channelIds);
+        deleteByIds("wakeup_waits", "agent_id", agentIds);
+        deleteByIds("wakeup_waits", "target_agent_id", agentIds);
       }
       this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 

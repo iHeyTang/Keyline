@@ -24,7 +24,19 @@ const sample = () => ({
     ...(i === 0 ? { userIntervened: true } : {}),
     lastViewedAt: 1, lastDeliveredAt: 2, latestDeliverable: { id: "artifact", kind: "artifact", name: " report" },
     disposition: "needs_action", matterPhase: "completed", bossSummary: "Done",
-    workingLedger: { hidden: "excluded" }, activeWakeupWatches: [{ status: "active", command: "excluded" }],
+    workingLedger: { hidden: "excluded" }, activeWakeupWatches: [{
+      watchId: "aw_1",
+      label: "等待 MR 合并",
+      status: "active",
+      kind: "command_poll",
+      convergenceMode: "any",
+      command: "excluded",
+      wakePrompt: "excluded",
+      triggers: [
+        { triggerId: "trg_1", role: "primary", kind: "command_poll", status: "active", label: "MR 轮询", configSummary: "excluded" },
+        { triggerId: "trg_2", role: "progress", kind: "connector_event", status: "active", label: "飞书回执" },
+      ],
+    }],
   })),
   tools: [{ inputSchema: { body: "excluded" } }], allTasks: ["excluded"], documents: [{ content: "excluded" }],
   snapshot: { messages: ["excluded"] }, mailbox: ["excluded"],
@@ -45,6 +57,8 @@ test("summary keeps mobile navigation, decisions and live badges without the des
   assert.deepEqual(summary.liveRuns, original.liveRuns);
   assert.deepEqual(summary.matters[0].latestDeliverable, original.matters[0].latestDeliverable);
   assert.equal(summary.matters[0].activeWakeupWatches[0].status, "active");
+  assert.equal(summary.matters[0].activeWakeupWatches[0].triggers.length, 2);
+  assert.equal(summary.matters[0].activeWakeupWatches[0].triggers[1].role, "progress");
   assert.equal(summary.matters[0].task.text, "Find me");
   assert.equal(summary.matters[0].task.sourceRunId, "run-origin-0");
   assert.deepEqual(summary.matters[0].task.automationSource, { kind: "schedule", ruleId: "sched-1" });

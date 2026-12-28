@@ -396,6 +396,7 @@ import {
   buildAsyncCommandWakeupPrompt,
   type AsyncCommandJobSnapshot,
 } from "./async-command-manager.ts";
+import { SharedTriggerRuntime } from "./triggers/index.ts";
 import {
   AsyncWakeupManager,
   buildActiveWakeupWatchesContextNote,
@@ -854,6 +855,7 @@ export class AgentEngine {
   private readonly workbenchReferences = new WorkbenchReferences();
   private readonly browser: ControlledBrowserManager;
   readonly asyncCommands: AsyncCommandManager;
+  readonly triggerRuntime: SharedTriggerRuntime;
   readonly asyncWakeups: AsyncWakeupManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
@@ -1138,8 +1140,10 @@ export class AgentEngine {
     this.store.setActiveAsyncCommandsResolver((rootTaskId) =>
       this.asyncCommands.listActiveSummaries({ rootTaskId }),
     );
+    this.triggerRuntime = new SharedTriggerRuntime();
     this.asyncWakeups = new AsyncWakeupManager({
       store: store.asyncWakeups,
+      triggerRuntime: this.triggerRuntime,
       onWakeup: (event) => {
         this.handleAsyncWakeupTriggered(event);
       },
@@ -1304,10 +1308,7 @@ export class AgentEngine {
         await host("connector.secret_delete", { key });
       },
       onTriggerPartnerTurn: (payload) => this.runConnectorTrigger(payload),
-      onInboundEventObserved: (obs) => {
-        this.asyncWakeups.handleConnectorEvent(obs);
-        return this.signalFlows.ingestConnectorEvent(obs).then(() => {});
-      },
+      onInboundEventObserved: (obs) => this.triggerRuntime.publishConnectorEvent(obs),
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.resolveAgent(request.agentId);
         return judgeGroupReplyWithCompleter(
@@ -2546,6 +2547,11 @@ export class AgentEngine {
         if (!this.closed) this.publish(this.snapshot());
       },
     });
+    this.triggerRuntime.subscribeConnectorEvents(
+      "signal-flows",
+      (obs) => this.signalFlows.ingestConnectorEvent(obs).then(() => {}),
+      { deduplicate: false, propagateErrors: true },
+    );
     this.webWatchers = new WebWatcherService({
       store: store.webWatchers,
       onChanged: (watcher, diffSummary, excerpt) => {
@@ -4050,6 +4056,7 @@ export class AgentEngine {
           }
         }
         const res = this.store.purgeOrganization(targetOrgId);
+        this.asyncWakeups.syncFileWatchers();
         this.publish(this.snapshot());
         return res;
       }
@@ -6274,7 +6281,10 @@ export class AgentEngine {
       }
       case "wakeup_watch_check_now": {
         const watchId = validation(args.watchId, "唤醒监听标识", 64);
-        return this.asyncWakeups.checkNow(watchId);
+        const triggerId = typeof args.triggerId === "string" && args.triggerId.trim()
+          ? validation(args.triggerId, "触发通道标识", 64)
+          : undefined;
+        return this.asyncWakeups.checkNow(watchId, triggerId);
       }
       case "wakeup_watch_trigger_now": {
         const watchId = validation(args.watchId, "唤醒监听标识", 64);
@@ -6296,13 +6306,16 @@ export class AgentEngine {
       }
       case "wakeup_watch_cancel": {
         const watchId = validation(args.watchId, "唤醒监听标识", 64);
+        const triggerId = typeof args.triggerId === "string" && args.triggerId.trim()
+          ? validation(args.triggerId, "触发通道标识", 64)
+          : undefined;
         const reason = typeof args.reason === "string" && args.reason.trim()
           ? boundText(args.reason.trim(), 200)
-          : "用户手动取消";
-        const cancelled = this.asyncWakeups.cancel(watchId, reason);
+          : (triggerId ? "用户停用触发通道" : "用户手动取消");
+        const cancelled = this.asyncWakeups.cancel(watchId, reason, triggerId ? { triggerId } : undefined);
         if (cancelled) {
           const rootId = cancelled.rootTaskId ?? cancelled.taskId;
-          if (rootId) {
+          if (rootId && cancelled.status === "cancelled") {
             this.reconcileMatterAfterWakeupWatchRemoved(rootId, `已取消异步监听：${cancelled.label}`);
           }
           this.publish(this.snapshot(undefined, cancelled.channelId));
@@ -22931,7 +22944,9 @@ export class AgentEngine {
           ? "监听超时唤醒"
           : event.triggerReason === "error_threshold"
             ? "监听异常唤醒"
-            : "异步唤醒续跑",
+            : event.triggerReason === "progress"
+              ? "进展通知唤醒"
+              : "异步唤醒续跑",
         promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的长周期异步监听已触发，Keyline 已自动唤醒你继续推进：`,
         bossSummary: triggerLabel,
         ...(opts?.deferTick ? { deferTick: true } : {}),
@@ -22939,8 +22954,13 @@ export class AgentEngine {
           triggerKind: "async_wakeup_triggered",
           triggerLabel,
           wakeupWatchId: watch.watchId,
-          wakeupWatchKind: watch.kind,
+          wakeupWatchKind: event.matchedTrigger?.kind ?? watch.kind,
           wakeupWatchLabel: watch.label,
+          ...(event.matchedTrigger ? {
+            wakeupTriggerId: event.matchedTrigger.triggerId,
+            wakeupTriggerRole: event.matchedTrigger.role,
+            wakeupTriggerLabel: event.matchedTrigger.label,
+          } : {}),
           ...(watch.configSummary ? { wakeupWatchConfigSummary: boundText(watch.configSummary, 180) } : {}),
           wakeupTriggerReason: event.triggerReason,
         },
@@ -24758,6 +24778,7 @@ export class AgentEngine {
     this.signalFlows.stop();
     this.repositoryDelivery.close();
     this.asyncWakeups.stop();
+    this.triggerRuntime.stop();
     if (this.syncStartupTimer) {
       clearTimeout(this.syncStartupTimer);
       this.syncStartupTimer = undefined;

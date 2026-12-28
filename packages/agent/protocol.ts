@@ -2394,6 +2394,52 @@ export type WakeupWatchStatus =
   | "failed"
   | "cancelled";
 
+export type WakeupTriggerRole =
+  | "primary"
+  | "fallback"
+  | "progress"
+  | "prerequisite";
+
+export type WakeupConvergenceMode =
+  | "any"
+  | "all"
+  | "recurring";
+
+export type WakeupTriggerStatus =
+  | "active"
+  | "satisfied"
+  | "triggered"
+  | "paused"
+  | "cancelled"
+  | "expired"
+  | "failed";
+
+export interface ActiveWakeupTriggerSummary {
+  triggerId: string;
+  legacyWatchId?: string;
+  role: WakeupTriggerRole;
+  kind: WakeupWatchKind;
+  status: WakeupTriggerStatus;
+  label: string;
+  branchHint?: string;
+  intervalSec?: number;
+  maxTriggers: number;
+  triggerCount: number;
+  checkCount: number;
+  consecutiveErrors: number;
+  maxConsecutiveErrors: number;
+  lastCheckedAt?: number;
+  nextCheckAt?: number;
+  lastTriggeredAt?: number;
+  lastSummary?: string;
+  lastOutputPreview?: string;
+  lastError?: string;
+  configSummary: string;
+  signalUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type WakeupMatchMode =
   | "exit_zero"
   | "exit_nonzero"
@@ -2467,6 +2513,10 @@ export interface ActiveWakeupWatchSummary {
   expiresAt?: number;
   onTimeout: WakeupTimeoutAction;
   cancelGroupOnTrigger: boolean;
+  convergenceMode?: WakeupConvergenceMode;
+  maxProgressWakeups?: number;
+  progressWakeupCount?: number;
+  triggers?: ActiveWakeupTriggerSummary[];
   wakePrompt: string;
   configSummary: string;
   signalUrl?: string;

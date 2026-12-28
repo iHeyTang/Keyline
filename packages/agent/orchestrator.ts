@@ -6,6 +6,7 @@ import {
   type MatterInstructionDeliveryMode, type MatterPhase,
   type MatterSummary, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
+import { formatActiveWakeupBossSummary } from "./async-wakeup-manager.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import {
@@ -111,7 +112,14 @@ export interface OrchestratorCallbacks {
     opts?: { failedTaskId?: string; excludeTaskId?: string },
   ) => number;
   getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string; taskId?: string }>;
-  getActiveWakeupWatchesForMatter?: (rootTaskId: string) => Array<{ watchId: string; label: string; kind: string; taskId?: string }>;
+  getActiveWakeupWatchesForMatter?: (rootTaskId: string) => Array<{
+    watchId: string;
+    label: string;
+    kind: string;
+    status?: string;
+    taskId?: string;
+    triggers?: ReadonlyArray<{ status?: string }>;
+  }>;
   onMatterCompletedForWatchers?: (completedMatterId: string) => void;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
@@ -3338,9 +3346,7 @@ export class TeamOrchestrator {
         this.store.updateMatterMeta(task.id, {
           matterPhase: "running",
           disposition: "in_progress",
-          bossSummary: activeWakeupWatches.length === 1
-            ? `等待唤醒中：${activeWakeupWatches[0]!.label}（命中后自动续跑）`
-            : `等待唤醒中（${activeWakeupWatches.length} 项监听，命中后自动续跑）`,
+          bossSummary: formatActiveWakeupBossSummary(activeWakeupWatches),
         });
       } else {
         this.finalizeMatterDelivery(task.id, {
@@ -3475,9 +3481,7 @@ export class TeamOrchestrator {
                     ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
                     : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
                   : (!hasLiveWork && activeWakeupWatches.length > 0
-                    ? (activeWakeupWatches.length === 1
-                      ? `等待唤醒中：${activeWakeupWatches[0]!.label}（命中后自动续跑）`
-                      : `等待唤醒中（${activeWakeupWatches.length} 项监听，命中后自动续跑）`)
+                    ? formatActiveWakeupBossSummary(activeWakeupWatches)
                     : summaryLine),
               }
               : {}),
@@ -3510,9 +3514,7 @@ export class TeamOrchestrator {
                 ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
                 : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
               : (!hasLiveWork && activeWakeupWatches.length > 0
-                ? (activeWakeupWatches.length === 1
-                  ? `等待唤醒中：${activeWakeupWatches[0]!.label}（命中后自动续跑）`
-                  : `等待唤醒中（${activeWakeupWatches.length} 项监听，命中后自动续跑）`)
+                ? formatActiveWakeupBossSummary(activeWakeupWatches)
                 : summaryLine),
           });
         } else {
@@ -3785,9 +3787,7 @@ export class TeamOrchestrator {
         disposition: "in_progress",
         ...(!hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length > 0
           ? {
-            bossSummary: activeWakeupWatches.length === 1
-              ? `等待唤醒中：${activeWakeupWatches[0]!.label}（命中后自动续跑）`
-              : `等待唤醒中（${activeWakeupWatches.length} 项监听，命中后自动续跑）`,
+            bossSummary: formatActiveWakeupBossSummary(activeWakeupWatches),
           }
           : (!matter.bossSummary || matter.bossSummary.includes("已邀请")
             ? { bossSummary: `${actorName}已完成本步，协同仍在继续推进` }
