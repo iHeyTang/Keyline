@@ -2262,37 +2262,6 @@ export function PartnerConnectorsSection({
                           || (form.dmPolicy === "allowlist" && !(form.bindingId && isPersonalIm)))
                           && !(form.bindingId && isPersonalIm && form.dmPolicy === "allowlist")
                           && renderAllowlistBlock("-adv")}
-                        {supportsGroupConfig && (
-                          <div className="pp-set-row">
-                            <div className="pp-set-copy">
-                              <span className="pp-set-label">{tr("同群多伙伴有限跳数接力", "Bounded Multi-Partner Group Relay")}</span>
-                              <span className="pp-set-desc">
-                                {tr("允许被 @ 后走内部协作，或限跳在群内 @ 同群其他伙伴接力", "Allows collaborating internally when @mentioned, or relaying to other Partners in the same group up to the hop limit.")}
-                              </span>
-                            </div>
-                            <div className="pp-set-control">
-                              <Switch
-                                checked={form.allowInGroupRelay}
-                                onChange={(e) => setForm((prev) => ({ ...prev, allowInGroupRelay: e.target.checked }))}
-                              />
-                              {form.allowInGroupRelay && (
-                                <CapsuleSelect
-                                  className="pp-set-select"
-                                  variant="compact"
-                                  selectedLabel={form.maxGroupRelayHops === 1
-                                    ? tr("最多 {count} 跳", "Max {count} hop", { count: form.maxGroupRelayHops })
-                                    : tr("最多 {count} 跳", "Max {count} hops", { count: form.maxGroupRelayHops })}
-                                  value={String(form.maxGroupRelayHops)}
-                                  onChange={(e) => setForm((prev) => ({ ...prev, maxGroupRelayHops: Number(e.target.value) || 2 }))}
-                                >
-                                  <option value="1">{tr("最多 1 跳", "Max 1 hop")}</option>
-                                  <option value="2">{tr("最多 2 跳", "Max 2 hops")}</option>
-                                  <option value="3">{tr("最多 3 跳", "Max 3 hops")}</option>
-                                </CapsuleSelect>
-                              )}
-                            </div>
-                          </div>
-                        )}
                       </>
                     )}
 

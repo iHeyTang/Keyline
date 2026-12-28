@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { normalizeMemoryName } from "../memory-scope.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID } from "../protocol.ts";
 import { WORK_HISTORY_TRIGGERS } from "../work-history-schema.ts";
+import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
 
 function hasTable(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
@@ -723,7 +724,7 @@ export function migrateToSinglePartnerAndSpaces(db: DatabaseSync, now: number): 
         ${col("mode", "NULL")},
         ${col("source_message_id", "NULL")},
         ${col("channel_id", "NULL")},
-        ${col("assignee_agent_id", "NULL")},
+        ${oldCols.has("assignee_agent_id") && oldCols.has("owner_agent_id") ? "COALESCE(assignee_agent_id, owner_agent_id)" : col("assignee_agent_id", "NULL")},
         ${col("reviewer_runtime_provider_id", "NULL")},
         ${col("reviewer_model", "NULL")},
         ${col("parent_task_id", "NULL")},
@@ -801,4 +802,7 @@ export function migrateToSinglePartnerAndSpaces(db: DatabaseSync, now: number): 
   if (hasTable(db, "agent_workspace_settings")) {
     db.exec("DELETE FROM agent_workspace_settings WHERE key LIKE 'quick_action_routing%';");
   }
+
+  // 11. Sweep any remaining orphaned or null partner references onto each org's surviving primary partner
+  repairDanglingPartnerRefs(db, now);
 }

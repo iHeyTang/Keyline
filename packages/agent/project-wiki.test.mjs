@@ -256,7 +256,8 @@ describe("project core container: AGENTS.md + local-first Wiki", () => {
       assert.equal(bootstrapMatter.task.assigneeAgentId, secretary.id);
       assert.match(bootstrapMatter.task.title, /初始化空间「superun」/);
       assert.match(bootstrapMatter.task.text, /project_wiki_write/);
-      assert.match(bootstrapMatter.task.text, /team_list_agents/);
+      assert.match(bootstrapMatter.task.text, /空间定位与核心内容/);
+      assert.doesNotMatch(bootstrapMatter.task.text, /team_list_agents|defaultAgentId|建队建议/);
       assert.match(bootstrapMatter.task.text, /严禁修改或往原工作目录写入任何文件/);
     } finally {
       await engine.close();

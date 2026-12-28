@@ -3086,21 +3086,16 @@ export function TeamOrgView({
   return (
     <div className="pp-view-shell">
       <DeskHeader
-        title={tr("伙伴", "Partners")}
-        actions={(
-          <Button variant="glass" onClick={() => onCreateAgent()}>
-            {tr("+ 新建伙伴", "+ New Partner")}
-          </Button>
-        )}
+        title={tr("我的伙伴", "My Partner")}
       />
 
       <div className="pp-master-detail" data-inspector-open={selectedAgent ? "true" : "false"}>
-        <section className="pp-stage" aria-label={tr("我的伙伴列表", "My partners list")}>
+        <section className="pp-stage" aria-label={tr("我的伙伴", "My partner")}>
           <div className="pp-scroll">
             <div className="pp-scroll-centered">
               {agents.length === 0 ? (
                 <div className="pp-empty-note">
-                  {tr("还没有伙伴。点击右上角「+ 新建伙伴」添加。", "No partners yet. Click \"+ New Partner\" in the top right to add one.")}
+                  {tr("尚未配置工作区伙伴，请前往「设置 → 我的伙伴」完成初始化。", "No workspace partner configured yet. Open Settings → My Partner to set one up.")}
                 </div>
               ) : (
                 <div className="pp-section-card" role="listbox" aria-label={tr("我的伙伴列表", "My partners list")}>

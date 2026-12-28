@@ -337,11 +337,10 @@ export function extractProjectSummaryFromAgentsFile(
 
 export function buildProjectBootstrapTaskPrompt(
   project: TaskProject,
-  options?: { hasExplicitOwner?: boolean },
+  _options?: { hasExplicitOwner?: boolean },
 ): { title: string; text: string } {
   const hasCwd = Boolean(project.defaultCwd?.trim());
   const hasRefs = Boolean(project.referencePaths?.length);
-  const hasExplicitOwner = Boolean(options?.hasExplicitOwner ?? true);
 
   const title = `初始化空间「${project.name}」：梳理内容并撰写 AGENTS.md`;
   const steps: string[] = [
@@ -364,30 +363,19 @@ export function buildProjectBootstrapTaskPrompt(
   }
 
   steps.push("");
-  steps.push("2. **评估并推荐参与该项目的智能体伙伴**");
-  steps.push("   - 调用 `team_list_agents` 查看当前组织所有可用伙伴的专长、职衔、技能与引擎，结合本项目实际内容判断：");
-  if (!hasExplicitOwner) {
-    steps.push(`   - 选出最适合担任本项目**默认牵头负责人**的 1 位伙伴，直接调用 \`project_upsert\`（传 \`{ id: "${project.id}", defaultAgentId: "<选中伙伴ID>" }\`）为其完成绑定；`);
-  } else {
-    steps.push("   - 用户已预先指定默认负责伙伴，请保持现有绑定，重点评估还需要哪些伙伴协助配合；");
-  }
-  steps.push("   - 整理本项目推荐常驻参与的伙伴列表与职责分工（例如：谁负责主推进、谁负责方案/设计、谁负责审校/测试）；若团队中明显缺少某类关键岗位，在交付简报中顺带提出 1 句建队建议即可。");
-
-  steps.push("");
-  steps.push("3. **撰写标准 `AGENTS.md` 与初始 Wiki 资料**");
+  steps.push("2. **撰写标准 `AGENTS.md` 与初始 Wiki 资料**");
   steps.push(`   - 调用 \`project_wiki_write\`（\`projectId: "${project.id}"\`，\`relativePath: "AGENTS.md"\`）重写为精炼、可直接落地的标准 \`AGENTS.md\`，建议包含：`);
-  steps.push("     - 顶部 frontmatter `description: \"一句话精准概括本项目\"`（供跨项目路由与全局搜索自动识别）");
-  steps.push("     - `## 项目定位与核心内容`");
+  steps.push("     - 顶部 frontmatter `description: \"一句话精准概括本空间\"`（供跨空间路由与全局搜索自动识别）");
+  steps.push("     - `## 空间定位与核心内容`");
   steps.push("     - `## 常驻规范与边界`");
-  steps.push("     - `## 推荐参与伙伴`（列出具体伙伴名称与分工）");
   steps.push("     - `## Wiki 目录`（用 `[[wiki/xxx.md|标题]]` 登记已建文档）");
   if (hasCwd || hasRefs) {
     steps.push("   - 若已巡检到实质内容（架构、模块划分、规范细则），顺手调用 `project_wiki_write` 创建 1~2 篇精炼的初始 Wiki（如 `wiki/overview.md` 或 `wiki/architecture.md`），避免把长文档全堆进 `AGENTS.md`。");
   }
 
   steps.push("");
-  steps.push("4. **交付简报**");
-  steps.push("   - 简明汇报：① 你识别出的项目核心内容；② 已写入的 `AGENTS.md` 与 Wiki 清单；③ 默认负责伙伴与推荐协作分工。");
+  steps.push("3. **交付简报**");
+  steps.push("   - 简明汇报：① 你识别出的空间核心内容；② 已写入的 `AGENTS.md` 与 Wiki 清单；③ 建议沉淀的常用技能或小工具方向。");
 
   return { title, text: steps.join("\n") };
 }

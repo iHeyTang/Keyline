@@ -43,13 +43,13 @@ test("a card has no impact on sidebar status or task controls", () => {
   }
 });
 
-test("creation requests use the ordinary task dispatcher, reply and composer", () => {
+test("single-partner mode removes QuickCreatePartnerModal and partner_creation dispatch from AgentWorkspaceWindow", () => {
   const workspace = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   const view = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
   const chat = readFileSync(new URL("./ChatTurnRow.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(workspace + chat + view, /pp-partner-task-thread|rootReplyCard|<PartnerCreationCard|isPartnerSetup\s*\?/);
+  assert.doesNotMatch(workspace + chat + view, /pp-partner-task-thread|rootReplyCard|<PartnerCreationCard|<QuickCreatePartnerModal|isPartnerSetup\s*\?/);
   assert.doesNotMatch(view, /partnerCreation|AgentGlyph|creationHint|>Keyline</);
-  assert.match(workspace, /"matter_create", \{\s*text: brief, orgId: activeOrgId, requestId, replyFormat: "partner_creation"/);
+  assert.doesNotMatch(workspace, /replyFormat:\s*"partner_creation"/);
   assert.match(workspace, /onInstructMatter=\{handleInstructMatter\}/);
   assert.match(view, /className="pp-assistant-body">\s*<AgentMarkdown\s+text=\{matter.task.result.text\}/);
   assert.match(view, /className="pp-task-thread-composer"[\s\S]*<IsolatedAgentComposer/);

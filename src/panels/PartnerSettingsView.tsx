@@ -218,12 +218,12 @@ function getPartnerPresets(locale: ResolvedLocale): PartnerPreset[] {
       name: t("幕僚长", "Chief of Staff"),
       roleTitle: "Chief of Staff",
       description: t(
-        "统筹目标、拆解复杂事项、起草行动方案，并在合适时机召集其他伙伴协同推进。",
-        "Coordinates goals, breaks down complex matters, drafts action plans, and brings in other partners to collaborate at the right time.",
+        "统筹目标、拆解复杂事项、起草行动方案，并结合不同空间持续推进落地。",
+        "Coordinates goals, breaks down complex matters, drafts action plans, and drives delivery across Spaces.",
       ),
       systemPrompt: t(
-        "你是本空间的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要确认时呈报选项。",
-        "You are the Chief of Staff for this space. Communicate concisely and lead with your judgment and plan before details; answer lightweight questions directly, proactively break complex goals into milestones and coordinate other partners, and present options only when confirmation is genuinely needed.",
+        "你是本工作区的专属伙伴。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并结合空间资料库推进落地，只在真正需要确认时呈报选项。",
+        "You are the dedicated partner for this workspace. Communicate concisely and lead with your judgment and plan before details; answer lightweight questions directly, break complex goals into milestones using Space context, and present options only when confirmation is genuinely needed.",
       ),
       resources: ["text", "file", "url"],
     },
@@ -2601,21 +2601,8 @@ export function PartnerSettingsView({
                     )}
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许与其他 AI 伙伴协作", "Allow collaboration with other AI partners")}</label>
-                        <SettingsInfoTip content={tr("支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通。", "Allows breaking down subtasks, handing off work to other partners, and communicating in collaboration threads.")} />
-                      </div>
-                      <div className="pp-set-control">
-                        <Switch
-                          id="partner-mcp-team"
-                          checked={draft.mcpTeam}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, mcpTeam: e.target.checked }))}
-                        />
-                      </div>
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-mcp-admin">{tr("允许创建与装配伙伴", "Allow Creating & Configuring Partners")}</label>
-                        <SettingsInfoTip content={tr("可读写共享技能库与外部 MCP 目录，并招募或配置其他伙伴（空间首个伙伴默认开启）。", "Can read/write the shared skills catalog and external MCP directory, and create or configure other partners (enabled by default for the first partner in a space).")} />
+                        <label className="pp-set-label" htmlFor="partner-mcp-admin">{tr("允许管理技能、MCP 与伙伴配置", "Allow Managing Skills, MCP & Partner Config")}</label>
+                        <SettingsInfoTip content={tr("可读写共享技能库与外部 MCP 目录，并协助调整我的伙伴配置（默认开启）。", "Can read/write the shared skills catalog and external MCP directory, and update your Partner configuration (enabled by default).")} />
                       </div>
                       <div className="pp-set-control">
                         <Switch
@@ -2762,7 +2749,7 @@ export function PartnerSettingsView({
                                 <div className="pp-cwd-title-row">
                                   <span className="pp-cwd-name">{tr("保存后自动创建专属隔离目录", "Dedicated isolated folder created on save")}</span>
                                 </div>
-                                <span className="pp-cwd-path">{tr("位于当前空间的 agents 目录下，与其他伙伴文件相互独立", "Located under the current space's agents directory, isolated from other partners' files")}</span>
+                                <span className="pp-cwd-path">{tr("位于当前工作区的托管目录下，用于存放伙伴的长期文件与产出", "Located under the current workspace's managed directory for your partner's files and outputs")}</span>
                               </>
                             ) : (
                               <span className="pp-cwd-path">{tr("正在读取伙伴专属目录…", "Loading partner folder…")}</span>
@@ -3307,18 +3294,7 @@ export function PartnerSettingsView({
               {tr("← 返回伙伴", "← Back to Partners")}
             </Button>
           ) : undefined}
-          title={creating
-            ? tr("新建伙伴", "New Partner")
-            : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
-          actions={(
-            <Button
-              variant="glass"
-              disabled={creating}
-              onClick={handleStartCreate}
-            >
-              {tr("+ 新建伙伴", "+ New Partner")}
-            </Button>
-          )}
+          title={tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("我的伙伴", "My Partner") })}
         />
       )}
 

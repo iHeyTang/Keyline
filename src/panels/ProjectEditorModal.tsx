@@ -1238,8 +1238,8 @@ export function ProjectEditorModal({
               <li>
                 <strong>{tr("将被移除：", "Will be removed: ")}</strong>
                 {tr(
-                  "项目本身、色标与默认目录 / 默认负责伙伴配置，以及项目资料库的全文搜索索引。",
-                  "The project itself, its color tag, default folder / default Partner settings, and the full-text search index of the project knowledge base.",
+                  "空间本身、色标与默认目录 / 默认引擎配置，以及空间资料库的全文搜索索引。",
+                  "The Space itself, its color tag, default folder / default engine settings, and the full-text search index of the Space knowledge base.",
                 )}
               </li>
               <li>

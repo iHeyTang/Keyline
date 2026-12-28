@@ -840,12 +840,7 @@ export class TeamOrchestrator {
         const fallbackId = typeof resolved.detail?.fallbackAgentId === "string" && resolved.detail.fallbackAgentId
           ? resolved.detail.fallbackAgentId
           : (target.assigneeAgentId !== ownerAgentId ? ownerAgentId : "agent:coder");
-        let nextAssignee = ownerAgentId;
-        try {
-          nextAssignee = this.store.workspace.getAgent(fallbackId).id;
-        } catch {
-          nextAssignee = ownerAgentId;
-        }
+        const nextAssignee = this.store.workspace.findResolvedAgent(fallbackId, matter.orgId)?.id ?? ownerAgentId;
         this.store.reassignBackgroundTask(
           resolved.taskId,
           nextAssignee,
@@ -1043,9 +1038,11 @@ export class TeamOrchestrator {
     const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const priorDisposition = matter.disposition;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const matterOwnerId = matter.assigneeAgentId
-      || this.store.workspace.getPrimaryPartner(matter.orgId).id;
-    const ownerAgentId = options?.assigneeAgentId?.trim() || matterOwnerId;
+    const resolvedMatterOwner = this.store.workspace.resolveAgent(matter.assigneeAgentId, matter.orgId);
+    const matterOwnerId = resolvedMatterOwner.id;
+    const ownerAgentId = options?.assigneeAgentId?.trim()
+      ? this.store.workspace.resolveAgent(options.assigneeAgentId.trim(), matter.orgId).id
+      : matterOwnerId;
     const isInterveningPartner = ownerAgentId !== matterOwnerId;
     const matterOwnerProfile = this.store.workspace.findAgent(matterOwnerId);
     const assigneeProfile = isInterveningPartner
@@ -1693,13 +1690,13 @@ export class TeamOrchestrator {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const reviewer = this.store.workspace.getAgent(params.reviewerAgentId);
+    const reviewer = this.store.workspace.resolveAgent(params.reviewerAgentId, matter.orgId);
     if (reviewer.archived) {
       throw new Error(`指定的复核伙伴「${reviewer.name}」已归档，无法执行复核。`);
     }
 
     const returnToAgent = params.returnToAgentId?.trim()
-      ? this.store.workspace.getAgent(params.returnToAgentId.trim())
+      ? this.store.workspace.findResolvedAgent(params.returnToAgentId.trim(), matter.orgId)
       : undefined;
     if (returnToAgent?.archived) {
       throw new Error(`指定的回传伙伴「${returnToAgent.name}」已归档，无法自动回传。`);
@@ -1899,9 +1896,10 @@ export class TeamOrchestrator {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
-    const assigneeAgentId = params.agentId?.trim()
-      ? this.store.workspace.getAgent(params.agentId.trim()).id
-      : (matter.assigneeAgentId ?? this.store.workspace.getPrimaryPartner(matter.orgId).id);
+    const assigneeAgentId = this.store.workspace.resolveAgent(
+      params.agentId?.trim() || matter.assigneeAgentId,
+      matter.orgId,
+    ).id;
     const targetProvider = params.runtimeProviderId?.trim()
       ? this.store.workspace.getProvider(params.runtimeProviderId.trim())
       : undefined;

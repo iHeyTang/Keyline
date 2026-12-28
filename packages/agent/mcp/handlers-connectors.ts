@@ -190,7 +190,7 @@ export async function handleConnectorsMcpTool(
         const targetAgentId = typeof args.agentId === "string" && args.agentId.trim()
           ? args.agentId.trim()
           : grant.agentId;
-        const targetAgent = ctx.store.workspace.getAgent(targetAgentId);
+        const targetAgent = ctx.store.workspace.resolveAgent(targetAgentId, grant.agent.orgId);
         const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
         const {qrImageDataUrl, ...raw} = await ctx.callbacks.onConnectorQrBegin({...qrInput, agentId:targetAgent.id}) as {
           qrImageDataUrl?: string;
@@ -255,7 +255,7 @@ export async function handleConnectorsMcpTool(
         if (bindingId && !existingBinding) throw new Error("连接绑定已移除。");
         const agentId = String(args.agentId ?? existingBinding?.agentId ?? "").trim();
         if (!agentId || (existingBinding && existingBinding.agentId !== agentId)) throw new Error("请确认要配置的伙伴。");
-        const targetAgent = ctx.store.workspace.getAgent(agentId);
+        const targetAgent = ctx.store.workspace.resolveAgent(agentId, grant.agent.orgId);
         const existingEndpointId = String(args.endpointId ?? existingBinding?.endpointId ?? "").trim();
         const existingEndpoint = existingEndpointId ? ctx.store.connectors.getEndpoint(existingEndpointId) : undefined;
         if ((existingEndpointId && !existingEndpoint) || (existingBinding && existingBinding.endpointId !== existingEndpointId))

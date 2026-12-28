@@ -195,7 +195,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
             {context.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>}
-        {agentRequired && <label className="pd-field">{tr("交给", "Assign to")}
+        {agentRequired && context.agents.length > 1 && <label className="pd-field">{tr("交给", "Assign to")}
           <select className="keyline-select" value={form.agentId} onChange={e => {
             const next = context.agents.find(a => a.id === e.target.value);
             update({ agentId: e.target.value, runtimeProviderId: next?.runtimeProviderId || "" });

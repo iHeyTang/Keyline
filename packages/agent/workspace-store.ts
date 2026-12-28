@@ -773,7 +773,7 @@ export class WorkspaceStore {
       {
         id: DEFAULT_AGENT_ID, slug: "general", name: "通用助手",
         description: "你的初始伙伴，可随时自定义名称、人格与专长。",
-        systemPrompt: "你是用户的个人 AI 伙伴（@general）。沟通直接自然，擅长思考梳理、方案执行与多伙伴团队协作。",
+        systemPrompt: "你是用户的专属 AI 伙伴（@general）。沟通直接自然，擅长思考梳理、方案执行与跨空间协作。",
         avatar: { icon: "sparkles", color: "#5E6AD2" },
         workspacePolicy: "isolated_dir", skillIds: [],
         extensionIds: ["*"], memoryMode: "shared_global",
@@ -1965,6 +1965,40 @@ export class WorkspaceStore {
     return agentFromRow(row);
   }
 
+  /**
+   * Resolve a partner reference with graceful single-partner fallback so historical
+   * conversations/tasks carrying retired or missing partner IDs (including removed
+   * `agent:general` after v32 convergence) seamlessly bind to the workspace's active partner.
+   * Respects organization boundaries whenever `orgId` is explicitly supplied.
+   */
+  findResolvedAgent(preferredId?: string | null, orgId?: string | null): AgentProfile | undefined {
+    const cleanOrg = typeof orgId === "string" && orgId.trim() ? orgId.trim() : undefined;
+    const cleanId = typeof preferredId === "string" && preferredId.trim() ? preferredId.trim() : undefined;
+    if (cleanId) {
+      const found = this.findAgent(cleanId);
+      if (found && !found.archived) {
+        if (!cleanOrg || !found.orgId || found.orgId === cleanOrg) {
+          return found;
+        }
+      }
+    }
+    if (cleanOrg) {
+      return this.findPrimaryPartner(cleanOrg);
+    }
+    const activeOrgId = this.getActiveOrganizationId();
+    if (activeOrgId) {
+      const activePrimary = this.findPrimaryPartner(activeOrgId);
+      if (activePrimary) return activePrimary;
+    }
+    return this.findPrimaryPartner();
+  }
+
+  resolveAgent(preferredId?: string | null, orgId?: string | null): AgentProfile {
+    const resolved = this.findResolvedAgent(preferredId, orgId);
+    if (!resolved) throw new Error("尚未配置任何可用伙伴。");
+    return resolved;
+  }
+
   getAgentBySlug(slug: string, orgId?: string): AgentProfile | undefined {
     const normalized = typeof slug === "string" ? slug.trim().toLowerCase() : "";
     if (!SAFE_SLUG.test(normalized)) return undefined;
@@ -2446,10 +2480,9 @@ export class WorkspaceStore {
     const title = assertText(input.title, "频道名称", 160);
     const description = assertText(input.description ?? "", "频道说明", 1_024, true);
     const explicitOrgId = input.orgId ? assertId(input.orgId, "组织标识") : undefined;
-    const primaryAgentId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责伙伴标识")
-      : (explicitOrgId ? this.getSecretaryAgent(explicitOrgId).id
-        : input.kind === "direct" ? DEFAULT_AGENT_ID : this.getSecretaryAgent().id);
-    const primaryAgent = this.getAgent(primaryAgentId);
+    const requestedPrimaryId = input.primaryAgentId ? assertId(input.primaryAgentId, "主责伙伴标识") : undefined;
+    const primaryAgent = this.resolveAgent(requestedPrimaryId, explicitOrgId);
+    const primaryAgentId = primaryAgent.id;
     const finalOrgId = explicitOrgId ?? primaryAgent.orgId ?? null;
     if (finalOrgId) this.getOrganization(finalOrgId);
     const defaultCwd = assertOptionalPath(input.defaultCwd, "工作目录");
@@ -2473,8 +2506,12 @@ export class WorkspaceStore {
     if (current.id === DEFAULT_CHANNEL_ID && patch.archived === true) throw new Error("默认频道不能归档。");
     const title = patch.title !== undefined ? assertText(patch.title, "频道名称", 160) : current.title;
     const description = patch.description !== undefined ? assertText(patch.description, "频道说明", 1_024, true) : current.description;
-    const primaryAgentId = patch.primaryAgentId !== undefined ? assertId(patch.primaryAgentId, "主责伙伴标识") : current.primaryAgentId;
-    if (primaryAgentId) this.getAgent(primaryAgentId);
+    const rawPrimaryAgentId = patch.primaryAgentId !== undefined ? assertId(patch.primaryAgentId, "主责伙伴标识") : current.primaryAgentId;
+    const primaryAgentId = rawPrimaryAgentId
+      ? (patch.primaryAgentId !== undefined
+          ? this.resolveAgent(rawPrimaryAgentId, current.orgId).id
+          : (this.findResolvedAgent(rawPrimaryAgentId, current.orgId)?.id ?? rawPrimaryAgentId))
+      : undefined;
     const defaultCwd = patch.defaultCwd !== undefined ? assertOptionalPath(patch.defaultCwd, "工作目录") : (current.defaultCwd ?? null);
     const guardrails = patch.guardrails !== undefined ? normalizeGuardrails({ ...current.guardrails, ...patch.guardrails }) : current.guardrails;
     const pinned = patch.pinned !== undefined ? Boolean(patch.pinned) : current.pinned;
@@ -2538,13 +2575,13 @@ export class WorkspaceStore {
     contextWindowTokens?: number;
     incrementTurns?: boolean;
   }, at = Date.now()): ChannelSession {
-    this.getChannel(input.channelId);
-    this.getAgent(input.agentId);
+    const channel = this.getChannel(input.channelId);
+    const agent = this.resolveAgent(input.agentId, channel.orgId);
     this.getProvider(input.runtimeProviderId);
     const externalSessionId = assertText(input.externalSessionId, "外部会话标识", 512);
     const cwd = assertText(input.cwd, "工作目录", 2_048);
 
-    const existing = this.getActiveSession(input.channelId, input.agentId, input.taskId);
+    const existing = this.getActiveSession(input.channelId, agent.id, input.taskId);
     if (existing) {
       const sameExtSession = existing.runtimeProviderId === input.runtimeProviderId
         && existing.externalSessionId === externalSessionId;
@@ -2569,7 +2606,7 @@ export class WorkspaceStore {
         nextDigest, nextInputTokens, nextWindowTokens, nextTurnCount,
         at, existing.id,
       );
-      return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
+      return this.getActiveSession(input.channelId, agent.id, input.taskId)!;
     }
     const id = randomUUID();
     this.db.prepare(`INSERT INTO channel_sessions
@@ -2577,14 +2614,14 @@ export class WorkspaceStore {
        system_context_digest, context_input_tokens, context_window_tokens, context_turn_count, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`)
       .run(
-        id, input.channelId, input.agentId, input.taskId ?? null, input.runtimeProviderId, externalSessionId, cwd,
+        id, input.channelId, agent.id, input.taskId ?? null, input.runtimeProviderId, externalSessionId, cwd,
         input.systemContextDigest ?? null,
         input.contextInputTokens ?? null,
         input.contextWindowTokens ?? null,
         input.incrementTurns ? 1 : 0,
         at,
       );
-    return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
+    return this.getActiveSession(input.channelId, agent.id, input.taskId)!;
   }
 
   getPersistedSystemContextDigest(runtimeProviderId: string, externalSessionId: string): string | undefined {
@@ -2656,8 +2693,12 @@ export class WorkspaceStore {
   sendMail(input: MailboxMessageInput, at = Date.now()): MailboxMessage {
     const channel = this.getChannel(input.channelId);
     if (!MAILBOX_KINDS.includes(input.kind)) throw new Error("协作消息类型无效。");
-    if (input.fromAgentId) this.getAgent(input.fromAgentId);
-    if (input.toAgentId) this.getAgent(input.toAgentId);
+    const resolvedFromAgentId = input.fromAgentId
+      ? this.resolveAgent(input.fromAgentId, channel.orgId).id
+      : null;
+    const resolvedToAgentId = input.toAgentId
+      ? this.resolveAgent(input.toAgentId, channel.orgId).id
+      : null;
     const hopCount = input.hopCount ?? 0;
     if (!Number.isSafeInteger(hopCount) || hopCount < 0) throw new Error("消息跳数无效。");
     if (hopCount > channel.guardrails.maxHops) {
@@ -2672,7 +2713,7 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT INTO agent_mailbox
       (id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id, kind, subject, body, artifact_ids_json, metadata_json, hop_count, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, channel.id, input.taskId ?? null, rootTaskId, input.fromAgentId ?? null, input.toAgentId ?? null,
+      .run(id, channel.id, input.taskId ?? null, rootTaskId, resolvedFromAgentId, resolvedToAgentId,
         input.kind, subject, body, JSON.stringify(artifactIds), JSON.stringify(metadata), hopCount, at);
     // Match the user-confirmed positions to actual persisted IDs, including fan-out and real-time follow-ups.
     if (rootTaskId && input.kind==="boss_instruction" && !input.fromAgentId && Array.isArray(metadata.workRelations)) {
@@ -2939,7 +2980,7 @@ export class WorkspaceStore {
 
   createApproval(input: ApprovalRequestInput, at = Date.now()): ApprovalRequest {
     const channel = this.getChannel(input.channelId);
-    this.getAgent(input.agentId);
+    const resolvedAgent = this.resolveAgent(input.agentId, channel.orgId);
     if (!APPROVAL_ACTIONS.includes(input.actionKind)) throw new Error("审批动作类型无效。");
     const runId = input.runId ? assertId(input.runId, "运行标识") : null;
     const title = assertText(input.title, "审批标题", 320);
@@ -2976,7 +3017,7 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT INTO approval_requests
       (id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title, summary, attempted_json, options_json, detail_json, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
-      .run(id, input.channelId, input.taskId ?? null, rootTaskId, runId, input.agentId, input.actionKind,
+      .run(id, input.channelId, input.taskId ?? null, rootTaskId, runId, resolvedAgent.id, input.actionKind,
         title, summary, JSON.stringify(attempted), JSON.stringify(options), JSON.stringify(enrichedDetail), at);
     const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(id) as ApprovalRow;
     return approvalFromRow(row);

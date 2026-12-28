@@ -189,27 +189,5 @@ export function matchContextAgents(
     });
   }
 
-  // Append active team channels if any of their members matched
-  const matchedIds = new Set(matches.slice(0, 4).map((m) => m.agent?.id).filter(Boolean));
-  for (const ch of channels) {
-    if (ch.kind !== "team" || ch.archived) continue;
-    const memberHit = ch.members?.some((m) => matchedIds.has(m.agentId));
-    if (memberHit) {
-      const memberCount = ch.members?.length ?? 1;
-      matches.push({
-        kind: "channel",
-        id: `ctx-channel:${ch.id}`,
-        channel: ch,
-        title: tr("派给群聊「{title}」", "Send to group \"{title}\"", { title: ch.title }),
-        subtitle: memberCount === 1
-          ? tr("{count} 位协作伙伴共同处理", "1 Partner collaborating", { count: memberCount })
-          : tr("{count} 位协作伙伴共同处理", "{count} Partners collaborating", { count: memberCount }),
-        reason: tr("协作群聊", "Group Chat"),
-        promptText: text.trim() || undefined,
-        score: 10,
-      });
-    }
-  }
-
   return { detected, matches: matches.slice(0, 6) };
 }

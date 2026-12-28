@@ -1305,7 +1305,7 @@ export class AgentEngine {
         return this.signalFlows.ingestConnectorEvent(obs).then(() => {});
       },
       onJudgeGroupReply: async (request) => {
-        const agent = this.store.workspace.getAgent(request.agentId);
+        const agent = this.store.workspace.resolveAgent(request.agentId);
         return judgeGroupReplyWithCompleter(
           (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, agent.id, { usageToolId: "smart_judge" }),
           {
@@ -2067,7 +2067,7 @@ export class AgentEngine {
       connectorCatalog: () => this.connectors.listPlatformCatalog({ includeSidecarProbe: false }),
       onConnectorQrBegin: async input => this.qrOnboarding.begin(input),
       onConnectorQrPoll: async ({ sessionId, agentId, label }) => {
-        const agent = this.store.workspace.getAgent(agentId);
+        const agent = this.store.workspace.resolveAgent(agentId);
         return this.qrOnboarding.poll(
           { sessionId, agentId: agent.id, agentName: agent.name, ...(label ? { label } : {}) },
           async (payload) => {
@@ -3412,8 +3412,8 @@ export class AgentEngine {
       case "subtask_reassign": {
         const taskId = validation(args.taskId, "子任务标识", 64);
         const assigneeAgentId = validation(args.assigneeAgentId, "目标伙伴标识", 64);
-        const assignee = this.store.workspace.getAgent(assigneeAgentId);
         const detail = this.store.backgroundDetail(taskId, false).task;
+        const assignee = this.store.workspace.resolveAgent(assigneeAgentId, detail.orgId);
         if (detail.status === "running") {
           throw new Error("请先停止当前正在执行的子步骤，再改派伙伴。");
         }
@@ -3464,8 +3464,8 @@ export class AgentEngine {
         const text = validation(args.text ?? title, "子步骤说明", 4_000).trim();
         const root = this.store.backgroundDetail(rootTaskId, false).task;
         const assigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
-          ? this.store.workspace.getAgent(args.assigneeAgentId.trim()).id
-          : (root.assigneeAgentId ?? this.store.workspace.listAgents(false)[0]?.id);
+          ? this.store.workspace.resolveAgent(args.assigneeAgentId.trim(), root.orgId).id
+          : this.store.workspace.resolveAgent(root.assigneeAgentId, root.orgId).id;
         const created = this.store.createBackgroundTask({
           requestId: `subtask:${rootTaskId}:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`,
           title,
@@ -3800,11 +3800,9 @@ export class AgentEngine {
       }
       case "connector_upsert": {
         const input = args as unknown as PartnerConnectorUpsertInput;
-        if (!input || typeof input.agentId !== "string" || !input.agentId.trim()) {
-          throw new Error("请先选择要绑定连接的伙伴。");
-        }
-        this.store.workspace.getAgent(input.agentId.trim());
-        return this.connectors.upsertPartnerConnector(input).then((saved) => {
+        const rawAgentId = typeof input?.agentId === "string" ? input.agentId.trim() : "";
+        const targetAgent = this.store.workspace.resolveAgent(rawAgentId || undefined, this.store.workspace.getActiveOrganizationId());
+        return this.connectors.upsertPartnerConnector({ ...input, agentId: targetAgent.id }).then((saved) => {
           this.publish(this.snapshot());
           return saved;
         });
@@ -3853,7 +3851,7 @@ export class AgentEngine {
       case "connector_qr_poll": {
         const sessionId = validation(args.sessionId, "扫码会话标识", 120);
         const rawAgentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
-        const agent = rawAgentId ? this.store.workspace.getAgent(rawAgentId) : undefined;
+        const agent = this.store.workspace.findResolvedAgent(rawAgentId, this.store.workspace.getActiveOrganizationId());
         const label = typeof args.label === "string" && args.label.trim() ? args.label.trim().slice(0, 80) : undefined;
         return this.qrOnboarding.poll(
           {
@@ -4535,10 +4533,15 @@ export class AgentEngine {
           : (args.allOrgs ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
         return this.store.workspace.listAgents(Boolean(args.includeArchived), orgId);
       }
-      case "agent_get":
-        return this.store.workspace.getAgent(validation(args.id, "伙伴标识", 64));
+      case "agent_get": {
+        const requestedId = validation(args.id, "伙伴标识", 64);
+        return this.store.workspace.findAgent(requestedId)
+          ?? this.store.workspace.resolveAgent(requestedId, this.store.workspace.getActiveOrganizationId());
+      }
       case "agent_workspace_info": {
-        const agent = this.store.workspace.getAgent(validation(args.id, "伙伴标识", 64));
+        const requestedId = validation(args.id, "伙伴标识", 64);
+        const agent = this.store.workspace.findAgent(requestedId)
+          ?? this.store.workspace.resolveAgent(requestedId, this.store.workspace.getActiveOrganizationId());
         const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
         const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
         return {
@@ -6330,15 +6333,16 @@ export class AgentEngine {
         }
         const explicitCollaborators = Array.isArray(args.collaboratorIds)
           ? [...new Set(args.collaboratorIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+              .filter((cid) => Boolean(this.store.workspace.findAgent(cid)))
           : [];
-        for (const cid of explicitCollaborators) this.store.workspace.getAgent(cid);
         const explicitSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
           ? boundText(args.bossSummary.trim(), 180)
           : undefined;
         const sourceRunId = typeof args.sourceRunId === "string" && args.sourceRunId.trim() ? args.sourceRunId.trim() : undefined;
-        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+        const rawReviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
           ? args.reviewerAgentId.trim() : undefined;
-        if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
+        const reviewerAgentId = rawReviewerAgentId && this.store.workspace.findAgent(rawReviewerAgentId)
+          ? rawReviewerAgentId : undefined;
         const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
         const requestedReasoningEffort = parseOptionalReasoningEffort(args.reasoningEffort);
         const mentionedCreateIds: string[] = [];
@@ -6444,14 +6448,27 @@ export class AgentEngine {
         };
 
         if (requestedOwner) {
-          const owner = this.store.workspace.getAgent(requestedOwner);
-          if (owner.archived || (effectiveOrgId && effectiveOrgId !== owner.orgId)) {
-            throw new Error("负责人不属于当前组织或已不可用。");
+          const directOwner = this.store.workspace.findAgent(requestedOwner);
+          if (directOwner) {
+            if (directOwner.archived || (effectiveOrgId && effectiveOrgId !== directOwner.orgId)) {
+              throw new Error("负责人不属于当前组织或已不可用。");
+            }
+            return finalizeMatter({
+              owner: directOwner,
+              collaboratorIds: [],
+              reason: `已交由「${directOwner.name}」负责推进`,
+              method: "explicit",
+            });
+          }
+          // Legacy/stale partner ID from pre-single-partner drafts or deep links: resolve to current org's sole partner.
+          const fallbackOwner = this.store.workspace.findPrimaryPartner(effectiveOrgId);
+          if (!fallbackOwner) {
+            throw new Error("尚未配置任何可用伙伴。");
           }
           return finalizeMatter({
-            owner,
+            owner: fallbackOwner,
             collaboratorIds: [],
-            reason: `已交由「${owner.name}」负责推进`,
+            reason: `已交由「${fallbackOwner.name}」负责推进`,
             method: "explicit",
           });
         }
@@ -7078,8 +7095,11 @@ export class AgentEngine {
           : validation(args.title, "任务名称", 320).trim();
         const channelId = typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID;
         this.store.workspace.getChannel(channelId);
-        const assigneeAgentId = typeof args.assigneeAgentId === "string" ? args.assigneeAgentId : undefined;
-        if (assigneeAgentId) this.store.workspace.getAgent(assigneeAgentId);
+        const rawAssigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
+          ? args.assigneeAgentId.trim() : undefined;
+        const assigneeAgentId = rawAssigneeAgentId
+          ? this.store.workspace.resolveAgent(rawAssigneeAgentId, this.store.workspace.getChannel(channelId).orgId).id
+          : undefined;
         const reviewerRuntimeProviderId = typeof args.reviewerRuntimeProviderId === "string" && args.reviewerRuntimeProviderId.trim()
           ? args.reviewerRuntimeProviderId.trim()
           : undefined;
@@ -8149,12 +8169,12 @@ export class AgentEngine {
       case "cloud_engine_consistency": {
         const localProviders = this.store.workspace.listProviders();
         const remoteDevices = this.cloudService.getStatusSnapshot().devices;
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
         if (agentId) {
-          const agent = this.store.workspace.getAgent(agentId);
+          const agent = this.store.workspace.resolveAgent(agentId, orgId);
           return evaluatePartnerEngineConsistency({ agent, localProviders, remoteDevices });
         }
-        const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
         const agents = this.store.workspace.listAgents(false, orgId);
         return {
           reports: agents.map((agent) =>
@@ -14224,7 +14244,9 @@ export class AgentEngine {
     };
 
     if (scope === "agent") {
-      const agent = this.store.workspace.getAgent(validation(args.agentId, "伙伴标识", 64));
+      const requestedId = validation(args.agentId, "伙伴标识", 64);
+      const agent = this.store.workspace.findAgent(requestedId)
+        ?? this.store.workspace.resolveAgent(requestedId, this.store.workspace.getActiveOrganizationId());
       const org = agent.orgId ? this.store.workspace.findOrganization(agent.orgId) : undefined;
       const dirs = org ? this.store.workspace.ensureAgentDirectories(org, agent) : undefined;
       const orgWorkspaceDir = this.store.orgWorkspaceRoot(agent.orgId);
@@ -14603,9 +14625,13 @@ export class AgentEngine {
     const firstPartnerTurn = false;
     // A result saved in an empty organization has no owner. Never borrow a
     // fallback partner from another workspace if the user later continues it.
-    const defaultOwnerId = matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent(matter.orgId).id;
-    if (explicitAssigneeAgentId && matter.orgId && this.store.workspace.findAgent(explicitAssigneeAgentId)?.orgId !== matter.orgId) {
-      throw new Error("请选择当前工作区的伙伴。");
+    const resolvedOwner = this.store.workspace.resolveAgent(matter.assigneeAgentId, matter.orgId);
+    const defaultOwnerId = resolvedOwner.id;
+    if (explicitAssigneeAgentId && matter.orgId) {
+      const explicitAgent = this.store.workspace.findAgent(explicitAssigneeAgentId);
+      if (explicitAgent && explicitAgent.orgId && explicitAgent.orgId !== matter.orgId) {
+        throw new Error("请选择当前工作区的伙伴。");
+      }
     }
     const intentText = withoutWorkbenchReference(rawInstruction);
     const isAutoFollowupTrigger = typeof triggerMeta?.triggerKind === "string" && (
@@ -15504,15 +15530,14 @@ export class AgentEngine {
       if (this.runningZeroTokenTaskIds.has(task.id)) continue;
       const channelId = task.channelId ?? DEFAULT_CHANNEL_ID;
       const channel = this.store.workspace.getChannel(channelId);
-      const fallbackPartnerId = task.orgId
-        ? this.store.workspace.findPrimaryPartner(task.orgId)?.id
-        : undefined;
-      const agentId = (task.assigneeAgentId && task.assigneeAgentId !== DEFAULT_AGENT_ID)
+      const effectiveOrgId = task.orgId ?? channel.orgId;
+      const preferredAgentId = (task.assigneeAgentId && task.assigneeAgentId !== DEFAULT_AGENT_ID)
         ? task.assigneeAgentId
         : (channel.primaryAgentId && channel.primaryAgentId !== DEFAULT_AGENT_ID)
           ? channel.primaryAgentId
-          : (fallbackPartnerId ?? task.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID);
-      const agent = this.store.workspace.getAgent(agentId);
+          : (task.assigneeAgentId ?? channel.primaryAgentId);
+      const agent = this.store.workspace.resolveAgent(preferredAgentId, effectiveOrgId);
+      const agentId = agent.id;
 
       // Scheduled tasks support dynamic Playbook resolution and 0-token Micro-Tool pipelines.
       let scheduledText = task.text;
@@ -15629,8 +15654,13 @@ export class AgentEngine {
         resolvedAgentId = [...matchedIds][0];
       }
     }
-    const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
-    const agent = this.store.workspace.getAgent(agentId);
+    const agent = this.store.workspace.resolveAgent(resolvedAgentId ?? channel.primaryAgentId, channel.orgId);
+    const agentId = agent.id;
+    if (channel.primaryAgentId && channel.primaryAgentId !== agentId && !this.store.workspace.findAgent(channel.primaryAgentId)) {
+      try {
+        this.store.workspace.updateChannel(channel.id, { primaryAgentId: agentId });
+      } catch { /* ignore non-fatal self-heal failure */ }
+    }
     const stickySession = this.store.workspace.getActiveSession(channel.id, agent.id, undefined);
     const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(
       agent,
@@ -17648,7 +17678,14 @@ export class AgentEngine {
   }
 
   private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<ConnectorTurnOutcome> {
-    const agent = this.store.workspace.getAgent(payload.agentId);
+    const channelOrgId = (() => {
+      try {
+        return this.store.workspace.getChannel(payload.channelId).orgId;
+      } catch {
+        return undefined;
+      }
+    })();
+    const agent = this.store.workspace.resolveAgent(payload.agentId, channelOrgId);
     if (!this.store.workspace.findProvider(agent.runtimeProviderId)) {
       return { replyText: undefined };
     }
@@ -19088,7 +19125,7 @@ export class AgentEngine {
           ...(interactivePi ? { piCommandPolicy: {
             // The picker can change between calls in a single long-running turn.
             mode: () => {
-              const agentMode = this.store.workspace.getAgent(agent.id).executionSafetyMode;
+              const agentMode = this.store.workspace.findResolvedAgent(agent.id, agent.orgId)?.executionSafetyMode ?? agent.executionSafetyMode;
               if (agentMode === "readonly") return "readonly";
               if (!backgroundTaskId) return requestedSafetyMode ?? agentMode ?? DEFAULT_EXECUTION_SAFETY_MODE;
               const liveTask = this.store.background.task(backgroundTaskId);
@@ -21570,7 +21607,7 @@ export class AgentEngine {
     }
 
     const sandboxAgent: AgentProfile = {
-      ...(existingAgent ?? this.store.workspace.getAgent(DEFAULT_AGENT_ID)),
+      ...(existingAgent ?? this.store.workspace.resolveAgent(undefined, this.store.workspace.getActiveOrganizationId())),
       id: existingAgent?.id ?? "sandbox:preview",
       name,
       systemPrompt,
@@ -23024,7 +23061,7 @@ export class AgentEngine {
     let agent: AgentProfile;
     let provider: RuntimeProviderRecord;
     try {
-      const persisted = this.store.workspace.getAgent(record.agentId);
+      const persisted = this.store.workspace.resolveAgent(record.agentId);
       const mode = persisted.executionSafetyMode === "readonly"
         ? "readonly"
         : (record.executionSafetyMode ?? (record.backgroundTaskId ? DEFAULT_EXECUTION_SAFETY_MODE : persisted.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE));

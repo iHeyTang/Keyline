@@ -74,7 +74,6 @@ function DeviceRow({ device, workstation, current, summary, actions }: {
           </span>
           <span>{formatPlatformLabel(device.platform)}</span>
           {summary?.activeOrgName && <span>{summary.activeOrgName}</span>}
-          {agentCount > 0 && <span>{tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}</span>}
           {!device.online && device.lastSeenAt > 0 && <span>{formatMobileTime(device.lastSeenAt)}</span>}
         </div>
         {workstation && summary && (

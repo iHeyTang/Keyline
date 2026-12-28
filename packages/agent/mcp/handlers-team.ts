@@ -288,12 +288,13 @@ export async function handleTeamMcpTool(
         const text = String(args.text ?? "").trim();
         if (!title || !text) throw new Error("任务标题和内容不能为空。");
         const channel = ws.getChannel(grant.channelId);
-        const assigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
-          ? args.assigneeAgentId.trim() : grant.agentId;
-        ws.getAgent(assigneeAgentId);
-        const reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+        const assigneeAgentId = ws.resolveAgent(
+          typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim() ? args.assigneeAgentId.trim() : grant.agentId,
+          channel.orgId ?? grant.agent.orgId,
+        ).id;
+        const rawReviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
           ? args.reviewerAgentId.trim() : undefined;
-        if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+        const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
         const task = ctx.store.createBackgroundTask({
           requestId: `mcp:${grant.runId}:${randomBytes(6).toString("hex")}`,
           title, text,
@@ -397,7 +398,7 @@ export async function handleTeamMcpTool(
         }
         const requestId = routing ? `chat-matter:${grant.runId}` : `matter:${grant.runId}:${randomBytes(6).toString("hex")}`;
         const receipt = (matter: ReturnType<AgentStore["createBackgroundTask"]>, reused = false) => {
-          const owner = ws.getAgent(matter.assigneeAgentId ?? grant.agentId);
+          const owner = ws.resolveAgent(matter.assigneeAgentId ?? grant.agentId, matter.orgId ?? grant.agent.orgId);
           return {
             matterId: matter.id,
             title: matter.title,
@@ -494,12 +495,13 @@ export async function handleTeamMcpTool(
           const title = String(step.title ?? "").trim();
           const text = String(step.text ?? "").trim();
           if (!key || !title || !text) throw new Error("每个子步骤必须包含 key、title 和 text。");
-          const assigneeAgentId = typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim()
-            ? step.assigneeAgentId.trim() : grant.agentId;
-          ws.getAgent(assigneeAgentId);
-          const reviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
+          const assigneeAgentId = ws.resolveAgent(
+            typeof step.assigneeAgentId === "string" && step.assigneeAgentId.trim() ? step.assigneeAgentId.trim() : grant.agentId,
+            matter.orgId ?? grant.agent.orgId,
+          ).id;
+          const rawReviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
             ? step.reviewerAgentId.trim() : undefined;
-          if (reviewerAgentId) ws.getAgent(reviewerAgentId);
+          const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
           const sub = ctx.store.createBackgroundTask({
             ...(matter.orgId ? { orgId: matter.orgId } : {}),
             ...(matter.projectId ? { projectId: matter.projectId } : {}),
@@ -1424,7 +1426,9 @@ export async function handleTeamMcpTool(
 
       case "team_upsert_agent": {
         const existingId = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
-        const existing = existingId ? ws.getAgent(existingId) : undefined;
+        const existing = existingId
+          ? (ws.findAgent(existingId) ?? ws.findPrimaryPartner(grant.agent.orgId))
+          : undefined;
         if (existing && grant.agent.orgId && existing.orgId && existing.orgId !== grant.agent.orgId) {
           throw new Error("不能跨组织修改其他组织的伙伴配置。");
         }

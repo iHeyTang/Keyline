@@ -442,26 +442,8 @@ export function PlaybookEditorModal({
 
           {showMore && (
             <div className="pp-project-advanced-body">
-              <div className="pp-auto-modal-grid">
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-agent">{tr("负责伙伴", "Partner")}</label>
-                  <CapsuleSelect
-                    id="pb-agent"
-                    className="pp-onboard-select"
-                    variant="compact"
-                    selectedLabel={selectedAgent ? selectedAgent.name : tr("跟随默认", "Default")}
-                    value={agentId}
-                    onChange={(e) => setAgentId(e.target.value)}
-                  >
-                    <option value="">{tr("跟随默认", "Default")}</option>
-                    {activeAgents.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </CapsuleSelect>
-                </div>
-
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label" htmlFor="pb-accepts">{tr("适用内容", "Input Type")}</label>
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="pb-accepts">{tr("适用内容", "Input Type")}</label>
                   <CapsuleSelect
                     id="pb-accepts"
                     className="pp-onboard-select"
@@ -476,7 +458,6 @@ export function PlaybookEditorModal({
                     <option value="file">{tr("文件（文档、表格、代码文件等）", "File (documents, spreadsheets, code, etc.)")}</option>
                     <option value="folder">{tr("文件夹（目录概览与任务处理）", "Folder (directory overview & tasks)")}</option>
                   </CapsuleSelect>
-                </div>
               </div>
 
               {acceptsInput === "file" && (
