@@ -304,3 +304,83 @@ test("quick_actions persists file acceptExtensions and folder acceptsInput clean
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("handleContextQuickRun runs in isolated temp cwd, omits partner persona bloat, and reuses configured system assistant runtime when vision-compatible", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-quick-lightweight-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const org = store.workspace.upsertOrganization({ name: "效率组" });
+  store.workspace.setActiveOrganizationId(org.id);
+  const heavyProvider = store.workspace.upsertProvider({
+    id: "rt:heavy-cli",
+    name: "Heavy CLI",
+    kind: "cli_process",
+    preset: "claude",
+    command: process.execPath,
+    available: true,
+  });
+  const lightProvider = store.workspace.upsertProvider({
+    id: "rt:light-aux",
+    name: "Light Aux",
+    kind: "cli_process",
+    preset: "gemini",
+    command: process.execPath,
+    config: { model: "gemini-2.5-flash" },
+    available: true,
+  });
+  const agent = store.workspace.upsertAgent({
+    orgId: org.id,
+    name: "总伙伴",
+    runtimeProviderId: heavyProvider.id,
+    systemPrompt: "SUPER_LONG_WORKSPACE_PERSONA_SHOULD_NOT_BE_INJECTED_IN_QUICK_RUN",
+    defaultCwd: dir,
+  });
+
+  const captured = [];
+  engine.adapterFor = () => ({
+    async run(request, emit) {
+      captured.push({
+        providerId: request.provider.id,
+        model: request.agent.runtimeOverride?.model,
+        cwd: request.cwd,
+        taskDir: request.taskDir,
+        systemContext: request.systemContext,
+        safetyMode: request.executionSafetyMode,
+        quickMode: request.quickMode,
+      });
+      emit({ type: "completed", finalText: "OK" });
+    },
+  });
+
+  // 1. Default (no explicit system assistant): uses primary partner provider, isolated temp cwd, readonly, no persona bloat
+  await engine.handle("context_quick_run", { actionId: "translate", orgId: org.id, text: "Hello" });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].providerId, heavyProvider.id);
+  assert.equal(captured[0].cwd, captured[0].taskDir, "quick run must use isolated empty temp dir instead of workspace cwd");
+  assert.notEqual(captured[0].cwd, dir);
+  assert.equal(captured[0].safetyMode, "readonly");
+  assert.equal(captured[0].quickMode, true);
+  assert.equal(captured[0].systemContext.includes("SUPER_LONG_WORKSPACE_PERSONA"), false);
+
+  // 2. Explicitly configured system assistant lightweight model is automatically reused for text quick actions
+  engine.handle("system_assistant_settings_update", {
+    providerId: lightProvider.id,
+    model: "deepseek-chat",
+  });
+  await engine.handle("context_quick_run", { actionId: "polish", orgId: org.id, text: "润色一下" });
+  assert.equal(captured.length, 2);
+  assert.equal(captured[1].providerId, lightProvider.id);
+  assert.equal(captured[1].model, "deepseek-chat");
+
+  // 3. When image input is sent and system assistant model is text-only (deepseek-chat), falls back to primary partner
+  await engine.handle("context_quick_run", {
+    actionId: "explain_image",
+    orgId: org.id,
+    images: [{ name: "shot.png", mime: "image/png", base64: "iVBORw0KGgo=" }],
+  });
+  assert.equal(captured.length, 3);
+  assert.equal(captured[2].providerId, heavyProvider.id);
+});

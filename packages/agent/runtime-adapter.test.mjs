@@ -3312,3 +3312,67 @@ console.log(JSON.stringify({ argv: process.argv.slice(2) }));
   assert.equal(argvRo.includes(larkConfigDir), false, "readonly mode must exclude request.extraWritableDirs");
   assert.equal(argvRo.includes(larkTokenDir), false, "readonly mode must exclude request.extraWritableDirs");
 });
+
+test("buildCliProcessArgs applies stripped-down lightweight flags in quickMode for Claude, Codex, and Agy (OAuth-safe)", () => {
+  // 1. Claude text quickMode: replaces system prompt, disables built-in tools & external MCP checks, skips session persistence & project settings, omits plan mode
+  const claudeTextArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/claude",
+    provider: { preset: "claude", command: "/opt/homebrew/bin/claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    appendSystemPrompt: "你是翻译助手",
+    safetyMode: "readonly",
+    quickMode: true,
+  });
+  assert.ok(claudeTextArgs.includes("--system-prompt"));
+  assert.equal(claudeTextArgs.includes("--append-system-prompt"), false);
+  assert.equal(claudeTextArgs.includes("--permission-mode"), false, "quickMode must not enter plan mode");
+  assert.equal(claudeTextArgs.includes("--bare"), false, "quickMode must stay OAuth-compatible and avoid --bare");
+  assert.ok(claudeTextArgs.includes("--strict-mcp-config"));
+  assert.ok(claudeTextArgs.includes("--no-session-persistence"));
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--setting-sources") + 1], "user");
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--tools") + 1], "");
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--effort") + 1], "low");
+
+  // 2. Claude image quickMode: enables Read tool so Claude can inspect the staged image file
+  const claudeImageArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/claude",
+    provider: { preset: "claude", command: "/opt/homebrew/bin/claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    appendSystemPrompt: "提取文字",
+    inlineImages: [{ name: "shot.png", mimeType: "image/png", base64: "AA==", filePath: "/tmp/shot.png" }],
+    safetyMode: "readonly",
+    quickMode: true,
+  });
+  assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--tools") + 1], "Read");
+  assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--allowedTools") + 1], "Read");
+
+  // 3. Agy quickMode: uses --effort none + --disable-slash-commands
+  const agyQuickArgs = buildCliProcessArgs({
+    executable: "/Users/test/.local/bin/agy",
+    provider: { preset: "agy", command: "agy" },
+    cfg: BUILTIN_CLI_PRESETS.agy.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    quickMode: true,
+  });
+  assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "none");
+  assert.ok(agyQuickArgs.includes("--disable-slash-commands"));
+
+  // 4. Codex exec quickMode: disables web search, reasoning summary, and persists nothing (--ephemeral)
+  const codexQuickArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    quickMode: true,
+  });
+  assert.ok(codexQuickArgs.includes('model_reasoning_effort="low"'));
+  assert.ok(codexQuickArgs.includes('model_reasoning_summary="none"'));
+  assert.ok(codexQuickArgs.includes('web_search="disabled"'));
+  assert.ok(codexQuickArgs.includes("--ephemeral"));
+});

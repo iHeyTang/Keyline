@@ -61,6 +61,7 @@ import { inspectCodeBuddy, readLocalCodeBuddyAuthStatus } from "./codebuddy-cont
 import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { isMacOsSandboxAvailable, wrapCommandWithOsSandbox, type MacOsSeatbeltProfileOptions, type OsSandboxSettings } from "./os-sandbox.ts";
 import { resolveRuntimeHostProfile } from "./runtime-host-profile.ts";
+import { resolveQuickHttpTarget, runQuickHttpCompletion } from "./quick-http-llm.ts";
 
 export type {
   RuntimePermissionCallback,
@@ -1877,6 +1878,114 @@ export function prepareCliMcpInjectionEnv(params: {
   return {};
 }
 
+export interface ClaudeQuickCliFlags {
+  systemPrompt: boolean;
+  tools: boolean;
+  strictMcpConfig: boolean;
+  settingSources: boolean;
+  noSessionPersistence: boolean;
+}
+
+export interface CodexQuickCliFlags {
+  ephemeral: boolean;
+  noReadMemories: boolean;
+  noSubagents: boolean;
+  ignoreRules: boolean;
+}
+
+const DEFAULT_CLAUDE_QUICK_FLAGS: ClaudeQuickCliFlags = {
+  systemPrompt: true,
+  tools: true,
+  strictMcpConfig: true,
+  settingSources: true,
+  noSessionPersistence: true,
+};
+
+const EMPTY_CLAUDE_QUICK_FLAGS: ClaudeQuickCliFlags = {
+  systemPrompt: false,
+  tools: false,
+  strictMcpConfig: false,
+  settingSources: false,
+  noSessionPersistence: false,
+};
+
+const DEFAULT_CODEX_QUICK_FLAGS: CodexQuickCliFlags = {
+  ephemeral: true,
+  noReadMemories: false,
+  noSubagents: false,
+  ignoreRules: false,
+};
+
+const EMPTY_CODEX_QUICK_FLAGS: CodexQuickCliFlags = {
+  ephemeral: false,
+  noReadMemories: false,
+  noSubagents: false,
+  ignoreRules: false,
+};
+
+const claudeQuickFlagsCache = new Map<string, ClaudeQuickCliFlags>();
+const codexQuickFlagsCache = new Map<string, CodexQuickCliFlags>();
+
+export function clearQuickCliFlagsCache(): void {
+  claudeQuickFlagsCache.clear();
+  codexQuickFlagsCache.clear();
+}
+
+export function detectClaudeQuickFlags(executable: string): ClaudeQuickCliFlags {
+  const cached = claudeQuickFlagsCache.get(executable);
+  if (cached) return cached;
+  const plan = runtimeCommand(executable, ["--help"]);
+  const res = spawnSync(plan.executable, plan.args, {
+    timeout: 2_000,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: extendedEnv({}),
+  });
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    || res.signal === "SIGTERM";
+  const helpText = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  const flags: ClaudeQuickCliFlags = (res.status === 0 && helpText.trim())
+    ? {
+        systemPrompt: /(?:^|\s)--system-prompt(?:\s|,|=|$)/.test(helpText),
+        tools: /(?:^|\s)--tools(?:\s|,|=|$)/.test(helpText),
+        strictMcpConfig: /(?:^|\s)--strict-mcp-config(?:\s|,|=|$)/.test(helpText),
+        settingSources: /(?:^|\s)--setting-sources(?:\s|,|=|$)/.test(helpText),
+        noSessionPersistence: /(?:^|\s)--no-session-persistence(?:\s|,|=|$)/.test(helpText),
+      }
+    : EMPTY_CLAUDE_QUICK_FLAGS;
+  if (!timedOut) {
+    claudeQuickFlagsCache.set(executable, flags);
+  }
+  return flags;
+}
+
+export function detectCodexQuickFlags(executable: string): CodexQuickCliFlags {
+  const cached = codexQuickFlagsCache.get(executable);
+  if (cached) return cached;
+  const plan = runtimeCommand(executable, ["exec", "--help"]);
+  const res = spawnSync(plan.executable, plan.args, {
+    timeout: 2_000,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: extendedEnv({}),
+  });
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    || res.signal === "SIGTERM";
+  const helpText = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  const flags: CodexQuickCliFlags = (res.status === 0 && helpText.trim())
+    ? {
+        ephemeral: /(?:^|\s)--ephemeral(?:\s|,|=|$)/.test(helpText),
+        noReadMemories: /(?:^|\s)--no-read-memories(?:\s|,|=|$)/.test(helpText),
+        noSubagents: /(?:^|\s)--no-subagents(?:\s|,|=|$)/.test(helpText),
+        ignoreRules: /(?:^|\s)--ignore-rules(?:\s|,|=|$)/.test(helpText),
+      }
+    : EMPTY_CODEX_QUICK_FLAGS;
+  if (!timedOut) {
+    codexQuickFlagsCache.set(executable, flags);
+  }
+  return flags;
+}
+
 export function buildCliProcessArgs(params: {
   executable: string;
   provider: Pick<RuntimeProviderRecord, "preset" | "command">;
@@ -1893,11 +2002,13 @@ export function buildCliProcessArgs(params: {
   safetyMode?: ExecutionSafetyMode;
   quickMode?: boolean;
   reasoningEffort?: ReasoningEffortLevel;
+  claudeQuickFlags?: ClaudeQuickCliFlags;
+  codexQuickFlags?: CodexQuickCliFlags;
 }): string[] {
   const {
     executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers,
     dshPatchPath, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode, quickMode,
-    reasoningEffort,
+    reasoningEffort, claudeQuickFlags, codexQuickFlags,
   } = params;
   const effectiveReasoningEffort = quickMode
     ? ("low" as const)
@@ -1978,6 +2089,27 @@ export function buildCliProcessArgs(params: {
     if (effectiveReasoningEffort && !args.some((a) => a.includes("model_reasoning_effort"))) {
       const codexEffort = effectiveReasoningEffort === "off" ? "minimal" : effectiveReasoningEffort;
       codexOptions.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
+    }
+    if (quickMode) {
+      const effectiveCodexQuickFlags = codexQuickFlags ?? DEFAULT_CODEX_QUICK_FLAGS;
+      if (!args.some((a) => a.includes("model_reasoning_summary"))) {
+        codexOptions.push("-c", 'model_reasoning_summary="none"');
+      }
+      if (!args.some((a) => a.includes("web_search"))) {
+        codexOptions.push("-c", 'web_search="disabled"');
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.ephemeral && !args.includes("--ephemeral")) {
+        codexOptions.push("--ephemeral");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.noReadMemories && !args.includes("--no-read-memories")) {
+        codexOptions.push("--no-read-memories");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.noSubagents && !args.includes("--no-subagents")) {
+        codexOptions.push("--no-subagents");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.ignoreRules && !args.includes("--ignore-rules")) {
+        codexOptions.push("--ignore-rules");
+      }
     }
     if (safetyMode) {
       const hasSandbox = args.includes("-s") || args.includes("--sandbox") || args.includes("--full-auto");
@@ -2080,7 +2212,9 @@ export function buildCliProcessArgs(params: {
     }
     if (effectiveReasoningEffort) {
       if (!args.includes("--effort") && !args.some((a) => a.startsWith("--effort="))) {
-        const agyEffort = effectiveReasoningEffort === "off" ? "none" : effectiveReasoningEffort;
+        const agyEffort = quickMode && !reasoningEffort
+          ? "none"
+          : (effectiveReasoningEffort === "off" ? "none" : effectiveReasoningEffort);
         args.push("--effort", agyEffort);
       }
     }
@@ -2118,6 +2252,13 @@ export function buildCliProcessArgs(params: {
   }
 
   const isClaudeCli = provider.preset === "claude" || exeName === "claude";
+  const effectiveClaudeQuickFlags = claudeQuickFlags ?? DEFAULT_CLAUDE_QUICK_FLAGS;
+  const isLightweightClaudeQuick = Boolean(
+    isClaudeCli
+    && quickMode
+    && !mcpEndpoint
+    && !extraMcpServers?.length,
+  );
   if (mcpEndpoint) {
     if (cfg.mcpInjectMode === "claude_config" && existsSync(mcpEndpoint.configFilePath)) {
       args.push("--mcp-config", mcpEndpoint.configFilePath);
@@ -2163,7 +2304,7 @@ export function buildCliProcessArgs(params: {
         args.push("--mcp-config", mcpEndpoint.configFilePath);
       }
     }
-  } else if (isClaudeCli && safetyMode) {
+  } else if (isClaudeCli && safetyMode && !isLightweightClaudeQuick) {
     const hasPermissionOverride = args.some((a) => (
       a === "--allowedTools"
       || a === "--allowed-tools"
@@ -2196,7 +2337,28 @@ export function buildCliProcessArgs(params: {
       || a === "--system-prompt-file"
     ));
     if (!hasSystemPromptFlag) {
-      args.push("--append-system-prompt", appendSystemPrompt.trim());
+      args.push(
+        isLightweightClaudeQuick && effectiveClaudeQuickFlags.systemPrompt
+          ? "--system-prompt"
+          : "--append-system-prompt",
+        appendSystemPrompt.trim(),
+      );
+    }
+  }
+
+  if (isLightweightClaudeQuick) {
+    if (effectiveClaudeQuickFlags.noSessionPersistence && !args.includes("--no-session-persistence")) {
+      args.push("--no-session-persistence");
+    }
+    if (effectiveClaudeQuickFlags.settingSources && !args.includes("--setting-sources")) {
+      // Load user-level settings (~/.claude/settings.json) while skipping project/local CLAUDE.md and hooks.
+      args.push("--setting-sources", "user");
+    }
+    if (effectiveClaudeQuickFlags.strictMcpConfig && !args.includes("--strict-mcp-config")) {
+      args.push("--strict-mcp-config");
+    }
+    if (effectiveClaudeQuickFlags.tools && !args.includes("--tools")) {
+      args.push("--tools", inlineImages?.length ? "Read" : "");
     }
   }
 
@@ -2822,6 +2984,27 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(request.provider.config as CliProcessConfig),
       ...((request.agent.runtimeOverride ?? {}) as CliProcessConfig),
     };
+
+    // Transparent direct-HTTP fast path for tool-free quickMode runs on slots that have
+    // explicit API keys configured in `provider.config.env`. Skips CLI subprocess cold
+    // startup and coding-agent tool prompts; silently falls back to CLI on proxy mismatch.
+    if (
+      request.quickMode
+      && !request.mcpEndpoint
+      && !request.resumeSessionId
+      && request.attachments.length === 0
+    ) {
+      const httpTarget = resolveQuickHttpTarget(request.provider, cfg.model, request.extraEnv);
+      if (httpTarget) {
+        const outcome = await runQuickHttpCompletion(httpTarget, request, emit);
+        if (outcome.status === "completed") return;
+        if (outcome.status === "failed") {
+          emit({ type: "failed", error: outcome.error });
+          return;
+        }
+      }
+    }
+
     const rawCommand = request.provider.command?.trim();
     if (!rawCommand) throw new Error("本地 CLI 执行器未配置命令。");
     const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
@@ -3031,6 +3214,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
+    const claudeQuickFlags = isClaude && request.quickMode ? detectClaudeQuickFlags(executable) : undefined;
+    const codexQuickFlags = isCodex && request.quickMode ? detectCodexQuickFlags(executable) : undefined;
     const buildArgs = () => buildCliProcessArgs({
       executable,
       provider: request.provider,
@@ -3047,6 +3232,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),
       ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
+      ...(claudeQuickFlags ? { claudeQuickFlags } : {}),
+      ...(codexQuickFlags ? { codexQuickFlags } : {}),
     });
     let args = buildArgs();
 

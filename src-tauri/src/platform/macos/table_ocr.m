@@ -88,3 +88,41 @@ char *keyline_table_ocr(const uint8_t *bytes, size_t len, size_t page) {
         }
     }
 }
+
+char *keyline_quick_ocr(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        if (!len || !bytes) return NULL;
+        @try {
+            NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:len freeWhenDone:NO];
+            CGImageRef image = keyline_table_page(data, 0);
+            if (!image) return NULL;
+            size_t width = CGImageGetWidth(image);
+            size_t height = CGImageGetHeight(image);
+            VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+            CGImageRelease(image);
+            VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+            request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+            request.recognitionLanguages = @[@"zh-Hans", @"zh-Hant", @"en-US", @"ja-JP", @"ko-KR"];
+            request.usesLanguageCorrection = YES;
+            if (@available(macOS 13.0, *)) {
+                if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)]) {
+                    request.automaticallyDetectsLanguage = YES;
+                }
+            }
+            if (![handler performRequests:@[request] error:NULL] || request.results.count > 10000) return NULL;
+            NSMutableArray *boxes = [NSMutableArray array];
+            for (VNRecognizedTextObservation *observation in request.results) {
+                VNRecognizedText *candidate = [observation topCandidates:1].firstObject;
+                if (candidate.string.length == 0) continue;
+                CGRect r = observation.boundingBox;
+                [boxes addObject:@{@"text": candidate.string, @"x": @(r.origin.x * width),
+                    @"y": @(r.origin.y * height), @"width": @(r.size.width * width), @"height": @(r.size.height * height)}];
+            }
+            NSData *json = [NSJSONSerialization dataWithJSONObject:boxes options:0 error:NULL];
+            if (!json || json.length > 4 * 1024 * 1024) return NULL;
+            return strndup(json.bytes, json.length);
+        } @catch (NSException *exception) {
+            return NULL;
+        }
+    }
+}

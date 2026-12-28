@@ -16,13 +16,14 @@ export type InlineContextActionId =
   | "summarize_folder"
   | "to_task"
   | `playbook:${string}`
+  | `transform:${string}`
   | `microtool:${string}`;
 
 export interface InlineContextQuickAction {
   id: InlineContextActionId;
   label: string;
   replaceable: boolean;
-  kind: "inline_ai" | "playbook_ai" | "background_task";
+  kind: "inline_ai" | "playbook_ai" | "local_transform" | "background_task";
   playbook?: QuickAction;
 }
 
@@ -43,7 +44,7 @@ export interface InlineContextSelectionOptions {
 
 type BaseInlineContextActionId = Exclude<
   InlineContextActionId,
-  `playbook:${string}` | `microtool:${string}`
+  `playbook:${string}` | `transform:${string}` | `microtool:${string}`
 >;
 
 function getActionDef(id: BaseInlineContextActionId): InlineContextQuickAction {
@@ -157,10 +158,39 @@ function resolveUnifiedBaseActions(
   return resolved;
 }
 
+function matchesLocalTransformInput(
+  pb: QuickAction,
+  selectedText: string,
+): boolean {
+  if (!pb.transform || !selectedText) return false;
+  switch (pb.transform) {
+    case "json_format":
+    case "json_minify": {
+      const trimmed = selectedText.trim();
+      if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) return false;
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Boolean(parsed && typeof parsed === "object");
+      } catch {
+        return false;
+      }
+    }
+    case "url_decode":
+      return /%[0-9a-f]{2}/i.test(selectedText);
+    case "url_encode":
+      return !pb.isBuiltin || /^https?:\/\/\S+$/i.test(selectedText.trim());
+    case "strip_formatting":
+      return !pb.isBuiltin || /\r|[\u200B-\u200D\uFEFF]|[ \t]+\n|\n{3,}/.test(selectedText);
+    default:
+      return false;
+  }
+}
+
 export function buildContextPlaybookActions(
   playbooks: readonly QuickAction[] | undefined,
   opts: {
     hasText: boolean;
+    selectedText?: string;
     hasImage: boolean;
     hasFiles: boolean;
     hasFolders?: boolean;
@@ -178,12 +208,30 @@ export function buildContextPlaybookActions(
   const hasAppCtx = Boolean(opts.appName || opts.appId || opts.pageUrl);
   const projectMatched: InlineContextQuickAction[] = [];
   const globalMatched: InlineContextQuickAction[] = [];
+  const transformMatched: InlineContextQuickAction[] = [];
 
   for (const pb of playbooks) {
-    if (pb.isBuiltin || pb.kind !== "agent_prompt" || !isQuickActionVisibleInFlash(pb) || !pb.promptTemplate?.trim()) continue;
+    if (!isQuickActionVisibleInFlash(pb)) continue;
     if (hasAppCtx && !matchesAppAndUrlRules({ apps: pb.matchApps, urlPatterns: pb.matchUrlPatterns }, opts)) {
       continue;
     }
+
+    if (pb.kind === "transform_copy" && pb.transform) {
+      if (!opts.hasText || !opts.selectedText) continue;
+      if (!matchesLocalTransformInput(pb, opts.selectedText)) continue;
+      if (transformMatched.length < 2) {
+        transformMatched.push({
+          id: `transform:${pb.id}`,
+          label: pb.title.trim() || tr("本地转换", "Local Transform"),
+          replaceable: true,
+          kind: "local_transform",
+          playbook: pb,
+        });
+      }
+      continue;
+    }
+
+    if (pb.isBuiltin || pb.kind !== "agent_prompt" || !pb.promptTemplate?.trim()) continue;
     const accepts = pb.acceptsInput ?? "any";
     if (accepts === "text" && !opts.hasText) continue;
     if (accepts === "image" && !opts.hasImage) continue;
@@ -196,7 +244,7 @@ export function buildContextPlaybookActions(
     const action: InlineContextQuickAction = {
       id: `playbook:${pb.id}`,
       label: pb.title.trim() || pb.slashSlug || tr("快捷指令", "Quick Action"),
-      replaceable: opts.hasText,
+      replaceable: opts.hasText && pb.defaultMode !== "task",
       kind: "playbook_ai",
       playbook: pb,
     };
@@ -206,10 +254,10 @@ export function buildContextPlaybookActions(
       if (globalMatched.length < 3) globalMatched.push(action);
     }
   }
-  if (projectMatched.length > 0) {
-    return [...projectMatched, ...globalMatched.slice(0, Math.max(1, 4 - projectMatched.length))];
-  }
-  return globalMatched.slice(0, 3);
+  const promptActions = projectMatched.length > 0
+    ? [...projectMatched, ...globalMatched.slice(0, Math.max(1, 4 - projectMatched.length))]
+    : globalMatched.slice(0, 3);
+  return [...transformMatched, ...promptActions];
 }
 
 export function selectInlineContextActions(
@@ -226,6 +274,7 @@ export function selectInlineContextActions(
 
   const playbookActions = buildContextPlaybookActions(options?.playbooks, {
     hasText,
+    selectedText: selectedText ?? undefined,
     hasImage,
     hasFiles,
     hasFolders,
