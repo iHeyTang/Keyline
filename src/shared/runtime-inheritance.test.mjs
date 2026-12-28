@@ -150,11 +150,22 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(partnerSettingsSrc, /onOpenRuntimeSettings/);
   assert.match(partnerSettingsSrc, /前往执行引擎设置修改/);
 
-  // Reply attribution badge + one-click re-answer + switch divider
+  // Reply attribution corner avatar badge + one-click re-answer + switch divider (no partner name clutter)
+  const chatTurnSrc = readFileSync(new URL("../panels/ChatTurnRow.tsx", import.meta.url), "utf8");
+  const firstCardSrc = readFileSync(new URL("../panels/FirstPartnerCard.tsx", import.meta.url), "utf8");
+  const avatarCss = readFileSync(new URL("../panels/partner-avatar.css", import.meta.url), "utf8");
   assert.match(badgeSrc, /换引擎重答本轮/);
+  assert.match(badgeSrc, /export function TurnAvatarWithEngine/);
   assert.match(badgeSrc, /export function EngineSwitchDivider/);
+  assert.match(xraySrc, /<TurnAvatarWithEngine\b/);
   assert.match(xraySrc, /<TurnRuntimeBadge\b/);
   assert.match(xraySrc, /<EngineSwitchDivider\b/);
+  assert.doesNotMatch(xraySrc, /<strong className="pp-assistant-name">/);
+  assert.match(chatTurnSrc, /<TurnAvatarWithEngine\b/);
+  assert.doesNotMatch(partnerSettingsSrc, /id="partner-name"/);
+  assert.doesNotMatch(firstCardSrc, /id="first-partner-name"/);
+  assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*background:\s*transparent/);
+  assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*border:\s*0/);
 
   // Mobile runtime selection & attribution
   assert.match(mobileNewTaskSrc, /selectedRuntimeProviderId/);

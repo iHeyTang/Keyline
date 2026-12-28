@@ -1045,39 +1045,6 @@ export function FirstAgentOnboardingStage({
 
           <form className="pp-onboard-form" onSubmit={handleFormSubmit}>
             <div className="pp-onboard-field">
-              <label className="pp-onboard-label" htmlFor="pp-first-agent-name">
-                {tr("称呼", "Name")}
-              </label>
-              <div className="pp-onboard-identity-row">
-                <Tooltip content={tr("点击切换头像颜色", "Click to cycle avatar color")} placement="down" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-org-badge-picker"
-                    style={{ background: color }}
-                    aria-label={tr("切换伙伴颜色", "Cycle Partner color")}
-                    onClick={() => {
-                      const idx = ORG_COLORS.findIndex((c) => c.hex === color);
-                      setColor(ORG_COLORS[(idx + 1) % ORG_COLORS.length]!.hex);
-                    }}
-                  >
-                    {orgMonogram(name || "A")}
-                  </button>
-                )} />
-                <input
-                  id="pp-first-agent-name"
-                  ref={nameRef}
-                  type="text"
-                  className="pp-onboard-input pp-onboard-input-lg"
-                  value={name}
-                  maxLength={80}
-                  placeholder={tr("例如：幕僚长、大管家、阿福、贾维斯", "e.g. Chief of Staff, Head Steward, Alfred, Jarvis")}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="pp-onboard-field">
               <label className="pp-onboard-label" htmlFor="pp-first-agent-desc">
                 {tr("定位与专长", "Role & specialty")}
                 <span className="pp-onboard-optional">{tr("伙伴定位参考", "Partner focus")}</span>

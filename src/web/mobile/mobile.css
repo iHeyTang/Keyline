@@ -1506,6 +1506,30 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text-2);
 }
 
+.m-avatar-engine-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.m-avatar-engine-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--m-bg, #fff);
+  border: 1px solid var(--m-hairline, rgb(0 0 0 / 10%));
+  box-shadow: 0 0 0 1.5px var(--m-bg, #fff), 0 1px 2px rgb(0 0 0 / 12%);
+}
+
 .m-msg-meta strong {
   color: var(--m-text);
   font-weight: 560;
