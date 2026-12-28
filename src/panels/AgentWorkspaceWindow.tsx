@@ -29,7 +29,7 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
   MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization, PlatformEndpoint,
-  PartnerCreationAction, QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
+  PartnerCreationAction, QuickAction, QuickActionRunMode, ReasoningEffortLevel, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -142,10 +142,13 @@ import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
 import { useTaskProjectDrag } from "./useTaskProjectDrag";
 import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-model";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
-import { isKeylineRuntime, providerDisplayLabel } from "./runtime-provider-picker";
+import { isExternalRuntimeProvider, isKeylineRuntime, providerDisplayLabel } from "./runtime-provider-picker";
+import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { newestPartnerTask } from "./partner-creation-navigation";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
+import { resolveRuntimeInheritance, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import {
   countPendingChatApprovalsByChannel,
   formatApprovalDisplayTitle,
@@ -839,8 +842,13 @@ export function AgentWorkspaceWindow({
     matterId: string; documentId?: string; artifactId?: string;
   } | null>(null);
   const [newTaskSafetyOverride, setNewTaskSafetyOverride] = useState<ExecutionSafetyMode | null>(null);
+  const [newTaskRuntimeOverride, setNewTaskRuntimeOverride] = useState<RuntimeSelectionValue | null>(null);
+  const [chatRuntimeOverride, setChatRuntimeOverride] = useState<RuntimeSelectionValue | null>(null);
   const [optimisticTaskSafetyOverrides, setOptimisticTaskSafetyOverrides] = useState<
     Record<string, ExecutionSafetyMode | null>
+  >({});
+  const [optimisticTaskRuntimeOverrides, setOptimisticTaskRuntimeOverrides] = useState<
+    Record<string, RuntimeSelectionValue | null>
   >({});
 
   const resolveTaskSafetyOverride = useCallback((
@@ -852,6 +860,24 @@ export function AgentWorkspaceWindow({
     }
     return matter?.task.executionSafetyMode ?? null;
   }, [optimisticTaskSafetyOverrides]);
+
+  const resolveTaskRuntimeOverride = useCallback((
+    targetTaskId: string,
+    matter?: MatterSummary,
+  ): RuntimeSelectionValue | null => {
+    if (Object.prototype.hasOwnProperty.call(optimisticTaskRuntimeOverrides, targetTaskId)) {
+      return optimisticTaskRuntimeOverrides[targetTaskId] ?? null;
+    }
+    if (!matter) return null;
+    if (!matter.task.runtimeProviderId && !matter.task.runtimeModel && !matter.task.reasoningEffort) {
+      return null;
+    }
+    return {
+      runtimeProviderId: matter.task.runtimeProviderId ?? null,
+      runtimeModel: matter.task.runtimeModel ?? null,
+      reasoningEffort: matter.task.reasoningEffort ?? null,
+    };
+  }, [optimisticTaskRuntimeOverrides]);
 
   // Partner configuration panel (edit active partner or create new partner) + Top-Level Chief Popover
   const [chiefPopoverOpen, setChiefPopoverOpen] = useState(false);
@@ -1026,6 +1052,9 @@ export function AgentWorkspaceWindow({
   } = useIsolatedAgentDraft(undefined, undefined, taskDraftPersistenceKey);
   const [taskProjectId, setTaskProjectId] = useState("");
   const [schedProjectId, setSchedProjectId] = useState("");
+  const [schedRuntimeProviderId, setSchedRuntimeProviderId] = useState("");
+  const [schedRuntimeModel, setSchedRuntimeModel] = useState("");
+  const [schedReasoningEffort, setSchedReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [watchProjectId, setWatchProjectId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
@@ -2447,9 +2476,13 @@ export function AgentWorkspaceWindow({
       ? rawMentions.filter((token) => Boolean(resolveMentionToken(knownAgents, token)))
       : rawMentions;
     const runtimeOverrideForTurn =
-      singleTurnRuntimeOverride?.channelId === targetChannelId
+      (singleTurnRuntimeOverride?.channelId === targetChannelId
         ? singleTurnRuntimeOverride.providerId
-        : undefined;
+        : undefined)
+      || chatRuntimeOverride?.runtimeProviderId
+      || undefined;
+    const runtimeModelForTurn = chatRuntimeOverride?.runtimeModel?.trim() || undefined;
+    const reasoningEffortForTurn = chatRuntimeOverride?.reasoningEffort || undefined;
     try {
       const [attachments, message] = await Promise.all([
         encodeDraftAttachments(payload.attachments),
@@ -2463,9 +2496,11 @@ export function AgentWorkspaceWindow({
           channelId: targetChannelId,
           mentions,
           ...(runtimeOverrideForTurn ? { runtimeProviderId: runtimeOverrideForTurn } : {}),
+          ...(runtimeModelForTurn ? { runtimeModel: runtimeModelForTurn } : {}),
+          ...(reasoningEffortForTurn ? { reasoningEffort: reasoningEffortForTurn } : {}),
         },
       });
-      if (runtimeOverrideForTurn) {
+      if (singleTurnRuntimeOverride?.channelId === targetChannelId) {
         setSingleTurnRuntimeOverride(null);
       }
       if (continuationOrg.current === activeOrgId && continuationChannel.current === targetChannelId) {
@@ -2486,6 +2521,7 @@ export function AgentWorkspaceWindow({
     loadBundle,
     primaryAgent?.id,
     singleTurnRuntimeOverride,
+    chatRuntimeOverride,
   ]);
 
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
@@ -4539,6 +4575,56 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle]);
 
+  const handleSetMatterRuntime = useCallback(async (
+    matterId: string,
+    nextRuntime: RuntimeSelectionValue | null,
+  ) => {
+    setError("");
+    const normalized: RuntimeSelectionValue | null = nextRuntime && (
+      nextRuntime.runtimeProviderId || nextRuntime.runtimeModel || nextRuntime.reasoningEffort
+    )
+      ? {
+          runtimeProviderId: nextRuntime.runtimeProviderId ?? null,
+          runtimeModel: nextRuntime.runtimeModel ?? null,
+          reasoningEffort: nextRuntime.reasoningEffort ?? null,
+        }
+      : null;
+    setOptimisticTaskRuntimeOverrides((prev) => ({ ...prev, [matterId]: normalized }));
+    try {
+      const updated = await workspaceRpc<MatterSummary>("matter_set_runtime", {
+        taskId: matterId,
+        runtimeProviderId: normalized?.runtimeProviderId ?? null,
+        runtimeModel: normalized?.runtimeModel ?? null,
+        reasoningEffort: normalized?.reasoningEffort ?? null,
+      });
+      setXrayByMatter((prev) => {
+        const next = { ...prev };
+        for (const key of [matterId, updated.task.id]) {
+          const existing = next[key];
+          if (existing) {
+            next[key] = { ...existing, matter: updated };
+          }
+        }
+        return next;
+      });
+      await loadBundle();
+      setOptimisticTaskRuntimeOverrides((prev) => {
+        if (prev[matterId] !== normalized) return prev;
+        const next = { ...prev };
+        delete next[matterId];
+        return next;
+      });
+    } catch (failure) {
+      setOptimisticTaskRuntimeOverrides((prev) => {
+        if (prev[matterId] !== normalized) return prev;
+        const next = { ...prev };
+        delete next[matterId];
+        return next;
+      });
+      setError(errorText(failure));
+    }
+  }, [loadBundle]);
+
   const handleInstructMatter = async (
     rootTaskId: string,
     instruction: string,
@@ -4552,6 +4638,8 @@ export function AgentWorkspaceWindow({
       const priorState = priorMatter ? resolveMatterInteractionState(priorMatter) : null;
       const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
       const hasOptimisticSafety = Object.prototype.hasOwnProperty.call(optimisticTaskSafetyOverrides, rootTaskId);
+      const hasOptimisticRuntime = Object.prototype.hasOwnProperty.call(optimisticTaskRuntimeOverrides, rootTaskId);
+      const pendingRuntime = hasOptimisticRuntime ? optimisticTaskRuntimeOverrides[rootTaskId] : undefined;
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         threadPage: {},
         taskId: rootTaskId,
@@ -4561,6 +4649,11 @@ export function AgentWorkspaceWindow({
         ...(options?.skipMentionFanout ? { skipMentionFanout: true } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
+        ...(hasOptimisticRuntime ? {
+          runtimeProviderId: pendingRuntime?.runtimeProviderId ?? null,
+          runtimeModel: pendingRuntime?.runtimeModel ?? null,
+          reasoningEffort: pendingRuntime?.reasoningEffort ?? null,
+        } : {}),
       });
       applyMatterUpdate(rootTaskId, xray);
       dismissPetBubbles({ taskId: rootTaskId });
@@ -5522,6 +5615,9 @@ export function AgentWorkspaceWindow({
         ? taskProjectFilter
         : "";
     setSchedProjectId(inheritedProjectId);
+    setSchedRuntimeProviderId("");
+    setSchedRuntimeModel("");
+    setSchedReasoningEffort("");
     setSchedAgentId(agentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setSchedPlaybookId("");
     setSchedToolId("");
@@ -5563,6 +5659,9 @@ export function AgentWorkspaceWindow({
     setSchedText(text);
     setSchedTiming(scheduleToDraftTiming(schedule));
     setSchedProjectId(schedule.projectId ?? "");
+    setSchedRuntimeProviderId(schedule.runtimeProviderId ?? "");
+    setSchedRuntimeModel(schedule.runtimeModel ?? "");
+    setSchedReasoningEffort(schedule.reasoningEffort ?? "");
     // A removed partner needs an explicit replacement. Never silently redirect a saved rule.
     setSchedAgentId(agentId);
     setSchedPlaybookId(schedule.playbookId ?? "");
@@ -5573,7 +5672,7 @@ export function AgentWorkspaceWindow({
     setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
     setSchedNotifyChatId(schedule.notifyExternalChatId ?? "");
     setSchedOnlyOnChange(Boolean(schedule.onlyNotifyOnChange));
-    setSchedShowMore(Boolean(schedule.setupRequired?.length));
+    setSchedShowMore(Boolean(schedule.setupRequired?.length || schedule.runtimeProviderId));
     setModal("schedule");
   };
 
@@ -5695,6 +5794,9 @@ export function AgentWorkspaceWindow({
         weekday: s.weekdays?.[0] ?? anchor.getDay(),
       });
       setSchedProjectId(validProjectId);
+      setSchedRuntimeProviderId("");
+      setSchedRuntimeModel("");
+      setSchedReasoningEffort("");
       setSchedAgentId(validAgentId);
       setSchedPlaybookId(draft.playbookId ?? "");
       setSchedToolId("");
@@ -5955,6 +6057,9 @@ export function AgentWorkspaceWindow({
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(effectiveOwnerAgentId ? { ownerAgentId: effectiveOwnerAgentId } : {}),
         ...(newTaskSafetyOverride ? { executionSafetyMode: newTaskSafetyOverride } : {}),
+        ...(newTaskRuntimeOverride?.runtimeProviderId ? { runtimeProviderId: newTaskRuntimeOverride.runtimeProviderId } : {}),
+        ...(newTaskRuntimeOverride?.runtimeModel ? { runtimeModel: newTaskRuntimeOverride.runtimeModel } : {}),
+        ...(newTaskRuntimeOverride?.reasoningEffort ? { reasoningEffort: newTaskRuntimeOverride.reasoningEffort } : {}),
       });
       if (taskModalCloseTimerRef.current !== null) {
         window.clearTimeout(taskModalCloseTimerRef.current);
@@ -5973,6 +6078,7 @@ export function AgentWorkspaceWindow({
       }
       setTaskProjectId("");
       setNewTaskSafetyOverride(null);
+      setNewTaskRuntimeOverride(null);
       setModal(null);
       if (splitCleanup) {
         void workspaceRpc<MatterXray>("matter_ledger_patch", {
@@ -6025,6 +6131,9 @@ export function AgentWorkspaceWindow({
     && JSON.stringify(schedVariables) === JSON.stringify(originalRule.variableValues ?? {});
   const unsavedSchedule = originalRule && (!sameTiming || !sameInput || !samePrompt || schedTitle !== originalRule.title
     || schedProjectId !== (originalRule.projectId ?? "") || schedAgentId !== initialScheduleFields.agentId
+    || schedRuntimeProviderId !== (originalRule.runtimeProviderId ?? "")
+    || schedRuntimeModel !== (originalRule.runtimeModel ?? "")
+    || schedReasoningEffort !== (originalRule.reasoningEffort ?? "")
     || schedToolGateMode !== (originalRule.toolGateMode ?? "always") || schedOnlyOnChange !== !!originalRule.onlyNotifyOnChange
     || schedNotifyBindingId !== (originalRule.notifyConnectorBindingId ?? "") || schedNotifyChatId !== (originalRule.notifyExternalChatId ?? ""));
   const submitScheduleForm = async (event?: FormEvent) => {
@@ -6064,6 +6173,9 @@ export function AgentWorkspaceWindow({
         notifyConnectorBindingId: selectedSchedDestination?.id ?? "",
         notifyExternalChatId: schedNotifyBindingId ? schedNotifyChatId.trim() : "",
         onlyNotifyOnChange: schedOnlyOnChange,
+        runtimeProviderId: schedRuntimeProviderId || null,
+        runtimeModel: schedRuntimeProviderId && schedRuntimeModel.trim() ? schedRuntimeModel.trim() : null,
+        reasoningEffort: schedRuntimeProviderId && schedReasoningEffort ? schedReasoningEffort : null,
       };
       const saved = editingScheduleId
         ? await workspaceRpc<TaskSchedule>("schedule_update", { scheduleId: editingScheduleId, editingBase:scheduleBase, ...payload })
@@ -7746,6 +7858,9 @@ export function AgentWorkspaceWindow({
         safetyOverrideMode={resolveTaskSafetyOverride(matterId, activeMatterSummary)}
         onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
         onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, "auto_approve"); }}
+        runtimeOverride={resolveTaskRuntimeOverride(matterId, activeMatterSummary)}
+        onSelectRuntime={(next) => { void handleSetMatterRuntime(matterId, next); }}
+        onResetRuntime={() => { void handleSetMatterRuntime(matterId, null); }}
         onChangeProject={handleMoveMatterToProject}
         onRenameMatter={handleRenameMatter}
         onShareMatter={isTauri() ? (targetMatter, options) => {
@@ -10088,6 +10203,19 @@ export function AgentWorkspaceWindow({
               onOpenLink={openExternalLink}
               onPreviewOpenChange={setChatComposerPreviewOpen}
               showCommandButtons
+              leadingAction={!isExternalReader && (bundle?.providers?.length ?? 0) > 0 ? (
+                <div className="pp-composer-leading-group">
+                  <ComposerRuntimePicker
+                    providers={bundle?.providers ?? []}
+                    value={chatRuntimeOverride}
+                    partner={primaryAgent ?? null}
+                    scopeLabel={tr("当前对话", "Current chat")}
+                    disabled={sending || Boolean(runningRun)}
+                    onChange={(next) => setChatRuntimeOverride(next)}
+                    onResetToDefault={() => setChatRuntimeOverride(null)}
+                  />
+                </div>
+              ) : undefined}
               label={tr("消息", "Message")}
               placeholder={currentExternalHeaderBadge
                 ? tr("就这段{platform}记录在本地问 AI（不会发回{platform}）…", "Ask AI locally about this {platform} thread (won't post back to {platform})…", {
@@ -10095,7 +10223,7 @@ export function AgentWorkspaceWindow({
                   })
                 : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
                   ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
-                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…", "Message {partner} — type / for commands, @ to mention partners & files…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
+                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
               pending={sending}
               available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
               notice={embedded ? undefined : error || undefined}
@@ -10473,16 +10601,37 @@ export function AgentWorkspaceWindow({
                 )}
                 {(() => {
                   const targetTaskAgent = chiefAgent ?? secretaryAgent ?? activeAgents[0];
+                  const effectiveNewTaskRuntime = resolveRuntimeInheritance({
+                    providers: bundle?.providers ?? [],
+                    override: newTaskRuntimeOverride,
+                    space: selectedTaskProject ?? null,
+                    partner: targetTaskAgent ?? null,
+                  });
                   return (
-                    <ExecutionSafetyModePicker
-                      mode={newTaskSafetyOverride}
-                      lockedReadonly={targetTaskAgent?.executionSafetyMode === "readonly"}
-                      scopeLabel={tr("当前任务", "This task")}
-                      provider={targetTaskAgent ? providersById.get(targetTaskAgent.runtimeProviderId) : undefined}
-                      disabled={submittingTask}
-                      onSelectMode={(mode) => setNewTaskSafetyOverride(mode)}
-                      onResetToDefault={() => setNewTaskSafetyOverride(null)}
-                    />
+                    <>
+                      <ExecutionSafetyModePicker
+                        mode={newTaskSafetyOverride}
+                        lockedReadonly={targetTaskAgent?.executionSafetyMode === "readonly"}
+                        scopeLabel={tr("当前任务", "This task")}
+                        provider={effectiveNewTaskRuntime.effectiveProvider ?? (targetTaskAgent ? providersById.get(targetTaskAgent.runtimeProviderId) : undefined)}
+                        disabled={submittingTask}
+                        onSelectMode={(mode) => setNewTaskSafetyOverride(mode)}
+                        onResetToDefault={() => setNewTaskSafetyOverride(null)}
+                      />
+                      {(bundle?.providers?.length ?? 0) > 0 && (
+                        <ComposerRuntimePicker
+                          providers={bundle?.providers ?? []}
+                          value={newTaskRuntimeOverride}
+                          space={selectedTaskProject ?? null}
+                          partner={targetTaskAgent ?? null}
+                          scopeLabel={tr("当前任务", "This task")}
+                          popoverPlacement="down"
+                          disabled={submittingTask}
+                          onChange={(next) => setNewTaskRuntimeOverride(next)}
+                          onResetToDefault={() => setNewTaskRuntimeOverride(null)}
+                        />
+                      )}
+                    </>
                   );
                 })()}
               </div>
@@ -10513,7 +10662,13 @@ export function AgentWorkspaceWindow({
           tr("周五", "Fri"),
           tr("周六", "Sat"),
         ];
-        const advancedSummary = [schedText.trim() && selectedSchedAgent?.name, selectedSchedProject?.name,
+        const schedRuntimeLabel = schedRuntimeProviderId
+          ? (() => {
+              const p = providersById.get(schedRuntimeProviderId);
+              return p ? providerDisplayLabel(p) : "";
+            })()
+          : "";
+        const advancedSummary = [schedText.trim() && selectedSchedAgent?.name, selectedSchedProject?.name, schedRuntimeLabel,
           schedNotifyBindingId && schedDestinationLabel, schedOnlyOnChange && tr("仅变化时提醒", "Changes only")].filter(Boolean).join(" · ");
         const firstIssue = schedIssues[0];
         const focusIssue = () => {
@@ -10791,6 +10946,42 @@ export function AgentWorkspaceWindow({
                             <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                           ))}
                         </CapsuleSelect>
+                      </div>
+                    )}
+
+                    {(bundle?.providers ?? []).some(isExternalRuntimeProvider) && (
+                      <div className="pp-onboard-field">
+                        <div className="pp-space-runtime-header">
+                          <label className="pp-onboard-label">
+                            {tr("执行引擎与基模", "Runtime & Model")}
+                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或伙伴默认", "Optional · Follows Space or Partner default")}</span>
+                          </label>
+                          {schedRuntimeProviderId && (
+                            <button
+                              type="button"
+                              className="pp-text-link pp-runtime-reset-link"
+                              onClick={() => {
+                                setSchedRuntimeProviderId("");
+                                setSchedRuntimeModel("");
+                                setSchedReasoningEffort("");
+                              }}
+                            >
+                              {tr("恢复跟随默认", "Follow default")}
+                            </button>
+                          )}
+                        </div>
+                        <RuntimeEngineModelField
+                          providers={(bundle?.providers ?? []).filter(isExternalRuntimeProvider)}
+                          providerId={schedRuntimeProviderId}
+                          modelId={schedRuntimeModel}
+                          reasoningEffort={schedReasoningEffort}
+                          showReasoningControl
+                          onChange={(nextProviderId, nextModelId, _pinSlot, extras) => {
+                            setSchedRuntimeProviderId(nextProviderId);
+                            setSchedRuntimeModel(nextModelId);
+                            setSchedReasoningEffort(extras?.reasoningEffort ?? "");
+                          }}
+                        />
                       </div>
                     )}
 

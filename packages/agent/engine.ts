@@ -5783,6 +5783,45 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
       }
+      case "matter_set_runtime": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const rawProvider = args.runtimeProviderId;
+        let runtimeProviderId: string | null | undefined;
+        if (rawProvider !== undefined) {
+          if (rawProvider === null || (typeof rawProvider === "string" && !rawProvider.trim())) {
+            runtimeProviderId = null;
+          } else {
+            const cleanProvider = validation(rawProvider, "执行引擎标识", 64).trim();
+            if (!this.store.workspace.findProvider(cleanProvider)) {
+              throw new Error("找不到所选的执行引擎。");
+            }
+            runtimeProviderId = cleanProvider;
+          }
+        }
+        const rawModel = args.runtimeModel;
+        let runtimeModel: string | null | undefined;
+        if (rawModel !== undefined) {
+          if (rawModel === null || (typeof rawModel === "string" && !rawModel.trim())) {
+            runtimeModel = null;
+          } else {
+            runtimeModel = validation(rawModel, "模型标识", 160).trim();
+          }
+        }
+        const rawEffort = args.reasoningEffort;
+        let reasoningEffort: ReasoningEffortLevel | null | undefined;
+        if (rawEffort !== undefined) {
+          reasoningEffort = rawEffort === null || rawEffort === ""
+            ? null
+            : parseOptionalReasoningEffort(rawEffort) ?? null;
+        }
+        const updated = this.store.setMatterRuntime(taskId, {
+          ...(runtimeProviderId !== undefined ? { runtimeProviderId } : {}),
+          ...(runtimeModel !== undefined ? { runtimeModel } : {}),
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+        });
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
+      }
       case "workspace_review_settings_get": {
         return this.store.workspace.getWorkspaceSettingJson<{
           reviewerAgentId?: string;
@@ -6350,6 +6389,18 @@ export class AgentEngine {
           ? rawReviewerAgentId : undefined;
         const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
         const requestedReasoningEffort = parseOptionalReasoningEffort(args.reasoningEffort);
+        const requestedRuntimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+          ? (() => {
+              const clean = validation(args.runtimeProviderId, "执行引擎标识", 64).trim();
+              if (!this.store.workspace.findProvider(clean)) {
+                throw new Error("找不到所选的执行引擎。");
+              }
+              return clean;
+            })()
+          : undefined;
+        const requestedRuntimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
+          ? validation(args.runtimeModel, "模型标识", 160).trim()
+          : undefined;
         const mentionedCreateIds: string[] = [];
         if (intentText.includes("@")) {
           const activeOrgAgents = agents.filter((a) => !a.archived);
@@ -6377,7 +6428,12 @@ export class AgentEngine {
             title,
             titleSource,
             text,
-            ...(wantsPartnerCard && requestsKeylineGeneration(intentText) ? { runtimeProviderId: KEYLINE_RUNTIME_ID } : {}),
+            ...(wantsPartnerCard && requestsKeylineGeneration(intentText)
+              ? { runtimeProviderId: KEYLINE_RUNTIME_ID }
+              : requestedRuntimeProviderId
+                ? { runtimeProviderId: requestedRuntimeProviderId }
+                : {}),
+            ...(requestedRuntimeModel ? { runtimeModel: requestedRuntimeModel } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
             channelId,
             assigneeAgentId: owner.id,
@@ -6556,7 +6612,34 @@ export class AgentEngine {
             : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
           this.store.setMatterSafetyMode(matterTaskId, overrideMode);
         }
-        if (args.reasoningEffort !== undefined) {
+        if (args.runtimeProviderId !== undefined || args.runtimeModel !== undefined) {
+          const nextProviderId = args.runtimeProviderId === undefined
+            ? undefined
+            : (args.runtimeProviderId === null || (typeof args.runtimeProviderId === "string" && !args.runtimeProviderId.trim())
+              ? null
+              : (() => {
+                  const clean = validation(args.runtimeProviderId, "执行引擎标识", 64).trim();
+                  if (!this.store.workspace.findProvider(clean)) {
+                    throw new Error("找不到所选的执行引擎。");
+                  }
+                  return clean;
+                })());
+          const nextModel = args.runtimeModel === undefined
+            ? undefined
+            : (args.runtimeModel === null || (typeof args.runtimeModel === "string" && !args.runtimeModel.trim())
+              ? null
+              : validation(args.runtimeModel, "模型标识", 160).trim());
+          const nextEffort = args.reasoningEffort === undefined
+            ? undefined
+            : (args.reasoningEffort === null || args.reasoningEffort === ""
+              ? null
+              : parseOptionalReasoningEffort(args.reasoningEffort) ?? null);
+          this.store.setMatterRuntime(matterTaskId, {
+            ...(nextProviderId !== undefined ? { runtimeProviderId: nextProviderId } : {}),
+            ...(nextModel !== undefined ? { runtimeModel: nextModel } : {}),
+            ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
+          });
+        } else if (args.reasoningEffort !== undefined) {
           const overrideEffort = args.reasoningEffort === null || args.reasoningEffort === ""
             ? null
             : parseOptionalReasoningEffort(args.reasoningEffort) ?? null;
@@ -15590,6 +15673,8 @@ export class AgentEngine {
       let providerChain: RuntimeProviderRecord[] = [];
       let targetChain: RuntimeExecutionTarget[] | undefined;
       let preflightSwitch: FailoverSwitchInfo | undefined;
+      let effectiveAgent: AgentProfile = agent;
+      let effectiveReasoningEffort: ReasoningEffortLevel | undefined;
       try {
         const taskReqId = this.store.background.getTaskRequestId(task.id);
         const freshContext = usesTemporaryMatterSession(task.taskKind, taskReqId, task.executionSafetyMode);
@@ -15597,23 +15682,39 @@ export class AgentEngine {
         const stickySession = freshContext
           ? undefined
           : this.store.workspace.getActiveSession(channelId, agent.id, taskSessionScope);
-        const taskProject = task.projectId
-          ? this.store.workspace.findProject(task.projectId)
-          : (task.rootTaskId && task.rootTaskId !== task.id
-            ? (() => {
-                const rootPid = this.store.background.findTask(task.rootTaskId)?.projectId;
-                return rootPid ? this.store.workspace.findProject(rootPid) : undefined;
-              })()
+        const rootTask = task.rootTaskId && task.rootTaskId !== task.id
+          ? this.store.background.findTask(task.rootTaskId)
+          : undefined;
+        const resolvedProjectId = task.projectId ?? rootTask?.projectId;
+        const taskProject = resolvedProjectId
+          ? this.store.workspace.findProject(resolvedProjectId)
+          : undefined;
+        const explicitTaskProviderId = task.runtimeProviderId ?? rootTask?.runtimeProviderId;
+        const explicitTaskModel = task.runtimeModel
+          ?? (!task.runtimeProviderId || task.runtimeProviderId === rootTask?.runtimeProviderId
+            ? rootTask?.runtimeModel
             : undefined);
-        const effectiveAgentForSpace: AgentProfile = !task.runtimeProviderId && taskProject?.runtimeProviderId
-          ? {
-              ...agent,
-              runtimeProviderId: taskProject.runtimeProviderId,
-              ...(taskProject.runtimeOverride ? { runtimeOverride: taskProject.runtimeOverride } : {}),
-            }
-          : agent;
-        const resolved = this.resolveExternalProviderChain(effectiveAgentForSpace, task.runtimeProviderId ?? taskProject?.runtimeProviderId, {
-          stickyProviderId: stickySession?.runtimeProviderId,
+        const explicitTaskEffort = task.reasoningEffort ?? rootTask?.reasoningEffort;
+        const runtimeResolution = this.resolveEffectiveRuntimeAgent(agent, taskProject, {
+          runtimeProviderId: explicitTaskProviderId,
+          runtimeModel: explicitTaskModel,
+          reasoningEffort: explicitTaskEffort,
+        });
+        effectiveAgent = runtimeResolution.effectiveAgent;
+        effectiveReasoningEffort = runtimeResolution.effectiveReasoningEffort;
+        const stickyProvider = stickySession?.runtimeProviderId
+          ? this.store.workspace.findProvider(stickySession.runtimeProviderId)
+          : undefined;
+        const targetProvider = effectiveAgent.runtimeProviderId
+          ? this.store.workspace.findProvider(effectiveAgent.runtimeProviderId)
+          : undefined;
+        const stickyCompatible = Boolean(
+          stickySession?.runtimeProviderId
+          && (!explicitTaskProviderId || !stickyProvider || !targetProvider
+            || runtimeEngineKey(stickyProvider) === runtimeEngineKey(targetProvider)),
+        );
+        const resolved = this.resolveExternalProviderChain(effectiveAgent, runtimeResolution.overrideProviderId, {
+          stickyProviderId: stickyCompatible ? stickySession?.runtimeProviderId : undefined,
           advanceCursor: true,
         });
         providerChain = resolved.chain;
@@ -15640,8 +15741,12 @@ export class AgentEngine {
           channelId,
           agentId,
           ...(overrideSafetyMode ? { executionSafetyMode: overrideSafetyMode } : {}),
-          ...(task.runtimeProviderId ? { runtimeProviderId: task.runtimeProviderId } : {}),
-        }, agent, provider, task.id, {
+          ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+          ...(effectiveAgent.runtimeProviderId ? { runtimeProviderId: effectiveAgent.runtimeProviderId } : {}),
+          ...(typeof effectiveAgent.runtimeOverride?.model === "string" && effectiveAgent.runtimeOverride.model.trim()
+            ? { runtimeModel: effectiveAgent.runtimeOverride.model.trim() }
+            : {}),
+        }, effectiveAgent, provider, task.id, {
           providerChain,
           targetChain,
           preflightSwitch,
@@ -15652,6 +15757,93 @@ export class AgentEngine {
       }
     }
     return { needsConnection: false };
+  }
+
+  /**
+   * Resolves 3-tier runtime inheritance:
+   *   Explicit task/turn override > Space (project) default > Partner global default.
+   * Ensures cross-engine switches never leak a stale model ID or incompatible overrides.
+   */
+  private resolveEffectiveRuntimeAgent(
+    agent: AgentProfile,
+    project: TaskProject | undefined,
+    explicit?: {
+      runtimeProviderId?: string;
+      runtimeModel?: string;
+      reasoningEffort?: ReasoningEffortLevel;
+    },
+  ): {
+    effectiveAgent: AgentProfile;
+    overrideProviderId?: string;
+    effectiveReasoningEffort?: ReasoningEffortLevel;
+  } {
+    const cleanExplicitProviderId = explicit?.runtimeProviderId?.trim() || undefined;
+    const cleanExplicitModel = explicit?.runtimeModel?.trim() || undefined;
+    const cleanExplicitEffort = normalizeReasoningEffort(explicit?.reasoningEffort);
+    const spaceProviderId = project?.runtimeProviderId?.trim() || undefined;
+    const spaceOverride = project?.runtimeOverride;
+    const spaceModel = typeof spaceOverride?.model === "string" && spaceOverride.model.trim()
+      ? spaceOverride.model.trim()
+      : undefined;
+    const spaceEffort = normalizeReasoningEffort(spaceOverride?.reasoningEffort);
+
+    const agentProviderId = agent.runtimeProviderId?.trim() || "";
+    const agentModel = typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim()
+      ? agent.runtimeOverride.model.trim()
+      : undefined;
+    const agentEffort = normalizeReasoningEffort(agent.reasoningEffort ?? agent.runtimeOverride?.reasoningEffort);
+
+    const effectiveProviderId = cleanExplicitProviderId ?? spaceProviderId ?? agentProviderId;
+    const overrideProviderId = cleanExplicitProviderId ?? spaceProviderId;
+
+    const sameEngine = (a?: string, b?: string): boolean => {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      const pa = this.store.workspace.findProvider(a);
+      const pb = this.store.workspace.findProvider(b);
+      return Boolean(pa && pb && runtimeEngineKey(pa) === runtimeEngineKey(pb));
+    };
+
+    const usesSpaceTier = Boolean(spaceProviderId && (!cleanExplicitProviderId || sameEngine(cleanExplicitProviderId, spaceProviderId)));
+    const usesAgentTier = Boolean(agentProviderId && sameEngine(effectiveProviderId, agentProviderId));
+
+    const effectiveModel = cleanExplicitModel
+      ?? (cleanExplicitProviderId
+        ? (usesSpaceTier ? spaceModel : usesAgentTier ? agentModel : undefined)
+        : (spaceProviderId ? spaceModel : agentModel));
+
+    const effectiveReasoningEffort = cleanExplicitEffort
+      ?? (cleanExplicitProviderId
+        ? (usesSpaceTier ? spaceEffort : usesAgentTier ? agentEffort : undefined)
+        : (spaceProviderId ? spaceEffort : agentEffort));
+
+    const baseOverride: Record<string, unknown> = usesAgentTier && agent.runtimeOverride
+      ? { ...agent.runtimeOverride }
+      : (usesSpaceTier && spaceOverride ? { ...spaceOverride } : {});
+
+    if (effectiveModel) {
+      baseOverride.model = effectiveModel;
+    } else {
+      delete baseOverride.model;
+    }
+    if (effectiveReasoningEffort) {
+      baseOverride.reasoningEffort = effectiveReasoningEffort;
+    } else {
+      delete baseOverride.reasoningEffort;
+    }
+
+    const effectiveAgent: AgentProfile = {
+      ...agent,
+      runtimeProviderId: effectiveProviderId,
+      ...(Object.keys(baseOverride).length > 0 ? { runtimeOverride: baseOverride } : { runtimeOverride: undefined }),
+      ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : { reasoningEffort: undefined }),
+    };
+
+    return {
+      effectiveAgent,
+      ...(overrideProviderId ? { overrideProviderId } : {}),
+      ...(effectiveReasoningEffort ? { effectiveReasoningEffort } : {}),
+    };
   }
 
   private send(request: Send) {
@@ -15688,17 +15880,39 @@ export class AgentEngine {
       } catch { /* ignore non-fatal self-heal failure */ }
     }
     const stickySession = this.store.workspace.getActiveSession(channel.id, agent.id, undefined);
+    const runtimeResolution = this.resolveEffectiveRuntimeAgent(agent, undefined, {
+      runtimeProviderId: request.runtimeProviderId,
+      runtimeModel: request.runtimeModel,
+      reasoningEffort: request.reasoningEffort,
+    });
+    const stickyProvider = stickySession?.runtimeProviderId
+      ? this.store.workspace.findProvider(stickySession.runtimeProviderId)
+      : undefined;
+    const targetProvider = runtimeResolution.effectiveAgent.runtimeProviderId
+      ? this.store.workspace.findProvider(runtimeResolution.effectiveAgent.runtimeProviderId)
+      : undefined;
+    const stickyCompatible = Boolean(
+      stickySession?.runtimeProviderId
+      && (!request.runtimeProviderId || !stickyProvider || !targetProvider
+        || runtimeEngineKey(stickyProvider) === runtimeEngineKey(targetProvider)),
+    );
     const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(
-      agent,
-      request.runtimeProviderId,
+      runtimeResolution.effectiveAgent,
+      runtimeResolution.overrideProviderId,
       {
-        stickyProviderId: stickySession?.runtimeProviderId,
+        stickyProviderId: stickyCompatible ? stickySession?.runtimeProviderId : undefined,
         advanceCursor: true,
       },
     );
     return this.startExternalRun(
-      { ...request, text, channelId: channel.id, agentId: agent.id },
-      agent,
+      {
+        ...request,
+        text,
+        channelId: channel.id,
+        agentId: agent.id,
+        ...(runtimeResolution.effectiveReasoningEffort ? { reasoningEffort: runtimeResolution.effectiveReasoningEffort } : {}),
+      },
+      runtimeResolution.effectiveAgent,
       providerChain[0]!,
       undefined,
       {

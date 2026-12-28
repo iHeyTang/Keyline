@@ -19,7 +19,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "maxReviewRounds" | "priority"
 > & {
   /** Only assigned by the authenticated offline job consumer. */
   queuedMatterId?: string;
@@ -42,7 +42,7 @@ type TaskRow = Omit<BackgroundTask,
   "taskKind" | "rootTaskId" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
 > & {
   scheduleListMode?: BackgroundTask["scheduleListMode"] | null;
@@ -80,6 +80,7 @@ type TaskRow = Omit<BackgroundTask,
   executionSafetyMode: ExecutionSafetyMode | null;
   reasoningEffort: ReasoningEffortLevel | null;
   runtimeProviderId: string | null;
+  runtimeModel: string | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -152,7 +153,7 @@ const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -298,7 +299,7 @@ function taskFromRow({
   taskKind, rootTaskId, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
 }: TaskRow): BackgroundTask {
   const attachmentIds = parseStringList(attachmentsJson);
@@ -340,6 +341,7 @@ function taskFromRow({
     ...(executionSafetyMode ? { executionSafetyMode } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(runtimeProviderId ? { runtimeProviderId } : {}),
+    ...(runtimeModel ? { runtimeModel } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -606,6 +608,7 @@ export class BackgroundStore {
         handoff_brief_json TEXT,
         working_ledger_json TEXT,
         runtime_provider_id TEXT,
+        runtime_model TEXT,
         title_source TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS folder_watchers (
@@ -711,7 +714,7 @@ export class BackgroundStore {
     const {
       orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = input.queuedMatterId ?? randomUUID();
@@ -721,15 +724,19 @@ export class BackgroundStore {
     let resolvedProjectId: string | null = projectId?.trim() || null;
     let resolvedSafetyMode: ExecutionSafetyMode | null = executionSafetyMode ?? null;
     let resolvedReasoningEffort: ReasoningEffortLevel | null = reasoningEffort ?? null;
+    let resolvedRuntimeProviderId: string | null = runtimeProviderId?.trim() || null;
+    let resolvedRuntimeModel: string | null = runtimeModel?.trim() || null;
     if (parentTaskId) {
       const parent = this.db.prepare(
-        "SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, id FROM background_tasks WHERE id = ?",
+        "SELECT root_task_id AS rootTaskId, org_id AS orgId, project_id AS projectId, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, id FROM background_tasks WHERE id = ?",
       ).get(parentTaskId) as {
         rootTaskId: string | null;
         orgId: string | null;
         projectId: string | null;
         executionSafetyMode: ExecutionSafetyMode | null;
         reasoningEffort: ReasoningEffortLevel | null;
+        runtimeProviderId: string | null;
+        runtimeModel: string | null;
         id: string;
       } | undefined;
       if (!resolvedRootTaskId) resolvedRootTaskId = parent?.rootTaskId ?? parent?.id ?? parentTaskId;
@@ -737,16 +744,22 @@ export class BackgroundStore {
       if (!resolvedProjectId && parent?.projectId) resolvedProjectId = parent.projectId;
       if (!resolvedSafetyMode && parent?.executionSafetyMode) resolvedSafetyMode = parent.executionSafetyMode;
       if (!resolvedReasoningEffort && parent?.reasoningEffort) resolvedReasoningEffort = parent.reasoningEffort;
+      if (!resolvedRuntimeProviderId && parent?.runtimeProviderId) resolvedRuntimeProviderId = parent.runtimeProviderId;
+      if (!resolvedRuntimeModel && !runtimeProviderId && parent?.runtimeModel) resolvedRuntimeModel = parent.runtimeModel;
     }
-    if ((!resolvedSafetyMode || !resolvedReasoningEffort) && resolvedRootTaskId && resolvedRootTaskId !== id) {
+    if ((!resolvedSafetyMode || !resolvedReasoningEffort || !resolvedRuntimeProviderId || (!resolvedRuntimeModel && !runtimeProviderId)) && resolvedRootTaskId && resolvedRootTaskId !== id) {
       const rootRow = this.db.prepare(
-        "SELECT execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort FROM background_tasks WHERE id = ?",
+        "SELECT execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel FROM background_tasks WHERE id = ?",
       ).get(resolvedRootTaskId) as {
         executionSafetyMode: ExecutionSafetyMode | null;
         reasoningEffort: ReasoningEffortLevel | null;
+        runtimeProviderId: string | null;
+        runtimeModel: string | null;
       } | undefined;
       if (!resolvedSafetyMode && rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
       if (!resolvedReasoningEffort && rootRow?.reasoningEffort) resolvedReasoningEffort = rootRow.reasoningEffort;
+      if (!resolvedRuntimeProviderId && rootRow?.runtimeProviderId) resolvedRuntimeProviderId = rootRow.runtimeProviderId;
+      if (!resolvedRuntimeModel && !runtimeProviderId && rootRow?.runtimeModel) resolvedRuntimeModel = rootRow.runtimeModel;
     }
     if (!resolvedSafetyMode) {
       resolvedSafetyMode = DEFAULT_EXECUTION_SAFETY_MODE;
@@ -793,9 +806,9 @@ export class BackgroundStore {
        task_kind, root_task_id, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, effectiveAssignee ?? null,
@@ -803,7 +816,7 @@ export class BackgroundStore {
         taskKind, resolvedRootTaskId, matterPhase, disposition,
         lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
-        workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, runtimeProviderId?.trim() || null,
+        workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, resolvedRuntimeProviderId, resolvedRuntimeModel,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
@@ -912,6 +925,36 @@ export class BackgroundStore {
     const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
     this.db.prepare("UPDATE background_tasks SET reasoning_effort = ? WHERE id = ? OR root_task_id = ?")
       .run(effort, rootId, rootId);
+    return this.findTask(rootId);
+  }
+
+  setMatterRuntime(
+    rootTaskId: string,
+    patch: {
+      runtimeProviderId?: string | null;
+      runtimeModel?: string | null;
+      reasoningEffort?: ReasoningEffortLevel | null;
+    },
+  ): BackgroundTask | undefined {
+    const existing = this.findTask(rootTaskId);
+    if (!existing) return undefined;
+    const rootId = existing.taskKind === "matter" ? existing.id : (existing.rootTaskId ?? existing.id);
+    const root = rootId === existing.id ? existing : this.findTask(rootId);
+    if (!root) return undefined;
+    const nextProviderId = patch.runtimeProviderId !== undefined
+      ? (patch.runtimeProviderId && patch.runtimeProviderId.trim() ? patch.runtimeProviderId.trim() : null)
+      : (root.runtimeProviderId ?? null);
+    const nextModel = patch.runtimeModel !== undefined
+      ? (patch.runtimeModel && patch.runtimeModel.trim() ? patch.runtimeModel.trim() : null)
+      : (root.runtimeModel ?? null);
+    const nextEffort = patch.reasoningEffort !== undefined
+      ? (patch.reasoningEffort ?? null)
+      : (root.reasoningEffort ?? null);
+    this.db.prepare(
+      `UPDATE background_tasks
+       SET runtime_provider_id = ?, runtime_model = ?, reasoning_effort = ?
+       WHERE id = ? OR (root_task_id = ? AND status = 'queued')`,
+    ).run(nextProviderId, nextModel, nextEffort, rootId, rootId);
     return this.findTask(rootId);
   }
 
@@ -2398,6 +2441,9 @@ export class BackgroundStore {
       orgId: schedule.orgId,
       ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
       ...(primaryPartnerId ? { assigneeAgentId: primaryPartnerId } : {}),
+      ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
+      ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
+      ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
       requestId: `schedule-manual:${schedule.id}:${at}:${randomUUID().slice(0, 8)}`,
       title: schedule.title,
       text: boundText(scheduleBrief(schedule, at, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
@@ -2429,6 +2475,9 @@ export class BackgroundStore {
           orgId: schedule.orgId,
           ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
           ...(primaryPartnerId ? { assigneeAgentId: primaryPartnerId } : {}),
+          ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
+          ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
+          ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title,
           text: boundText(scheduleBrief(schedule, now, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,

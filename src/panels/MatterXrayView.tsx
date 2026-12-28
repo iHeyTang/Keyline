@@ -203,7 +203,9 @@ import {
 } from "../shared/matter-queue-dock";
 import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
+import { resolveRuntimeInheritance, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
@@ -637,6 +639,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   safetyOverrideMode,
   onSelectSafetyMode,
   onResetSafetyMode,
+  runtimeOverride,
+  onSelectRuntime,
+  onResetRuntime,
   browserSnapshot,
   onBrowserSnapshotChange,
   onOpenBrowserSettings,
@@ -746,6 +751,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   safetyOverrideMode?: ExecutionSafetyMode | null;
   onSelectSafetyMode?: (mode: ExecutionSafetyMode) => void;
   onResetSafetyMode?: () => void;
+  runtimeOverride?: RuntimeSelectionValue | null;
+  onSelectRuntime?: (next: RuntimeSelectionValue) => void;
+  onResetRuntime?: () => void;
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
@@ -5469,19 +5477,49 @@ export const MatterXrayView = memo(function MatterXrayView({
           workbenchContext={instructionContext.menu}
           stateTone={composerStateTone}
           statusBanner={composerStatusBanner}
-          leadingAction={onSelectSafetyMode ? (
-            <div className="pp-composer-leading-group">
-              <ExecutionSafetyModePicker
-                mode={safetyOverrideMode}
-                lockedReadonly={owner?.executionSafetyMode === "readonly"}
-                scopeLabel={tr("当前任务", "Current task")}
-                provider={ownerProvider}
-                disabled={instructing}
-                onSelectMode={onSelectSafetyMode}
-                onResetToDefault={onResetSafetyMode}
-              />
-            </div>
-          ) : undefined}
+          leadingAction={(onSelectSafetyMode || onSelectRuntime) ? (() => {
+            const currentSpace = matter?.task.projectId
+              ? projects.find((p) => p.id === matter.task.projectId) ?? null
+              : null;
+            const currentRuntimeValue: RuntimeSelectionValue = runtimeOverride ?? {
+              runtimeProviderId: matter?.task.runtimeProviderId ?? null,
+              runtimeModel: matter?.task.runtimeModel ?? null,
+              reasoningEffort: matter?.task.reasoningEffort ?? null,
+            };
+            const effectiveRuntime = resolveRuntimeInheritance({
+              providers: runtimeProviders,
+              override: currentRuntimeValue,
+              space: currentSpace,
+              partner: owner ?? null,
+            });
+            return (
+              <div className="pp-composer-leading-group">
+                {onSelectSafetyMode && (
+                  <ExecutionSafetyModePicker
+                    mode={safetyOverrideMode}
+                    lockedReadonly={owner?.executionSafetyMode === "readonly"}
+                    scopeLabel={tr("当前任务", "Current task")}
+                    provider={effectiveRuntime.effectiveProvider ?? ownerProvider}
+                    disabled={instructing}
+                    onSelectMode={onSelectSafetyMode}
+                    onResetToDefault={onResetSafetyMode}
+                  />
+                )}
+                {onSelectRuntime && runtimeProviders.length > 0 && (
+                  <ComposerRuntimePicker
+                    providers={runtimeProviders}
+                    value={currentRuntimeValue}
+                    space={currentSpace}
+                    partner={owner ?? null}
+                    scopeLabel={tr("当前任务", "Current task")}
+                    disabled={instructing}
+                    onChange={onSelectRuntime}
+                    onResetToDefault={onResetRuntime}
+                  />
+                )}
+              </div>
+            );
+          })() : undefined}
           mentionAgents={[]}
           mentionPartnerMap={agentsById}
           slashCommands={matterSlashCommands}
