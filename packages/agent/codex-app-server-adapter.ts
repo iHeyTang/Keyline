@@ -2023,6 +2023,37 @@ export async function runCodexViaAppServer(
       return;
     }
 
+    if (method === "turn/plan/updated") {
+      emit({ type: "cli_log", stream: "stdout", line });
+      if (isForeignNotification(params)) return;
+      const rawPlan = Array.isArray(params.plan)
+        ? params.plan
+        : Array.isArray(params.items)
+          ? params.items
+          : [];
+      if (rawPlan.length > 0) {
+        const explanation = typeof params.explanation === "string" && params.explanation.trim()
+          ? boundText(params.explanation.trim(), 240)
+          : undefined;
+        const turnId = extractNotificationTurnId(params) || activeTurnId || "plan";
+        const payload = JSON.stringify({
+          ...(explanation ? { explanation } : {}),
+          plan: rawPlan.slice(0, 30),
+        });
+        const planToolId = `codex-plan:${turnId}`;
+        seenToolCallIds.add(planToolId);
+        emit({
+          type: "tool_end",
+          id: planToolId,
+          name: "update_plan",
+          label: "更新执行计划",
+          input: payload,
+          status: "completed",
+        });
+      }
+      return;
+    }
+
     if (method === "turn/started") {
       emit({ type: "cli_log", stream: "stdout", line });
       if (isForeignNotification(params)) return;

@@ -36,6 +36,7 @@ import type { CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
+import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 
 export interface AutonomousWorkStepRowProps {
@@ -90,7 +91,7 @@ function StepOutcomeTriggerChip({
   detailOpen: boolean;
   onToggleDetail: () => void;
 }) {
-  const canExpand = Boolean(trigger.detail?.trim());
+  const canExpand = Boolean(trigger.detail?.trim() || trigger.commandPreview?.trim());
   if (!canExpand) {
     return (
       <span className="pp-autowork-step-tag" data-tone={trigger.tone} title={trigger.fullLabel}>
@@ -190,9 +191,9 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const tailLogs = tail.runSummary ? logsByRun[tail.runSummary.runId] : undefined;
   const tailApprovals = entryApprovalsById.get(tail.entry.id);
 
-  // Live step summary is shown in the header only when the chain is collapsed.
-  const collapsedLiveStepText = useMemo(() => {
-    if (!isRunningPhase || !collapsed || !showPartnerHeader) return undefined;
+  // Live step summary is shown in the header (when collapsed) or live progress rail.
+  const activeLiveStepText = useMemo(() => {
+    if (!isRunningPhase) return undefined;
     if (tail.status === "queued") {
       return tr("排队等待开始续跑…", "Queued to resume…");
     }
@@ -204,9 +205,14 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
       approvals: tailApprovals,
       translate: tr,
     });
+    const hasRunning = trace.steps.some((s) => s.status === "running");
+    if (!hasRunning && tailRun.traceDigest?.activeLabel) {
+      return tailRun.traceDigest.activeLabel;
+    }
     const effectiveRun = tailRun.phase === "answer" ? { ...tailRun, phase: "thinking" as const } : tailRun;
     return summarizeExecutionTrace(effectiveRun, trace, nowMs, { includeDuration: false, translate: tr });
-  }, [isRunningPhase, collapsed, showPartnerHeader, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
+  }, [isRunningPhase, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
+  const collapsedLiveStepText = collapsed && showPartnerHeader ? activeLiveStepText : undefined;
 
   const liveTotalDurationMs = useMemo(() => {
     if (!isRunningPhase || !tail.runSummary || tail.runSummary.status !== "running") {
@@ -345,9 +351,13 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const roundTime = showTimelineStep ? formatAutonomousRoundTime(round, { nowMs }) : "";
   const outcomeTrigger = round.outcomeTrigger;
   const waitingTag = isTailRow && isWaitingPhase
-    ? (group.activeCommands.length > 0
-        ? tr("后台运行中", "Running in bg")
-        : tr("监听等待中", "Watching"))
+    ? (group.activeCommands.length === 1
+        ? tr("后台运行中 · {label}", "Running · {label}", { label: group.activeCommands[0]!.label })
+        : group.activeCommands.length > 1
+          ? tr("后台运行中 ({n})", "Running ({n})", { n: group.activeCommands.length })
+          : group.activeWatches.length === 1
+            ? tr("监听中 · {label}", "Watching · {label}", { label: group.activeWatches[0]!.label })
+            : tr("监听等待中", "Watching"))
     : undefined;
   const suppressStepBody = isTailRow && showMainBody;
 
@@ -424,6 +434,15 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         </div>
       )}
 
+      {/* Historical / completed expanded chain: show frozen stage plan overview at head before step 1 */}
+      {!collapsed && role === "head" && !isInProgress && group.executionPlan && group.executionPlan.steps.length > 0 && (
+        <ThreadExecutionProgress
+          plan={group.executionPlan}
+          live={false}
+          incomplete={isIncomplete}
+        />
+      )}
+
       {showTimelineStep && (
         <div
           className="pp-autowork-tl-step"
@@ -481,9 +500,17 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
               </div>
             )}
 
-            {outcomeTrigger && outcomeDetailOpen && outcomeTrigger.detail && (
+            {outcomeTrigger && outcomeDetailOpen && (outcomeTrigger.detail || outcomeTrigger.commandPreview) && (
               <div className="pp-autowork-wake-detail" role="region" aria-label={tr("唤醒详情", "Wake details")}>
-                {outcomeTrigger.detail}
+                {outcomeTrigger.commandPreview && (
+                  <div className="pp-autowork-wake-cmd" title={outcomeTrigger.commandPreview}>
+                    {outcomeTrigger.kind === "async_command_completed" && (
+                      <span className="pp-trace-dollar" aria-hidden="true">$</span>
+                    )}
+                    <span>{outcomeTrigger.commandPreview}</span>
+                  </div>
+                )}
+                {outcomeTrigger.detail && <div>{outcomeTrigger.detail}</div>}
               </div>
             )}
 
@@ -510,6 +537,21 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
             )}
           </div>
         </div>
+      )}
+
+      {/* Live in-progress chain: show unified ExecutionPlan + active commands/watches at tail (live edge) */}
+      {isTailRow && isInProgress && (
+        Boolean(group.executionPlan?.steps?.length)
+        || group.activeCommands.length > 0
+        || group.activeWatches.length > 0
+      ) && (
+        <ThreadExecutionProgress
+          plan={group.executionPlan}
+          activeCommands={group.activeCommands}
+          activeWatches={group.activeWatches}
+          live
+          liveActionLabel={activeLiveStepText}
+        />
       )}
 
       {/* Main deliverable body (shown only on tail row for final delivery, live streaming final reply, or incomplete error) */}

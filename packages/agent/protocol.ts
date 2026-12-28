@@ -2292,6 +2292,8 @@ export interface Run {
   parentRunId?: string;
   cliLogCount?: number;
   traceCount?: number;
+  /** Lightweight summary of deferred trace steps (commands, counts, active/failed labels, latest plan). */
+  traceDigest?: RunTraceDigest;
   usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
@@ -2588,6 +2590,7 @@ export interface BackgroundTask {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   workingLedger?: MatterWorkingLedger;
+  executionPlan?: MatterExecutionPlan;
   progressDone?: number;
   progressTotal?: number;
   recoveryAttempts?: number;
@@ -2679,6 +2682,7 @@ export interface MatterSummary {
   closedAt?: number;
   waitingMeta?: MatterWaitingMeta;
   workingLedger?: MatterWorkingLedger;
+  executionPlan?: MatterExecutionPlan;
   overviewCurating?: boolean;
   progressDone: number;
   progressTotal: number;
@@ -2778,6 +2782,61 @@ export interface MatterRunSummary {
   traceCount?: number;
   /** Lightweight sorted timestamps of visible trace steps for paged mid-turn segmentation. */
   traceStepTimes?: number[];
+  /** Lightweight summary of deferred trace steps for collapsed headers & thread timelines. */
+  traceDigest?: RunTraceDigest;
+}
+
+export type ExecutionPlanStepStatus =
+  | "completed"
+  | "in_progress"
+  | "pending"
+  | "blocked"
+  | "skipped";
+
+export interface ExecutionPlanStep {
+  id: string;
+  title: string;
+  status: ExecutionPlanStepStatus;
+  note?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Task/round ID that last updated or completed this step. */
+  taskId?: string;
+}
+
+export interface MatterExecutionPlan {
+  revision: number;
+  explanation?: string;
+  steps: ExecutionPlanStep[];
+  updatedByTaskId?: string;
+  updatedByAgentId?: string;
+  /** Root/head task ID of the turn chain this execution plan belongs to. */
+  chainStartTaskId?: string;
+  /** Distinct task IDs that have contributed updates to this execution plan. */
+  taskIds?: string[];
+  updatedAt: number;
+}
+
+export interface RunTraceDigestPlanItem {
+  text: string;
+  status: ExecutionPlanStepStatus;
+}
+
+export interface RunTraceDigest {
+  commandCount: number;
+  fileChangeCount: number;
+  fileReadCount: number;
+  webSearchCount: number;
+  otherToolCount: number;
+  /** Up to 3 representative concise labels (command intent / async label / watch label / file). */
+  highlights: string[];
+  /** Currently running tool or command label while run is active. */
+  activeLabel?: string;
+  /** First failed command/tool label and optional exit code. */
+  failedLabel?: string;
+  failedExitCode?: number;
+  /** Latest plan checklist emitted inside this run, if any. */
+  latestPlan?: RunTraceDigestPlanItem[];
 }
 
 export interface RunTrace {

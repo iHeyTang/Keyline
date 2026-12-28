@@ -9,7 +9,7 @@ import {
   type AutomationRuleKind, type AutomationTaskCursor, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
-  type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
+  type MatterDisposition, type MatterExecutionPlan, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
   type ReasoningEffortLevel, type RunStatus, type RuntimeRoutingMeta, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -40,7 +40,7 @@ type TaskRow = Omit<BackgroundTask,
   "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "matterPhase" |
-  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
+  "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" | "executionPlan" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
@@ -70,6 +70,7 @@ type TaskRow = Omit<BackgroundTask,
   closedAt: number | null;
   waitingMetaJson: string | null;
   workingLedgerJson: string | null;
+  executionPlanJson: string | null;
   progressDone: number | null;
   progressTotal: number | null;
   recoveryAttempts: number | null;
@@ -152,6 +153,7 @@ const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS
   disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
   waiting_meta_json AS waitingMetaJson,
   working_ledger_json AS workingLedgerJson,
+  execution_plan_json AS executionPlanJson,
   progress_done AS progressDone, progress_total AS progressTotal,
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
@@ -301,7 +303,7 @@ function taskFromRow({
   requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel, parentTaskId,
   taskKind, rootTaskId, matterPhase,
-  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
+  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, executionPlanJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
@@ -309,6 +311,7 @@ function taskFromRow({
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
+  const executionPlan = parseJsonObject<MatterExecutionPlan>(executionPlanJson);
   const runtimeRoutingMeta = parseJsonObject<RuntimeRoutingMeta>(runtimeRoutingMetaJson);
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
@@ -336,6 +339,7 @@ function taskFromRow({
     ...(closedAt !== null ? { closedAt } : {}),
     ...(waitingMeta ? { waitingMeta } : {}),
     ...(workingLedger ? { workingLedger } : {}),
+    ...(executionPlan ? { executionPlan } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -617,6 +621,7 @@ export class BackgroundStore {
         waiting_meta_json TEXT,
         handoff_brief_json TEXT,
         working_ledger_json TEXT,
+        execution_plan_json TEXT,
         runtime_provider_id TEXT,
         runtime_model TEXT,
         runtime_routing_meta_json TEXT,
@@ -1410,6 +1415,7 @@ export class BackgroundStore {
       closedAt?: number | null;
       waitingMeta?: MatterWaitingMeta | null;
       workingLedger?: MatterWorkingLedger | null;
+      executionPlan?: MatterExecutionPlan | null;
       bossSummary?: string | null;
       recoveryAttempts?: number;
       maxRecoveryAttempts?: number;
@@ -1455,6 +1461,10 @@ export class BackgroundStore {
     if (patch.workingLedger !== undefined) {
       sets.push("working_ledger_json = ?");
       params.push(patch.workingLedger ? JSON.stringify(patch.workingLedger) : null);
+    }
+    if (patch.executionPlan !== undefined) {
+      sets.push("execution_plan_json = ?");
+      params.push(patch.executionPlan ? JSON.stringify(patch.executionPlan) : null);
     }
     if (patch.bossSummary !== undefined) {
       sets.push("boss_summary = ?");

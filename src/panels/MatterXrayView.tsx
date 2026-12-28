@@ -65,6 +65,7 @@ import {
   type MatterAutonomousWorkModel,
 } from "../shared/matter-autonomous-work";
 import { AutonomousWorkStepRow } from "./AutonomousWorkGroupRow";
+import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
 import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
@@ -290,6 +291,7 @@ function matterRunSummaryToRun(
       usage: summary.usage,
       cliLogCount: summary.cliLogCount,
       traceCount: summary.traceCount,
+      ...(summary.traceDigest ? { traceDigest: summary.traceDigest } : {}),
       ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
       tools: summary.tools,
       ...(summary.mediaTools?.length ? { mediaTools: summary.mediaTools } : {}),
@@ -347,6 +349,7 @@ function matterRunSummaryToRun(
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
     traceCount: segment.traceCount !== undefined ? segment.traceCount : summary.traceCount,
+    ...(segment.window?.isTail && summary.traceDigest ? { traceDigest: summary.traceDigest } : {}),
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
     ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
@@ -4356,6 +4359,35 @@ export const MatterXrayView = memo(function MatterXrayView({
                       </span>
                     </div>
                   )}
+                  {(() => {
+                    const hasSubsequent = hasSubsequentConversationAfter(threadModel.entries, entryIndex);
+                    if (hasSubsequent) return null;
+                    const singleCommands = (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                      cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
+                    ));
+                    const singleWatches = (liveActiveWakeupWatches ?? []).filter((w) => (
+                      w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
+                    ));
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && (
+                        isRootActive
+                        || matter.executionPlan.updatedByTaskId === matter.task.id
+                        || matter.executionPlan.chainStartTaskId === matter.task.id
+                        || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    if (!matchedPlan && singleCommands.length === 0 && singleWatches.length === 0) return null;
+                    return (
+                      <ThreadExecutionProgress
+                        plan={matchedPlan}
+                        activeCommands={singleCommands}
+                        activeWatches={singleWatches}
+                        live={isRootActive || singleCommands.length > 0 || singleWatches.length > 0}
+                        liveActionLabel={rootRunSummary?.traceDigest?.activeLabel}
+                      />
+                    );
+                  })()}
                   {rootInterimBody?.kind === "summary" ? (
                     <div className="pp-assistant-body">
                       <AgentMarkdown
@@ -4543,6 +4575,38 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )}
                     </div>
                   )}
+                  {(() => {
+                    const hasSubsequent = threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(threadModel.entries, entryIndex);
+                    const singleCommands = !hasSubsequent
+                      ? (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                          cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const singleWatches = !hasSubsequent
+                      ? (liveActiveWakeupWatches ?? []).filter((w) => (
+                          w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && (
+                        matter.executionPlan.updatedByTaskId === matter.task.id
+                        || matter.executionPlan.chainStartTaskId === matter.task.id
+                        || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    const isWaitingAsync = singleCommands.length > 0 || singleWatches.length > 0;
+                    if (!matchedPlan && !isWaitingAsync) return null;
+                    return (
+                      <ThreadExecutionProgress
+                        plan={matchedPlan}
+                        activeCommands={singleCommands}
+                        activeWatches={singleWatches}
+                        live={isWaitingAsync}
+                        incomplete={isRootIncompleteTerminal}
+                      />
+                    );
+                  })()}
                   <div className="pp-assistant-body">
                     <AgentMarkdown
                       text={matter.task.result.text}
@@ -4914,8 +4978,40 @@ export const MatterXrayView = memo(function MatterXrayView({
                       && !hasSubsequentConversation
                       && interactionState === "needs_review";
                     const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+                    const singleCommands = !hasSubsequentConversation
+                      ? (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                          cmd.wakeOnComplete !== false
+                          && ((ev.taskId && cmd.taskId === ev.taskId) || (!cmd.taskId && cmd.agentId === (followupAgent?.id ?? owner?.id)))
+                        ))
+                      : [];
+                    const singleWatches = !hasSubsequentConversation
+                      ? (liveActiveWakeupWatches ?? []).filter((w) => (
+                          w.status === "active"
+                          && ((ev.taskId && w.taskId === ev.taskId) || (!w.taskId && (w.agentId === (followupAgent?.id ?? owner?.id) || w.targetAgentId === (followupAgent?.id ?? owner?.id))))
+                        ))
+                      : [];
+                    const matchedPlan = matter.executionPlan?.steps?.length
+                      && ev.taskId
+                      && (
+                        matter.executionPlan.updatedByTaskId === ev.taskId
+                        || matter.executionPlan.chainStartTaskId === ev.taskId
+                        || Boolean(matter.executionPlan.taskIds?.includes(ev.taskId))
+                      )
+                      ? matter.executionPlan
+                      : undefined;
+                    const isLiveOrWaiting = isFollowupActive || singleCommands.length > 0 || singleWatches.length > 0;
                     return (
                       <>
+                        {(matchedPlan || singleCommands.length > 0 || singleWatches.length > 0) && (
+                          <ThreadExecutionProgress
+                            plan={matchedPlan}
+                            activeCommands={singleCommands}
+                            activeWatches={singleWatches}
+                            live={isLiveOrWaiting}
+                            incomplete={isFollowupIncompleteTerminal}
+                            liveActionLabel={followupRunSummary?.traceDigest?.activeLabel}
+                          />
+                        )}
                         {followupBody ? (
                           <div className="pp-assistant-body">
                             <AgentMarkdown

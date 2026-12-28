@@ -164,11 +164,11 @@ test("collapses consecutive async_command_completed rounds into one delivered au
   assert.equal(autoModel.foldedEntryIds.has("followup:f-2"), true);
   assert.equal(autoModel.foldedEntryIds.has("followup:f-3"), false);
 
-  // Causal outcome trigger linking
-  assert.equal(group.rounds[0].outcomeTrigger?.shortLabel, "后台命令 · 46s");
-  assert.equal(group.rounds[1].wokenBy?.shortLabel, "后台命令 · 46s");
-  assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "后台命令 · 4.6s");
-  assert.equal(group.rounds[2].wokenBy?.shortLabel, "后台命令 · 4.6s");
+  // Causal outcome trigger linking (now surfaces real command label + duration)
+  assert.equal(group.rounds[0].outcomeTrigger?.shortLabel, "Inspect iPhone container · 46s");
+  assert.equal(group.rounds[1].wokenBy?.shortLabel, "Inspect iPhone container · 46s");
+  assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "Pull e32068d0.pcm · 4.6s");
+  assert.equal(group.rounds[2].wokenBy?.shortLabel, "Pull e32068d0.pcm · 4.6s");
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.equal(headline.tone, "delivered");
@@ -743,4 +743,139 @@ test("keeps silent_continuity_advance and superseded followups inside one contin
   assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "自动衔接 · 修正黑猫视觉还原");
   assert.equal(autoModel.roundByEntryId.get("followup:f-mid")?.role, "middle");
   assert.equal(autoModel.roundByEntryId.get("followup:f-next")?.role, "tail");
+});
+
+test("surfaces command/watch labels, command previews, and unified ExecutionPlan progress on autonomous work groups", () => {
+  const matter = makeMatter({
+    executionPlan: {
+      revision: 3,
+      chainStartTaskId: "root-1",
+      updatedByTaskId: "f-2",
+      taskIds: ["root-1", "f-2"],
+      updatedAt: 8_000,
+      steps: [
+        { id: "s1", title: "核查 SC 三仓基线", status: "completed", startedAt: 1_000, finishedAt: 4_000, taskId: "root-1" },
+        { id: "s2", title: "上传归档至 TestFlight", status: "in_progress", startedAt: 4_500, taskId: "f-2" },
+        { id: "s3", title: "汇总构建链接与结论", status: "pending" },
+      ],
+    },
+  });
+
+  const timeline = [
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "后台命令执行失败",
+      body: "【Keyline 异步后台命令完成通知】\n- 任务标签：上传 TestFlight 归档（jobId: acmd_70）\n- 执行结果：执行失败（exitCode=70），总耗时 47s\n- 执行命令：`xcrun altool --upload-app -f Build10.ipa`",
+      at: 4_500,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令执行失败（上传 TestFlight 归档，退出码 70，耗时 47s），已自动唤醒排查",
+        asyncCommandLabel: "上传 TestFlight 归档",
+        asyncCommandCommand: "xcrun altool --upload-app -f Build10.ipa",
+        asyncCommandStatus: "failed",
+        asyncCommandExitCode: 70,
+        followupTaskId: "f-2",
+        asyncSourceTaskId: "root-1",
+      },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_running",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "命令异常唤醒",
+      body: "",
+      at: 6_000,
+      metadata: { status: "running", displayAt: 6_000 },
+    },
+  ];
+
+  const { autoModel } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "root-1": { runId: "r-1", status: "completed", startedAt: 1_000, updatedAt: 4_000, finishedAt: 4_000, durationMs: 30_000, tools: [] },
+      "f-2": { runId: "r-2", status: "running", startedAt: 5_000, updatedAt: 8_000, durationMs: 12_000, tools: [] },
+    },
+  });
+
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.rounds[0].outcomeTrigger?.shortLabel, "上传 TestFlight 归档 · 退出码 70");
+  assert.equal(group.rounds[0].outcomeTrigger?.commandPreview, "xcrun altool --upload-app -f Build10.ipa");
+  assert.equal(group.executionPlan?.steps.length, 3);
+
+  const runningHeadline = buildAutonomousWorkHeadline(group);
+  assert.equal(runningHeadline.primary, "自主推进中");
+  assert.match(runningHeadline.secondary ?? "", /第 2\/3 步/);
+  assert.match(runningHeadline.secondary ?? "", /上传归档至 TestFlight/);
+
+  // Historical fallback: recovers ExecutionPlan from round.runSummary.traceDigest.latestPlan when matter.executionPlan belongs to another chain
+  const histMatter = makeMatter();
+  const histModel = buildModel({
+    matter: histMatter,
+    timeline: [
+      {
+        id: "mail-watch-1",
+        kind: "mail",
+        subKind: "boss_instruction",
+        taskId: "root-1",
+        title: "异步监听命中",
+        body: "【Keyline 长周期异步唤醒通知】",
+        at: 5_000,
+        metadata: {
+          triggerKind: "async_wakeup_triggered",
+          triggerLabel: "异步监听命中（App Store 构建处理），已自动唤醒续跑",
+          wakeupWatchLabel: "App Store 构建处理",
+          wakeupWatchConfigSummary: "http_poll · 每 60s",
+          followupTaskId: "f-2",
+        },
+      },
+      {
+        id: "followup:f-2",
+        kind: "followup",
+        subKind: "followup_completed",
+        taskId: "f-2",
+        fromAgentId: "agent-dev",
+        title: "异步唤醒续跑",
+        body: "构建已就绪。",
+        at: 9_000,
+        metadata: { status: "completed", displayAt: 9_000 },
+      },
+    ],
+    runsByTask: {
+      "root-1": { runId: "r-1", status: "completed", startedAt: 1_000, updatedAt: 4_000, finishedAt: 4_000, durationMs: 20_000, tools: [] },
+      "f-2": {
+        runId: "r-2",
+        status: "completed",
+        startedAt: 5_500,
+        updatedAt: 9_000,
+        finishedAt: 9_000,
+        durationMs: 15_000,
+        tools: [],
+        traceDigest: {
+          commandCount: 2,
+          fileChangeCount: 0,
+          fileReadCount: 1,
+          webSearchCount: 0,
+          otherToolCount: 0,
+          highlights: ["核查构建状态"],
+          latestPlan: [
+            { text: "上传归档", status: "completed" },
+            { text: "等待构建处理", status: "completed" },
+          ],
+        },
+      },
+    },
+  }).autoModel;
+
+  assert.equal(histModel.groups[0].rounds[0].outcomeTrigger?.shortLabel, "监听命中 · App Store 构建处理");
+  assert.equal(histModel.groups[0].rounds[0].outcomeTrigger?.commandPreview, "http_poll · 每 60s");
+  assert.equal(histModel.groups[0].executionPlan?.steps.length, 2);
+  const doneHeadline = buildAutonomousWorkHeadline(histModel.groups[0]);
+  assert.match(doneHeadline.secondary ?? "", /完成 2\/2 步/);
 });

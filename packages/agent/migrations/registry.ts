@@ -592,4 +592,20 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 36,
+    name: "0036_matter_execution_plan",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      const hasCol = (table: string, col: string) => (
+        db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)
+      );
+      if (hasTable("background_tasks") && !hasCol("background_tasks", "execution_plan_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN execution_plan_json TEXT");
+      }
+    },
+  },
 ];
