@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   MatterDocument,
   StagedActionType,
@@ -7,9 +7,15 @@ import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { tr as globalTr, useI18n } from "../../shared/i18n.ts";
 import {
   buildDiffRevisionRanges,
+  buildWikiDiffCacheKey,
+  buildWikiReceiptIdentityKey,
+  createWikiDiffLoader,
+  isMatchingPendingRollbackConflict,
   isUnsupportedScopedRollbackError,
   type MatterThreadReceipt,
   type MatterWikiReceiptFile,
+  type PendingWikiRollbackConflict,
+  type WikiReceiptDiffState,
   type WikiUpdateReceipt,
 } from "../../shared/matter-thread-receipts.ts";
 import { formatMobileTime, sanitizeExternalHref } from "./mobile-helpers.ts";
@@ -239,55 +245,104 @@ export function MobileThreadReceiptRow({
   const [selectedPath, setSelectedPath] = useState(
     receipt.kind === "wiki_update" ? (receipt.files[0]?.path ?? "") : "",
   );
-  const [diffByPath, setDiffByPath] = useState<Record<string, { loading: boolean; unified?: string; error?: string }>>({});
+  const [diffByKey, setDiffByKey] = useState<Record<string, WikiReceiptDiffState>>({});
   const [undoBusy, setUndoBusy] = useState(false);
-  const [pendingConflicts, setPendingConflicts] = useState<Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }> | null>(null);
+  const [pendingConflict, setPendingConflict] = useState<PendingWikiRollbackConflict | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+
+  const receiptProjectId = receipt.kind === "wiki_update" ? receipt.projectId : "";
+  const receiptSeqs = useMemo(() => (
+    receipt.kind === "wiki_update"
+      ? [...new Set(receipt.revisions.map((r) => r.seq).filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b)
+      : []
+  ), [receipt]);
+  const identityKey = receipt.kind === "wiki_update"
+    ? buildWikiReceiptIdentityKey({
+        projectId: receiptProjectId,
+        matterId,
+        receiptId: receipt.id,
+        seqs: receiptSeqs,
+      })
+    : `${matterId}:${receipt.id}`;
+
+  const identityRef = useRef(identityKey);
+  identityRef.current = identityKey;
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const fetchDiffRef = useRef(onFetchWikiDiff);
+  fetchDiffRef.current = onFetchWikiDiff;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    setUndoBusy(false);
+    setPendingConflict(null);
+    setStatusError(null);
+    if (receipt.kind === "wiki_update") {
+      setSelectedPath((prev) => (
+        receipt.files.some((f) => f.path === prev) ? prev : (receipt.files[0]?.path ?? "")
+      ));
+    }
+  }, [identityKey]);
 
   const activeFile: MatterWikiReceiptFile | undefined = receipt.kind === "wiki_update"
     ? (receipt.files.find((f) => f.path === selectedPath) ?? receipt.files[0])
     : undefined;
 
+  const activeRanges = activeFile
+    ? buildDiffRevisionRanges(activeFile.seqs ?? [], activeFile.firstSeq, activeFile.lastSeq)
+    : [];
+  const activeDiffKey = receipt.kind === "wiki_update" && activeFile
+    ? buildWikiDiffCacheKey(receiptProjectId, activeFile.path, activeRanges)
+    : "";
+
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+  const projectIdRef = useRef(receiptProjectId);
+  projectIdRef.current = receiptProjectId;
+  const loaderRef = useRef<ReturnType<typeof createWikiDiffLoader> | null>(null);
+  const hasFetchDiff = Boolean(onFetchWikiDiff);
+
   useEffect(() => {
-    if (!sheetOpen || receipt.kind !== "wiki_update" || !activeFile || !onFetchWikiDiff) return;
-    const existing = diffByPath[activeFile.path];
-    if (existing && (existing.loading || existing.unified !== undefined || existing.error)) return;
-    let cancelled = false;
-    setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: true } }));
-    const ranges = buildDiffRevisionRanges(activeFile.seqs ?? [], activeFile.firstSeq, activeFile.lastSeq);
-    const rangePromises = ranges.length > 0
-      ? ranges.map((r) => onFetchWikiDiff({
-          projectId: receipt.projectId,
-          relativePath: activeFile.path,
-          fromRevision: r.fromRevision,
-          toRevision: r.toRevision,
-        }))
-      : [onFetchWikiDiff({
-          projectId: receipt.projectId,
-          relativePath: activeFile.path,
-          toRevision: activeFile.lastSeq,
-          ...(activeFile.firstSeq < activeFile.lastSeq ? { fromRevision: Math.max(0, activeFile.firstSeq - 1) } : {}),
-        })];
-    void Promise.all(rangePromises)
-      .then((results) => {
-        if (cancelled) return;
-        const unified = results
-          .map((res) => res?.unified?.trim() ?? "")
-          .filter(Boolean)
-          .join("\n\n");
-        setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: false, unified } }));
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setDiffByPath((prev) => ({
-          ...prev,
-          [activeFile.path]: { loading: false, error: err instanceof Error ? err.message : String(err) },
-        }));
+    if (!sheetOpen || receipt.kind !== "wiki_update" || !hasFetchDiff) return;
+    const loader = createWikiDiffLoader({
+      fetchRange: async (params) => {
+        const fn = fetchDiffRef.current;
+        if (!fn) return { unified: "" };
+        const res = await fn(params);
+        return { unified: res?.unified ?? "" };
+      },
+      onStateChange: (key, next) => {
+        setDiffByKey((prev) => ({ ...prev, [key]: next }));
+      },
+    });
+    loaderRef.current = loader;
+    if (activeFileRef.current) {
+      loader.ensureLoaded({
+        projectId: projectIdRef.current,
+        file: activeFileRef.current,
       });
+    }
     return () => {
-      cancelled = true;
+      loader.dispose();
+      if (loaderRef.current === loader) loaderRef.current = null;
     };
-  }, [sheetOpen, receipt, activeFile, onFetchWikiDiff, diffByPath]);
+  }, [sheetOpen, receipt.kind, hasFetchDiff]);
+
+  useEffect(() => {
+    if (!sheetOpen || receipt.kind !== "wiki_update" || !activeFile || !activeDiffKey) return;
+    loaderRef.current?.ensureLoaded({
+      projectId: receiptProjectId,
+      file: activeFile,
+    });
+  }, [sheetOpen, receipt.kind, receiptProjectId, activeDiffKey]);
 
   const streamRole = variant === "stream" ? "receipt" : undefined;
 
@@ -403,41 +458,67 @@ export function MobileThreadReceiptRow({
   if (!primary) return null;
   const totalAdded = receipt.files.reduce((sum, f) => sum + f.added, 0);
   const totalRemoved = receipt.files.reduce((sum, f) => sum + f.removed, 0);
-  const activeDiff = activeFile ? diffByPath[activeFile.path] : undefined;
+  const activeDiff = activeDiffKey ? diffByKey[activeDiffKey] : undefined;
   const reasons = [...new Set(receipt.revisions.map((r) => r.reason?.trim()).filter((r): r is string => Boolean(r)))];
-  const receiptSeqs = [...new Set(receipt.revisions.map((r) => r.seq).filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b);
   const canRevert = Boolean(
     receipt.isLatestWikiGroup && (
       (onRollbackWikiRevisions && receiptSeqs.length > 0)
       || onRollbackWiki
     ),
   );
+  const activeConflict = isMatchingPendingRollbackConflict(pendingConflict, {
+    projectId: receipt.projectId,
+    matterId,
+    receiptId: receipt.id,
+    seqs: receiptSeqs,
+  })
+    ? pendingConflict
+    : null;
 
   const handleUndo = async (force: boolean) => {
     if (undoBusy || !workstationOnline || !canRevert) return;
+    if (force && (!activeConflict || activeConflict.seqs.length === 0)) return;
+    const reqSeq = ++requestSeqRef.current;
+    const capturedIdentity = identityKey;
+    const capturedProjectId = force && activeConflict ? activeConflict.projectId : receipt.projectId;
+    const capturedMatterId = force && activeConflict ? activeConflict.matterId : matterId;
+    const capturedReceiptId = force && activeConflict ? activeConflict.receiptId : receipt.id;
+    const capturedSeqs = force && activeConflict ? [...activeConflict.seqs] : [...receiptSeqs];
+    const expectedCurrentSeqs = force && activeConflict
+      ? Object.fromEntries(activeConflict.conflicts.map((c) => [c.relativePath, c.currentSeq]))
+      : undefined;
     setUndoBusy(true);
     setStatusError(null);
     try {
-      const expectedCurrentSeqs = force && pendingConflicts
-        ? Object.fromEntries(pendingConflicts.map((c) => [c.relativePath, c.currentSeq]))
-        : undefined;
-      const res = onRollbackWikiRevisions && receiptSeqs.length > 0
+      const res = onRollbackWikiRevisions && capturedSeqs.length > 0
         ? await onRollbackWikiRevisions({
-            projectId: receipt.projectId,
-            matterId,
-            seqs: receiptSeqs,
+            projectId: capturedProjectId,
+            matterId: capturedMatterId,
+            seqs: capturedSeqs,
             ...(expectedCurrentSeqs ? { expectedCurrentSeqs } : {}),
             force,
           })
-        : await onRollbackWiki!(receipt.projectId, matterId, force);
-      if (!res.ok && res.conflicts.length > 0) {
-        setPendingConflicts(res.conflicts);
+        : await onRollbackWiki!(capturedProjectId, capturedMatterId, force);
+      if (!mountedRef.current || requestSeqRef.current !== reqSeq || identityRef.current !== capturedIdentity) {
         return;
       }
-      setPendingConflicts(null);
+      if (!res.ok && res.conflicts.length > 0) {
+        setPendingConflict({
+          projectId: capturedProjectId,
+          matterId: capturedMatterId,
+          receiptId: capturedReceiptId,
+          seqs: capturedSeqs,
+          conflicts: res.conflicts,
+        });
+        return;
+      }
+      setPendingConflict(null);
       setSheetOpen(false);
       onChanged?.();
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== reqSeq || identityRef.current !== capturedIdentity) {
+        return;
+      }
       if (isUnsupportedScopedRollbackError(err)) {
         setStatusError(tr(
           "当前连接的桌面端版本暂不支持按单条回执精确撤销，请先升级桌面端后再试。",
@@ -447,11 +528,24 @@ export function MobileThreadReceiptRow({
         setStatusError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setUndoBusy(false);
+      if (mountedRef.current && requestSeqRef.current === reqSeq && identityRef.current === capturedIdentity) {
+        setUndoBusy(false);
+      }
     }
   };
 
   const canOpenSheet = Boolean(onFetchWikiDiff || canRevert);
+  const displayFile = activeFile ?? primary;
+  const sheetSubtitle = displayFile.firstSeq < displayFile.lastSeq
+    ? tr("v{from} → v{to} · {time}", "v{from} → v{to} · {time}", {
+        from: displayFile.firstSeq,
+        to: displayFile.lastSeq,
+        time: formatMobileTime(receipt.at),
+      })
+    : tr("v{seq} · {time}", "v{seq} · {time}", {
+        seq: displayFile.lastSeq,
+        time: formatMobileTime(receipt.at),
+      });
 
   return (
     <div className="m-thread-receipt" data-kind="wiki_update" data-variant={variant} data-stream-role={streamRole} role="status">
@@ -492,16 +586,16 @@ export function MobileThreadReceiptRow({
         title={receipt.files.length === 1 && activeFile
           ? activeFile.path
           : tr("资料库变更 ({count})", "Library Changes ({count})", { count: receipt.files.length })}
-        subtitle={tr("v{seq} · {time}", "v{seq} · {time}", { seq: primary.lastSeq, time: formatMobileTime(receipt.at) })}
+        subtitle={sheetSubtitle}
         onClose={() => setSheetOpen(false)}
         footer={canRevert ? (
-          pendingConflicts && pendingConflicts.length > 0 ? (
+          activeConflict && activeConflict.conflicts.length > 0 ? (
             <div className="m-thread-receipt-conflict">
               <span>
                 {tr(
                   "以下文档在之后有更新改动：{files}。仍要强制恢复吗？",
                   "Newer revisions modified: {files}. Force restore?",
-                  { files: pendingConflicts.map((c) => c.relativePath).join(", ") },
+                  { files: activeConflict.conflicts.map((c) => c.relativePath).join(", ") },
                 )}
               </span>
               <div className="m-doc-review-actions">
@@ -509,7 +603,7 @@ export function MobileThreadReceiptRow({
                   type="button"
                   className="m-btn m-btn-secondary m-btn-sm"
                   disabled={undoBusy}
-                  onClick={() => setPendingConflicts(null)}
+                  onClick={() => setPendingConflict(null)}
                 >
                   {tr("取消", "Cancel")}
                 </button>
@@ -566,8 +660,15 @@ export function MobileThreadReceiptRow({
           </div>
         ) : activeDiff?.error ? (
           <div className="m-thread-receipt-err">{activeDiff.error}</div>
-        ) : activeDiff?.unified ? (
-          <MobileUnifiedDiffView unified={activeDiff.unified} />
+        ) : activeDiff?.segments && activeDiff.segments.length > 0 ? (
+          activeDiff.segments.map((seg, idx) => (
+            <div key={`${seg.label}-${idx}`} className="m-diff-segment">
+              {activeDiff.segments && activeDiff.segments.length > 1 && seg.label && (
+                <div className="m-section-head"><span>{seg.label}</span></div>
+              )}
+              <MobileUnifiedDiffView unified={seg.unified} />
+            </div>
+          ))
         ) : (
           <p className="m-ledger-row-summary">{tr("暂无可展示的文本差异。", "No text diff available.")}</p>
         )}

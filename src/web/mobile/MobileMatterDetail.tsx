@@ -85,10 +85,8 @@ import {
   type MatterThreadReceipt,
   type WikiUpdateReceipt,
 } from "../../shared/matter-thread-receipts.ts";
-import {
-  RUNNING_SEND_MODE_META,
-  runningSendModeToDeliveryMode,
-} from "../../shared/running-send-mode.ts";
+import { formatApprovalDisplayTitle } from "../../shared/approval-presentation.ts";
+import { runningSendModeToDeliveryMode } from "../../shared/running-send-mode.ts";
 import { useRunningSendMode } from "../../shared/use-running-send-mode.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
@@ -263,6 +261,13 @@ function MobileCrossEngineStepRow({
   summaryExcerpt,
   isActive,
   isIncomplete,
+  status,
+  error,
+  canRetry,
+  onRetry,
+  availableProviders,
+  currentProviderId,
+  onRetryWithProvider,
   traceProps,
   body,
   superseded,
@@ -278,6 +283,13 @@ function MobileCrossEngineStepRow({
   summaryExcerpt?: string;
   isActive: boolean;
   isIncomplete: boolean;
+  status?: BackgroundTask["status"];
+  error?: string;
+  canRetry?: boolean;
+  onRetry?: () => Promise<void> | void;
+  availableProviders?: MobileWorkspaceStore["providers"];
+  currentProviderId?: string;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
   traceProps: MobileTraceProps;
   body: string;
   superseded: boolean;
@@ -286,10 +298,23 @@ function MobileCrossEngineStepRow({
   wikiNode?: ReactNode;
   onOpenLink?: (href: string) => void;
 }) {
+  const { tr } = useI18n();
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const expanded = manualOpen !== null ? manualOpen : (isActive || isIncomplete);
   const tone = isActive ? "accent" : isIncomplete ? "warn" : "ready";
   const statusMeta = [statusNote, durationLabel].filter(Boolean).join(" · ");
+  const recoveryStatus: "failed" | "interrupted" | "stopped" = status === "failed"
+    ? "failed"
+    : status === "stopped"
+      ? "stopped"
+      : "interrupted";
+  const terminalFallback = error?.trim() || (
+    recoveryStatus === "stopped"
+      ? tr("已停止", "Stopped")
+      : recoveryStatus === "failed"
+        ? tr("未能顺利完成", "Could not complete")
+        : tr("运行已中断", "Run interrupted")
+  );
 
   return (
     <div
@@ -330,12 +355,54 @@ function MobileCrossEngineStepRow({
             )}
           </MobileExecutionTrace>
           {body ? (
-            <MobileMarkdown
-              text={body}
-              streaming={isActive}
-              superseded={superseded}
-              onOpenLink={onOpenLink}
-            />
+            <>
+              <MobileMarkdown
+                text={body}
+                streaming={isActive}
+                superseded={superseded}
+                onOpenLink={onOpenLink}
+              />
+              {isIncomplete && (
+                canRetry && onRetry ? (
+                  <div style={{ marginTop: 8 }}>
+                    <MobileRecoveryCard
+                      status={recoveryStatus}
+                      error={error}
+                      canRetry
+                      onRetry={onRetry}
+                      availableProviders={availableProviders}
+                      currentProviderId={currentProviderId}
+                      onRetryWithProvider={onRetryWithProvider}
+                    />
+                  </div>
+                ) : (
+                  <p className="m-terminal-note" role="status">{terminalFallback}</p>
+                )
+              )}
+            </>
+          ) : isActive ? (
+            <div className="m-cross-engine-live" role="status">
+              <span className="m-spinner is-sm" />
+              <span>
+                {status === "queued"
+                  ? tr("排队等待开始处理…", "Queued to start…")
+                  : tr("正在执行中…", "Working…")}
+              </span>
+            </div>
+          ) : isIncomplete ? (
+            canRetry && onRetry ? (
+              <MobileRecoveryCard
+                status={recoveryStatus}
+                error={error}
+                canRetry
+                onRetry={onRetry}
+                availableProviders={availableProviders}
+                currentProviderId={currentProviderId}
+                onRetryWithProvider={onRetryWithProvider}
+              />
+            ) : (
+              <p className="m-terminal-note" role="status">{terminalFallback}</p>
+            )
           ) : null}
           {artifactsNode}
           {docsNode}
@@ -1092,12 +1159,16 @@ export function MobileMatterThread({
               artifactsById={artifactsById}
               entryDocsById={entryDocsById}
               entryApprovalsById={entryApprovalsById}
+              inlineWikiReceiptsByEntryId={inlineWikiReceiptsByEntryId}
+              wikiLatestSeqByPath={wikiLatestSeqByPath}
+              wikiMatterSeqsByPath={wikiMatterSeqsByPath}
               pendingDecisions={pendingDecisions}
               entries={entries}
               workstationOnline={store.workstationOnline}
               executionTrace={executionTrace}
               renderArtifactChips={renderArtifactChips}
               renderInlineDocs={renderInlineDocs}
+              renderWikiReceiptsList={renderWikiReceiptsList}
               onOpenLink={onOpenLink}
               onRetryTask={onRetryTask}
             />
@@ -1155,6 +1226,29 @@ export function MobileMatterThread({
             const modelShort = rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })();
+          const hasSubsequentRootReport = Boolean(threadModel?.hasFollowupAfterRoot)
+            || hasSubsequentConversationAfter(entries, entryIndex);
+          const rootReportCmds = !hasSubsequentRootReport
+            ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
+                .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id))
+            : [];
+          const rootReportWatches = !hasSubsequentRootReport
+            ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
+                .filter((w) => w.status === "active" && (!w.taskId || w.taskId === matter.task.id))
+            : [];
+          const rootReportPlan = !hasSubsequentRootReport
+            && (isRootActive || rootReportCmds.length > 0 || rootReportWatches.length > 0)
+            && matter.executionPlan?.steps?.length
+            && (
+              isRootActive
+              || matter.executionPlan.updatedByTaskId === matter.task.id
+              || matter.executionPlan.chainStartTaskId === matter.task.id
+              || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+              || rootReportCmds.length > 0
+              || rootReportWatches.length > 0
+            )
+            ? matter.executionPlan
+            : undefined;
           return (
             <MobileAssistantMessage
               key={entry.id}
@@ -1173,9 +1267,18 @@ export function MobileMatterThread({
               <MobileMarkdown
                 text={matter.task.result.text}
                 streaming={isRootActive}
-                superseded={Boolean(threadModel?.hasFollowupAfterRoot) || hasSubsequentConversationAfter(entries, entryIndex)}
+                superseded={hasSubsequentRootReport}
                 onOpenLink={onOpenLink}
               />
+              {rootReportPlan && (
+                <MobileExecutionPlanRail
+                  plan={rootReportPlan}
+                  activeCommands={rootReportCmds}
+                  activeWatches={rootReportWatches}
+                  live
+                  liveActionLabel={rootRun?.traceDigest?.activeLabel}
+                />
+              )}
               {showRootRecovery ? (
                 <div style={{ marginTop: 10 }}>
                   <MobileRecoveryCard
@@ -1452,6 +1555,13 @@ export function MobileMatterThread({
                   summaryExcerpt={followupBody ? mobileCardSummary(followupBody) : undefined}
                   isActive={isFollowupActive}
                   isIncomplete={isFollowupIncompleteTerminal}
+                  status={followupStatus}
+                  error={followupError}
+                  canRetry={showFollowupRecovery && store.workstationOnline && Boolean(onRetryTask)}
+                  onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                  availableProviders={store.providers}
+                  currentProviderId={followupProvId ?? owner?.runtimeProviderId}
+                  onRetryWithProvider={onRetryWithProvider}
                   traceProps={executionTrace(followupRun, entry.runSegment, entry.id)}
                   body={item.body ?? ""}
                   superseded={hasSubsequent}
@@ -1463,22 +1573,24 @@ export function MobileMatterThread({
               );
             }
             const showFollowupAuthorName = Boolean(sender && owner && sender.id !== owner.id);
-            const followupPlan = isFollowupActive && !hasSubsequent && matter?.executionPlan?.steps?.length
+            const followupCmds = !hasSubsequent && item.taskId
+              ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
+                  .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === item.taskId))
+              : [];
+            const followupWatches = !hasSubsequent && item.taskId
+              ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
+                  .filter((w) => w.status === "active" && (!w.taskId || w.taskId === item.taskId))
+              : [];
+            const isFollowupWaiting = followupCmds.length > 0 || followupWatches.length > 0;
+            const followupPlan = (isFollowupActive || isFollowupWaiting) && !hasSubsequent && matter?.executionPlan?.steps?.length
               && (
                 matter.executionPlan.updatedByTaskId === item.taskId
                 || matter.executionPlan.chainStartTaskId === item.taskId
                 || Boolean(item.taskId && matter.executionPlan.taskIds?.includes(item.taskId))
+                || isFollowupWaiting
               )
               ? matter.executionPlan
               : undefined;
-            const followupCmds = isFollowupActive && item.taskId
-              ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
-                  .filter((cmd) => cmd.wakeOnComplete !== false && cmd.taskId === item.taskId)
-              : [];
-            const followupWatches = isFollowupActive && item.taskId
-              ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
-                  .filter((w) => w.status === "active" && w.taskId === item.taskId)
-              : [];
             return (
               <MobileAssistantMessage
                 key={entry.id}
@@ -1696,6 +1808,10 @@ export function MobileMatterThread({
                 summaryExcerpt={bodyText ? mobileCardSummary(bodyText) : undefined}
                 isActive={isTurnActive}
                 isIncomplete={isTurnIncompleteTerminal}
+                status={turnStatus}
+                error={turnError}
+                canRetry={Boolean(item.taskId) && store.workstationOnline && Boolean(onRetryTask)}
+                onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
                 traceProps={executionTrace(linkedRun, entry.runSegment, entry.id)}
                 body={bodyText}
                 superseded={hasSubsequentConversationAfter(entries, entryIndex)}
@@ -2813,16 +2929,19 @@ export function MobileMatterDetail({
     <div className="m-approval-sticky-bar" role="status">
       <span className="m-live-dot is-warn" aria-hidden="true" />
       <span className="m-approval-sticky-copy">
-        {pendingDecisions.length > 1
-          ? tr("待确认 ({n}) · {title}", "Pending ({n}) · {title}", { n: pendingDecisions.length, title: primaryApproval.title })
-          : tr("待确认 · {title}", "Pending · {title}", { title: primaryApproval.title })}
+        {(() => {
+          const displayTitle = formatApprovalDisplayTitle(primaryApproval, { contextTitle: matter?.task.title });
+          return pendingDecisions.length > 1
+            ? tr("待确认 ({n}) · {title}", "Pending ({n}) · {title}", { n: pendingDecisions.length, title: displayTitle })
+            : tr("待确认 · {title}", "Pending · {title}", { title: displayTitle });
+        })()}
       </span>
       <button
         type="button"
         className="m-approval-sticky-btn"
         onClick={() => {
           threadScroll.unpin();
-          approvalDeckRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+          approvalDeckRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
         }}
       >
         {tr("去处理", "Review")}
@@ -2867,7 +2986,13 @@ export function MobileMatterDetail({
               <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
                 {sidebarStatus.statusLabel}
-                {store.computerLabel ? ` · ${store.computerLabel}` : ""}
+                {(() => {
+                  const sourceDevice = (matter as { sourceDeviceName?: string } | null)?.sourceDeviceName;
+                  const computerText = store.isAllDevicesMode
+                    ? (sourceDevice || "")
+                    : (store.workstations.length > 1 ? store.computerLabel : "");
+                  return computerText ? ` · ${computerText}` : "";
+                })()}
               </span>
             </>
           ) : undefined
@@ -3353,7 +3478,6 @@ export function MobileMatterDetail({
             placeholder={composerPlaceholder}
             running={isRunning}
             runningSendMode={isRunning && !composerStateTone ? runningSendMode : undefined}
-            runningSendModeLabel={RUNNING_SEND_MODE_META[runningSendMode].shortLabel}
             onToggleRunningSendMode={() => setRunningSendMode(runningSendMode === "queue" ? "insert" : "queue")}
             topAccessory={composerTopAccessory}
             hintText={!store.workstationOnline

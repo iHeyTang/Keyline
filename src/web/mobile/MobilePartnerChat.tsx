@@ -331,6 +331,8 @@ export function MobilePartnerChatStream({
       {activeRuns.map((run) => {
         const activeTool = [...(run.tools ?? [])].reverse().find((tool) => tool.status === "running");
         const phase = formatLiveChatPhaseLabel(run.phase);
+        const traceProps = executionTraceForChat(run);
+        const hasVisibleTools = Boolean(run.tools?.length || run.thinking?.length);
         return (
           <MobileAssistantMessage
             key={run.id}
@@ -340,8 +342,9 @@ export function MobilePartnerChatStream({
                 <strong>{target.title}</strong>
               </>
             )}
-            time={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
-            trace={executionTraceForChat(run)}
+            fallbackSubtitle={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
+            time={hasVisibleTools ? phase : undefined}
+            trace={traceProps}
           >
             {run.draftText?.trim() ? (
               <MobileMarkdown text={run.draftText} streaming onOpenLink={onOpenLink} />

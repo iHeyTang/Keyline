@@ -10,6 +10,7 @@ import { useI18n } from "../../shared/i18n.ts";
 import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
 import type { MatterRunTraceSegment, MatterThreadModel } from "../../shared/matter-thread-order.ts";
 import { hasSubsequentConversationAfter, type SystemNoticeTone } from "../../shared/matter-thread-presentation.ts";
+import { mergeWikiUpdateReceipts, type WikiUpdateReceipt } from "../../shared/matter-thread-receipts.ts";
 import { MobileExecutionTrace, type MobileTraceProps } from "./MobileExecutionTrace.tsx";
 import { formatMobileTime, type MobileCollaborationGroup } from "./mobile-helpers.ts";
 import { MobileBottomSheet, MobileMarkdown, MobileRecoveryCard } from "./MobilePrimitives.tsx";
@@ -36,12 +37,16 @@ export function MobileParallelCollabRow({
   artifactsById,
   entryDocsById,
   entryApprovalsById,
+  inlineWikiReceiptsByEntryId,
+  wikiLatestSeqByPath,
+  wikiMatterSeqsByPath,
   pendingDecisions,
   entries,
   workstationOnline,
   executionTrace,
   renderArtifactChips,
   renderInlineDocs,
+  renderWikiReceiptsList,
   onOpenLink,
   onRetryTask,
 }: {
@@ -52,12 +57,16 @@ export function MobileParallelCollabRow({
   artifactsById: ReadonlyMap<string, Artifact>;
   entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
   entryApprovalsById?: ReadonlyMap<string, readonly ApprovalRequest[]>;
+  inlineWikiReceiptsByEntryId?: ReadonlyMap<string, readonly WikiUpdateReceipt[]>;
+  wikiLatestSeqByPath?: ReadonlyMap<string, number>;
+  wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
   pendingDecisions?: readonly ApprovalRequest[];
   entries: readonly MatterThreadModel["entries"][number][];
   workstationOnline: boolean;
   executionTrace: (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => MobileTraceProps;
   renderArtifactChips: (arts: readonly Artifact[]) => ReactNode;
   renderInlineDocs: (docs: readonly MatterDocument[] | undefined) => ReactNode;
+  renderWikiReceiptsList?: (receipts: readonly WikiUpdateReceipt[]) => ReactNode;
   onOpenLink?: (href: string) => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
@@ -130,6 +139,17 @@ export function MobileParallelCollabRow({
     }
     return out;
   }, [group.steps, artifactsById, matterDocs]);
+
+  const hoistedWikiReceipts = useMemo(() => {
+    if (!inlineWikiReceiptsByEntryId) return [];
+    const collected: WikiUpdateReceipt[] = [];
+    for (const step of group.steps) {
+      const list = inlineWikiReceiptsByEntryId.get(step.entry.id);
+      if (list?.length) collected.push(...list);
+    }
+    const merged = mergeWikiUpdateReceipts(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath);
+    return merged ? [merged] : [];
+  }, [group.steps, inlineWikiReceiptsByEntryId, wikiLatestSeqByPath, wikiMatterSeqsByPath]);
 
   const { counts, phase } = group;
   const activeCount = counts.running + counts.queued;
@@ -246,6 +266,7 @@ export function MobileParallelCollabRow({
 
         {renderArtifactChips(hoistedArtifacts)}
         {renderInlineDocs(hoistedDocs)}
+        {renderWikiReceiptsList?.(hoistedWikiReceipts)}
       </div>
 
       <MobileBottomSheet
@@ -353,6 +374,7 @@ export function MobileParallelCollabRow({
                     )}
                     {renderArtifactChips(stepArts)}
                     {renderInlineDocs(stepDocs)}
+                    {renderWikiReceiptsList?.(inlineWikiReceiptsByEntryId?.get(step.entry.id) ?? [])}
                   </div>
                 </li>
               );
