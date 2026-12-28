@@ -443,10 +443,8 @@ test("buildTurnDetails surfaces sessionMode labels for resumed, clean, and fresh
   const subagentSrc = readFileSync(join(__dirname, "../panels/CrossEngineSubagentCard.tsx"), "utf8");
   const xraySrc = readFileSync(join(__dirname, "../panels/MatterXrayView.tsx"), "utf8");
   assert.match(pickerSrc, /engineSessions/);
-  assert.match(pickerSrc, /onContextModeChange/);
-  assert.match(pickerSrc, /onAutoReturnChange/);
-  assert.match(pickerSrc, /切换主大脑/);
-  assert.match(pickerSrc, /派单并交回/);
+  assert.match(pickerSrc, /会话保留/);
+  assert.doesNotMatch(pickerSrc, /本轮上下文|切换方式|派单并交回/);
   assert.match(detailsSrc, /details\.sessionLabel/);
   assert.match(subagentSrc, /export \{ isDelegatedCrossEngineTurn \}/);
   assert.match(subagentSrc, /export const CrossEngineSubagentCard/);
