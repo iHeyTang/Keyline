@@ -2036,11 +2036,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskLauncherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
     const recs: SidebarLauncherRecommendation[] = [];
     for (const sc of taskSideChatExt.channels.slice(0, 2)) {
-      const scAgent = sc.primaryAgentId ? agentsById.get(sc.primaryAgentId) : undefined;
       recs.push({
         id: `rec:sidechat:${sc.id}`,
         title: sc.title,
-        subtitle: scAgent ? `${tr("侧边聊天", "Side Chat")} · ${scAgent.name}` : tr("侧边聊天", "Side Chat"),
+        subtitle: tr("侧边聊天", "Side Chat"),
         icon: "sidechat",
         onSelect: () => openTaskSideChatTab(sc.id, sc.title),
       });
