@@ -34,6 +34,7 @@ import { AgentRunError } from "./AgentRunError";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
 import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
 import { formatShortcutKey } from "../shared/platform-copy";
 import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
@@ -198,8 +199,19 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
   const runAgentName = runAgent?.name ?? tr("伙伴", "Partner");
   const headerLeading = useMemo(
-    () => <strong className="pp-assistant-name">{runAgentName}</strong>,
-    [runAgentName],
+    () => (
+      <TurnAvatarWithEngine
+        agent={runAgent}
+        size="sm"
+        animated={run.status === "running"}
+        scene={run.status === "running" ? "thinking" : "idle"}
+        fallbackLabel="AI"
+        provider={runProvider}
+        modelId={run.runtimeModel}
+        canReanswer={false}
+      />
+    ),
+    [runAgent, run.status, runProvider, run.runtimeModel],
   );
 
   const runDurationLabel = formatRunElapsedDuration(run, tr);

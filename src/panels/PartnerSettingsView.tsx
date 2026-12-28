@@ -1060,7 +1060,7 @@ export function PartnerSettingsView({
     () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId, agents.length === 0)),
     [selectedAgent, defaultProviderId, agents.length, externalProviders],
   );
-  const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
+  const isDirty = creating ? draft.providerId.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
   const sectionDirty = useMemo<Record<PartnerSettingSectionId, boolean>>(() => {
     if (creating) {
@@ -1316,8 +1316,8 @@ export function PartnerSettingsView({
 
   const handleSubmit = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
-    const trimmedName = draft.name.trim();
-    if (!trimmedName || !hasValidProvider || saving) return;
+    const trimmedName = draft.name.trim() || selectedAgent?.name?.trim() || "Keyline";
+    if (!hasValidProvider || saving) return;
     if (!creating && !isDirty) return;
 
     const wasCreating = creating;
@@ -1410,7 +1410,7 @@ export function PartnerSettingsView({
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== "s") return;
-      if (!draft.name.trim() || !hasValidProvider || (!creating && !isDirty)) return;
+      if (!hasValidProvider || (!creating && !isDirty)) return;
       event.preventDefault();
       void handleSubmit();
     };
@@ -1695,7 +1695,7 @@ export function PartnerSettingsView({
         />
         <div className="pp-partner-nav-id-copy">
           <span className="pp-partner-nav-id-name">
-            {creating ? (draft.name.trim() || tr("新建伙伴", "New Partner")) : (draft.name.trim() || selectedAgent?.name || tr("伙伴", "Partner"))}
+            {creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}
           </span>
           <span className="pp-partner-nav-id-sub">
             {creating
@@ -1918,7 +1918,7 @@ export function PartnerSettingsView({
                           interactive
                         />
                         <div className="pp-mofli-quick-copy">
-                          <strong>{draft.name.trim() || selectedAgent?.name || tr("新伙伴", "New Partner")}</strong>
+                          <strong>{creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}</strong>
                           <span>
                             {draftAppearanceSummary
                               ? tr(
@@ -1962,21 +1962,9 @@ export function PartnerSettingsView({
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
                       <h3>{tr("基本资料", "Profile")}</h3>
+                      <span className="pp-set-hint">{tr("如需自定义昵称或称呼，可直接写在人设提示词中或在对话里告诉它记住", "To set a custom nickname or persona, write it in the system prompt or ask your partner to remember it")}</span>
                     </div>
                     <div className="pp-set-card">
-                      <div className="pp-set-row">
-                        <label className="pp-set-label" htmlFor="partner-name">{tr("名称", "Name")}</label>
-                        <input
-                          id="partner-name"
-                          type="text"
-                          className="pp-set-input"
-                          required
-                          autoFocus={creating}
-                          value={draft.name}
-                          placeholder={tr("自由起名，如：幕僚长、代码伙伴…", "Any name, e.g., Chief of Staff, Code Partner…")}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-                        />
-                      </div>
                       <div className="pp-set-row">
                         <label className="pp-set-label" htmlFor="partner-role">{tr("角色定位", "Role")}</label>
                         <input
@@ -1984,21 +1972,21 @@ export function PartnerSettingsView({
                           type="text"
                           className="pp-set-input"
                           value={draft.roleTitle}
-                          placeholder={tr("可选，如 Chief of Staff", "Optional, e.g., Chief of Staff")}
+                          placeholder={tr("可选，如 研发与产品搭档", "Optional, e.g., Engineering & Product Partner")}
                           onChange={(e) => setDraft((prev) => ({ ...prev, roleTitle: e.target.value }))}
                         />
                       </div>
                       <div className="pp-set-row pp-set-row-stack">
                         <div className="pp-set-row-stack-head">
                           <label className="pp-set-label" htmlFor="partner-desc">{tr("职责简介", "Responsibilities")}</label>
-                          <span className="pp-set-hint">{tr("派发任务未指定对象时据此自动匹配", "Used for auto-matching when no partner is specified for a task")}</span>
+                          <span className="pp-set-hint">{tr("简要记录长期关注领域与协作边界", "Briefly note core focus areas and collaboration preferences")}</span>
                         </div>
                         <textarea
                           id="partner-desc"
                           className="pp-set-textarea"
                           rows={2}
                           value={draft.description}
-                          placeholder={tr("简单描述这位伙伴擅长处理哪类事务…", "Briefly describe what kinds of matters this partner handles best…")}
+                          placeholder={tr("简单描述你的长期目标与常见工作场景…", "Briefly describe your ongoing goals and typical workflows…")}
                           onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
                         />
                       </div>
@@ -2285,7 +2273,7 @@ export function PartnerSettingsView({
                         className="pp-set-prompt"
                         rows={12}
                         value={draft.systemPrompt}
-                        placeholder={tr("定义这位伙伴的身份、沟通风格与执行原则…", "Define this partner's identity, communication style, and working principles…")}
+                        placeholder={tr("定义伙伴的人设、昵称称呼、沟通风格与执行原则…", "Define your partner's persona, optional nickname, communication style, and working principles…")}
                         onChange={(e) => setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }))}
                       />
                     </div>
@@ -3065,7 +3053,7 @@ export function PartnerSettingsView({
                       <Button
                         variant="filled"
                         className="agent-modal-primary pp-partner-save-btn"
-                        disabled={saving || !draft.name.trim() || !hasValidProvider}
+                        disabled={saving || !hasValidProvider}
                         onClick={() => { void handleSubmit(); }}
                       >
                         {saving
@@ -3264,7 +3252,7 @@ export function PartnerSettingsView({
               />
               <div className="pp-partner-nav-id-copy">
                 <span className="pp-partner-nav-id-name">
-                  {creating ? (draft.name.trim() || tr("新建伙伴", "New Partner")) : (draft.name.trim() || selectedAgent?.name || tr("我的伙伴", "My Partner"))}
+                  {creating ? tr("新建伙伴", "New Partner") : tr("我的伙伴", "My Partner")}
                 </span>
                 <span className="pp-partner-nav-id-sub">
                   {creating
@@ -3339,7 +3327,7 @@ export function PartnerSettingsView({
               {tr("← 返回伙伴", "← Back to Partners")}
             </Button>
           ) : undefined}
-          title={tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("我的伙伴", "My Partner") })}
+          title={tr("我的伙伴 · 配置", "My Partner · Settings")}
         />
       )}
 

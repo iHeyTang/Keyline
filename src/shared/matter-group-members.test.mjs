@@ -203,6 +203,6 @@ test("MatterXrayView and MatterGroupMembersButton keep clean human-first UI with
   assert.match(cssSource, /\.pp-task-thread-inner \{[\s\S]*?max-width:\s*820px;/);
   assert.match(cssSource, /--pp-turn-body-indent:\s*20px;/);
   assert.match(cssSource, /\.pp-task-thread-inner > \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \+ \.pp-assistant-msg:not\(\[data-turn-segment="true"\]\) \{\s*\n\s*margin-top:\s*18px;/);
-  assert.match(cssSource, /width:\s*40px;\s*\n\s*height:\s*40px;[\s\S]*?margin-inline-end:\s*-9px;[\s\S]*?background:\s*transparent;\s*\n\s*border:\s*0;/);
+  assert.match(cssSource, /\.pp-turn-avatar-wrap \.pp-mofli-avatar[\s\S]*?background:\s*transparent;\s*\n\s*border:\s*0;/);
   assert.doesNotMatch(cssSource, /data-turn-kind="review"\] \.pp-assistant-header/);
 });

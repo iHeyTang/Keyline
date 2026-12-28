@@ -192,7 +192,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
 import { TurnDetailsButton } from "./TurnDetailsButton";
-import { EngineSwitchDivider, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
+import { EngineSwitchDivider, TurnAvatarWithEngine, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
@@ -3391,47 +3391,39 @@ export const MatterXrayView = memo(function MatterXrayView({
   })();
 
   const rootInterimHeaderLeading = (
-    <>
-      <PartnerAvatar
-        agent={rootTurnAgent}
-        size="md"
-        animated={isActiveMatter}
-        scene={activeOwnerScene}
-        fallbackLabel="PM"
-      />
-      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
-      <TurnRuntimeBadge
-        provider={rootTurnProvider}
-        modelId={rootRunSummary?.runtimeModel}
-        providers={runtimeProviders}
-        canReanswer={false}
-      />
-    </>
+    <TurnAvatarWithEngine
+      agent={rootTurnAgent}
+      size="md"
+      animated={isActiveMatter}
+      scene={activeOwnerScene}
+      fallbackLabel="AI"
+      provider={rootTurnProvider}
+      modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
+      reasoningEffort={matter.task.reasoningEffort}
+      providers={runtimeProviders}
+      canReanswer={false}
+    />
   );
 
   // Unattributed historical results have no sender. The current owner may have joined later.
   const rootReportHeaderLeading = (rootRunSummary || matter.task.assigneeAgentId) && (
-    <>
-      <PartnerAvatar
-        agent={rootTurnAgent}
-        size="md"
-        animated={isRootActive}
-        scene={isRootActive ? activeOwnerScene : rootReportScene}
-        fallbackLabel="PM"
-      />
-      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
-      <TurnRuntimeBadge
-        provider={rootTurnProvider}
-        modelId={rootRunSummary?.runtimeModel}
-        providers={runtimeProviders}
-        canReanswer={canReanswerMatter && !isRootActive}
-        disabled={isActiveMatter}
-        sourceTurnText={matter.task.text}
-        onReanswer={onRetryWithRuntime
-          ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-          : undefined}
-      />
-    </>
+    <TurnAvatarWithEngine
+      agent={rootTurnAgent}
+      size="md"
+      animated={isRootActive}
+      scene={isRootActive ? activeOwnerScene : rootReportScene}
+      fallbackLabel="AI"
+      provider={rootTurnProvider}
+      modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
+      reasoningEffort={matter.task.reasoningEffort}
+      providers={runtimeProviders}
+      canReanswer={canReanswerMatter && !isRootActive}
+      disabled={isActiveMatter}
+      sourceTurnText={matter.task.text}
+      onReanswer={onRetryWithRuntime
+        ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+        : undefined}
+    />
   );
 
   const rootResultPill = isRootCompleted
@@ -4146,11 +4138,17 @@ export const MatterXrayView = memo(function MatterXrayView({
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
               const segApprovals = entryApprovalsById.get(entry.id);
+              const segProvider = resolveTurnProvider(entry.runSummary?.runtimeProviderId, providersById, segAgent);
               const segHeader = (
-                <>
-                  <PartnerAvatar agent={segAgent} size="xs" fallbackLabel="PM" />
-                  <strong className="pp-assistant-name">{segAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
-                </>
+                <TurnAvatarWithEngine
+                  agent={segAgent}
+                  size="xs"
+                  fallbackLabel="AI"
+                  provider={segProvider}
+                  modelId={entry.runSummary?.runtimeModel}
+                  providers={runtimeProviders}
+                  canReanswer={false}
+                />
               );
               return (
                 <article
@@ -4668,15 +4666,12 @@ export const MatterXrayView = memo(function MatterXrayView({
               const followupSwitch = engineSwitchByEntryId.get(entry.id);
               const followupHeader = (
                 <>
-                  <PartnerAvatar
+                  <TurnAvatarWithEngine
                     agent={followupAgent}
                     size="md"
                     animated={isFollowupActive}
                     scene={followupScene}
-                    fallbackLabel="PM"
-                  />
-                  <strong className="pp-assistant-name">{followupAgent?.name ?? owner?.name ?? matter.ownerAgentId}</strong>
-                  <TurnRuntimeBadge
+                    fallbackLabel="AI"
                     provider={followupTurnProvider}
                     modelId={followupRunSummary?.runtimeModel}
                     providers={runtimeProviders}
@@ -4960,27 +4955,22 @@ export const MatterXrayView = memo(function MatterXrayView({
             const actorSwitch = engineSwitchByEntryId.get(entry.id);
             const actorHeader = (
               <>
-                <PartnerAvatar
+                <TurnAvatarWithEngine
                   agent={fromAgent}
                   size="md"
                   animated={isTurnActive}
                   scene={turnScene}
                   fallbackLabel="AI"
+                  provider={isSubtaskOrReviewTurn ? actorTurnProvider : undefined}
+                  modelId={linkedRunSummary?.runtimeModel}
+                  providers={runtimeProviders}
+                  canReanswer={isSubtaskOrReviewTurn && canReanswerMatter && !isTurnActive}
+                  disabled={isActiveMatter}
+                  onReanswer={onRetryWithRuntime
+                    ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
+                    : undefined}
                 />
-                <strong className="pp-assistant-name">{fromAgent?.name ?? ev.fromAgentId ?? tr("伙伴", "Partner")}</strong>
-                {isSubtaskOrReviewTurn && (
-                  <TurnRuntimeBadge
-                    provider={actorTurnProvider}
-                    modelId={linkedRunSummary?.runtimeModel}
-                    providers={runtimeProviders}
-                    canReanswer={canReanswerMatter && !isTurnActive}
-                    disabled={isActiveMatter}
-                    onReanswer={onRetryWithRuntime
-                      ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                      : undefined}
-                  />
-                )}
-                {toAgent && (
+                {toAgent && toAgent.id !== fromAgent?.id && (
                   <span className="pp-thread-to-chip">→ {toAgent.name}</span>
                 )}
                 {kindMeta && (
@@ -5474,9 +5464,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 { names: activePeerNames },
               )
             : tr(
-                "发消息给 {owner}，@ 可引用文件、空间或技能…",
-                "Message {owner}, type @ to reference files, spaces, or skills…",
-                { owner: ownerLabel },
+                "发消息或补充要求，@ 可引用文件、空间或技能…",
+                "Send a message or follow up, type @ to reference files, spaces, or skills…",
               );
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);

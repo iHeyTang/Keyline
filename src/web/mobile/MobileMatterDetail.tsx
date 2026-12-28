@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
+  AgentProfile,
   ApprovalRequest,
   Artifact,
   BackgroundTask,
@@ -28,6 +29,7 @@ import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-contex
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { agentInternalLink } from "../../panels/agent-links.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { RuntimeEngineIcon } from "../../panels/RuntimeEngineIcon.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
@@ -208,6 +210,30 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
   );
 }
 
+function MobileAvatarWithEngine({
+  agent,
+  provider,
+  runtimeBadge,
+}: {
+  agent?: AgentProfile;
+  provider?: { id: string; name?: string; kind?: string };
+  runtimeBadge?: string;
+}) {
+  const iconProvider = provider
+    ? { id: provider.id, name: provider.name ?? provider.id, kind: provider.kind === "acp_local" ? "acp_local" as const : "cli_process" as const }
+    : undefined;
+  return (
+    <span className="m-avatar-engine-wrap" title={runtimeBadge || undefined} aria-label={runtimeBadge || undefined}>
+      <PartnerAvatar agent={agent} size="xs" />
+      {iconProvider && (
+        <span className="m-avatar-engine-badge" aria-hidden="true">
+          <RuntimeEngineIcon provider={iconProvider} size={9} />
+        </span>
+      )}
+    </span>
+  );
+}
+
 function MobileAutonomousWorkRow({
   group,
   sender,
@@ -324,8 +350,7 @@ function MobileAutonomousWorkRow({
   return (
     <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
       <div className="m-msg-meta">
-        <PartnerAvatar agent={sender} size="xs" />
-        <strong>{authorName}</strong>
+        <MobileAvatarWithEngine agent={sender} />
         {incompletePill && <span className={`m-pill ${incompletePill.tone}`}>{incompletePill.label}</span>}
         {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
       </div>
@@ -895,9 +920,10 @@ export function MobileMatterThread({
               : isRootFailed
                 ? { label: tr("失败前输出", "Before failure"), tone: "is-danger" }
                 : null;
+          const rootProvId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
+          const rootProv = (store.providers ?? []).find((p) => p.id === rootProvId);
           const rootRuntimeBadge = (() => {
-            const provId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
-            const provName = (store.providers ?? []).find((p) => p.id === provId)?.name;
+            const provName = rootProv?.name;
             const modelShort = rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })();
@@ -906,13 +932,9 @@ export function MobileMatterThread({
               key={entry.id}
               author={(hasRootReportAuthor || rootResultPill || rootRuntimeBadge) && (
                 <>
-                  {hasRootReportAuthor && (
-                    <>
-                      <PartnerAvatar agent={rootActor} size="xs" />
-                      <strong>{rootActor?.name ?? rootActorId}</strong>
-                    </>
+                  {(hasRootReportAuthor || rootProv) && (
+                    <MobileAvatarWithEngine agent={rootActor} provider={rootProv} runtimeBadge={rootRuntimeBadge} />
                   )}
-                  {rootRuntimeBadge && <span className="m-pill is-muted">{rootRuntimeBadge}</span>}
                   {rootResultPill && <span className={`m-pill ${rootResultPill.tone}`}>{rootResultPill.label}</span>}
                 </>
               )}
@@ -968,15 +990,13 @@ export function MobileMatterThread({
             taskStatus: rootStatus ?? "running",
             bossSummary: summary,
           });
+          const interimProvId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
+          const interimProv = (store.providers ?? []).find((p) => p.id === interimProvId);
+          const interimBadge = [interimProv?.name, rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : ""].filter(Boolean).join(" · ");
           return (
             <MobileAssistantMessage
               key={entry.id}
-              author={(
-                <>
-                  <PartnerAvatar agent={rootActor} size="xs" />
-                  <strong>{rootActor?.name ?? tr("数字伙伴", "Partner")}</strong>
-                </>
-              )}
+              author={<MobileAvatarWithEngine agent={rootActor} provider={interimProv} runtimeBadge={interimBadge} />}
               time={sidebarStatusLabel}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
@@ -1007,12 +1027,7 @@ export function MobileMatterThread({
           return (
             <MobileAssistantMessage
               key={entry.id}
-              author={(
-                <>
-                  <PartnerAvatar agent={rootActor} size="xs" />
-                  <strong>{rootActor?.name ?? tr("数字伙伴", "Partner")}</strong>
-                </>
-              )}
+              author={<MobileAvatarWithEngine agent={rootActor} />}
               time={formatMobileTime(entry.at)}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
@@ -1144,9 +1159,10 @@ export function MobileMatterThread({
               && Boolean(item.taskId)
               && !hasSubsequent
               && interactionState === "needs_review";
+            const followupProvId = followupRun?.runtimeProviderId ?? sender?.runtimeProviderId ?? owner?.runtimeProviderId;
+            const followupProv = (store.providers ?? []).find((p) => p.id === followupProvId);
             const followupRuntimeBadge = (() => {
-              const provId = followupRun?.runtimeProviderId ?? sender?.runtimeProviderId ?? owner?.runtimeProviderId;
-              const provName = (store.providers ?? []).find((p) => p.id === provId)?.name;
+              const provName = followupProv?.name;
               const modelShort = followupRun?.runtimeModel ? formatCompactModelLabel(followupRun.runtimeModel) : "";
               return [provName, modelShort].filter(Boolean).join(" · ");
             })();
@@ -1155,9 +1171,7 @@ export function MobileMatterThread({
                 key={entry.id}
                 author={(
                   <>
-                    <PartnerAvatar agent={sender} size="xs" />
-                    <strong>{authorName}</strong>
-                    {followupRuntimeBadge && <span className="m-pill is-muted">{followupRuntimeBadge}</span>}
+                    <MobileAvatarWithEngine agent={sender} provider={followupProv} runtimeBadge={followupRuntimeBadge} />
                     {followupPill && <span className={`m-pill ${followupPill.tone}`}>{followupPill.label}</span>}
                   </>
                 )}
@@ -1321,9 +1335,10 @@ export function MobileMatterThread({
           if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
+          const turnProvId = isSubtaskOrReviewTurn ? (linkedRun?.runtimeProviderId ?? fromAgent?.runtimeProviderId) : undefined;
+          const turnProv = turnProvId ? (store.providers ?? []).find((p) => p.id === turnProvId) : undefined;
           const turnRuntimeBadge = isSubtaskOrReviewTurn ? (() => {
-            const provId = linkedRun?.runtimeProviderId ?? fromAgent?.runtimeProviderId;
-            const provName = (store.providers ?? []).find((p) => p.id === provId)?.name;
+            const provName = turnProv?.name;
             const modelShort = linkedRun?.runtimeModel ? formatCompactModelLabel(linkedRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })() : "";
@@ -1332,10 +1347,8 @@ export function MobileMatterThread({
               key={entry.id}
               author={(
                 <>
-                  <PartnerAvatar agent={fromAgent} size="xs" />
-                  <strong>{fromAgent?.name ?? item.fromAgentId ?? tr("伙伴", "Partner")}</strong>
-                  {turnRuntimeBadge && <span className="m-pill is-muted">{turnRuntimeBadge}</span>}
-                  {toAgent && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
+                  <MobileAvatarWithEngine agent={fromAgent} provider={turnProv} runtimeBadge={turnRuntimeBadge} />
+                  {toAgent && toAgent.id !== fromAgent?.id && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
                   {reviewHeaderBadge && (
                     <span className={`m-pill ${noticeTonePillClass(reviewHeaderBadge.tone)}`}>
                       {reviewHeaderBadge.label}
