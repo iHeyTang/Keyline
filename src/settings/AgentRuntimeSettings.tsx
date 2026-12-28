@@ -90,6 +90,7 @@ type ExternalRuntimeKind = RuntimeKind;
 type CatalogKindFilter = "all" | "cli_process" | "acp_local";
 
 export interface AgentRuntimeSettingsProps {
+  destination?: { target?: string };
   pendingLoginRequest?: { preset: RuntimePreset; nonce: number } | null;
   onConsumePendingLogin?: () => void;
 }
@@ -306,6 +307,7 @@ function formatCooldownRemaining(cooldownUntil?: number): string {
 }
 
 export default function AgentRuntimeSettings({
+  destination,
   pendingLoginRequest,
   onConsumePendingLogin,
 }: AgentRuntimeSettingsProps = {}) {
@@ -333,12 +335,19 @@ export default function AgentRuntimeSettings({
   // Software-level System Assistant (Overview Curator & auxiliary lightweight tasks)
   const [systemAssistant, setSystemAssistant] = useState<SystemAssistantState | null>(null);
   const [systemAssistantSaving, setSystemAssistantSaving] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(() => destination?.target === "assistant-model");
   const [primaryPartner, setPrimaryPartner] = useState<AgentProfile | null>(null);
   const [primaryBrainSaving, setPrimaryBrainSaving] = useState(false);
   const [systemAuxCatalog, setSystemAuxCatalog] = useState<RuntimeModelCatalog | null>(null);
   const [systemAuxCatalogLoading, setSystemAuxCatalogLoading] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
+
+  useEffect(() => {
+    if (destination?.target === "assistant-model") {
+      setAssistantOpen(true);
+    }
+  }, [destination?.target]);
 
   // Overflow popover menu key: `installed:<id>` | `catalog:<id>`
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
@@ -1441,195 +1450,6 @@ export default function AgentRuntimeSettings({
               }}
             />
           </div>
-        </SettingsGroup>
-      )}
-
-      {systemAssistant && (
-        <SettingsGroup data-settings-target="assistant-model" title={tr("系统辅助模型", "System Assistant Model")} className="rt-group-card">
-          <SettingsRow
-            label={tr("辅助执行引擎", "Assistant Runtime")}
-            description={tr(
-              "统一负责任务标题自动生成、任务「概览」自动整理、智能派单与草稿生成。{summary}",
-              "Powers automatic task titles, task Overview curation, smart routing, and draft generation. {summary}",
-              { summary: auxResolvedSummary },
-            )}
-          >
-            <SettingsSelect
-              aria-label={tr("系统辅助执行引擎", "System assistant runtime")}
-              disabled={systemAssistantSaving}
-              value={selectedAuxProviderId}
-              selectedLabel={
-                !selectedAuxProviderId
-                  ? tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")
-                  : selectedAuxProvider
-                    ? (selectedAuxProvider.available
-                      ? providerDisplayLabel(selectedAuxProvider)
-                      : tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) }))
-                    : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })
-              }
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setCustomModelMode(false);
-                setCustomModelInput("");
-                void saveSystemAssistantPatch({ providerId: nextId || null });
-              }}
-            >
-              <option value="">{tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")}</option>
-              {availableAuxiliaryProviders.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {isKeylineRuntime(p)
-                    ? tr("Keyline AI", "Keyline AI")
-                    : providerDisplayLabel(p)}
-                </option>
-              ))}
-              {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
-                <option value={selectedAuxProviderId}>
-                  {selectedAuxProvider
-                    ? tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) })
-                    : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })}
-                </option>
-              )}
-            </SettingsSelect>
-          </SettingsRow>
-
-          {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
-            <SettingsRow
-              label={tr("指定轻量模型", "Lightweight Model")}
-              description={
-                systemAuxCatalogLoading && auxModelOptions.length === 0
-                  ? tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…")
-                  : tr("留空则沿用该引擎默认模型；推荐选用快且省的模型（如 Flash / Haiku / Mini）。", "Leave blank to use the runtime default. Fast, low-cost models (e.g. Flash / Haiku / Mini) are recommended.")
-              }
-            >
-              <div className="rt-aux-model-controls">
-                {auxModelOptions.length > 0 && !customModelMode ? (
-                  <SettingsSelect
-                    aria-label={tr("系统辅助模型", "System assistant model")}
-                    disabled={systemAssistantSaving}
-                    value={selectedAuxModel}
-                    selectedLabel={
-                      !selectedAuxModel
-                        ? (systemAuxCatalog?.configuredDefault
-                            ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
-                            : tr("沿用引擎默认模型", "Use runtime default model"))
-                        : (auxModelOptions.find((m) => m.id === selectedAuxModel)?.displayName || selectedAuxModel)
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === "__custom__") {
-                        setCustomModelMode(true);
-                        setCustomModelInput(selectedAuxModel);
-                        return;
-                      }
-                      void saveSystemAssistantPatch({ model: val || null });
-                    }}
-                  >
-                    <option value="">
-                      {systemAuxCatalog?.configuredDefault
-                        ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
-                        : tr("沿用引擎默认模型", "Use runtime default model")}
-                    </option>
-                    {auxModelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}
-                      </option>
-                    ))}
-                    <option value="__custom__">{tr("手动输入模型 ID…", "Enter model ID manually…")}</option>
-                  </SettingsSelect>
-                ) : (
-                  <div className="rt-aux-custom-model-row">
-                    <SettingsInput
-                      aria-label={tr("自定义系统辅助模型 ID", "Custom system assistant model ID")}
-                      placeholder={tr("留空沿用默认，如 haiku / gemini-2.5-flash", "Leave blank for default, e.g. haiku / gemini-2.5-flash")}
-                      disabled={systemAssistantSaving}
-                      value={customModelInput}
-                      onChange={(e) => setCustomModelInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="glass"
-                      size="small"
-                      disabled={systemAssistantSaving || customModelInput.trim() === selectedAuxModel}
-                      onClick={() => {
-                        void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
-                      }}
-                    >
-                      {tr("保存", "Save")}
-                    </Button>
-                    {auxModelOptions.length > 0 && (
-                      <Button
-                        variant="text"
-                        size="small"
-                        disabled={systemAssistantSaving}
-                        onClick={() => {
-                          setCustomModelMode(false);
-                          setCustomModelInput(selectedAuxModel);
-                        }}
-                      >
-                        {tr("列表", "List")}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </SettingsRow>
-          )}
-
-          <SettingsRow
-            label={tr("自动生成任务标题", "Auto-generate task titles")}
-            description={tr(
-              "新建任务时在后台由系统辅助模型异步提炼简短标题并自动更新，手动重命名后不再覆盖。",
-              "Uses the system assistant model in the background to summarize a concise title for new tasks. Manually renamed titles are never overwritten.",
-            )}
-          >
-            <SettingsSwitch
-              aria-label={tr("自动生成任务标题", "Auto-generate task titles")}
-              checked={systemAssistant.settings.autoGenerateTitle}
-              disabled={systemAssistantSaving}
-              onChange={(checked) => {
-                void saveSystemAssistantPatch({ autoGenerateTitle: checked });
-              }}
-            />
-          </SettingsRow>
-
-          <SettingsRow
-            label={tr("自动整理任务概览", "Auto-curate task overview")}
-            description={tr(
-              "每轮任务交付后在后台由系统辅助模型异步收敛事项与产出、自动去重，不再正则盲扒正文表格。",
-              "After each task turn, uses the system assistant model in the background to consolidate Matters and deliverables and deduplicate items.",
-            )}
-          >
-            <SettingsSwitch
-              aria-label={tr("自动整理任务概览", "Auto-curate task overview")}
-              checked={systemAssistant.settings.autoCurateOverview}
-              disabled={systemAssistantSaving}
-              onChange={(checked) => {
-                void saveSystemAssistantPatch({ autoCurateOverview: checked });
-              }}
-            />
-          </SettingsRow>
-
-          <SettingsRow
-            label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
-            description={tr(
-              "项目任务推进中（产出文档、拍板决策、子步骤或轮次完成）静默提炼高复用知识并增量合并进项目 Wiki；内置 0-Token 预筛、合并防抖与冷却节流。",
-              "Silently distills reusable knowledge into the Project Wiki as tasks progress (docs, decisions, subtasks, or completed turns), with 0-token pre-filtering, debounced batching, and cooldown throttling.",
-            )}
-          >
-            <SettingsSwitch
-              aria-label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
-              checked={systemAssistant.settings.autoCurateProjectWiki}
-              disabled={systemAssistantSaving}
-              onChange={(checked) => {
-                void saveSystemAssistantPatch({ autoCurateProjectWiki: checked });
-              }}
-            />
-          </SettingsRow>
         </SettingsGroup>
       )}
 
@@ -3100,6 +2920,231 @@ export default function AgentRuntimeSettings({
                 );
               })}
             </div>
+          )}
+        </SettingsGroup>
+      )}
+
+      {systemAssistant && (
+        <SettingsGroup data-settings-target="assistant-model" className="rt-group-card">
+          <button
+            type="button"
+            className="sync-disclosure-trigger"
+            aria-expanded={assistantOpen}
+            onClick={() => setAssistantOpen((open) => !open)}
+          >
+            <span className="sync-disclosure-copy">
+              <span className="settings-row-label">{tr("系统辅助模型（高级）", "System Assistant Model (Advanced)")}</span>
+              <span className="settings-row-description">
+                {tr(
+                  "负责自动标题、任务概览与项目资料库维护 · {summary}",
+                  "Powers auto titles, task overview, and project wiki updates · {summary}",
+                  { summary: auxResolvedSummary },
+                )}
+              </span>
+            </span>
+            <svg
+              className={`sync-chevron${assistantOpen ? " is-open" : ""}`}
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 3.8 4.2 4.2L6 12.2" />
+            </svg>
+          </button>
+
+          {assistantOpen && (
+            <>
+              <SettingsRow
+                label={tr("辅助执行引擎", "Assistant Runtime")}
+                description={tr(
+                  "统一负责任务标题自动生成、任务「概览」自动整理、智能派单与草稿生成。{summary}",
+                  "Powers automatic task titles, task Overview curation, smart routing, and draft generation. {summary}",
+                  { summary: auxResolvedSummary },
+                )}
+              >
+                <SettingsSelect
+                  aria-label={tr("系统辅助执行引擎", "System assistant runtime")}
+                  disabled={systemAssistantSaving}
+                  value={selectedAuxProviderId}
+                  selectedLabel={
+                    !selectedAuxProviderId
+                      ? tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")
+                      : selectedAuxProvider
+                        ? (selectedAuxProvider.available
+                          ? providerDisplayLabel(selectedAuxProvider)
+                          : tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) }))
+                        : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })
+                  }
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setCustomModelMode(false);
+                    setCustomModelInput("");
+                    void saveSystemAssistantPatch({ providerId: nextId || null });
+                  }}
+                >
+                  <option value="">{tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")}</option>
+                  {availableAuxiliaryProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {isKeylineRuntime(p)
+                        ? tr("Keyline AI", "Keyline AI")
+                        : providerDisplayLabel(p)}
+                    </option>
+                  ))}
+                  {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
+                    <option value={selectedAuxProviderId}>
+                      {selectedAuxProvider
+                        ? tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) })
+                        : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })}
+                    </option>
+                  )}
+                </SettingsSelect>
+              </SettingsRow>
+
+              {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
+                <SettingsRow
+                  label={tr("指定轻量模型", "Lightweight Model")}
+                  description={
+                    systemAuxCatalogLoading && auxModelOptions.length === 0
+                      ? tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…")
+                      : tr("留空则沿用该引擎默认模型；推荐选用快且省的模型（如 Flash / Haiku / Mini）。", "Leave blank to use the runtime default. Fast, low-cost models (e.g. Flash / Haiku / Mini) are recommended.")
+                  }
+                >
+                  <div className="rt-aux-model-controls">
+                    {auxModelOptions.length > 0 && !customModelMode ? (
+                      <SettingsSelect
+                        aria-label={tr("系统辅助模型", "System assistant model")}
+                        disabled={systemAssistantSaving}
+                        value={selectedAuxModel}
+                        selectedLabel={
+                          !selectedAuxModel
+                            ? (systemAuxCatalog?.configuredDefault
+                                ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
+                                : tr("沿用引擎默认模型", "Use runtime default model"))
+                            : (auxModelOptions.find((m) => m.id === selectedAuxModel)?.displayName || selectedAuxModel)
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "__custom__") {
+                            setCustomModelMode(true);
+                            setCustomModelInput(selectedAuxModel);
+                            return;
+                          }
+                          void saveSystemAssistantPatch({ model: val || null });
+                        }}
+                      >
+                        <option value="">
+                          {systemAuxCatalog?.configuredDefault
+                            ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
+                            : tr("沿用引擎默认模型", "Use runtime default model")}
+                        </option>
+                        {auxModelOptions.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}
+                          </option>
+                        ))}
+                        <option value="__custom__">{tr("手动输入模型 ID…", "Enter model ID manually…")}</option>
+                      </SettingsSelect>
+                    ) : (
+                      <div className="rt-aux-custom-model-row">
+                        <SettingsInput
+                          aria-label={tr("自定义系统辅助模型 ID", "Custom system assistant model ID")}
+                          placeholder={tr("留空沿用默认，如 haiku / gemini-2.5-flash", "Leave blank for default, e.g. haiku / gemini-2.5-flash")}
+                          disabled={systemAssistantSaving}
+                          value={customModelInput}
+                          onChange={(e) => setCustomModelInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                            }
+                          }}
+                        />
+                        <Button
+                          variant="glass"
+                          size="small"
+                          disabled={systemAssistantSaving || customModelInput.trim() === selectedAuxModel}
+                          onClick={() => {
+                            void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                          }}
+                        >
+                          {tr("保存", "Save")}
+                        </Button>
+                        {auxModelOptions.length > 0 && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            disabled={systemAssistantSaving}
+                            onClick={() => {
+                              setCustomModelMode(false);
+                              setCustomModelInput(selectedAuxModel);
+                            }}
+                          >
+                            {tr("列表", "List")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </SettingsRow>
+              )}
+
+              <SettingsRow
+                label={tr("自动生成任务标题", "Auto-generate task titles")}
+                description={tr(
+                  "新建任务时在后台由系统辅助模型异步提炼简短标题并自动更新，手动重命名后不再覆盖。",
+                  "Uses the system assistant model in the background to summarize a concise title for new tasks. Manually renamed titles are never overwritten.",
+                )}
+              >
+                <SettingsSwitch
+                  aria-label={tr("自动生成任务标题", "Auto-generate task titles")}
+                  checked={systemAssistant.settings.autoGenerateTitle}
+                  disabled={systemAssistantSaving}
+                  onChange={(checked) => {
+                    void saveSystemAssistantPatch({ autoGenerateTitle: checked });
+                  }}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label={tr("自动整理任务概览", "Auto-curate task overview")}
+                description={tr(
+                  "每轮任务交付后在后台由系统辅助模型异步收敛事项与产出、自动去重，不再正则盲扒正文表格。",
+                  "After each task turn, uses the system assistant model in the background to consolidate Matters and deliverables and deduplicate items.",
+                )}
+              >
+                <SettingsSwitch
+                  aria-label={tr("自动整理任务概览", "Auto-curate task overview")}
+                  checked={systemAssistant.settings.autoCurateOverview}
+                  disabled={systemAssistantSaving}
+                  onChange={(checked) => {
+                    void saveSystemAssistantPatch({ autoCurateOverview: checked });
+                  }}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
+                description={tr(
+                  "项目任务推进中（产出文档、拍板决策、子步骤或轮次完成）静默提炼高复用知识并增量合并进项目 Wiki；内置 0-Token 预筛、合并防抖与冷却节流。",
+                  "Silently distills reusable knowledge into the Project Wiki as tasks progress (docs, decisions, subtasks, or completed turns), with 0-token pre-filtering, debounced batching, and cooldown throttling.",
+                )}
+              >
+                <SettingsSwitch
+                  aria-label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
+                  checked={systemAssistant.settings.autoCurateProjectWiki}
+                  disabled={systemAssistantSaving}
+                  onChange={(checked) => {
+                    void saveSystemAssistantPatch({ autoCurateProjectWiki: checked });
+                  }}
+                />
+              </SettingsRow>
+            </>
           )}
         </SettingsGroup>
       )}

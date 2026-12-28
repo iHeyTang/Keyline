@@ -21,6 +21,7 @@ const { outputFiles } = await build({
       'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
       'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
       'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
+      'export { SettingsRail } from "./SettingsRail";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
@@ -33,7 +34,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
-const { McpServersSettings, SecurityAuditSettings, PartnerSettingsView, PartnerMemoryPanel } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -306,7 +307,7 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(memoryCss, /\.pp-set-card\s*>\s*\.pp-memory-panel\[data-compact\]\s*\{[^}]*padding:\s*14px 16px;/);
   assert.match(partnerHtml, /自定义指令|Custom Instructions/);
   assert.match(partnerHtml, /长期记忆|Long-Term Memory/);
-  assert.match(partnerHtml, /前往执行引擎设置修改|Change in Runtime Settings/);
+  assert.match(partnerHtml, /前往「AI 与模型」修改|Change in AI & Models/);
   assert.doesNotMatch(partnerHtml, /专属提示词|能力与安全档位|工作区与记忆|协作与权限|快捷呼出|移除伙伴|角色定位/);
 
   // Unified single-partner memory panel has no partner-private vs global split
@@ -319,6 +320,13 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(mcpHtml, /MCP 服务|MCP Servers/);
   assert.match(mcpHtml, /\+ 添加 MCP|\+ Add MCP/);
 
+  // Security & Audit defaults to System Permissions tab for novices, while deep-linking execution opens Isolation tab
+  const defaultSecHtml = renderToStaticMarkup(createElement(SecurityAuditSettings, {
+    primaryPartner: samplePartner,
+  }));
+  assert.match(defaultSecHtml, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+  assert.match(defaultSecHtml, /系统权限|System Permissions/);
+
   // Security & Audit Isolation tab hosts Workspace Isolation, Global Read-Only Lock, and Fallback Working Directory
   const secHtml = renderToStaticMarkup(createElement(SecurityAuditSettings, {
     destination: { target: "execution" },
@@ -328,4 +336,24 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(secHtml, /id="sec-workspace-policy"/);
   assert.match(secHtml, /id="sec-readonly-lock"/);
   assert.match(secHtml, /无空间任务默认目录|Fallback Working Directory/);
+
+  // SettingsRail renders 6 core entries with Advanced collapsed by default, and auto-expands on advanced pages
+  const collapsedRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "general",
+    onNavigate() {},
+  }));
+  assert.match(collapsedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="false"/);
+  assert.match(collapsedRail, /我的伙伴|My Partner/);
+  assert.match(collapsedRail, /AI 与模型|AI &amp; Models/);
+  assert.doesNotMatch(collapsedRail, /扩展能力|Extensions/);
+  assert.doesNotMatch(collapsedRail, /数据与浏览器|Data &amp; Browser/);
+
+  const expandedRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "security",
+    onNavigate() {},
+  }));
+  assert.match(expandedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="true"/);
+  assert.match(expandedRail, /扩展能力|Extensions/);
+  assert.match(expandedRail, /权限与安全|Permissions &amp; Security/);
+  assert.match(expandedRail, /数据与浏览器|Data &amp; Browser/);
 });

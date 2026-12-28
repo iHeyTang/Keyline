@@ -284,6 +284,15 @@ export function SystemPermissionsPreferences() {
             {systemInteractionItems.map(renderRow)}
           </SettingsGroup>
         </>
+      ) : !error ? (
+        <SettingsGroup>
+          <div className="perm-summary-card">
+            <div className="perm-summary-copy">
+              <div className="perm-summary-title">{tr("仅桌面客户端需配置系统权限", "System permissions apply to the desktop app")}</div>
+              <div className="perm-summary-sub">{tr("当前处于网页或受限环境，如需授权麦克风、录屏或辅助功能，请在电脑端 Keyline 中查看。", "You are viewing Keyline in a web or limited environment. Open the Keyline desktop app on your computer to manage microphone, screen recording, or accessibility access.")}</div>
+            </div>
+          </div>
+        </SettingsGroup>
       ) : null}
 
       {error && (

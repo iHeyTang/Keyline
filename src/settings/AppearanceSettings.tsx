@@ -436,7 +436,11 @@ function downloadJsonFile(filename: string, content: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AppearanceSettings() {
+export function AppearanceSettings({
+  destination,
+}: {
+  destination?: { target?: string };
+} = {}) {
   const { tr, locale } = useI18n();
   const {
     settings,
@@ -448,6 +452,16 @@ export function AppearanceSettings() {
     saveSettings,
     previewSettings,
   } = useThemeSettings();
+
+  const [customThemesOpen, setCustomThemesOpen] = useState(
+    () => settings.customThemes.length > 0 || destination?.target === "custom-theme",
+  );
+
+  useEffect(() => {
+    if (settings.customThemes.length > 0 || destination?.target === "custom-theme") {
+      setCustomThemesOpen(true);
+    }
+  }, [settings.customThemes.length, destination?.target]);
 
   const formatCustomThemeTag = useCallback((tag?: string) => {
     if (!tag || tag === "自定义" || tag === "Custom") return tr("自定义", "Custom");
@@ -824,6 +838,37 @@ export function AppearanceSettings() {
       </SettingsGroup>
 
       {/* 3. Custom Themes Library */}
+      {settings.customThemes.length === 0 && !customThemesOpen ? (
+        <SettingsGroup data-settings-target="custom-theme">
+          <button
+            type="button"
+            className="sync-disclosure-trigger"
+            aria-expanded={false}
+            onClick={() => setCustomThemesOpen(true)}
+          >
+            <span className="sync-disclosure-copy">
+              <span className="settings-row-label">{tr("自定义主题（高级）", "Custom Themes (Advanced)")}</span>
+              <span className="settings-row-description">
+                {tr("新建专属配色，或导入导出 JSON 主题包。", "Create your own color palette, or import and export JSON theme packages.")}
+              </span>
+            </span>
+            <svg
+              className="sync-chevron"
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 3.8 4.2 4.2L6 12.2" />
+            </svg>
+          </button>
+        </SettingsGroup>
+      ) : (
       <SettingsGroup data-settings-target="custom-theme"
         title={settings.customThemes.length > 0
           ? tr("自定义主题（{count}）", "Custom Themes ({count})", { count: settings.customThemes.length })
@@ -935,6 +980,7 @@ export function AppearanceSettings() {
           </div>
         )}
       </SettingsGroup>
+      )}
 
       {/* Clean Flat Theme Editor Modal (real app live-previews behind light backdrop) */}
       <Modal

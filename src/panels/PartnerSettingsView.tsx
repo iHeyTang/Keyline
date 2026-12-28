@@ -508,7 +508,7 @@ export function PartnerSettingsView({
                         size="small"
                         onClick={onOpenRuntimeSettings}
                       >
-                        {tr("前往执行引擎设置修改 →", "Change in Runtime Settings →")}
+                        {tr("前往「AI 与模型」修改 →", "Change in AI & Models →")}
                       </Button>
                     </div>
                   </div>

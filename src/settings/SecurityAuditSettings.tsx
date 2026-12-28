@@ -15,6 +15,8 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "./controls";
+import { resolveSecurityTab, type SecuritySubTabId } from "./settings-navigation";
+import { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";
 import "./security-audit-settings.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -118,7 +120,7 @@ interface AdaptiveApprovalPolicyView {
   };
 }
 
-type SecurityTabId = "approvals" | "sandbox" | "audit";
+type SecurityTabId = SecuritySubTabId;
 type TrFn = ReturnType<typeof useI18n>["tr"];
 
 const AUDIT_CATEGORY_KEYS = [
@@ -368,16 +370,11 @@ export function SecurityAuditSettings({
   onPartnerUpdated?: () => void;
 }) {
   const { tr, locale } = useI18n();
-  const [activeTab, setActiveTab] = useState<SecurityTabId>(() => {
-    const tab = destination?.target;
-    if (tab === "execution" || tab === "sandbox") return "sandbox";
-    if (tab === "audit") return "audit";
-    return "approvals";
-  });
+  const [activeTab, setActiveTab] = useState<SecurityTabId>(() => resolveSecurityTab(destination?.target));
   useEffect(() => {
-    const tab = destination?.target;
-    if (tab === "execution" || tab === "sandbox") setActiveTab("sandbox");
-    else if (tab === "approvals" || tab === "audit") setActiveTab(tab);
+    if (destination?.target !== undefined) {
+      setActiveTab(resolveSecurityTab(destination.target));
+    }
   }, [destination]);
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
   const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
@@ -844,7 +841,19 @@ export function SecurityAuditSettings({
       />
 
       <div className="sec-tab-bar">
-        <SegmentedCapsule role="tablist" aria-label={tr("安全与审计视图", "Security & Audit sections")}>
+        <SegmentedCapsule role="tablist" aria-label={tr("权限与安全视图", "Permissions & Security sections")}>
+          <Button
+            variant="capsule"
+            size="small"
+            role="tab"
+            data-settings-target="permissions"
+            aria-selected={activeTab === "permissions"}
+            onClick={() => setActiveTab("permissions")}
+          >
+            <span className="sec-tab-btn-inner">
+              <span>{tr("系统权限", "System Permissions")}</span>
+            </span>
+          </Button>
           <Button
             variant="capsule"
             size="small"
@@ -889,10 +898,15 @@ export function SecurityAuditSettings({
           </Button>
         </SegmentedCapsule>
 
-        <Button variant="text" size="small" disabled={busy || curatingPolicy} onClick={() => void loadAll()}>
-          {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
-        </Button>
+        {activeTab !== "permissions" && (
+          <Button variant="text" size="small" disabled={busy || curatingPolicy} onClick={() => void loadAll()}>
+            {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
+          </Button>
+        )}
       </div>
+
+      {/* ==================== TAB 0: SYSTEM PERMISSIONS ==================== */}
+      {activeTab === "permissions" && <SystemPermissionsPreferences />}
 
       {/* ==================== TAB 1: APPROVALS & GRANTS ==================== */}
       {activeTab === "approvals" && (

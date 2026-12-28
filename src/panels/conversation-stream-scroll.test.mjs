@@ -142,7 +142,7 @@ test("task and chat conversation views share unified collapsed-by-default Conver
   assert.match(matterSource, /<ScrollToBottomButton\s+onClick=/);
 
   const viewsSource = readFileSync(join(import.meta.dirname, "PaperclipViews.tsx"), "utf8");
-  assert.match(viewsSource, /activePage === "browser"/);
+  assert.match(viewsSource, /dataTab === "browser"/);
   assert.match(viewsSource, /<BrowserSettings\s*\/>/);
 });
 
