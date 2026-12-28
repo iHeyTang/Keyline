@@ -110,8 +110,22 @@ function MobileNewTaskComposer({
   } = draft;
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [selectedRuntimeProviderId, setSelectedRuntimeProviderId] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const selectableProviders = useMemo(() => {
+    const list = (store.providers ?? []).filter((p) => p.available !== false);
+    return list.length > 0 ? list : (store.providers ?? []);
+  }, [store.providers]);
+  const selectedRuntimeProvider = useMemo(
+    () => selectableProviders.find((p) => p.id === selectedRuntimeProviderId),
+    [selectableProviders, selectedRuntimeProviderId],
+  );
+  const defaultRuntimeProvider = useMemo(() => {
+    const defaultId = chiefAgent?.runtimeProviderId ?? activeAgents[0]?.runtimeProviderId;
+    return selectableProviders.find((p) => p.id === defaultId) ?? selectableProviders[0];
+  }, [selectableProviders, chiefAgent, activeAgents]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -190,8 +204,10 @@ function MobileNewTaskComposer({
         targetDeviceId: targetDevice.deviceId,
         ...(!hasLeadingMention && defaultOwner ? { ownerAgentId: defaultOwner.id } : {}),
         ...(targetProjectId ? { projectId: targetProjectId } : {}),
+        ...(selectedRuntimeProviderId ? { runtimeProviderId: selectedRuntimeProviderId } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
+      setSelectedRuntimeProviderId("");
       clearSubmitted();
       onCreated(taskId);
     } catch (error) {
@@ -430,6 +446,57 @@ function MobileNewTaskComposer({
         </div>
       )}
 
+      {activePicker === "runtime" && selectableProviders.length > 0 && (
+        <div className="m-compose-tray" role="listbox" aria-label={tr("选择执行引擎", "Choose Runtime Engine")}>
+          <div className="m-compose-tray-head">
+            <span>{tr("执行引擎", "Runtime Engine")}</span>
+            <button type="button" className="m-compose-tray-done" onClick={() => setPicker(null)}>
+              {tr("收起", "Done")}
+            </button>
+          </div>
+          <div className="m-compose-tray-list">
+            <button
+              type="button"
+              role="option"
+              aria-selected={!selectedRuntimeProviderId}
+              className={`m-compose-tray-row${!selectedRuntimeProviderId ? " is-selected" : ""}`}
+              onClick={() => {
+                setSelectedRuntimeProviderId("");
+                setPicker(null);
+              }}
+            >
+              <span className="m-compose-tray-copy">
+                <strong>{tr("跟随默认引擎", "Follow Default Engine")}</strong>
+                <span>{defaultRuntimeProvider?.name ?? tr("跟随空间或全局主力", "Follow Space or global primary")}</span>
+              </span>
+              {!selectedRuntimeProviderId && <CheckIcon />}
+            </button>
+            {selectableProviders.map((prov) => {
+              const selected = selectedRuntimeProviderId === prov.id;
+              return (
+                <button
+                  key={prov.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`m-compose-tray-row${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setSelectedRuntimeProviderId(prov.id);
+                    setPicker(null);
+                  }}
+                >
+                  <span className="m-compose-tray-copy">
+                    <strong>{prov.name}</strong>
+                    {prov.defaultModel && <span>{prov.defaultModel}</span>}
+                  </span>
+                  {selected && <CheckIcon />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <footer className="m-compose-toolbar">
         <div className="m-compose-toolbar-left">
           <button
@@ -455,6 +522,20 @@ function MobileNewTaskComposer({
             >
               <ProjectHashIcon />
               <span data-project-mode={effectiveProjectId || "none"}>{resolvedProjectValue}</span>
+              <ChevronDownIcon />
+            </button>
+          )}
+
+          {selectableProviders.length > 0 && (
+            <button
+              type="button"
+              className={`m-compose-project-pill${activePicker === "runtime" ? " is-open" : ""}${selectedRuntimeProviderId ? " is-specific" : ""}`}
+              aria-haspopup="listbox"
+              aria-expanded={activePicker === "runtime"}
+              disabled={submitting}
+              onClick={() => togglePicker("runtime")}
+            >
+              <span>{selectedRuntimeProvider?.name ?? defaultRuntimeProvider?.name ?? tr("默认引擎", "Default Engine")}</span>
               <ChevronDownIcon />
             </button>
           )}

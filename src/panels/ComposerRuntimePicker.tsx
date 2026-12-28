@@ -42,9 +42,77 @@ export interface ComposerRuntimePickerProps {
   partner?: Pick<AgentProfile, "id" | "name" | "runtimeProviderId" | "runtimeOverride" | "reasoningEffort"> | null;
   scopeLabel?: string;
   popoverPlacement?: "up" | "down";
+  variant?: "composer" | "field";
   disabled?: boolean;
   onChange: (next: RuntimeSelectionValue) => void;
   onResetToDefault?: () => void;
+  onOpenRuntimeSettings?: () => void;
+}
+
+export type RuntimeSelectionPickerProps = ComposerRuntimePickerProps;
+
+export interface RecentRuntimeSelection {
+  providerId: string;
+  modelId: string;
+  effort: ReasoningEffortLevel | "";
+  usedAt: number;
+}
+
+const RECENT_RUNTIMES_STORAGE_KEY = "keyline.recent_runtime_selections.v1";
+const MAX_RECENT_RUNTIMES = 3;
+
+export function loadRecentRuntimeSelections(): RecentRuntimeSelection[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(RECENT_RUNTIMES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is RecentRuntimeSelection => Boolean(
+        item && typeof item === "object"
+        && typeof (item as RecentRuntimeSelection).providerId === "string"
+        && (item as RecentRuntimeSelection).providerId.trim().length > 0,
+      ))
+      .slice(0, MAX_RECENT_RUNTIMES)
+      .map((item) => ({
+        providerId: item.providerId.trim(),
+        modelId: typeof item.modelId === "string" ? item.modelId.trim() : "",
+        effort: (item.effort === "low" || item.effort === "medium" || item.effort === "high" || item.effort === "max" || item.effort === "xhigh")
+          ? item.effort
+          : "",
+        usedAt: typeof item.usedAt === "number" ? item.usedAt : 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentRuntimeSelection(entry: {
+  providerId: string;
+  modelId: string;
+  effort: ReasoningEffortLevel | "";
+}): RecentRuntimeSelection[] {
+  const providerId = entry.providerId.trim();
+  if (!providerId) return loadRecentRuntimeSelections();
+  const modelId = entry.modelId.trim();
+  const effort = entry.effort;
+  const dedupKey = `${providerId}|${modelId}|${effort}`;
+  const current = loadRecentRuntimeSelections().filter(
+    (item) => `${item.providerId}|${item.modelId}|${item.effort}` !== dedupKey,
+  );
+  const next: RecentRuntimeSelection[] = [
+    { providerId, modelId, effort, usedAt: Date.now() },
+    ...current,
+  ].slice(0, MAX_RECENT_RUNTIMES);
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(RECENT_RUNTIMES_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage quota / private mode
+  }
+  return next;
 }
 
 function compactEngineName(provider?: RuntimeProviderRecord): string {
@@ -60,15 +128,18 @@ export function ComposerRuntimePicker({
   partner,
   scopeLabel,
   popoverPlacement = "up",
+  variant = "composer",
   disabled = false,
   onChange,
   onResetToDefault,
+  onOpenRuntimeSettings,
 }: ComposerRuntimePickerProps) {
   const { tr, locale } = useI18n();
   const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const resolvedScopeLabel = scopeLabel ?? tr("当前任务", "this task");
   const [open, setOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
+  const [recentSelections, setRecentSelections] = useState<RecentRuntimeSelection[]>(() => loadRecentRuntimeSelections());
   const rootRef = useRef<HTMLDivElement>(null);
   const searchIme = useImeCompositionGuard();
 
@@ -106,6 +177,7 @@ export function ComposerRuntimePicker({
       setModelQuery("");
       return;
     }
+    setRecentSelections(loadRecentRuntimeSelections());
     const onPointerDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         setOpen(false);
@@ -202,6 +274,9 @@ export function ComposerRuntimePicker({
     const providerOverride = next.providerId && next.providerId !== resolved.inheritedProviderId
       ? next.providerId
       : (next.modelId || next.effort ? (next.providerId || null) : null);
+    if (next.providerId) {
+      setRecentSelections(recordRecentRuntimeSelection(next));
+    }
     onChange({
       runtimeProviderId: providerOverride,
       runtimeModel: next.modelId || null,
@@ -258,13 +333,25 @@ export function ComposerRuntimePicker({
     setOpen(false);
   };
 
+  const providerById = useMemo(
+    () => new Map(externalProviders.map((p) => [p.id, p])),
+    [externalProviders],
+  );
+  const validRecentSelections = useMemo(
+    () => recentSelections
+      .map((item) => ({ item, provider: providerById.get(item.providerId) }))
+      .filter((entry): entry is { item: RecentRuntimeSelection; provider: RuntimeProviderRecord } => Boolean(entry.provider))
+      .slice(0, MAX_RECENT_RUNTIMES),
+    [recentSelections, providerById],
+  );
+
   const builtin = isKeylineRuntime(activeProvider);
   const exactModelMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
 
   return (
-    <div className="pp-runtime-picker" ref={rootRef}>
+    <div className="pp-runtime-picker" data-variant={variant} ref={rootRef}>
       <button
         type="button"
         className="pp-runtime-trigger"
@@ -317,6 +404,43 @@ export function ComposerRuntimePicker({
               <span className="pp-runtime-popover-source">{inheritedLabel}</span>
             )}
           </div>
+
+          {validRecentSelections.length > 0 && (
+            <div className="pp-runtime-popover-section pp-runtime-recent-section">
+              <div className="pp-runtime-section-label">{tr("最近常用", "Recent")}</div>
+              <div className="pp-runtime-recent-row">
+                {validRecentSelections.map(({ item, provider }) => {
+                  const isCurrent = item.providerId === resolved.effectiveProviderId
+                    && item.modelId === resolved.effectiveModel
+                    && item.effort === effectiveEffort;
+                  const recentParts = [
+                    compactEngineName(provider),
+                    item.modelId ? formatCompactModelLabel(item.modelId) : "",
+                    item.effort ? formatReasoningEffortLabel(item.effort, shortLocale) : "",
+                  ].filter(Boolean);
+                  return (
+                    <button
+                      key={`${item.providerId}|${item.modelId}|${item.effort}`}
+                      type="button"
+                      className="pp-runtime-recent-chip"
+                      data-selected={isCurrent || undefined}
+                      onClick={() => {
+                        emitRuntimeChange({
+                          providerId: item.providerId,
+                          modelId: item.modelId,
+                          effort: item.effort,
+                        });
+                        setOpen(false);
+                      }}
+                    >
+                      <RuntimeEngineIcon provider={provider} size={11} monochrome={!isCurrent} />
+                      <span>{recentParts.join(" · ")}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="pp-runtime-popover-section">
             <div className="pp-runtime-section-label">{tr("引擎", "Engine")}</div>
@@ -510,9 +634,23 @@ export function ComposerRuntimePicker({
                     scopeLabel: resolvedScopeLabel,
                   })}
             </span>
+            {onOpenRuntimeSettings && (
+              <button
+                type="button"
+                className="pp-text-link pp-runtime-manage-link"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenRuntimeSettings();
+                }}
+              >
+                {tr("管理执行引擎 →", "Manage runtimes →")}
+              </button>
+            )}
           </div>
         </div>
       )}
     </div>
   );
 }
+
+export const RuntimeSelectionPicker = ComposerRuntimePicker;

@@ -535,6 +535,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     ownerAgentId?: string;
     projectId?: string;
     targetDeviceId?: string;
+    runtimeProviderId?: string;
+    runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
     attachments?: MobileUploadedAttachment[];
   }): Promise<{ taskId: string; queued: boolean }> => {
     const targetDeviceId = params.targetDeviceId?.trim()
@@ -548,6 +551,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       text: params.text,
       ...(params.ownerAgentId ? { ownerAgentId: params.ownerAgentId } : {}),
       ...(params.projectId ? { projectId: params.projectId } : {}),
+      ...(params.runtimeProviderId ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(!params.targetDeviceId && activeOrgIdRef.current ? { orgId: activeOrgIdRef.current } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     };
@@ -583,12 +589,18 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     text: string;
     attachments?: MobileUploadedAttachment[];
     deliveryMode?: MatterInstructionDeliveryMode;
+    runtimeProviderId?: string | null;
+    runtimeModel?: string | null;
+    reasoningEffort?: ReasoningEffortLevel | null;
   }) => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<{ queued?: boolean }>("matter_instruct", {
       taskId: params.taskId,
       instruction: params.text,
       text: params.text,
       ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
+      ...(params.runtimeProviderId !== undefined ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     });
     if (res?.queued) {
@@ -596,6 +608,53 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
     void refreshWorkspace({ silent: true });
   }, [queuedMessage, refreshWorkspace, showToast]);
+
+  const setMatterRuntime = useCallback(async (params: {
+    taskId: string;
+    runtimeProviderId?: string | null;
+    runtimeModel?: string | null;
+    reasoningEffort?: ReasoningEffortLevel | null;
+  }) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_runtime", {
+      taskId: params.taskId,
+      ...(params.runtimeProviderId !== undefined ? { runtimeProviderId: params.runtimeProviderId } : {}),
+      ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
+    });
+    setMatters((prev) => prev.map((m) => (
+      m.task.id === params.taskId
+        ? {
+            ...m,
+            task: {
+              ...m.task,
+              runtimeProviderId: params.runtimeProviderId === null ? undefined : (params.runtimeProviderId ?? m.task.runtimeProviderId),
+              runtimeModel: params.runtimeModel === null ? undefined : (params.runtimeModel ?? m.task.runtimeModel),
+              reasoningEffort: params.reasoningEffort === null ? undefined : (params.reasoningEffort ?? m.task.reasoningEffort),
+            },
+          }
+        : m
+    )));
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace]);
+
+  const retryMatterWithRuntime = useCallback(async (params: {
+    taskId: string;
+    runtimeProviderId: string;
+    runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
+    instruction?: string;
+  }) => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
+      taskId: params.taskId,
+      runtimeProviderId: params.runtimeProviderId,
+      ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+      ...(params.instruction?.trim() ? { instruction: params.instruction.trim() } : {}),
+    });
+    showToast(tr("已切换引擎重新作答", "Re-answering with selected engine"), "ok");
+    void refreshWorkspace({ silent: true });
+    return res;
+  }, [refreshWorkspace, showToast, tr]);
 
   const renameMatter = useCallback(async (taskId: string, title: string) => {
     const clean = title.trim();
@@ -1138,6 +1197,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     renameMatter,
     setMatterProject,
     setMatterOwner,
+    setMatterRuntime,
+    retryMatterWithRuntime,
     deleteMatter,
     stopMatter,
     retryTask,

@@ -562,4 +562,34 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 35,
+    name: "0035_multi_engine_sessions_and_routing_meta",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      const hasCol = (table: string, col: string) => (
+        db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)
+      );
+      if (hasTable("background_tasks") && !hasCol("background_tasks", "runtime_routing_meta_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN runtime_routing_meta_json TEXT");
+      }
+      for (const table of ["folder_watchers", "github_watchers", "signal_flow_rules"] as const) {
+        if (!hasTable(table)) continue;
+        if (!hasCol(table, "runtime_provider_id")) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN runtime_provider_id TEXT`);
+        }
+        if (!hasCol(table, "runtime_override_json")) {
+          db.exec(`ALTER TABLE ${table} ADD COLUMN runtime_override_json TEXT`);
+        }
+      }
+      if (hasTable("channel_sessions")) {
+        db.exec(
+          "CREATE INDEX IF NOT EXISTS channel_sessions_provider_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, runtime_provider_id, status)",
+        );
+      }
+    },
+  },
 ];

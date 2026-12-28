@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
+  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId, normalizeReasoningEffort,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
@@ -1398,9 +1398,10 @@ export class TeamOrchestrator {
   }
 
   /**
-   * First-class self-organizing turn relay inside a Matter group chat:
-   * passes context + turn ownership to another specialist partner (with per-wave hop budget,
-   * optional clean-context isolation, and optional `returnToAgentId` auto-callback).
+   * First-class self-organizing turn relay inside a Matter:
+   * passes context + turn ownership to another execution engine (or partner),
+   * with per-wave hop budget, per-engine session isolation/resume, and optional
+   * automatic return callback (`returnToProviderId` / `returnToAgentId`).
    */
   dispatchMatterHandoff(params: {
     channelId?: string;
@@ -1409,7 +1410,11 @@ export class TeamOrchestrator {
     projectId?: string;
     transferOwnership?: boolean;
     fromAgentId: string;
-    toAgentId: string;
+    toAgentId?: string;
+    fromProviderId?: string;
+    toProviderId?: string;
+    toModel?: string;
+    toReasoningEffort?: ReasoningEffortLevel;
     subject: string;
     summary: string;
     nextAction?: string;
@@ -1417,6 +1422,9 @@ export class TeamOrchestrator {
     contextMode?: MatterContextMode;
     freshContext?: boolean;
     returnToAgentId?: string;
+    returnToProviderId?: string;
+    returnToModel?: string;
+    returnToReasoningEffort?: ReasoningEffortLevel;
     artifactIds?: string[];
     autoWake?: boolean;
     autoReturn?: boolean;
@@ -1427,7 +1435,7 @@ export class TeamOrchestrator {
     const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = params.channelId?.trim() || matter.channelId || DEFAULT_CHANNEL_ID;
     const fromAgent = this.store.workspace.getAgent(params.fromAgentId);
-    const toAgent = this.store.workspace.getAgent(params.toAgentId);
+    const toAgent = this.store.workspace.getAgent(params.toAgentId?.trim() || params.fromAgentId);
     if (toAgent.archived) {
       throw new Error(`目标伙伴「${toAgent.name}」已归档，无法接收交接。`);
     }
@@ -1437,25 +1445,44 @@ export class TeamOrchestrator {
       throw new Error("仅可在当前任务及其所在空间内补充项目归属。");
     }
 
+    const fromProviderId = params.fromProviderId?.trim()
+      || (params.sourceTaskId ? this.store.background.findTask(params.sourceTaskId)?.runtimeProviderId : undefined)
+      || matter.runtimeProviderId
+      || fromAgent.runtimeProviderId;
+    const toProvider = params.toProviderId?.trim()
+      ? this.store.workspace.getProvider(params.toProviderId.trim())
+      : (toAgent.id !== fromAgent.id ? this.store.workspace.findProvider(toAgent.runtimeProviderId) : undefined);
+    const toProviderId = toProvider?.id;
+    const toModel = params.toModel?.trim() || undefined;
+    const toReasoningEffort = normalizeReasoningEffort(params.toReasoningEffort);
+    const isCrossEngineSameAgent = Boolean(
+      toAgent.id === fromAgent.id
+      && toProviderId
+      && toProviderId !== fromProviderId,
+    );
+    const isSelfSameEngine = toAgent.id === fromAgent.id && !isCrossEngineSameAgent;
+
     const targetHasPriorRunInMatter = Boolean(
-      this.store.workspace.getActiveSession(channelId, toAgent.id, rootId)
-      || matter.assigneeAgentId === toAgent.id
-      || this.store.listSubtasksForMatter(rootId, false).some((s) => s.assigneeAgentId === toAgent.id)
-      || this.store.listFollowupsForMatter(rootId, false).some((f) => f.assigneeAgentId === toAgent.id),
+      this.store.workspace.getActiveSession(channelId, toAgent.id, rootId, toProviderId)
+      || (!isCrossEngineSameAgent && (
+        matter.assigneeAgentId === toAgent.id
+        || this.store.listSubtasksForMatter(rootId, false).some((s) => s.assigneeAgentId === toAgent.id)
+        || this.store.listFollowupsForMatter(rootId, false).some((f) => f.assigneeAgentId === toAgent.id)
+      )),
     );
     const contextMode = resolveMatterRelayContextMode({
       explicitContextMode: params.contextMode,
       explicitFreshContext: params.freshContext,
       intent: params.intent,
       targetHasPriorRunInMatter,
-      selfHandoff: toAgent.id === fromAgent.id,
+      selfHandoff: isSelfSameEngine,
     });
     const freshContext = contextMode === "clean";
     const isolateSession = freshContext && (
-      params.contextMode === "clean" || params.freshContext === true || toAgent.id === fromAgent.id
+      params.contextMode === "clean" || params.freshContext === true || isSelfSameEngine
     );
-    if (toAgent.id === fromAgent.id && !freshContext) {
-      throw new Error("不能把球传给自己。请直接继续，确需新会话时可指定 contextMode='clean'。");
+    if (isSelfSameEngine && !freshContext) {
+      throw new Error("目标引擎与当前引擎相同，不能把球传给自己。请指定其他已就绪引擎（targetEngine / runtimeProviderId），或确需新会话时指定 contextMode='clean'。");
     }
 
     const returnToAgent = params.returnToAgentId?.trim()
@@ -1464,13 +1491,23 @@ export class TeamOrchestrator {
     if (returnToAgent?.archived) {
       throw new Error(`指定的回传伙伴「${returnToAgent.name}」已归档，无法自动回传。`);
     }
-    const effectiveReturnToId = returnToAgent && returnToAgent.id !== toAgent.id
-      ? returnToAgent.id
+    const returnToProvider = params.returnToProviderId?.trim()
+      ? this.store.workspace.getProvider(params.returnToProviderId.trim())
       : undefined;
+    const effectiveReturnToProviderId = returnToProvider && returnToProvider.id !== toProviderId
+      ? returnToProvider.id
+      : undefined;
+    const effectiveReturnToModel = effectiveReturnToProviderId ? (params.returnToModel?.trim() || undefined) : undefined;
+    const effectiveReturnToEffort = effectiveReturnToProviderId
+      ? normalizeReasoningEffort(params.returnToReasoningEffort)
+      : undefined;
+    const effectiveReturnToId = returnToAgent && (returnToAgent.id !== toAgent.id || Boolean(effectiveReturnToProviderId))
+      ? returnToAgent.id
+      : (effectiveReturnToProviderId ? fromAgent.id : undefined);
 
     const autoWake = params.autoWake !== false;
     if (params.transferOwnership && (fromAgent.archived || matter.matterPhase === "cancelled"
-      || fromAgent.id === toAgent.id || params.returnToAgentId
+      || fromAgent.id === toAgent.id || params.returnToAgentId || params.returnToProviderId
       || (params.intent !== "collaborate" && params.intent !== "revision"))) {
       throw new Error("移交负责人适用于活跃任务的协作或修改交接，请选择另一位伙伴并省略自动回传。");
     }
@@ -1488,8 +1525,16 @@ export class TeamOrchestrator {
     const subject = params.subject.trim();
     const summary = params.summary.trim();
     const nextAction = params.nextAction?.trim() || undefined;
-    const artifactIds = this.store.matterHandoffArtifacts(matter, { ...params, channelId, autoWake });
+    const artifactIds = this.store.matterHandoffArtifacts(matter, { ...params, toAgentId: toAgent.id, channelId, autoWake });
     const intentLabel = MATTER_RELAY_INTENT_LABELS[params.intent];
+    const fromProviderRecord = fromProviderId ? this.store.workspace.findProvider(fromProviderId) : undefined;
+    const fromEngineLabel = fromProviderRecord?.name ?? fromProviderId;
+    const toEngineLabel = toProvider
+      ? (toModel ? `${toProvider.name} · ${toModel}` : toProvider.name)
+      : undefined;
+    const returnToEngineLabel = returnToProvider
+      ? (effectiveReturnToModel ? `${returnToProvider.name} · ${effectiveReturnToModel}` : returnToProvider.name)
+      : undefined;
 
     let wakeTask: BackgroundTaskInput | undefined;
     if (autoWake) {
@@ -1509,8 +1554,11 @@ export class TeamOrchestrator {
         fromAgentName: fromAgent.name,
         fromAgentId: fromAgent.id,
         toAgentId: toAgent.id,
+        ...(isCrossEngineSameAgent && fromEngineLabel ? { fromEngineLabel } : {}),
+        ...(isCrossEngineSameAgent && toEngineLabel ? { toEngineLabel } : {}),
         relayChain,
         ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId, returnToAgentName: returnToAgent?.name } : {}),
+        ...(effectiveReturnToProviderId ? { returnToProviderId: effectiveReturnToProviderId, returnToEngineLabel } : {}),
       });
 
       const instruction = findRelayUserInstruction(waveMails, params.sourceTaskId);
@@ -1562,6 +1610,7 @@ export class TeamOrchestrator {
 
       wakeTask = {
         ...(matter.orgId ? { orgId: matter.orgId } : {}),
+        ...(matter.projectId ? { projectId: matter.projectId } : {}),
         requestId,
         title: `${taskTitlePrefix}：${boundText(subject, 88)}`,
         text: targetPrompt,
@@ -1573,6 +1622,18 @@ export class TeamOrchestrator {
         taskKind: params.intent === "review" ? "review" : "subtask",
         workspaceMode: matter.workspaceMode ?? "shared",
         ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+        ...(toProviderId ? { runtimeProviderId: toProviderId } : {}),
+        ...(toModel ? { runtimeModel: toModel } : {}),
+        ...(toReasoningEffort ? { reasoningEffort: toReasoningEffort } : {}),
+        ...(toProviderId || toModel || toReasoningEffort
+          ? {
+              runtimeRoutingMeta: {
+                source: "handoff",
+                ...(fromProviderId ? { fromProviderId } : {}),
+                decidedAt: Date.now(),
+              },
+            }
+          : {}),
         priority: (matter.priority ?? 0) + 5,
       };
     }
@@ -1601,10 +1662,16 @@ export class TeamOrchestrator {
           ...(autoWake ? { relayHop: hop, relayMaxHops: waveState.maxHops, relayWaveId: waveState.waveId } : {}),
           relayFromAgentId: fromAgent.id,
           relayToAgentId: toAgent.id,
+          ...(fromProviderId ? { relayFromProviderId: fromProviderId } : {}),
+          ...(toProviderId ? { relayToProviderId: toProviderId } : {}),
+          ...(toModel ? { relayToModel: toModel } : {}),
           ...(params.sourceTaskId ? { sourceTaskId: params.sourceTaskId } : {}),
           ...(freshContext ? { freshContext: true } : {}),
           ...(nextAction ? { nextAction } : {}),
           ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId } : {}),
+          ...(effectiveReturnToProviderId ? { returnToProviderId: effectiveReturnToProviderId } : {}),
+          ...(effectiveReturnToModel ? { returnToModel: effectiveReturnToModel } : {}),
+          ...(effectiveReturnToEffort ? { returnToReasoningEffort: effectiveReturnToEffort } : {}),
           ...(params.autoReturn ? { autoReturn: true } : {}),
           ...(params.intent === "review" && autoWake && isolateSession ? { independentReview: true } : {}),
         },
@@ -1612,6 +1679,9 @@ export class TeamOrchestrator {
     });
 
     this.addMatterCollaborators(rootId, fromAgent.id, toAgent.id, effectiveReturnToId);
+
+    const recipientLabel = isCrossEngineSameAgent && toEngineLabel ? toEngineLabel : toAgent.name;
+    const senderLabel = isCrossEngineSameAgent && fromEngineLabel ? fromEngineLabel : fromAgent.name;
 
     if (autoWake && wokenTask && matter.matterPhase !== "cancelled") {
       const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped"
@@ -1623,8 +1693,8 @@ export class TeamOrchestrator {
         waitingMeta: null,
         closedAt: null,
         bossSummary: params.autoReturn
-          ? `「${fromAgent.name}」已交回「${toAgent.name}」继续处理`
-          : `「${toAgent.name}」正在处理：${boundText(subject, 80)}`,
+          ? `「${senderLabel}」已交回「${recipientLabel}」继续处理`
+          : `「${recipientLabel}」正在处理：${boundText(subject, 80)}`,
       });
     }
 
@@ -1633,9 +1703,11 @@ export class TeamOrchestrator {
       if (autoWake) this.callbacks.scheduleTick();
     }
 
-    const returnHint = effectiveReturnToId && returnToAgent
-      ? `对方完成后会自动回传给「${returnToAgent.name}」收尾。`
-      : "";
+    const returnHint = effectiveReturnToProviderId && isCrossEngineSameAgent
+      ? `对方引擎完成后会自动回传给「${returnToEngineLabel ?? effectiveReturnToProviderId}」续跑原会话收尾。`
+      : effectiveReturnToId && returnToAgent
+        ? `对方完成后会自动回传给「${returnToAgent.name}」收尾。`
+        : "";
     return {
       ok: true,
       mail,
@@ -1647,12 +1719,15 @@ export class TeamOrchestrator {
       hopCount: hop,
       maxHops: waveState.maxHops,
       remainingHops,
+      ...(toProviderId ? { runtimeProviderId: toProviderId } : {}),
+      ...(toModel ? { runtimeModel: toModel } : {}),
       ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId } : {}),
+      ...(effectiveReturnToProviderId ? { returnToProviderId: effectiveReturnToProviderId } : {}),
       message: nextOwnerId
         ? `「${toAgent.name}」已接任任务负责人。${autoWake ? "对方将直接推进，" : ""}后续未点名的消息将由对方接收。请简短告知用户并结束本轮。`
         : autoWake
-        ? `已将球权传给「${toAgent.name}」（${intentLabel} · 第 ${hop}/${waveState.maxHops} 跳，剩余 ${remainingHops} 跳）。${returnHint}无需等待，请简短告知用户并立即结束本轮，由对方直接在群聊中推进并发言。`
-        : `已记录向「${toAgent.name}」的交接信息（未唤醒）。`,
+        ? `已将球权传给「${recipientLabel}」（${intentLabel} · 第 ${hop}/${waveState.maxHops} 跳，剩余 ${remainingHops} 跳）。${returnHint}无需等待，请简短告知用户并立即结束本轮，由对方继续推进并发言。`
+        : `已记录向「${recipientLabel}」的交接信息（未唤醒）。`,
     };
   }
 
@@ -1886,14 +1961,18 @@ export class TeamOrchestrator {
 
   /**
    * Retry a matter from the same workspace/context using a different runtime provider
-   * (and optionally another partner), preserving prior conversation turns for comparison.
+   * (and/or model / reasoning effort), preserving prior conversation turns for comparison.
    */
   retryMatterWithRuntime(params: {
     rootTaskId: string;
     threadPage?: { before?: string };
     runtimeProviderId?: string;
+    runtimeModel?: string;
     agentId?: string;
     instruction?: string;
+    sourceTurnText?: string;
+    sourceProviderId?: string;
+    sourceModel?: string;
     reasoningEffort?: string;
     deferTick?: boolean;
   }) {
@@ -1908,26 +1987,40 @@ export class TeamOrchestrator {
     const targetProvider = params.runtimeProviderId?.trim()
       ? this.store.workspace.getProvider(params.runtimeProviderId.trim())
       : undefined;
+    const cleanModel = params.runtimeModel?.trim() || undefined;
     const providerLabel = targetProvider?.name ?? "指定引擎";
+    const targetLabel = cleanModel ? `${providerLabel} · ${cleanModel}` : providerLabel;
     const userNote = params.instruction?.trim();
-
+    const sourceTurnText = params.sourceTurnText?.trim();
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
-    const promptSections = [
-      `用户要求换用「${providerLabel}」重新推进任务「${matter.title}」（rootTaskId: ${rootId}）。`,
-      ...(userNote ? [`用户补充要求：\n${userNote}`] : []),
-      `---`,
-      `原始任务要求：\n${boundText(matter.text, 3_600)}`,
-      ...(docs.length > 0
-        ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
-        : []),
-      `请基于当前工作区和原始需求独立思考并高质量完成交付；不要照搬上一轮有缺陷的方案，如需修改现有文件请先检查现状再动手。`,
-    ];
+    const promptSections = sourceTurnText
+      ? [
+          `用户要求换用「${targetLabel}」重新回答本轮问题（保留原回复供对比，rootTaskId: ${rootId}）。`,
+          `本轮需要重新回答的内容：\n${boundText(sourceTurnText, 3_600)}`,
+          ...(userNote ? [`用户补充要求：\n${userNote}`] : []),
+          `---`,
+          `原始任务背景：\n${boundText(matter.text, 2_000)}`,
+          ...(docs.length > 0
+            ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+            : []),
+          `请基于当前工作区和上下文独立思考并给出更清晰、更高质量的回答；如涉及文件修改请先核对现状再动手。`,
+        ]
+      : [
+          `用户要求换用「${targetLabel}」重新推进任务「${matter.title}」（rootTaskId: ${rootId}）。`,
+          ...(userNote ? [`用户补充要求：\n${userNote}`] : []),
+          `---`,
+          `原始任务要求：\n${boundText(matter.text, 3_600)}`,
+          ...(docs.length > 0
+            ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+            : []),
+          `请基于当前工作区和原始需求独立思考并高质量完成交付；不要照搬上一轮有缺陷的方案，如需修改现有文件请先检查现状再动手。`,
+        ];
 
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
       ...(matter.projectId ? { projectId: matter.projectId } : {}),
       requestId: `retry-runtime:${rootId}:${randomUUID().slice(0, 8)}`,
-      title: `换引擎重做（${providerLabel}）：${matter.title}`,
+      title: `换引擎重答（${targetLabel}）：${matter.title}`,
       text: promptSections.join("\n\n"),
       channelId,
       assigneeAgentId,
@@ -1937,13 +2030,21 @@ export class TeamOrchestrator {
       workspaceMode: matter.workspaceMode ?? "isolated_dir",
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
       ...(targetProvider ? { runtimeProviderId: targetProvider.id } : {}),
-      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+      ...(cleanModel ? { runtimeModel: cleanModel } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort as ReasoningEffortLevel } : {}),
+      runtimeRoutingMeta: {
+        source: "manual",
+        reason: "reanswer",
+        ...(params.sourceProviderId?.trim() ? { fromProviderId: params.sourceProviderId.trim() } : {}),
+        ...(params.sourceModel?.trim() ? { fromModel: params.sourceModel.trim() } : {}),
+        decidedAt: Date.now(),
+      },
       priority: (matter.priority ?? 0) + 5,
     });
 
     const summaryLine = userNote
-      ? `换用「${providerLabel}」重做：${boundText(userNote, 120)}`
-      : `换用「${providerLabel}」基于同一上下文重新推进`;
+      ? `换用「${targetLabel}」重答：${boundText(userNote, 120)}`
+      : `换用「${targetLabel}」重答本轮（保留原回复供对比）`;
 
     this.store.workspace.sendMail({
       channelId,
@@ -1951,13 +2052,14 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: assigneeAgentId,
       kind: "boss_instruction",
-      subject: `换引擎重做（${providerLabel}）`,
+      subject: `换引擎重答（${targetLabel}）`,
       body: summaryLine,
       metadata: {
         triggerKind: "retry_with_runtime",
         followupTaskId: followup.id,
         retryRuntimeProviderId: targetProvider?.id,
-        retryRuntimeName: providerLabel,
+        ...(cleanModel ? { retryRuntimeModel: cleanModel } : {}),
+        retryRuntimeName: targetLabel,
         ...(userNote ? { customInstruction: userNote } : {}),
       },
     }, followup.createdAt);
@@ -3505,7 +3607,14 @@ export class TeamOrchestrator {
     if (isFollowup && !isAsyncFollowupRequestId(reqId)) return false;
     const mails = this.store.workspace.listMatterRelayMail(rootId);
     const relayInfo = findRelayInfoForTask(mails, task.id);
-    const pendingReturn = findPendingRelayReturn(mails, task.id, task.assigneeAgentId);
+    const taskAgent = task.assigneeAgentId ? this.store.workspace.findAgent(task.assigneeAgentId) : undefined;
+    const currentTaskProviderId = task.runtimeProviderId
+      ?? (task.runId ? (() => {
+        try { return this.store.backgroundDetail(task.id, false).run?.runtimeProviderId; } catch { return undefined; }
+      })() : undefined)
+      ?? relayInfo?.toProviderId
+      ?? taskAgent?.runtimeProviderId;
+    const pendingReturn = findPendingRelayReturn(mails, task.id, task.assigneeAgentId, currentTaskProviderId);
     const isRelayTurn = isFollowup ? Boolean(pendingReturn) : isReview || Boolean(relayInfo) || isRelayTaskRequestId(reqId);
     if (!isRelayTurn) return false;
 
@@ -3541,15 +3650,29 @@ export class TeamOrchestrator {
       // Preserve the existing guard for planned work, recovery and user turns.
       return !findRelayInfoForTask(mails, id) && !isAsyncFollowupRequestId(this.store.background.getTaskRequestId(id));
     });
-    if (
+    const hasCrossEngineReturn = Boolean(
+      pendingReturn?.returnToProviderId
+      && pendingReturn.returnToProviderId !== currentTaskProviderId,
+    );
+    const hasCrossAgentReturn = Boolean(
       pendingReturn?.returnToAgentId
-      && pendingReturn.returnToAgentId !== task.assigneeAgentId
+      && pendingReturn.returnToAgentId !== task.assigneeAgentId,
+    );
+    if (
+      pendingReturn
+      && (hasCrossEngineReturn || hasCrossAgentReturn)
       && !waitingForTurn
       && ![...activeAsyncCommands, ...activeWakeupWatches].some(work => !work.taskId || pendingReturn.includesTask(work.taskId))
     ) {
-      const returnTarget = this.store.workspace.findAgent(pendingReturn.returnToAgentId);
+      const returnTargetId = pendingReturn!.returnToAgentId ?? task.assigneeAgentId ?? matter.assigneeAgentId;
+      const returnTarget = returnTargetId ? this.store.workspace.findAgent(returnTargetId) : undefined;
       const senderId = task.assigneeAgentId ?? matter.assigneeAgentId;
-      if (returnTarget && !returnTarget.archived && senderId && senderId !== returnTarget.id) {
+      const returnProvider = pendingReturn!.returnToProviderId
+        ? this.store.workspace.findProvider(pendingReturn!.returnToProviderId)
+        : undefined;
+      const canDispatchEngineReturn = hasCrossEngineReturn && Boolean(returnProvider) && Boolean(senderId) && Boolean(returnTarget && !returnTarget.archived);
+      const canDispatchAgentReturn = hasCrossAgentReturn && Boolean(returnTarget && !returnTarget.archived) && Boolean(senderId && senderId !== returnTarget!.id);
+      if (canDispatchEngineReturn || canDispatchAgentReturn) {
         const waveState = this.getMatterRelayWaveState(rootId, mails);
         if (waveState.nextHop <= waveState.maxHops) {
           const report = resultText?.trim() || "已完成委托事项。";
@@ -3558,16 +3681,27 @@ export class TeamOrchestrator {
           const returned = Buffer.byteLength(report) <= 30_000
             ? report
             : `【节选，完整汇报见原步骤 ${task.id}】\n${handoffExcerpt(report)}`;
+          const currentProviderLabel = currentTaskProviderId
+            ? (this.store.workspace.findProvider(currentTaskProviderId)?.name ?? currentTaskProviderId)
+            : actorName;
+          const returnSummary = canDispatchEngineReturn && !canDispatchAgentReturn
+            ? `执行引擎「${currentProviderLabel}」已完成委托步骤，以下为执行结论。\n\n${returned}`
+            : `伙伴「${actorName}」已完成你委托的事项，以下为任务群聊汇报。\n\n${returned}`;
           this.dispatchMatterHandoff({
             channelId: task.channelId ?? matter.channelId ?? DEFAULT_CHANNEL_ID,
             rootTaskId: rootId,
             sourceTaskId: task.id,
-            fromAgentId: senderId,
-            toAgentId: returnTarget.id,
-            subject: `回传结果：${boundText(pendingReturn.subject || task.title, 72)}`,
-            summary: `伙伴「${actorName}」已完成你委托的事项，以下为任务群聊汇报。\n\n${returned}`,
+            fromAgentId: senderId!,
+            toAgentId: returnTarget!.id,
+            ...(currentTaskProviderId ? { fromProviderId: currentTaskProviderId } : {}),
+            ...(pendingReturn!.returnToProviderId ? { toProviderId: pendingReturn!.returnToProviderId } : {}),
+            ...(pendingReturn!.returnToModel ? { toModel: pendingReturn!.returnToModel } : {}),
+            ...(pendingReturn!.returnToReasoningEffort ? { toReasoningEffort: pendingReturn!.returnToReasoningEffort } : {}),
+            subject: `回传结果：${boundText(pendingReturn!.subject || task.title, 72)}`,
+            summary: returnSummary,
             nextAction: "请结合上述回传结果继续推进后续步骤并向用户完成收口交付；若外部已触达且需等待审批通过、对方回复或状态变化，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑；仅在实在找不到任何可检测、可订阅或可复检机制时，才汇报触达详情并在末尾推进卡中设置 waitMatter。",
             intent: "report_back",
+            contextMode: "continue",
             freshContext: false,
             autoWake: true,
             autoReturn: true,

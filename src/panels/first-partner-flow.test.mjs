@@ -560,10 +560,11 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(settingsSrc, /伙伴私聊始终以只读顾问方式沟通/);
   assert.doesNotMatch(settingsSrc, /← 返回对话/);
 
-  // P1 + P2: MatterXrayView paused-matter Stop guard, Verify offline/empty guard, review metadata keys, CapsuleSelect replacement
+  // P1 + P2: MatterXrayView paused-matter Stop guard, independent verify button removed, review metadata keys, CapsuleSelect replacement
   assert.match(xraySrc, /const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions\.length === 0/);
   assert.match(xraySrc, /workstationOffline/);
-  assert.match(xraySrc, /interactionState === "awaiting_approval"\s+\|\| !hasAnyDeliverableOrReply/);
+  assert.doesNotMatch(xraySrc, /IndependentVerifyButton/);
+  assert.match(xraySrc, /<TurnRuntimeBadge\b/);
   assert.match(xraySrc, /ev\.metadata\?\.reviewRound/);
   assert.match(xraySrc, /ev\.metadata\?\.parentTaskId/);
   assert.doesNotMatch(xraySrc, /<select\b/);
@@ -839,9 +840,9 @@ test("ChiefCommandPopover renders Chief identity, quick actions, subordinate hel
     ["migrate"],
   ]);
 
-  // 3. Zero specialists with an unused available local engine shows cross-engine review hint
+  // 3. Zero specialists with an unused available local engine shows multi-engine handoff hint
   const solo = mountPopover({ specialists: [], legacyChatCount: 0 });
   const soloText = solo.renderTree().text;
-  assert.match(soloText, /本机已就绪「Claude Code」，可添帮手做跨引擎复核/);
+  assert.match(soloText, /本机已就绪「Claude Code」，可在任务或空间中随时切换与接力/);
   assert.doesNotMatch(soloText, /历史私聊/);
 });

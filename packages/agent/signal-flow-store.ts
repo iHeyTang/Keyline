@@ -141,6 +141,8 @@ type FlowRow = {
   governor_json: string;
   target_json: string;
   effect_policy_json: string;
+  runtime_provider_id: string | null;
+  runtime_override_json: string | null;
   cursor: string | null;
   seeded: number;
   trigger_count: number;
@@ -207,6 +209,8 @@ export class SignalFlowStore {
         governor_json TEXT NOT NULL DEFAULT '{}',
         target_json TEXT NOT NULL,
         effect_policy_json TEXT NOT NULL DEFAULT '{}',
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         cursor TEXT,
         seeded INTEGER NOT NULL DEFAULT 0,
         trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -318,6 +322,15 @@ export class SignalFlowStore {
       governor: normalizeGovernor(parseJsonSafe<SignalGovernorConfig>(row.governor_json, {})),
       target: parseJsonSafe<SignalTargetConfig>(row.target_json, { kind: "create_matter" }),
       effectPolicy: normalizeEffectPolicy(parseJsonSafe<SignalEffectPolicy>(row.effect_policy_json, { defaultWriteMode: "stage_for_review" })),
+      ...(row.runtime_provider_id ? { runtimeProviderId: row.runtime_provider_id } : {}),
+      ...(row.runtime_override_json
+        ? (() => {
+            const parsed = parseJsonSafe<Record<string, unknown> | undefined>(row.runtime_override_json, undefined);
+            return parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length > 0
+              ? { runtimeOverride: parsed }
+              : {};
+          })()
+        : {}),
       ...(row.cursor ? { cursor: row.cursor } : {}),
       seeded: Boolean(row.seeded),
       triggerCount: Number(row.trigger_count) || 0,
@@ -423,6 +436,7 @@ export class SignalFlowStore {
         const config = (r:SignalFlowRuleInput) => canonicalJsonStringify([
           r.orgId, r.projectId, r.title, r.description, r.enabled, r.source, r.filter, r.target,
           normalizeGovernor(r.governor), normalizeEffectPolicy(r.effectPolicy),
+          r.runtimeProviderId ?? null, r.runtimeOverride ?? null,
         ]);
         if (config({...current,...input}) === config(current)) return current;
       }
@@ -506,6 +520,15 @@ export class SignalFlowStore {
     this.checkImportedFlow({...input, id, orgId: orgId ?? undefined, projectId, filter}, !!enabled);
     const governor = normalizeGovernor(input.governor ?? existing?.governor);
     const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
+    const runtimeProviderId = input.runtimeProviderId !== undefined
+      ? (input.runtimeProviderId?.trim() || null)
+      : (existing?.runtimeProviderId ?? null);
+    const rawRuntimeOverride = input.runtimeOverride !== undefined
+      ? input.runtimeOverride
+      : existing?.runtimeOverride;
+    const runtimeOverrideJson = rawRuntimeOverride && typeof rawRuntimeOverride === "object" && !Array.isArray(rawRuntimeOverride) && Object.keys(rawRuntimeOverride).length > 0
+      ? JSON.stringify(rawRuntimeOverride)
+      : null;
     if (existing) {
       const plugin = isPluginTarget(input.target);
       if (plugin !== isPluginTarget(existing.target)) throw new Error("请使用本地插件设置管理自动化规则。");
@@ -539,6 +562,7 @@ export class SignalFlowStore {
           UPDATE signal_flow_rules
           SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
               source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
+              runtime_provider_id = ?, runtime_override_json = ?,
               cursor = ?, seeded = ?, updated_at = ?,
               consecutive_errors = CASE WHEN ? THEN 0 ELSE consecutive_errors END,
               last_error = CASE WHEN ? THEN NULL ELSE last_error END
@@ -554,6 +578,8 @@ export class SignalFlowStore {
           JSON.stringify(governor),
           JSON.stringify(input.target),
           JSON.stringify(effectPolicy),
+          runtimeProviderId,
+          runtimeOverrideJson,
           cursor,
           seeded,
           now,
@@ -571,8 +597,9 @@ export class SignalFlowStore {
         INSERT INTO signal_flow_rules (
           id, org_id, project_id, title, description, enabled,
           source_json, filter_json, governor_json, target_json, effect_policy_json,
+          runtime_provider_id, runtime_override_json,
           cursor, seeded, trigger_count, consecutive_errors, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?)
       `).run(
         id,
         orgId,
@@ -585,6 +612,8 @@ export class SignalFlowStore {
         JSON.stringify(governor),
         JSON.stringify(input.target),
         JSON.stringify(effectPolicy),
+        runtimeProviderId,
+        runtimeOverrideJson,
         now,
         now,
       );

@@ -27,6 +27,7 @@ import {
   MOFLI_VALID_TEMPERAMENTS,
 } from "../mofli-appearance.ts";
 import { MICRO_TOOL_ALLOWED_PERMISSIONS } from "../micro-tool-runner.ts";
+import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../runtime-catalog.ts";
 import {
   annotateKeylineMcpTool,
   type McpRunGrant,
@@ -1104,14 +1105,66 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   if (policy.team) {
     const exposeMatterTeam = inMatter;
     const teamToolset: McpToolsetId | undefined = exposeMatterTeam ? undefined : "team_advanced";
+    const readyEngineSummary = (() => {
+      try {
+        const seen = new Set<string>();
+        const labels: string[] = [];
+        const currentProvId = grant.runtimeProviderId ?? grant.agent.runtimeProviderId;
+        for (const p of ctx.store.workspace.listProviders()) {
+          if (!p.available) continue;
+          if (p.kind !== "cli_process" && p.kind !== "acp_local" && p.id !== KEYLINE_RUNTIME_ID) continue;
+          const key = runtimeEngineKey(p);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const shortName = findRuntimeCatalogEntry(p)?.shortName ?? p.name;
+          const isCurrent = p.id === currentProvId || (currentProvId && (() => {
+            const cur = ctx.store.workspace.findProvider(currentProvId);
+            return Boolean(cur && runtimeEngineKey(cur) === key);
+          })());
+          labels.push(`\`${key}\` (${shortName}, id: ${p.id}${isCurrent ? ", current" : ""})`);
+        }
+        return labels.length > 0 ? ` Ready local engines: ${labels.join(", ")}.` : "";
+      } catch {
+        return "";
+      }
+    })();
 
     register(
       {
-        name: "team_handoff",
-        description: "Hand off for collaboration or to transfer an entire Matter to the partner who should own its delivery and future messages (`autoWake` defaults true). Pass scope and source references. Use `intent=review` to request findings and `revision` only for authorized fixes. End your turn after dispatch.",
+        name: "engine_handoff",
+        description: `Hand off this Matter turn to another locally ready execution engine (preserving independent sessions per engine; \`autoWake\` defaults true). Set \`targetEngine\` (or \`runtimeProviderId\`) and optional \`model\` / \`reasoningEffort\`. Set \`autoReturn: true\` (or \`returnToProviderId\`) to automatically return findings to your current engine and resume your session when the target engine finishes. End your turn after dispatch.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
+            targetEngine: {
+              type: "string",
+              description: "Logical target engine key or name (e.g. 'codex', 'antigravity', 'claude-code', 'opencode', 'keyline-ai').",
+            },
+            runtimeProviderId: {
+              type: "string",
+              description: "Optional exact runtime provider/slot ID (takes precedence over targetEngine if specified).",
+            },
+            model: {
+              type: "string",
+              description: "Optional model ID override for the target engine (e.g. 'gpt-5.4', 'claude-opus-4-6').",
+            },
+            reasoningEffort: {
+              type: "string",
+              enum: ["low", "medium", "high", "max", "xhigh"],
+              description: "Optional reasoning effort override for the target engine.",
+            },
+            autoReturn: {
+              type: "boolean",
+              description: "Set true to automatically return the target engine's result back to your current engine and resume your preserved session.",
+            },
+            returnToProviderId: {
+              type: "string",
+              description: "Optional explicit provider ID to return to when the target engine finishes.",
+            },
+            returnToEngine: {
+              type: "string",
+              description: "Optional logical engine key to return to when the target engine finishes.",
+            },
             toAgentId: { type: "string" },
             taskId: { type: "string" },
             rootTaskId: { type: "string" },
@@ -1121,7 +1174,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             },
             transferOwnership: {
               type: "boolean",
-              description: "Set true when you are the current owner and the recipient should take over the entire Matter, its delivery, and subsequent unaddressed user messages. Use collaborate or revision and omit returnToAgentId. If the recipient is already doing the work, set autoWake=false to transfer ownership without starting a duplicate turn. Omit transferOwnership for temporary help or review.",
+              description: "Legacy multi-partner ownership transfer flag. Omit for cross-engine handoff.",
             },
             subject: { type: "string" },
             summary: { type: "string" },
@@ -1129,7 +1182,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             contextMode: {
               type: "string",
               enum: ["clean", "continue"],
-              description: "Use the recipient's own Matter session by default, including rechecks. Choose clean only for an explicitly requested fresh session.",
+              description: "Each engine keeps its own independent Matter session by default. Choose 'clean' only for an explicitly requested fresh session.",
             },
             intent: { type: "string", enum: ["collaborate", "review", "revision", "report_back"] },
             freshContext: { type: "boolean" },
@@ -1137,7 +1190,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             artifactIds: { type: "array", items: { type: "string" } },
             autoWake: { type: "boolean" },
           },
-          required: ["toAgentId", "subject", "summary"],
+          required: ["subject", "summary"],
           additionalProperties: false,
         },
       },
@@ -1146,8 +1199,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
 
     register(
       {
-        name: "team_plan_subtasks",
-        description: "Split this Matter into ordered/parallel subtasks with DAG dependencies (`dependsOnKeys`) and collaborator assignments.",
+        name: "task_plan_steps",
+        description: `Split this Matter into ordered/parallel steps with DAG dependencies (\`dependsOnKeys\`), optionally assigning each step to a specific local execution engine (\`targetEngine\` / \`runtimeProviderId\`), \`model\`, and \`reasoningEffort\`.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
@@ -1163,6 +1216,11 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                   key: { type: "string" },
                   title: { type: "string" },
                   text: { type: "string" },
+                  targetEngine: { type: "string" },
+                  runtimeProviderId: { type: "string" },
+                  model: { type: "string" },
+                  runtimeModel: { type: "string" },
+                  reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max", "xhigh"] },
                   assigneeAgentId: { type: "string" },
                   reviewerAgentId: { type: "string" },
                   dependsOnKeys: { type: "array", items: { type: "string" } },

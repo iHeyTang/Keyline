@@ -862,18 +862,18 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
   assert.doesNotMatch(newTaskSrc, /总管家/);
 
-  // MobileMatterDetail decomposition + inert + 2 intentional verify entry points + active-matter guard
-  assert.match(detailSrc, /verifySheetOpen/);
-  assert.match(detailSrc, /requestIndependentVerify/);
+  // MobileMatterDetail decomposition + inert + independent verify initiation removed (historical read-only preserved) + runtime switching
+  assert.doesNotMatch(detailSrc, /verifySheetOpen/);
+  assert.doesNotMatch(detailSrc, /requestIndependentVerify/);
+  assert.doesNotMatch(detailSrc, /MobileIndependentVerifySheet/);
+  assert.match(detailSrc, /setMatterRuntime/);
+  assert.match(detailSrc, /retryMatterWithRuntime/);
   assert.match(detailSrc, /handleReviewAction/);
   assert.match(detailSrc, /undoLearningReceipt/);
   assert.match(detailSrc, /MobileParallelCollabRow/);
   assert.match(detailSrc, /MobileLearningReceiptRow/);
   assert.match(detailSrc, /MobileReviewVerdictBox/);
-  assert.match(detailSrc, /MobileIndependentVerifySheet/);
   assert.match(detailSrc, /inert=\{anySheetOpen\}/);
-  assert.match(detailSrc, /const verifyDisabled = !store\.workstationOnline \|\| isActiveMatter \|\| verifySubmitting/);
-  assert.equal((detailSrc.match(/onClick=\{openVerifySheet\}/g) ?? []).length, 2, "mobile matter detail should have exactly 2 verify entry points (Deliverables bar + More menu)");
   assert.match(reviewCtrlSrc, /按意见修订/);
   assert.match(reviewCtrlSrc, /忽略，直接采用/);
   assert.match(reviewCtrlSrc, /canActOnReviewVerdict/);

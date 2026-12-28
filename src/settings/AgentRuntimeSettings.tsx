@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
+  AgentProfile,
+  ReasoningEffortLevel,
   RuntimeAuthStateInfo,
   RuntimeEngineFailoverPolicy,
   RuntimeKind,
@@ -38,14 +40,22 @@ import {
 import {
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
+  isExternalRuntimeProvider,
   isKeylineRuntime,
   providerDisplayLabel,
+  readAgentPickerModelValue,
+  readAgentPinProviderSlot,
+  readAgentReasoningEffortOverride,
   readProviderAuthMode,
   readProviderSlotLabel,
   readProviderSlotRole,
   runtimeProviderReadinessRank,
   sortRuntimeProvidersByReadiness,
+  withAgentModelOverride,
+  withAgentPinProviderSlot,
+  withAgentReasoningEffort,
 } from "../panels/runtime-provider-picker";
+import { RuntimeEngineModelField } from "../panels/RuntimeModelSelect";
 import { KeylineRuntimePanel } from "./KeylineRuntimePanel";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { probeRuntimeProvider, runtimePathConfig } from "../shared/runtime-probe";
@@ -349,6 +359,8 @@ export default function AgentRuntimeSettings({
   // Software-level System Assistant (Overview Curator & auxiliary lightweight tasks)
   const [systemAssistant, setSystemAssistant] = useState<SystemAssistantState | null>(null);
   const [systemAssistantSaving, setSystemAssistantSaving] = useState(false);
+  const [primaryPartner, setPrimaryPartner] = useState<AgentProfile | null>(null);
+  const [primaryBrainSaving, setPrimaryBrainSaving] = useState(false);
   const [systemAuxCatalog, setSystemAuxCatalog] = useState<RuntimeModelCatalog | null>(null);
   const [systemAuxCatalogLoading, setSystemAuxCatalogLoading] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
@@ -491,14 +503,17 @@ export default function AgentRuntimeSettings({
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
     try {
-      const [list, auxState, nextPool] = await Promise.all([
+      const [list, auxState, nextPool, orgAgents] = await Promise.all([
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<SystemAssistantState>("system_assistant_settings_get").catch(() => null),
         workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
+        workspaceRpc<AgentProfile[]>("agents_list").catch(() => [] as AgentProfile[]),
       ]);
       setProviders(list);
       if (auxState) setSystemAssistant(auxState);
       if (nextPool) setPoolState(nextPool);
+      const activePrimary = orgAgents.find((a) => !a.archived) ?? orgAgents[0] ?? null;
+      setPrimaryPartner(activePrimary);
       setError("");
       if (refreshMeta) {
         void refreshMetadata(forceMeta);
@@ -507,6 +522,54 @@ export default function AgentRuntimeSettings({
       setError(errorMessage(failure));
     }
   }, [refreshMetadata]);
+
+  const externalProviders = useMemo(
+    () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
+    [providers],
+  );
+
+  const savePrimaryBrain = useCallback(async (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: { reasoningEffort?: ReasoningEffortLevel | "" },
+  ) => {
+    if (!primaryPartner || !nextProviderId.trim()) return;
+    setPrimaryBrainSaving(true);
+    setError("");
+    try {
+      const currentEffort = readAgentReasoningEffortOverride(primaryPartner);
+      const nextEffort = extras?.reasoningEffort !== undefined ? extras.reasoningEffort : currentEffort;
+      let nextOverride = withAgentModelOverride(primaryPartner.runtimeOverride, nextModelId);
+      nextOverride = withAgentPinProviderSlot(nextOverride, nextPinProviderSlot ?? readAgentPinProviderSlot(primaryPartner));
+      nextOverride = withAgentReasoningEffort(nextOverride, nextEffort);
+      const saved = await workspaceRpc<AgentProfile>("agent_upsert", {
+        id: primaryPartner.id,
+        ...(primaryPartner.orgId ? { orgId: primaryPartner.orgId } : {}),
+        name: primaryPartner.name,
+        description: primaryPartner.description ?? "",
+        avatar: primaryPartner.avatar,
+        runtimeProviderId: nextProviderId.trim(),
+        runtimeOverride: nextOverride ?? null,
+        reasoningEffort: nextEffort || null,
+        systemPrompt: primaryPartner.systemPrompt ?? "",
+        ...(primaryPartner.defaultCwd ? { defaultCwd: primaryPartner.defaultCwd } : {}),
+        workspacePolicy: primaryPartner.workspacePolicy,
+        executionSafetyMode: primaryPartner.executionSafetyMode,
+        skillIds: primaryPartner.skillIds,
+        extensionIds: primaryPartner.extensionIds,
+        mcpPolicy: primaryPartner.mcpPolicy,
+        memoryMode: primaryPartner.memoryMode,
+        maxConcurrency: primaryPartner.maxConcurrency,
+      });
+      setPrimaryPartner(saved);
+      setStatus(tr("已更新全局主力大脑", "Global primary brain updated"));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setPrimaryBrainSaving(false);
+    }
+  }, [primaryPartner, tr]);
 
   const refreshBuiltin = useCallback(async () => {
     const providerId = KEYLINE_RUNTIME_ID;
@@ -1379,6 +1442,34 @@ export default function AgentRuntimeSettings({
 
   return (
     <div className="settings-form">
+      {primaryPartner && externalProviders.length > 0 && (
+        <SettingsGroup
+          data-settings-target="primary-brain"
+          title={tr("全局主力大脑", "Global Primary Brain")}
+          className="rt-group-card"
+        >
+          <div style={{ padding: "8px 16px 4px", fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
+            {tr(
+              "新任务、未指定默认引擎的空间与自动化规则默认采用这里配置的引擎与模型；随时可在任务输入框、空间设置或自动化规则中单独覆盖。",
+              "Default engine & model for new tasks, spaces without a custom override, and automations. You can override anytime in any task composer, Space, or automation rule.",
+            )}
+          </div>
+          <div style={{ padding: "4px 4px 8px", opacity: primaryBrainSaving ? 0.72 : 1 }}>
+            <RuntimeEngineModelField
+              providers={externalProviders}
+              providerId={primaryPartner.runtimeProviderId}
+              modelId={readAgentPickerModelValue(primaryPartner)}
+              reasoningEffort={readAgentReasoningEffortOverride(primaryPartner)}
+              showReasoningControl
+              pinProviderSlot={readAgentPinProviderSlot(primaryPartner)}
+              onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
+                void savePrimaryBrain(nextProviderId, nextModelId, nextPinProviderSlot, extras);
+              }}
+            />
+          </div>
+        </SettingsGroup>
+      )}
+
       {systemAssistant && (
         <SettingsGroup data-settings-target="assistant-model" title={tr("系统辅助模型", "System Assistant Model")} className="rt-group-card">
           <SettingsRow

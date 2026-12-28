@@ -14,11 +14,14 @@ import {
 } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
-import type {
-  AgentProfile,
-  MatterSummary,
-  PlatformEndpoint,
-  SignalDedupMode,
+import {
+  normalizeReasoningEffort,
+  type AgentProfile,
+  type MatterSummary,
+  type PlatformEndpoint,
+  type ReasoningEffortLevel,
+  type RuntimeProviderRecord,
+  type SignalDedupMode,
   SignalEffectWriteMode,
   SignalFieldOp,
   SignalFieldPredicate,
@@ -36,6 +39,8 @@ import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
 import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueRepository, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, useIssueMaintenanceScope, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { RuntimeSelectionPicker } from "./ComposerRuntimePicker";
+import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -66,6 +71,7 @@ export interface SignalFlowEditorModalProps {
   projects: readonly TaskProject[];
   agents: readonly AgentProfile[];
   endpoints: readonly PlatformEndpoint[];
+  providers?: readonly RuntimeProviderRecord[];
   tools?: readonly ToolRegistryRecord[];
   onClose: () => void;
   onSaved: (saved?: SignalFlowRule) => Promise<void> | void;
@@ -73,6 +79,7 @@ export interface SignalFlowEditorModalProps {
   onFineTuneExternalDraft?: (draft: AutomationDraft) => void;
   onSwitchToSchedule?: () => void;
   onSetupSource?: (page: "plugins" | "connectors") => void;
+  onOpenRuntimeSettings?: () => void;
   onOpenMatter?: (matterId: string) => void;
 }
 
@@ -194,6 +201,7 @@ export function SignalFlowEditorModal({
   projects,
   agents,
   endpoints,
+  providers = [],
   tools = [],
   onClose,
   onSaved,
@@ -201,6 +209,7 @@ export function SignalFlowEditorModal({
   onFineTuneExternalDraft,
   onSwitchToSchedule,
   onSetupSource,
+  onOpenRuntimeSettings,
   onOpenMatter,
 }: SignalFlowEditorModalProps) {
   const { tr, isEn } = useI18n();
@@ -233,6 +242,9 @@ export function SignalFlowEditorModal({
   // ---- Manual Trigger + Task state ----
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState(defaultProjectId ?? "");
+  const [runtimeProviderId, setRuntimeProviderId] = useState("");
+  const [runtimeModel, setRuntimeModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [sourceKind, setSourceKind] = useState<SignalSourceKind>("web_url");
 
   // Source-specific fields
@@ -313,6 +325,9 @@ export function SignalFlowEditorModal({
     setTitle(flow.title || "");
     const targetProject = "projectId" in flow.target ? flow.target.projectId : undefined;
     setProjectId(isRuleWithId(flow) ? triggerProject(flow) : flow.projectId ?? targetProject ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    setRuntimeProviderId(flow.runtimeProviderId ?? "");
+    setRuntimeModel(typeof flow.runtimeOverride?.model === "string" ? flow.runtimeOverride.model.trim() : "");
+    setReasoningEffort(normalizeReasoningEffort(flow.runtimeOverride?.reasoningEffort) ?? "");
     // This modal is reused across rules. Start unrelated controls empty so a
     // source change cannot pick up the last rule's channel, webhook or tool.
     setConnectorEndpointId("");
@@ -433,6 +448,9 @@ export function SignalFlowEditorModal({
     setInspectedFields([]);
     setTitle("");
     setProjectId(defaultProjectId ?? "");
+    setRuntimeProviderId("");
+    setRuntimeModel("");
+    setReasoningEffort("");
     setSourceKind("web_url");
     setPluginSource(undefined);
     setConnectorEndpointId("");
@@ -590,6 +608,13 @@ export function SignalFlowEditorModal({
         autoNotifyOnStage: manualBase?.effectPolicy?.autoNotifyOnStage,
         ...(stagedTemplates.length > 0 ? { stagedActionTemplates: stagedTemplates } : {}),
       },
+      runtimeProviderId: runtimeProviderId.trim() || null,
+      runtimeOverride: (runtimeModel.trim() || reasoningEffort)
+        ? {
+            ...(runtimeModel.trim() ? { model: runtimeModel.trim() } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+          }
+        : null,
     };
     // Explicit Issue approval uses its own constrained preview and save.
     // Reapplying hidden routing or write grants here would defeat that scope.
@@ -1140,24 +1165,67 @@ export function SignalFlowEditorModal({
     </Modal>;
   }
 
+  const externalProviders = useMemo(
+    () => providers.filter(isExternalRuntimeProvider),
+    [providers],
+  );
   const noProject = localProcessing ? tr("请选择空间", "Select Space") : tr("不归属空间", "No Space");
   const assignmentFields = (
-    <div className="pp-onboard-field">
-      <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属空间", "Space")}</label>
-      <CapsuleSelect
-        id="auto-adv-project"
-        className="pp-onboard-select"
-        variant="compact"
-        selectedLabel={selectedProject ? selectedProject.name : noProject}
-        value={projectId}
-        onChange={(e) => setProjectId(e.target.value)}
-      >
-        <option value="">{noProject}</option>
-        {activeProjects.map((p) => (
-          <option key={p.id} value={p.id}>{p.name}</option>
-        ))}
-      </CapsuleSelect>
-    </div>
+    <>
+      <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属空间", "Space")}</label>
+        <CapsuleSelect
+          id="auto-adv-project"
+          className="pp-onboard-select"
+          variant="compact"
+          selectedLabel={selectedProject ? selectedProject.name : noProject}
+          value={projectId}
+          onChange={(e) => setProjectId(e.target.value)}
+        >
+          <option value="">{noProject}</option>
+          {activeProjects.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </CapsuleSelect>
+      </div>
+      {externalProviders.length > 0 && isTaskTarget(targetKind) && (
+        <div className="pp-onboard-field">
+          <div className="pp-space-runtime-header">
+            <label className="pp-onboard-label">
+              {tr("执行引擎与基模", "Runtime & Model")}
+              <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
+            </label>
+          </div>
+          <RuntimeSelectionPicker
+            providers={externalProviders}
+            space={selectedProject ?? null}
+            partner={activeAgents[0] ?? null}
+            variant="field"
+            popoverPlacement="down"
+            scopeLabel={tr("此规则", "this rule")}
+            value={{
+              runtimeProviderId: runtimeProviderId || null,
+              runtimeModel: runtimeModel || null,
+              reasoningEffort: reasoningEffort || null,
+            }}
+            onChange={(next) => {
+              setRuntimeProviderId(next.runtimeProviderId ?? "");
+              setRuntimeModel(next.runtimeModel ?? "");
+              setReasoningEffort(next.reasoningEffort ?? "");
+            }}
+            onResetToDefault={() => {
+              setRuntimeProviderId("");
+              setRuntimeModel("");
+              setReasoningEffort("");
+            }}
+            onOpenRuntimeSettings={onOpenRuntimeSettings ? () => {
+              onClose();
+              onOpenRuntimeSettings();
+            } : undefined}
+          />
+        </div>
+      )}
+    </>
   );
 
   if (open && unavailable && setupPage) {

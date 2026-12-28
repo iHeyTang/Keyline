@@ -10,7 +10,7 @@ import {
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
-  type ReasoningEffortLevel, type RunStatus, type ScheduleWorkflowMode,
+  type ReasoningEffortLevel, type RunStatus, type RuntimeRoutingMeta, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
@@ -19,7 +19,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "maxReviewRounds" | "priority"
 > & {
   /** Only assigned by the authenticated offline job consumer. */
   queuedMatterId?: string;
@@ -42,7 +42,7 @@ type TaskRow = Omit<BackgroundTask,
   "taskKind" | "rootTaskId" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
 > & {
   scheduleListMode?: BackgroundTask["scheduleListMode"] | null;
@@ -81,6 +81,7 @@ type TaskRow = Omit<BackgroundTask,
   reasoningEffort: ReasoningEffortLevel | null;
   runtimeProviderId: string | null;
   runtimeModel: string | null;
+  runtimeRoutingMetaJson: string | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -133,6 +134,8 @@ type WatcherRow = {
   channelId: string | null;
   notifyConnectorBindingId: string | null;
   notifyExternalChatId: string | null;
+  runtimeProviderId: string | null;
+  runtimeOverrideJson: string | null;
   enabled: number;
   triggerCount: number;
   lastTriggeredAt: number | null;
@@ -153,7 +156,7 @@ const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, runtime_routing_meta_json AS runtimeRoutingMetaJson, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -242,6 +245,7 @@ const watcherColumns = `id, org_id AS orgId, project_id AS projectId, title, fol
   prompt_template AS promptTemplate,
   playbook_id AS playbookId, tool_id AS toolId, tool_gate_mode AS toolGateMode, channel_id AS channelId,
   notify_connector_binding_id AS notifyConnectorBindingId, notify_external_chat_id AS notifyExternalChatId,
+  runtime_provider_id AS runtimeProviderId, runtime_override_json AS runtimeOverrideJson,
   enabled, trigger_count AS triggerCount, last_triggered_at AS lastTriggeredAt,
   last_file_name AS lastFileName, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -299,12 +303,13 @@ function taskFromRow({
   taskKind, rootTaskId, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
 }: TaskRow): BackgroundTask {
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
+  const runtimeRoutingMeta = parseJsonObject<RuntimeRoutingMeta>(runtimeRoutingMetaJson);
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
@@ -342,6 +347,7 @@ function taskFromRow({
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(runtimeProviderId ? { runtimeProviderId } : {}),
     ...(runtimeModel ? { runtimeModel } : {}),
+    ...(runtimeRoutingMeta ? { runtimeRoutingMeta } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -403,6 +409,10 @@ function watcherFromRow(row: WatcherRow): FolderWatcher {
     ...(row.channelId ? { channelId: row.channelId } : {}),
     ...(row.notifyConnectorBindingId ? { notifyConnectorBindingId: row.notifyConnectorBindingId } : {}),
     ...(row.notifyExternalChatId ? { notifyExternalChatId: row.notifyExternalChatId } : {}),
+    ...(row.runtimeProviderId ? { runtimeProviderId: row.runtimeProviderId } : {}),
+    ...(parseJsonObject<Record<string, unknown>>(row.runtimeOverrideJson)
+      ? { runtimeOverride: parseJsonObject<Record<string, unknown>>(row.runtimeOverrideJson) }
+      : {}),
     enabled: Boolean(row.enabled),
     triggerCount: Number(row.triggerCount ?? 0),
     ...(row.lastTriggeredAt !== null ? { lastTriggeredAt: row.lastTriggeredAt } : {}),
@@ -609,6 +619,7 @@ export class BackgroundStore {
         working_ledger_json TEXT,
         runtime_provider_id TEXT,
         runtime_model TEXT,
+        runtime_routing_meta_json TEXT,
         title_source TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS folder_watchers (
@@ -627,6 +638,8 @@ export class BackgroundStore {
         channel_id TEXT,
         notify_connector_binding_id TEXT,
         notify_external_chat_id TEXT,
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         processed_files_json TEXT NOT NULL DEFAULT '{}',
         trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -651,6 +664,8 @@ export class BackgroundStore {
         channel_id TEXT,
         notify_connector_binding_id TEXT,
         notify_external_chat_id TEXT,
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         seeded INTEGER NOT NULL DEFAULT 0,
         processed_events_json TEXT NOT NULL DEFAULT '{}',
@@ -714,7 +729,7 @@ export class BackgroundStore {
     const {
       orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMeta, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = input.queuedMatterId ?? randomUUID();
@@ -806,9 +821,9 @@ export class BackgroundStore {
        task_kind, root_task_id, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, runtime_routing_meta_json, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, effectiveAssignee ?? null,
@@ -817,6 +832,7 @@ export class BackgroundStore {
         lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
         workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, resolvedRuntimeProviderId, resolvedRuntimeModel,
+        runtimeRoutingMeta ? JSON.stringify(runtimeRoutingMeta) : null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
@@ -934,6 +950,7 @@ export class BackgroundStore {
       runtimeProviderId?: string | null;
       runtimeModel?: string | null;
       reasoningEffort?: ReasoningEffortLevel | null;
+      runtimeRoutingMeta?: RuntimeRoutingMeta | null;
     },
   ): BackgroundTask | undefined {
     const existing = this.findTask(rootTaskId);
@@ -950,11 +967,14 @@ export class BackgroundStore {
     const nextEffort = patch.reasoningEffort !== undefined
       ? (patch.reasoningEffort ?? null)
       : (root.reasoningEffort ?? null);
+    const nextMeta = patch.runtimeRoutingMeta !== undefined
+      ? (patch.runtimeRoutingMeta ? JSON.stringify(patch.runtimeRoutingMeta) : null)
+      : (root.runtimeRoutingMeta ? JSON.stringify(root.runtimeRoutingMeta) : null);
     this.db.prepare(
       `UPDATE background_tasks
-       SET runtime_provider_id = ?, runtime_model = ?, reasoning_effort = ?
+       SET runtime_provider_id = ?, runtime_model = ?, reasoning_effort = ?, runtime_routing_meta_json = ?
        WHERE id = ? OR (root_task_id = ? AND status = 'queued')`,
-    ).run(nextProviderId, nextModel, nextEffort, rootId, rootId);
+    ).run(nextProviderId, nextModel, nextEffort, nextMeta, rootId, rootId);
     return this.findTask(rootId);
   }
 
@@ -2010,11 +2030,15 @@ export class BackgroundStore {
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
       .map((s) => (s.startsWith(".") ? s : `.${s}`));
+    const runtimeProviderId = input.runtimeProviderId?.trim() || null;
+    const runtimeOverrideJson = input.runtimeOverride && typeof input.runtimeOverride === "object" && !Array.isArray(input.runtimeOverride) && Object.keys(input.runtimeOverride).length > 0
+      ? JSON.stringify(input.runtimeOverride)
+      : null;
     this.db.prepare(`INSERT INTO folder_watchers
       (id, org_id, project_id, title, folder_path, extensions_json, recursive, glob_pattern, prompt_template, playbook_id, tool_id, tool_gate_mode,
-       channel_id, notify_connector_binding_id, notify_external_chat_id,
+       channel_id, notify_connector_binding_id, notify_external_chat_id, runtime_provider_id, runtime_override_json,
        enabled, processed_files_json, trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
@@ -2031,6 +2055,8 @@ export class BackgroundStore {
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
         input.notifyExternalChatId?.trim() || null,
+        runtimeProviderId,
+        runtimeOverrideJson,
         input.startPaused ? 0 : 1,
         at,
         at,
@@ -2052,10 +2078,20 @@ export class BackgroundStore {
     const toolId = input.toolId !== undefined ? (input.toolId?.trim() || null) : (fallback.toolId ?? null);
     const binding = input.notifyConnectorBindingId !== undefined
       ? (input.notifyConnectorBindingId?.trim() || null) : (fallback.notifyConnectorBindingId ?? null);
+    const nextRuntimeProviderId = input.runtimeProviderId !== undefined
+      ? (input.runtimeProviderId?.trim() || null)
+      : (fallback.runtimeProviderId?.trim() || null);
+    const nextRuntimeOverrideRaw = input.runtimeOverride !== undefined
+      ? input.runtimeOverride
+      : fallback.runtimeOverride;
+    const nextRuntimeOverrideJson = nextRuntimeOverrideRaw && typeof nextRuntimeOverrideRaw === "object" && !Array.isArray(nextRuntimeOverrideRaw) && Object.keys(nextRuntimeOverrideRaw).length > 0
+      ? JSON.stringify(nextRuntimeOverrideRaw)
+      : null;
     this.db.prepare(`UPDATE folder_watchers SET
       project_id = ?, title = ?, folder_path = ?, extensions_json = ?, recursive = ?, glob_pattern = ?, prompt_template = ?,
       playbook_id = ?, tool_id = ?, tool_gate_mode = ?, channel_id = ?,
       notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      runtime_provider_id = ?, runtime_override_json = ?,
       ${folderChanged ? "processed_files_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
@@ -2075,6 +2111,8 @@ export class BackgroundStore {
         !binding ? null : input.notifyExternalChatId !== undefined
           ? (input.notifyExternalChatId?.trim() || null)
           : binding === fallback.notifyConnectorBindingId ? (fallback.notifyExternalChatId ?? null) : null,
+        nextRuntimeProviderId,
+        nextRuntimeOverrideJson,
         at,
         id,
       );
@@ -2172,6 +2210,10 @@ export class BackgroundStore {
       ...(row.channel_id ? { channelId: String(row.channel_id) } : {}),
       ...(row.notify_connector_binding_id ? { notifyConnectorBindingId: String(row.notify_connector_binding_id) } : {}),
       ...(row.notify_external_chat_id ? { notifyExternalChatId: String(row.notify_external_chat_id) } : {}),
+      ...(row.runtime_provider_id ? { runtimeProviderId: String(row.runtime_provider_id) } : {}),
+      ...(typeof row.runtime_override_json === "string" && parseJsonObject<Record<string, unknown>>(row.runtime_override_json)
+        ? { runtimeOverride: parseJsonObject<Record<string, unknown>>(row.runtime_override_json) }
+        : {}),
       enabled: Boolean(row.enabled),
       triggerCount: Number(row.trigger_count ?? 0),
       ...(typeof row.last_triggered_at === "number" ? { lastTriggeredAt: row.last_triggered_at } : {}),
@@ -2210,12 +2252,17 @@ export class BackgroundStore {
     const pollIntervalSec = Math.max(30, Math.min(3600, Math.round(input.pollIntervalSec ?? 120)));
     const replyMode: GitHubWatchReplyMode =
       input.replyMode === "auto_reply" || input.replyMode === "notify_only" ? input.replyMode : "require_approval";
+    const runtimeProviderId = input.runtimeProviderId?.trim() || null;
+    const runtimeOverrideJson = input.runtimeOverride && typeof input.runtimeOverride === "object" && !Array.isArray(input.runtimeOverride) && Object.keys(input.runtimeOverride).length > 0
+      ? JSON.stringify(input.runtimeOverride)
+      : null;
     this.db.prepare(`INSERT INTO github_watchers
       (id, org_id, project_id, title, endpoint_id, repo, events_json, label_filter_json,
        ignore_self, poll_interval_sec, reply_mode, prompt_template, channel_id,
-       notify_connector_binding_id, notify_external_chat_id, enabled, seeded, processed_events_json,
+       notify_connector_binding_id, notify_external_chat_id, runtime_provider_id, runtime_override_json,
+       enabled, seeded, processed_events_json,
        trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
@@ -2232,6 +2279,8 @@ export class BackgroundStore {
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
         input.notifyExternalChatId?.trim() || null,
+        runtimeProviderId,
+        runtimeOverrideJson,
         at,
         at,
       );
@@ -2254,10 +2303,20 @@ export class BackgroundStore {
       : existing.replyMode;
     const targetChanged = existing.endpointId !== input.endpointId.trim()
       || existing.repo.toLowerCase() !== input.repo.trim().toLowerCase();
+    const nextRuntimeProviderId = input.runtimeProviderId !== undefined
+      ? (input.runtimeProviderId?.trim() || null)
+      : (existing.runtimeProviderId ?? null);
+    const nextRuntimeOverrideRaw = input.runtimeOverride !== undefined
+      ? input.runtimeOverride
+      : existing.runtimeOverride;
+    const nextRuntimeOverrideJson = nextRuntimeOverrideRaw && typeof nextRuntimeOverrideRaw === "object" && !Array.isArray(nextRuntimeOverrideRaw) && Object.keys(nextRuntimeOverrideRaw).length > 0
+      ? JSON.stringify(nextRuntimeOverrideRaw)
+      : null;
     this.db.prepare(`UPDATE github_watchers SET
       project_id = ?, title = ?, endpoint_id = ?, repo = ?, events_json = ?, label_filter_json = ?,
       ignore_self = ?, poll_interval_sec = ?, reply_mode = ?, prompt_template = ?,
       channel_id = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?,
+      runtime_provider_id = ?, runtime_override_json = ?,
       ${targetChanged ? "seeded = 0, processed_events_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
@@ -2279,6 +2338,8 @@ export class BackgroundStore {
         input.notifyExternalChatId !== undefined
           ? (input.notifyExternalChatId?.trim() || null)
           : (existing.notifyExternalChatId ?? null),
+        nextRuntimeProviderId,
+        nextRuntimeOverrideJson,
         at,
         id,
       );
@@ -2444,6 +2505,9 @@ export class BackgroundStore {
       ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
       ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
       ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
+      ...(schedule.runtimeProviderId || schedule.runtimeModel || schedule.reasoningEffort
+        ? { runtimeRoutingMeta: { source: "automation" as const, ruleId: schedule.id, decidedAt: at } }
+        : {}),
       requestId: `schedule-manual:${schedule.id}:${at}:${randomUUID().slice(0, 8)}`,
       title: schedule.title,
       text: boundText(scheduleBrief(schedule, at, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
@@ -2478,6 +2542,9 @@ export class BackgroundStore {
           ...(schedule.runtimeProviderId ? { runtimeProviderId: schedule.runtimeProviderId } : {}),
           ...(schedule.runtimeModel ? { runtimeModel: schedule.runtimeModel } : {}),
           ...(schedule.reasoningEffort ? { reasoningEffort: schedule.reasoningEffort } : {}),
+          ...(schedule.runtimeProviderId || schedule.runtimeModel || schedule.reasoningEffort
+            ? { runtimeRoutingMeta: { source: "automation" as const, ruleId: schedule.id, decidedAt: now } }
+            : {}),
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title,
           text: boundText(scheduleBrief(schedule, now, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,

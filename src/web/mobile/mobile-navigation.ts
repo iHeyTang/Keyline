@@ -4,7 +4,7 @@ import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import { normalizeMobileRootTab, type MobileRootTab } from "./mobile-helpers.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 
-export type MobileTaskPicker = "partner" | "project" | "device";
+export type MobileTaskPicker = "partner" | "project" | "device" | "runtime";
 
 export type MobileMePage =
   | { kind: "appearance" | "devices" }

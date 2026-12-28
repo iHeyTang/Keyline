@@ -137,6 +137,12 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
   if (globPattern && globPattern.length > 240) throw new Error("文件名匹配规则不能超过 240 个字符。");
   const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
   const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
+  const rawRuntimeOverride = args.runtimeOverride;
+  const parsedRuntimeOverride = rawRuntimeOverride === null
+    ? null
+    : (rawRuntimeOverride && typeof rawRuntimeOverride === "object" && !Array.isArray(rawRuntimeOverride)
+      ? rawRuntimeOverride as Record<string, unknown>
+      : undefined);
   return {
     // Omitted fields in partial edits keep the existing configuration. Explicit
     // empty selections must actually unlink a previous filter or destination.
@@ -163,6 +169,12 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
       ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() } : {}),
     ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
       ? { notifyExternalChatId: args.notifyExternalChatId.trim() } : {}),
+    ...(args.runtimeProviderId === null || (typeof args.runtimeProviderId === "string" && !args.runtimeProviderId.trim())
+      ? { runtimeProviderId: null }
+      : typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
+        ? { runtimeProviderId: args.runtimeProviderId.trim() }
+        : {}),
+    ...(parsedRuntimeOverride !== undefined ? { runtimeOverride: parsedRuntimeOverride } : {}),
   };
 }
 

@@ -1,4 +1,10 @@
-import type { BackgroundTask, ExecutionSafetyMode, MailboxMessage } from "./protocol.ts";
+import {
+  normalizeReasoningEffort,
+  type BackgroundTask,
+  type ExecutionSafetyMode,
+  type MailboxMessage,
+  type ReasoningEffortLevel,
+} from "./protocol.ts";
 
 export type MatterRelayIntent = "collaborate" | "review" | "revision" | "report_back";
 export type MatterContextMode = "clean" | "continue";
@@ -31,6 +37,12 @@ export interface MatterRelayMailInfo {
   fromAgentId?: string;
   toAgentId?: string;
   returnToAgentId?: string;
+  fromProviderId?: string;
+  toProviderId?: string;
+  toModel?: string;
+  returnToProviderId?: string;
+  returnToModel?: string;
+  returnToReasoningEffort?: ReasoningEffortLevel;
   freshContext: boolean;
   autoReturn: boolean;
   wokenTaskId?: string;
@@ -216,6 +228,14 @@ export function extractMatterRelayInfoFromMail(mail: MailboxMessage): MatterRela
       ? { toAgentId: asTrimmed(meta.relayToAgentId) ?? mail.toAgentId }
       : {}),
     ...(asTrimmed(meta.returnToAgentId) ? { returnToAgentId: asTrimmed(meta.returnToAgentId) } : {}),
+    ...(asTrimmed(meta.relayFromProviderId) ? { fromProviderId: asTrimmed(meta.relayFromProviderId) } : {}),
+    ...(asTrimmed(meta.relayToProviderId) ? { toProviderId: asTrimmed(meta.relayToProviderId) } : {}),
+    ...(asTrimmed(meta.relayToModel) ? { toModel: asTrimmed(meta.relayToModel) } : {}),
+    ...(asTrimmed(meta.returnToProviderId) ? { returnToProviderId: asTrimmed(meta.returnToProviderId) } : {}),
+    ...(asTrimmed(meta.returnToModel) ? { returnToModel: asTrimmed(meta.returnToModel) } : {}),
+    ...(normalizeReasoningEffort(meta.returnToReasoningEffort)
+      ? { returnToReasoningEffort: normalizeReasoningEffort(meta.returnToReasoningEffort) }
+      : {}),
     freshContext,
     autoReturn: meta.autoReturn === true,
     ...(wokenTaskId ? { wokenTaskId } : {}),
@@ -241,12 +261,16 @@ export function findRelayInfoForTask(
   return undefined;
 }
 
-/** A host wake continues the same partner's turn. Only an explicit dispatch
+/** A host wake continues the same partner/engine's turn. Only an explicit dispatch
  * can promise a return, and sending the work onward consumes that promise. */
 export function findPendingRelayReturn(
-  mails: readonly MailboxMessage[], taskId: string, agentId: string | undefined,
+  mails: readonly MailboxMessage[],
+  taskId: string,
+  agentId: string | undefined,
+  runtimeProviderId?: string | undefined,
 ) {
   if (!agentId) return undefined;
+  const cleanProviderId = runtimeProviderId?.trim() || undefined;
   const pending = new Map<string, MatterRelayMailInfo>();
   const forwarded = new Set<string>();
   for (const mail of mails) {
@@ -262,7 +286,14 @@ export function findPendingRelayReturn(
       if (!info?.wokenTaskId) continue;
       const previous = info.sourceTaskId && pending.get(info.sourceTaskId);
       if (previous) forwarded.add(previous.mailId);
-      if (info.toAgentId === agentId && info.returnToAgentId && !info.autoReturn) {
+      const matchesAgentReturn = Boolean(info.toAgentId === agentId && info.returnToAgentId && !info.autoReturn);
+      const matchesEngineReturn = Boolean(
+        info.toAgentId === agentId
+        && info.returnToProviderId
+        && !info.autoReturn
+        && (!cleanProviderId || !info.toProviderId || info.toProviderId === cleanProviderId),
+      );
+      if (matchesAgentReturn || matchesEngineReturn) {
         pending.set(info.wokenTaskId, info);
       }
     }
@@ -414,21 +445,34 @@ export function formatRelayHopGuidance(params: {
   fromAgentName?: string;
   fromAgentId?: string;
   toAgentId?: string;
+  fromEngineLabel?: string;
+  toEngineLabel?: string;
   relayChain?: readonly MatterRelayChainNode[];
   returnToAgentName?: string;
   returnToAgentId?: string;
+  returnToEngineLabel?: string;
+  returnToProviderId?: string;
 }): string {
   const remaining = Math.max(0, params.maxHops - params.hop);
   const intentLabel = MATTER_RELAY_INTENT_LABELS[params.intent];
-  const fromDisplay = params.fromAgentName
-    ? (params.fromAgentId ? `「${params.fromAgentName}」(agentId: ${params.fromAgentId})` : `「${params.fromAgentName}」`)
-    : (params.fromAgentId ? `伙伴(${params.fromAgentId})` : "同伴");
-  const chainDisplay = params.relayChain && params.relayChain.length >= 2
+  const isCrossEngineSameAgent = Boolean(
+    params.fromEngineLabel
+    && params.toEngineLabel
+    && (!params.toAgentId || !params.fromAgentId || params.fromAgentId === params.toAgentId),
+  );
+  const fromDisplay = isCrossEngineSameAgent
+    ? `引擎「${params.fromEngineLabel}」 → 当前引擎「${params.toEngineLabel}」`
+    : params.fromAgentName
+      ? (params.fromAgentId ? `「${params.fromAgentName}」(agentId: ${params.fromAgentId})` : `「${params.fromAgentName}」`)
+      : (params.fromAgentId ? `伙伴(${params.fromAgentId})` : "同伴");
+  const chainDisplay = !isCrossEngineSameAgent && params.relayChain && params.relayChain.length >= 2
     ? formatMatterRelayChain(params.relayChain, params.toAgentId)
     : undefined;
 
   const lines: string[] = [
-    `【任务群聊协作交接 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
+    isCrossEngineSameAgent
+      ? `【跨引擎接力 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`
+      : `【任务群聊协作交接 · 第 ${params.hop}/${params.maxHops} 跳（${intentLabel}，剩余可接力 ${remaining} 跳）】`,
     chainDisplay ? `- 交接链路：${chainDisplay}` : `- 交接来源：${fromDisplay}`,
   ];
 
@@ -442,7 +486,15 @@ export function formatRelayHopGuidance(params: {
     );
   }
 
-  if (params.returnToAgentId) {
+  if (params.returnToProviderId && isCrossEngineSameAgent) {
+    const returnEngineDisplay = params.returnToEngineLabel
+      ? `引擎「${params.returnToEngineLabel}」(${params.returnToProviderId})`
+      : params.returnToProviderId;
+    lines.push(
+      `- 自动回传约定：你完成本步并输出清晰结论后，若未继续交接给其他引擎，系统会自动将你的完整结论交回 ${returnEngineDisplay} 续跑原会话收尾（无需再手动交回）。`,
+      `- 受众提醒：向${returnEngineDisplay} 说明结论、依据、未核实项和待办，无需面向用户发推进卡。`,
+    );
+  } else if (params.returnToAgentId) {
     const returnDisplay = params.returnToAgentName
       ? `「${params.returnToAgentName}」(agentId: ${params.returnToAgentId})`
       : params.returnToAgentId;
@@ -452,7 +504,7 @@ export function formatRelayHopGuidance(params: {
     );
   } else {
     lines.push(
-      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序伙伴转述。仅当用户要求协作或确需补足专长、工具或通道时用 `team_handoff`，写清授权范围、材料和待办。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
+      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序引擎/伙伴转述。仅当用户要求协作或确需换用另一款引擎/专长时用 `engine_handoff`，写清授权范围、材料和待办。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
     );
   }
 

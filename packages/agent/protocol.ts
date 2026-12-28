@@ -2527,6 +2527,36 @@ export interface PartnerCreationAction {
   instruction?: string;
 }
 
+export interface RuntimeSelection {
+  /** Logical engine family key, e.g. "codex" | "claude-code" | "antigravity" | "keyline-ai". */
+  engineKey?: string;
+  /** Optional specific local runtime provider / slot ID. */
+  providerId?: string;
+  /** Optional model ID override, e.g. "gpt-5.4" | "claude-opus-4-6". */
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  /** Defaults to false (use multi-slot pooling & failover). */
+  pinProviderSlot?: boolean;
+}
+
+export type RuntimeRoutingSource =
+  | "manual"
+  | "automation"
+  | "space"
+  | "handoff"
+  | "preference"
+  | "default";
+
+export interface RuntimeRoutingMeta {
+  source: RuntimeRoutingSource;
+  ruleId?: string;
+  ruleCondition?: string;
+  reason?: string;
+  fromProviderId?: string;
+  fromModel?: string;
+  decidedAt?: number;
+}
+
 export interface BackgroundTask {
   /** Metadata-only entry outside the current conversation page. */
   detailsDeferred?: true;
@@ -2573,6 +2603,8 @@ export interface BackgroundTask {
   runtimeProviderId?: string;
   /** Optional per-task model ID override (paired with runtimeProviderId or Space/Partner default engine). */
   runtimeModel?: string;
+  /** Structured metadata explaining why this task/turn selected its runtime engine & model. */
+  runtimeRoutingMeta?: RuntimeRoutingMeta;
   reviewRound?: number;
   maxReviewRounds?: number;
   priority?: number;
@@ -3239,6 +3271,8 @@ export interface SignalFlowRuleInput {
   governor?: SignalGovernorConfig;
   target: SignalTargetConfig;
   effectPolicy?: SignalEffectPolicy;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
 export interface SignalFlowRule {
@@ -3253,6 +3287,8 @@ export interface SignalFlowRule {
   governor: Required<Pick<SignalGovernorConfig, "dedupMode" | "maxConcurrentActive" | "maxDispatchPerRun" | "dailyDispatchLimit" | "cooldownSec" | "batchWindowSec">>;
   target: SignalTargetConfig;
   effectPolicy: SignalEffectPolicy;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   cursor?: string;
   seeded: boolean;
   triggerCount: number;
@@ -3474,11 +3510,15 @@ export interface FolderWatcherInput {
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
-export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId"> {
+export interface FolderWatcher extends Omit<FolderWatcherInput, "projectId" | "runtimeProviderId" | "runtimeOverride"> {
   id: string;
   projectId?: string;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   enabled: boolean;
   extensions: string[];
   triggerCount: number;
@@ -3506,11 +3546,15 @@ export interface GitHubWatcherInput {
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
 }
 
-export interface GitHubWatcher extends Omit<GitHubWatcherInput, "projectId" | "events" | "labelFilter" | "ignoreSelf" | "pollIntervalSec" | "replyMode" | "promptTemplate"> {
+export interface GitHubWatcher extends Omit<GitHubWatcherInput, "projectId" | "events" | "labelFilter" | "ignoreSelf" | "pollIntervalSec" | "replyMode" | "promptTemplate" | "runtimeProviderId" | "runtimeOverride"> {
   id: string;
   projectId?: string;
+  runtimeProviderId?: string;
+  runtimeOverride?: Record<string, unknown>;
   events: GitHubWatchEventType[];
   labelFilter: string[];
   ignoreSelf: boolean;

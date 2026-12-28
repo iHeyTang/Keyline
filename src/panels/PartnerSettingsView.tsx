@@ -48,6 +48,7 @@ import type { PartnerArchitectDraft } from "../../packages/agent/partner-archite
 import {
   isExternalRuntimeProvider,
   isKeylineRuntime,
+  providerDisplayLabel,
   providerSupportsMcp,
   readAgentPickerModelValue,
   readAgentPinProviderSlot,
@@ -59,6 +60,8 @@ import {
   withAgentPinProviderSlot,
   withAgentReasoningEffort,
 } from "./runtime-provider-picker";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
+import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { type SkillPackageInfo } from "../shared/SkillPackageModal";
 import { SkillsManagerPanel } from "../shared/SkillsManagerPanel";
@@ -658,6 +661,7 @@ export interface PartnerSettingsViewProps {
   onViewPartnerTasks: (agentId: string) => void;
   onOpenRemoteApprovalSettings?: () => void;
   onOpenGlobalConnections?: () => void;
+  onOpenRuntimeSettings?: () => void;
   onShareAgent?: (agent: AgentProfile) => void;
 }
 
@@ -695,6 +699,7 @@ export function PartnerSettingsView({
   onViewPartnerTasks,
   onOpenRemoteApprovalSettings,
   onOpenGlobalConnections,
+  onOpenRuntimeSettings,
   onShareAgent,
 }: PartnerSettingsViewProps) {
   const { tr, locale, isEn } = useI18n();
@@ -2002,31 +2007,71 @@ export function PartnerSettingsView({
 
                   <div className="pp-set-section">
                     <div className="pp-set-section-head">
-                      <h3>{tr("引擎与模型", "Runtime & Model")}</h3>
+                      <h3>{tr("全局主力引擎与模型", "Global Primary Runtime & Model")}</h3>
                     </div>
                     <div className="pp-set-card">
-                      <RuntimeEngineModelField
-                        providers={externalProviders}
-                        providerId={draft.providerId}
-                        modelId={draft.cliModel}
-                        reasoningEffort={draft.reasoningEffort}
-                        showReasoningControl
-                        onStaleModel={setStaleModel}
-                        pinProviderSlot={draft.pinProviderSlot}
-                        probingCli={probingCli}
-                        onDiscoverCli={onDiscoverCli}
-                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
-                          setDraft((prev) => ({
-                            ...prev,
-                            providerId: nextProviderId,
-                            pinProviderSlot: nextPinProviderSlot ?? false,
-                            cliModel: nextModelId,
-                            reasoningEffort: extras?.reasoningEffort !== undefined
-                              ? extras.reasoningEffort
-                              : prev.reasoningEffort,
-                          }));
-                        }}
-                      />
+                      {!creating && onOpenRuntimeSettings ? (
+                        (() => {
+                          const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
+                          const effortLabel = draft.reasoningEffort
+                            ? formatReasoningEffortLabel(draft.reasoningEffort, isEn ? "en" : "zh")
+                            : "";
+                          const summaryParts = [
+                            boundProvider ? providerDisplayLabel(boundProvider) : (draft.providerId || tr("未配置", "Not configured")),
+                            draft.cliModel || tr("引擎默认模型", "Engine default model"),
+                            effortLabel,
+                          ].filter(Boolean);
+                          return (
+                            <div style={{ padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                                {boundProvider && <RuntimeEngineIcon provider={boundProvider} size={18} />}
+                                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                                  <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
+                                    {summaryParts.join(" · ")}
+                                  </span>
+                                  <span className="pp-set-hint">
+                                    {tr(
+                                      "统一由「设置 → 执行引擎」维护，避免多处配置冲突；任意任务与空间仍可随时独立覆盖。",
+                                      "Managed centrally in Settings → Runtimes; individual tasks and Spaces can still override anytime.",
+                                    )}
+                                  </span>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="glass"
+                                size="small"
+                                onClick={onOpenRuntimeSettings}
+                              >
+                                {tr("前往执行引擎设置修改 →", "Change in Runtime Settings →")}
+                              </Button>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <RuntimeEngineModelField
+                          providers={externalProviders}
+                          providerId={draft.providerId}
+                          modelId={draft.cliModel}
+                          reasoningEffort={draft.reasoningEffort}
+                          showReasoningControl
+                          onStaleModel={setStaleModel}
+                          pinProviderSlot={draft.pinProviderSlot}
+                          probingCli={probingCli}
+                          onDiscoverCli={onDiscoverCli}
+                          onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              providerId: nextProviderId,
+                              pinProviderSlot: nextPinProviderSlot ?? false,
+                              cliModel: nextModelId,
+                              reasoningEffort: extras?.reasoningEffort !== undefined
+                                ? extras.reasoningEffort
+                                : prev.reasoningEffort,
+                            }));
+                          }}
+                        />
+                      )}
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         if (!boundProvider) return null;
@@ -2055,7 +2100,7 @@ export function PartnerSettingsView({
                               <span className="pp-set-hint">
                                 {tr(
                                   "提示：该引擎暂不支持 MCP 工具注入，跨空间参考、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
-                                  "Tip: This runtime does not yet support MCP tool injection, so multi-partner collaboration, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
+                                  "Tip: This runtime does not yet support MCP tool injection, so cross-space context, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                                 )}
                               </span>
                             )}
