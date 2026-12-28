@@ -1467,7 +1467,9 @@ export const AgentComposer = memo(function AgentComposer({
                   ? tr("选择快捷指令或技能", "Choose a quick action or skill")
                   : paletteMode === "$"
                     ? tr("选择要调用的技能", "Choose a skill to invoke")
-                    : tr("引用伙伴、工作区文件或文档", "Reference a partner, workspace file, or document")
+                    : mentionAgents.length > 0
+                      ? tr("引用伙伴、工作区文件或文档", "Reference a partner, workspace file, or document")
+                      : tr("引用工作区文件或文档", "Reference a workspace file or document")
             }
           >
             {paletteMode === "plus" && (
@@ -1481,7 +1483,11 @@ export const AgentComposer = memo(function AgentComposer({
                   type="text"
                   className="agent-cmd-search-input"
                   value={plusQuery}
-                  placeholder={tr("搜索工作区文件、伙伴、技能或指令…", "Search workspace files, partners, skills, or actions...")}
+                  placeholder={
+                    mentionAgents.length > 0
+                      ? tr("搜索工作区文件、伙伴、技能或指令…", "Search workspace files, partners, skills, or actions...")
+                      : tr("搜索工作区文件、文档、技能或指令…", "Search workspace files, docs, skills, or actions...")
+                  }
                   onChange={(event) => setPlusQuery(event.target.value)}
                   onCompositionStart={plusIme.onCompositionStart}
                   onCompositionEnd={plusIme.onCompositionEnd}
