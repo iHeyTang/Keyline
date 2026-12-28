@@ -75,3 +75,21 @@ test("ProjectWikiView and project-wiki.css wire full-width and constrained-width
     /\.pw-doc-body\[data-mode="edit"\]\[data-width="constrained"\]\s+\.pw-editor-textarea\s*\{[^}]*calc\(\(100%\s*-\s*760px\)\s*\/\s*2\)/s,
   );
 });
+
+test("ProjectWikiView tree aligns folders and files without a folder chevron", () => {
+  const viewSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiView.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/project-wiki.css"), "utf8");
+
+  assert.doesNotMatch(viewSrc, /pw-tree-chevron/);
+  assert.doesNotMatch(cssSrc, /\.pw-tree-chevron/);
+  assert.match(
+    viewSrc,
+    /className="pw-tree-row pw-tree-dir-row"[\s\S]*?<ProjectLibraryFolderGlyph open=\{isExpanded && hasChildren\} \/>\s*<span className="pw-tree-label">\{node\.name\}<\/span>/,
+  );
+  assert.match(
+    viewSrc,
+    /className="pw-tree-row"[\s\S]*?<ProjectLibraryFileGlyph node=\{node\} \/>\s*<span className="pw-tree-label">\{node\.title \|\| node\.name\}<\/span>/,
+  );
+  const padMatches = viewSrc.match(/style=\{\{\s*paddingLeft:\s*8 \+ depth \* 12\s*\}\}/g) ?? [];
+  assert.equal(padMatches.length, 2);
+});

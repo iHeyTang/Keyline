@@ -284,14 +284,6 @@
   white-space: nowrap;
 }
 
-.pw-tree-chevron {
-  transition: transform 120ms ease;
-}
-
-.pw-tree-chevron[data-expanded="true"] {
-  transform: rotate(90deg);
-}
-
 .pw-tree-pill {
   flex: none;
   font-size: 10px;
