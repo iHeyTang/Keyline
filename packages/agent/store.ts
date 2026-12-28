@@ -36,7 +36,7 @@ import {
   type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
-  type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MailboxMessage, type MatterAutomationOrigin, type MatterEngineSessionSummary, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSessionMode, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
@@ -299,15 +299,19 @@ export interface TaskComparisonRecord {
 
 interface ActivityEvent {
   seq: number;
-  kind: "started" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
+  kind: "started" | "session_mode" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
   createdAt: number;
   payload: string;
 }
 
 function runActivityKinds(deferTrace: boolean) {
   return deferTrace
-    ? "'started', 'runtime_failover', 'run_usage'"
-    : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
+    ? "'started', 'session_mode', 'runtime_failover', 'run_usage'"
+    : "'started', 'session_mode', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
+}
+
+function parseActivitySessionMode(value: unknown): MatterRunSessionMode | undefined {
+  return value === "clean" || value === "resumed" || value === "fresh" ? value : undefined;
 }
 
 function parseActivityReasoningEffort(data: Record<string, unknown>): ReasoningEffortLevel | undefined {
@@ -325,6 +329,7 @@ function timeline(events: ActivityEvent[]) {
   let runtimeProviderId: string | undefined;
   let runtimeModel: string | undefined;
   let reasoningEffort: ReasoningEffortLevel | undefined;
+  let sessionMode: MatterRunSessionMode | undefined;
   let usage: RunUsage | undefined;
   const resetProviderModel = (nextProvider: string | undefined) => {
     if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
@@ -358,6 +363,17 @@ function timeline(events: ActivityEvent[]) {
       const nextEffort = parseActivityReasoningEffort(data);
       if (nextEffort) {
         reasoningEffort = nextEffort;
+      }
+      const nextSessionMode = parseActivitySessionMode(data.sessionMode);
+      if (nextSessionMode) {
+        sessionMode = nextSessionMode;
+      }
+      continue;
+    }
+    if (kind === "session_mode") {
+      const nextSessionMode = parseActivitySessionMode(data.sessionMode);
+      if (nextSessionMode) {
+        sessionMode = nextSessionMode;
       }
       continue;
     }
@@ -401,7 +417,7 @@ function timeline(events: ActivityEvent[]) {
       toolTiming.set(data.id, timing);
     }
   }
-  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, reasoningEffort, usage };
+  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, reasoningEffort, sessionMode, usage };
 }
 
 export class AgentStore {
@@ -440,6 +456,7 @@ export class AgentStore {
     runtimeProviderId?: string;
     runtimeModel?: string;
     reasoningEffort?: ReasoningEffortLevel;
+    sessionMode?: MatterRunSessionMode;
     usage?: RunUsage;
   }>();
   private readonly matterUsageCache = new Map<string, { sig: string; usage: ReturnType<typeof readMatterUsage> }>();
@@ -3255,6 +3272,7 @@ export class AgentStore {
         runtimeProviderId?: string;
         runtimeModel?: string;
         reasoningEffort?: ReasoningEffortLevel;
+        sessionMode?: MatterRunSessionMode;
         usage?: RunUsage;
       }>();
       const cacheVariant = page ? "page" : "full";
@@ -3380,6 +3398,7 @@ export class AgentStore {
         const runtimeProviderId = runActivity?.runtimeProviderId;
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
         const reasoningEffort = runActivity?.reasoningEffort;
+        const sessionMode = runActivity?.sessionMode;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
         const pagedMedia = pagedMediaToolsByRun?.get(r.id);
@@ -3396,6 +3415,7 @@ export class AgentStore {
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(sessionMode ? { sessionMode } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
         };
         cachedMetaByRun.set(r.id, entry);
@@ -3418,6 +3438,7 @@ export class AgentStore {
         const runtimeProviderId = cached ? cached.runtimeProviderId : runActivity?.runtimeProviderId;
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
         const reasoningEffort = cached ? cached.reasoningEffort : runActivity?.reasoningEffort;
+        const sessionMode = cached ? cached.sessionMode : runActivity?.sessionMode;
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
         const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
@@ -3439,6 +3460,7 @@ export class AgentStore {
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(sessionMode ? { sessionMode } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
           updatedAt: effectiveUpdatedAt,
@@ -3715,10 +3737,17 @@ export class AgentStore {
         && usesTemporaryMatterSession(sub.taskKind, reviewRequestId, sub.executionSafetyMode);
       const relayMeta = triggerRelay?.mail.metadata;
       const relayIntent = typeof relayMeta?.relayIntent === "string" ? relayMeta.relayIntent : undefined;
+      const relayContextMode = relayMeta?.contextMode === "clean" || relayMeta?.contextMode === "continue"
+        ? relayMeta.contextMode
+        : undefined;
       const relayHop = typeof relayMeta?.relayHop === "number" ? relayMeta.relayHop : undefined;
       const relayMaxHops = typeof relayMeta?.relayMaxHops === "number" ? relayMeta.relayMaxHops : undefined;
       const relayFromAgentId = typeof relayMeta?.relayFromAgentId === "string" ? relayMeta.relayFromAgentId : undefined;
       const returnToAgentId = typeof relayMeta?.returnToAgentId === "string" ? relayMeta.returnToAgentId : undefined;
+      const relayFromProviderId = typeof relayMeta?.relayFromProviderId === "string" ? relayMeta.relayFromProviderId : undefined;
+      const relayToProviderId = typeof relayMeta?.relayToProviderId === "string" ? relayMeta.relayToProviderId : undefined;
+      const relayToModel = typeof relayMeta?.relayToModel === "string" ? relayMeta.relayToModel : undefined;
+      const returnToProviderId = typeof relayMeta?.returnToProviderId === "string" ? relayMeta.returnToProviderId : undefined;
       const autoReturn = relayMeta?.autoReturn === true;
 
       const subTimelineItem: MatterTimelineItem = {
@@ -3742,10 +3771,15 @@ export class AgentStore {
           ...(sub.executionSafetyMode ? { executionSafetyMode: sub.executionSafetyMode } : {}),
           ...(isIndependentReview ? { independentReview: true } : {}),
           ...(relayIntent ? { relayIntent } : {}),
+          ...(relayContextMode ? { contextMode: relayContextMode } : {}),
           ...(relayHop !== undefined ? { relayHop } : {}),
           ...(relayMaxHops !== undefined ? { relayMaxHops } : {}),
           ...(relayFromAgentId ? { relayFromAgentId } : {}),
           ...(returnToAgentId ? { returnToAgentId } : {}),
+          ...(relayFromProviderId ? { relayFromProviderId } : {}),
+          ...(relayToProviderId ? { relayToProviderId } : {}),
+          ...(relayToModel ? { relayToModel } : {}),
+          ...(returnToProviderId ? { returnToProviderId } : {}),
           ...(autoReturn ? { autoReturn: true } : {}),
           ...(matchedReview ? {
             reviewId: matchedReview.id,
@@ -3888,6 +3922,18 @@ export class AgentStore {
       }
     }
     const artifacts = [...artifactMap.values()];
+    const sessionAgentId = matter.ownerAgentId ?? rootTask.assigneeAgentId;
+    const engineSessions: MatterEngineSessionSummary[] = sessionAgentId
+      ? this.workspace
+          .listActiveSessionsForScope(rootTask.channelId ?? DEFAULT_CHANNEL_ID, sessionAgentId, rootId)
+          .map((session) => ({
+            runtimeProviderId: session.runtimeProviderId,
+            turnCount: session.contextTurnCount ?? 0,
+            ...(typeof session.contextInputTokens === "number" ? { contextInputTokens: session.contextInputTokens } : {}),
+            ...(typeof session.contextWindowTokens === "number" ? { contextWindowTokens: session.contextWindowTokens } : {}),
+            updatedAt: session.updatedAt,
+          }))
+      : [];
 
     return {
       matter,
@@ -3900,6 +3946,7 @@ export class AgentStore {
       documents,
       runsByTask,
       reviewsByTask,
+      ...(engineSessions.length > 0 ? { engineSessions } : {}),
       ...(page ? { threadPage: {
         rootTurnIncluded,
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -4094,6 +4141,18 @@ export class AgentStore {
           displayAt,
           ...(typeof linkedMail?.metadata?.deliveryMode === "string"
             ? { deliveryMode: linkedMail.metadata.deliveryMode }
+            : {}),
+          ...(linkedMail?.metadata?.contextMode === "clean" || linkedMail?.metadata?.contextMode === "continue"
+            ? { contextMode: linkedMail.metadata.contextMode }
+            : {}),
+          ...(typeof linkedMail?.metadata?.relayToProviderId === "string"
+            ? { relayToProviderId: linkedMail.metadata.relayToProviderId }
+            : {}),
+          ...(typeof linkedMail?.metadata?.relayToModel === "string"
+            ? { relayToModel: linkedMail.metadata.relayToModel }
+            : {}),
+          ...(typeof linkedMail?.metadata?.returnToProviderId === "string"
+            ? { returnToProviderId: linkedMail.metadata.returnToProviderId }
             : {}),
           ...(f.finishedAt !== undefined ? { finishedAt: f.finishedAt } : {}),
           ...(f.error ? { error: f.error } : {}),

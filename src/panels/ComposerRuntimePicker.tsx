@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProfile,
+  MatterEngineSessionSummary,
   ReasoningEffortLevel,
   RuntimeProviderRecord,
   TaskProject,
@@ -47,6 +48,15 @@ export interface ComposerRuntimePickerProps {
   onChange: (next: RuntimeSelectionValue) => void;
   onResetToDefault?: () => void;
   onOpenRuntimeSettings?: () => void;
+  /** Active preserved per-engine sessions in the current Matter (shows warm-session dots & cache reassurance). */
+  engineSessions?: readonly MatterEngineSessionSummary[];
+  /** Next-turn context mode (only rendered inside an active Matter when onContextModeChange is provided). */
+  contextMode?: "continue" | "clean";
+  onContextModeChange?: (mode: "continue" | "clean") => void;
+  /** Candidate primary engine to return to when user opts into a one-shot cross-engine turn. */
+  returnTargetProvider?: RuntimeProviderRecord | null;
+  autoReturn?: boolean;
+  onAutoReturnChange?: (enabled: boolean) => void;
 }
 
 export type RuntimeSelectionPickerProps = ComposerRuntimePickerProps;
@@ -133,6 +143,12 @@ export function ComposerRuntimePicker({
   onChange,
   onResetToDefault,
   onOpenRuntimeSettings,
+  engineSessions,
+  contextMode = "continue",
+  onContextModeChange,
+  returnTargetProvider,
+  autoReturn = false,
+  onAutoReturnChange,
 }: ComposerRuntimePickerProps) {
   const { tr, locale } = useI18n();
   const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
@@ -337,6 +353,46 @@ export function ComposerRuntimePicker({
     () => new Map(externalProviders.map((p) => [p.id, p])),
     [externalProviders],
   );
+  const preservedSessionByEngineKey = useMemo(() => {
+    const map = new Map<string, { turnCount: number; updatedAt: number; provider: RuntimeProviderRecord }>();
+    if (!engineSessions?.length) return map;
+    for (const session of engineSessions) {
+      const prov = providerById.get(session.runtimeProviderId);
+      if (!prov) continue;
+      const key = runtimeEngineKey(prov);
+      const prev = map.get(key);
+      if (!prev || session.updatedAt > prev.updatedAt) {
+        map.set(key, {
+          turnCount: Math.max(prev?.turnCount ?? 0, session.turnCount ?? 0),
+          updatedAt: session.updatedAt,
+          provider: prov,
+        });
+      }
+    }
+    return map;
+  }, [engineSessions, providerById]);
+
+  const activeEngineKey = activeProvider ? runtimeEngineKey(activeProvider) : undefined;
+  const activePreservedSession = activeEngineKey ? preservedSessionByEngineKey.get(activeEngineKey) : undefined;
+  const latestOtherPreservedSession = useMemo(() => {
+    let best: { turnCount: number; updatedAt: number; provider: RuntimeProviderRecord } | undefined;
+    for (const [key, entry] of preservedSessionByEngineKey.entries()) {
+      if (activeEngineKey && key === activeEngineKey) continue;
+      if (!best || entry.updatedAt > best.updatedAt) best = entry;
+    }
+    return best;
+  }, [preservedSessionByEngineKey, activeEngineKey]);
+
+  const canToggleAutoReturn = Boolean(
+    onAutoReturnChange
+    && returnTargetProvider
+    && activeProvider
+    && returnTargetProvider.id !== activeProvider.id
+    && runtimeEngineKey(returnTargetProvider) !== runtimeEngineKey(activeProvider),
+  );
+  const returnTargetName = returnTargetProvider ? compactEngineName(returnTargetProvider) : "";
+  const showTurnModeControls = Boolean(onContextModeChange || canToggleAutoReturn);
+  const hasOneShotModifier = contextMode === "clean" || Boolean(autoReturn && canToggleAutoReturn);
   const validRecentSelections = useMemo(
     () => recentSelections
       .map((item) => ({ item, provider: providerById.get(item.providerId) }))
@@ -370,7 +426,19 @@ export function ComposerRuntimePicker({
           </span>
         )}
         <span className="pp-runtime-trigger-label">{triggerText}</span>
-        {resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
+        {hasOneShotModifier ? (
+          <span
+            className="pp-runtime-mode-dot"
+            aria-hidden="true"
+            title={contextMode === "clean" && autoReturn && returnTargetName
+              ? tr("本轮干净上下文，完成后自动切回 {name}", "Clean context for next turn, then auto-return to {name}", { name: returnTargetName })
+              : contextMode === "clean"
+                ? tr("本轮干净上下文（不污染主线缓存）", "Clean context for next turn (main session preserved)")
+                : tr("仅跑本轮，完成后自动切回 {name}", "Next turn only, then auto-return to {name}", { name: returnTargetName })}
+          />
+        ) : (
+          resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />
+        )}
         <svg
           className="pp-safety-trigger-chevron"
           width="11"
@@ -443,7 +511,15 @@ export function ComposerRuntimePicker({
           )}
 
           <div className="pp-runtime-popover-section">
-            <div className="pp-runtime-section-label">{tr("引擎", "Engine")}</div>
+            <div className="pp-runtime-section-head">
+              <span className="pp-runtime-section-label">{tr("引擎", "Engine")}</span>
+              {preservedSessionByEngineKey.size > 0 && (
+                <span className="pp-runtime-session-legend" title={tr("绿点表示该引擎在本任务中已有保留会话与缓存，切回即可续接", "Green dot marks engines with a preserved session & cache in this task")}>
+                  <span className="pp-runtime-session-dot" aria-hidden="true" />
+                  <span>{tr("会话保留", "Session saved")}</span>
+                </span>
+              )}
+            </div>
             <div className="pp-runtime-engine-grid" role="listbox" aria-label={tr("选择执行引擎", "Choose runtime engine")}>
               {visibleGroups.map((group) => {
                 const prov = group.primary;
@@ -453,6 +529,12 @@ export function ComposerRuntimePicker({
                     || runtimeEngineKey(prov) === runtimeEngineKey(activeProvider)),
                 );
                 const ready = group.slots.some(isRuntimeProviderReady);
+                const preserved = preservedSessionByEngineKey.get(group.key);
+                const preservedTitle = preserved
+                  ? (preserved.turnCount > 0
+                    ? tr("已保留 {n} 轮会话 · 切回自动续接缓存", "{n} turns preserved · resumes cached session", { n: preserved.turnCount })
+                    : tr("已保留会话 · 切回自动续接缓存", "Session preserved · resumes cache"))
+                  : undefined;
                 return (
                   <button
                     key={group.key}
@@ -462,10 +544,14 @@ export function ComposerRuntimePicker({
                     className="pp-runtime-engine-pill"
                     data-selected={isSelected || undefined}
                     data-unavailable={!ready || undefined}
+                    title={preservedTitle}
                     onClick={() => handleSelectEngine(prov)}
                   >
                     <RuntimeEngineIcon provider={prov} size={13} monochrome={!isSelected} />
                     <span className="pp-runtime-engine-pill-name">{compactEngineName(prov)}</span>
+                    {preserved && (
+                      <span className="pp-runtime-session-dot" aria-label={tr("已保留会话", "Session preserved")} />
+                    )}
                   </button>
                 );
               })}
@@ -625,14 +711,111 @@ export function ComposerRuntimePicker({
             </div>
           )}
 
+          {showTurnModeControls && (
+            <div className="pp-runtime-popover-section pp-runtime-turn-options">
+              {onContextModeChange && (
+                <div className="pp-runtime-turn-group">
+                  <div className="pp-runtime-section-head">
+                    <span className="pp-runtime-section-label">{tr("本轮上下文", "Next-turn context")}</span>
+                    {contextMode === "clean" && (
+                      <span className="pp-runtime-turn-once-tag">{tr("仅本轮", "Next turn only")}</span>
+                    )}
+                  </div>
+                  <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择本轮上下文模式", "Choose context mode for next turn")}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={contextMode !== "clean"}
+                      className="pp-runtime-effort-pill"
+                      data-selected={contextMode !== "clean" || undefined}
+                      onClick={() => onContextModeChange("continue")}
+                    >
+                      {tr("延续上下文", "Continue context")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={contextMode === "clean"}
+                      className="pp-runtime-effort-pill"
+                      data-selected={contextMode === "clean" || undefined}
+                      onClick={() => onContextModeChange("clean")}
+                    >
+                      {tr("干净上下文", "Clean context")}
+                    </button>
+                  </div>
+                  {contextMode === "clean" && (
+                    <span className="pp-runtime-turn-hint">
+                      {tr("不带此前讨论，跑在独立临时会话，不污染各引擎主会话与缓存", "Runs in an isolated fresh session without prior chat; existing sessions stay intact")}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {canToggleAutoReturn && onAutoReturnChange && (
+                <div className="pp-runtime-turn-group">
+                  <div className="pp-runtime-section-head">
+                    <span className="pp-runtime-section-label">{tr("本轮完成后", "After this turn")}</span>
+                  </div>
+                  <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择本轮完成后是否切回原引擎", "Choose whether to return to primary engine after this turn")}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!autoReturn}
+                      className="pp-runtime-effort-pill"
+                      data-selected={!autoReturn || undefined}
+                      onClick={() => onAutoReturnChange(false)}
+                    >
+                      {tr("持续使用 {to}", "Stay on {to}", { to: engineLabel })}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={autoReturn}
+                      className="pp-runtime-effort-pill"
+                      data-selected={autoReturn || undefined}
+                      onClick={() => onAutoReturnChange(true)}
+                    >
+                      {tr("自动切回 {from}", "Return to {from}", { from: returnTargetName })}
+                    </button>
+                  </div>
+                  {autoReturn && (
+                    <span className="pp-runtime-turn-hint">
+                      {tr("仅本轮由 {to} 执行，完成后自动将结论交回 {from} 续接原会话", "Only this turn runs on {to}, then results automatically return to {from}'s preserved session", {
+                        to: engineLabel,
+                        from: returnTargetName,
+                      })}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="pp-runtime-popover-foot">
             <span className="pp-safety-popover-note">
-              {resolved.isOverridden
-                ? tr("仅对{scopeLabel}生效 · 后续轮次将沿用本次选择", "Applies to {scopeLabel} and its upcoming turns", { scopeLabel: resolvedScopeLabel })
-                : tr("当前{inherited} · 切换仅对{scopeLabel}生效", "Using {inherited} · changes apply to {scopeLabel}", {
-                    inherited: inheritedLabel,
-                    scopeLabel: resolvedScopeLabel,
-                  })}
+              {contextMode === "clean"
+                ? tr("本轮走干净上下文 · 各引擎原有会话与缓存均保持不变", "Clean context for this turn · all preserved engine sessions & caches stay intact")
+                : autoReturn && canToggleAutoReturn
+                  ? tr("原 {from} 会话保留中 · 本轮完成后自动切回并续接缓存", "{from}'s session is preserved · auto-returns with cache intact after this turn", { from: returnTargetName })
+                  : latestOtherPreservedSession && !activePreservedSession
+                    ? tr("原 {from} 会话保留中 · 切回不丢缓存", "{from}'s session stays preserved · switch back without losing cache", {
+                        from: compactEngineName(latestOtherPreservedSession.provider),
+                      })
+                    : activePreservedSession
+                      ? (activePreservedSession.turnCount > 0
+                        ? tr("已保留 {n} 轮会话 · 发送即续接缓存{other}", "{n} turns preserved · resumes cached session{other}", {
+                            n: activePreservedSession.turnCount,
+                            other: latestOtherPreservedSession
+                              ? tr("（{name} 会话同步保留）", " ({name} also preserved)", { name: compactEngineName(latestOtherPreservedSession.provider) })
+                              : "",
+                          })
+                        : tr("已保留会话 · 发送即续接缓存", "Session preserved · resumes cache on next turn"))
+                      : resolved.isOverridden
+                        ? tr("仅对{scopeLabel}生效 · 后续轮次将沿用本次选择", "Applies to {scopeLabel} and its upcoming turns", { scopeLabel: resolvedScopeLabel })
+                        : tr("当前{inherited} · 切换仅对{scopeLabel}生效", "Using {inherited} · changes apply to {scopeLabel}", {
+                            inherited: inheritedLabel,
+                            scopeLabel: resolvedScopeLabel,
+                          })}
             </span>
             {onOpenRuntimeSettings && (
               <button

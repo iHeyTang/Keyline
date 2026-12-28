@@ -657,28 +657,78 @@ export function EngineSwitchDivider({
   fromProvider,
   toProvider,
   toModel,
+  contextMode = "continue",
+  isWarmResume = false,
+  returnToProvider,
+  sameEngineModelChange = false,
+  fromHasSession = false,
 }: {
   fromProvider?: RuntimeProviderRecord;
   toProvider?: RuntimeProviderRecord;
   toModel?: string;
+  contextMode?: "continue" | "clean";
+  isWarmResume?: boolean;
+  returnToProvider?: RuntimeProviderRecord;
+  sameEngineModelChange?: boolean;
+  fromHasSession?: boolean;
 }) {
   const { tr } = useI18n();
   if (!toProvider) return null;
   const fromName = compactEngineLabel(fromProvider);
   const toName = compactEngineLabel(toProvider);
+  const returnName = compactEngineLabel(returnToProvider);
   const modelText = toModel ? formatCompactModelLabel(toModel) : "";
   const targetLabel = modelText && !modelText.toLowerCase().includes(toName.toLowerCase())
     ? `${toName} · ${modelText}`
     : (modelText || toName);
+
+  const isClean = contextMode === "clean";
+  let text: string;
+  if (sameEngineModelChange) {
+    if (isClean) {
+      text = modelText
+        ? tr("已切至 {model} · 干净上下文 · 原 {engine} 会话保留中", "Switched to {model} · Clean context · {engine} session preserved", { model: modelText, engine: toName })
+        : tr("干净上下文 · 原 {engine} 会话保留中", "Clean context · {engine} session preserved", { engine: toName });
+    } else {
+      text = modelText
+        ? tr("已切至 {model} · 延续当前会话", "Switched to {model} · Continuing session", { model: modelText })
+        : tr("已切换模型 · 延续当前会话", "Switched model · Continuing session");
+    }
+  } else if (returnName) {
+    const modeLabel = isClean ? tr("干净上下文", "Clean context") : tr("延续上下文", "Continue context");
+    text = fromName
+      ? tr("{from} → {to} · {mode} · 原会话保留中（完成后自动切回）", "{from} → {to} · {mode} · Original session preserved (auto-returns)", {
+          from: fromName,
+          to: targetLabel,
+          mode: modeLabel,
+        })
+      : tr("已切至 {to} · {mode} · 完成后自动切回 {ret}", "Switched to {to} · {mode} · Auto-returns to {ret}", {
+          to: targetLabel,
+          mode: modeLabel,
+          ret: returnName,
+        });
+  } else if (isClean) {
+    text = fromName
+      ? tr("已切至 {to} · 干净上下文 · 原 {from} 会话保留中", "Switched to {to} · Clean context · {from} session preserved", { to: targetLabel, from: fromName })
+      : tr("已切至 {to} · 干净上下文（不污染主会话）", "Switched to {to} · Clean context (main session untouched)", { to: targetLabel });
+  } else if (isWarmResume) {
+    text = fromName && fromHasSession
+      ? tr("已切回 {to} · 已续接原会话（{from} 会话同步保留）", "Returned to {to} · Resumed session ({from} session preserved)", { to: targetLabel, from: fromName })
+      : tr("已切回 {to} · 已续接原会话", "Returned to {to} · Resumed original session", { to: targetLabel });
+  } else {
+    text = fromName
+      ? tr("已切至 {to} · 延续上下文 · 原 {from} 会话保留中", "Switched to {to} · Continue context · {from} session preserved", { to: targetLabel, from: fromName })
+      : tr("已切至 {to} · 延续上下文", "Switched to {to} · Continue context", { to: targetLabel });
+  }
+
   return (
     <div className="pp-engine-switch-divider" role="separator">
-      <span className="pp-engine-switch-divider-pill">
+      <span
+        className="pp-engine-switch-divider-pill"
+        data-tone={isClean ? "accent" : isWarmResume ? "ready" : undefined}
+      >
         <RuntimeEngineIcon provider={toProvider} size={11} />
-        <span>
-          {fromName
-            ? tr("已从 {from} 切换至 {to}", "Switched from {from} to {to}", { from: fromName, to: targetLabel })
-            : tr("已切换至 {to}", "Switched to {to}", { to: targetLabel })}
-        </span>
+        <span>{text}</span>
       </span>
     </div>
   );

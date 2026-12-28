@@ -25,8 +25,10 @@ import {
   formatRelayHopGuidance,
   isAsyncFollowupRequestId,
   isDirectMentionFanoutRequestId,
+  isFreshContextRequestId,
   isRelayTaskRequestId,
   MATTER_RELAY_INTENT_LABELS,
+  normalizeMatterContextMode,
   resolveMatterRelayContextMode,
   type MatterContextMode,
   type MatterRelayIntent,
@@ -1022,6 +1024,13 @@ export class TeamOrchestrator {
       promptLead?: string;
       executionSafetyMode?: "readonly";
       bossSummary?: string;
+      contextMode?: MatterContextMode;
+      runtimeProviderId?: string;
+      runtimeModel?: string;
+      reasoningEffort?: ReasoningEffortLevel;
+      returnToProviderId?: string;
+      returnToModel?: string;
+      returnToReasoningEffort?: ReasoningEffortLevel;
     },
   ) {
     const cleanText = instruction.trim();
@@ -1061,7 +1070,26 @@ export class TeamOrchestrator {
       : undefined;
     const returnTo = resumedRelay?.returnToAgentId && this.store.workspace.findAgent(resumedRelay.returnToAgentId);
 
-    const previousConclusion = this.buildRecentGroupTurnsDigest(rootId, matter);
+    const contextMode = normalizeMatterContextMode(options?.contextMode) ?? "continue";
+    const isCleanContext = contextMode === "clean";
+    const oneShotProviderId = options?.runtimeProviderId?.trim() || undefined;
+    const oneShotModel = options?.runtimeModel?.trim() || undefined;
+    const oneShotEffort = normalizeReasoningEffort(options?.reasoningEffort);
+    const returnToProviderId = options?.returnToProviderId?.trim() && options.returnToProviderId.trim() !== oneShotProviderId
+      ? options.returnToProviderId.trim()
+      : undefined;
+    const returnToModel = returnToProviderId ? (options?.returnToModel?.trim() || undefined) : undefined;
+    const returnToReasoningEffort = returnToProviderId
+      ? normalizeReasoningEffort(options?.returnToReasoningEffort)
+      : undefined;
+    const returnToProvider = returnToProviderId
+      ? this.store.workspace.findProvider(returnToProviderId)
+      : undefined;
+    const returnToProviderLabel = returnToProvider
+      ? (returnToModel ? `${returnToProvider.name} · ${returnToModel}` : returnToProvider.name)
+      : returnToProviderId;
+
+    const previousConclusion = isCleanContext ? "" : this.buildRecentGroupTurnsDigest(rootId, matter);
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
     const titlePrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `${assigneeName}介入` : "跟进响应");
     const mailSubjectPrefix = options?.titlePrefix?.trim() || (isInterveningPartner ? `协作介入（${assigneeName}）` : "补充指示");
@@ -1072,6 +1100,12 @@ export class TeamOrchestrator {
         : ownerFollowupLead(matter)),
       displayBody,
       ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
+      ...(isCleanContext
+        ? ["本轮采用干净上下文（不携带此前对话过程与讨论包袱，也不覆盖主会话），请直接基于原始任务目标、当前工作区与文档、以及上述用户指令独立判断并完成本轮处理。"]
+        : []),
+      ...(returnToProviderId
+        ? [`本轮为单轮跨引擎切入。你完成本步并输出清晰结论后，系统会自动将你的完整结论交回主引擎「${returnToProviderLabel}」续接原会话继续处理（无需手动交回，也无需面向用户发推进卡）。`]
+        : []),
       `---`,
       followupRequirement(matter),
       ...(previousConclusion
@@ -1082,16 +1116,37 @@ export class TeamOrchestrator {
         : []),
       resumedRelay && returnTo
         ? `继续完成原交接「${resumedRelay.subject}」。${resumedRelay.nextAction ?? ""}本步完成后系统会自动交回「${returnTo.name}」，无需手动交回。请直接向该伙伴说明结果、依据和待办。`
+        : returnToProviderId
+        ? `请清晰说明你的结论、依据、未核实项与建议动作，交由系统自动回传给主引擎「${returnToProviderLabel}」续接处理。`
         : isInterveningPartner
         ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，直接完成用户点名交给你的工作。用户只要求检查时，说明发现、依据和未能核实的部分，不要自行修改或再次转交。用户已授权修正时，说明改动与验证结果。若因缺少 Keyline 宿主权限（如小工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
         : OWNER_FOLLOWUP_GUIDANCE,
     ];
 
+    const baseRequestId = options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`;
+    const followupRequestId = isCleanContext && !isFreshContextRequestId(baseRequestId)
+      ? (baseRequestId.startsWith(`boss-instruct:${rootId}:user:`)
+        ? `boss-instruct:${rootId}:user:clean:${randomUUID().slice(0, 8)}`
+        : `boss-instruct:${rootId}:clean:${randomUUID().slice(0, 8)}`)
+      : baseRequestId;
+
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
       ...(matter.projectId ? { projectId: matter.projectId } : {}),
       ...(options?.executionSafetyMode ? { executionSafetyMode: options.executionSafetyMode } : {}),
-      requestId: options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
+      ...(oneShotProviderId ? { runtimeProviderId: oneShotProviderId } : {}),
+      ...(oneShotModel ? { runtimeModel: oneShotModel } : {}),
+      ...(oneShotEffort ? { reasoningEffort: oneShotEffort } : {}),
+      ...(oneShotProviderId || oneShotModel || oneShotEffort
+        ? {
+            runtimeRoutingMeta: {
+              source: "manual",
+              ...(returnToProviderId ? { fromProviderId: returnToProviderId } : {}),
+              decidedAt: Date.now(),
+            },
+          }
+        : {}),
+      requestId: followupRequestId,
       title: `${titlePrefix}：${matter.title}`,
       text: options?.executionSafetyMode === "readonly"
         ? [options.promptLead, displayBody, previousConclusion, "仅在本事项中汇报，不要派单、写入、申请权限或对外发送。"].filter(Boolean).join("\n\n")
@@ -1131,6 +1186,12 @@ export class TeamOrchestrator {
         ...(priorDisposition === "closed" || priorDisposition === "waiting" ? { priorDisposition } : {}),
         ...(isInterveningPartner ? { interveningAgentId: ownerAgentId } : {}),
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
+        ...(isCleanContext ? { contextMode: "clean", freshContext: true } : {}),
+        ...(oneShotProviderId ? { oneShotProviderId, relayToProviderId: oneShotProviderId } : {}),
+        ...(oneShotModel ? { relayToModel: oneShotModel } : {}),
+        ...(returnToProviderId ? { returnToProviderId } : {}),
+        ...(returnToModel ? { returnToModel } : {}),
+        ...(returnToReasoningEffort ? { returnToReasoningEffort } : {}),
         ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
         ...(followupArtifactIds.length > 0 && !cleanText ? { emptyText: true } : {}),
       },
@@ -3604,7 +3665,6 @@ export class TeamOrchestrator {
     const isReview = Boolean(opts?.treatAsReview || task.taskKind === "review");
     const reqId = this.store.background.getTaskRequestId(task.id);
     const isFollowup = task.taskKind === "followup";
-    if (isFollowup && !isAsyncFollowupRequestId(reqId)) return false;
     const mails = this.store.workspace.listMatterRelayMail(rootId);
     const relayInfo = findRelayInfoForTask(mails, task.id);
     const taskAgent = task.assigneeAgentId ? this.store.workspace.findAgent(task.assigneeAgentId) : undefined;
@@ -3615,6 +3675,7 @@ export class TeamOrchestrator {
       ?? relayInfo?.toProviderId
       ?? taskAgent?.runtimeProviderId;
     const pendingReturn = findPendingRelayReturn(mails, task.id, task.assigneeAgentId, currentTaskProviderId);
+    if (isFollowup && !isAsyncFollowupRequestId(reqId) && !pendingReturn) return false;
     const isRelayTurn = isFollowup ? Boolean(pendingReturn) : isReview || Boolean(relayInfo) || isRelayTaskRequestId(reqId);
     if (!isRelayTurn) return false;
 
@@ -3699,7 +3760,7 @@ export class TeamOrchestrator {
             ...(pendingReturn!.returnToReasoningEffort ? { toReasoningEffort: pendingReturn!.returnToReasoningEffort } : {}),
             subject: `回传结果：${boundText(pendingReturn!.subject || task.title, 72)}`,
             summary: returnSummary,
-            nextAction: "请结合上述回传结果继续推进后续步骤并向用户完成收口交付；若外部已触达且需等待审批通过、对方回复或状态变化，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑；仅在实在找不到任何可检测、可订阅或可复检机制时，才汇报触达详情并在末尾推进卡中设置 waitMatter。",
+            nextAction: "请结合上述回传结论核实并继续推进后续处理、修改或向用户完成收口交付；若外部已触达且需等待审批通过、对方回复或状态变化，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑；仅在实在找不到任何可检测、可订阅或可复检机制时，才汇报触达详情并在末尾推进卡中设置 waitMatter。",
             intent: "report_back",
             contextMode: "continue",
             freshContext: false,

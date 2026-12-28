@@ -1132,7 +1132,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "engine_handoff",
-        description: `Hand off this Matter turn to another locally ready execution engine (preserving independent sessions per engine; \`autoWake\` defaults true). Set \`targetEngine\` (or \`runtimeProviderId\`) and optional \`model\` / \`reasoningEffort\`. Set \`autoReturn: true\` (or \`returnToProviderId\`) to automatically return findings to your current engine and resume your session when the target engine finishes. End your turn after dispatch.${readyEngineSummary}`,
+        description: `Hand off this Matter turn to another locally ready execution engine (each engine preserves its own independent session & prompt cache; \`autoWake\` defaults true). Set \`targetEngine\` (or \`runtimeProviderId\`) and optional \`model\` / \`reasoningEffort\`. Set \`autoReturn: true\` whenever you need the target engine's output returned back to your current engine to continue, apply changes, or finalize with your preserved session. Set \`contextMode: "clean"\` when an unbiased fresh session without prior discussion is needed. Omit \`autoReturn\` only when handing off final delivery directly to the target engine. End your turn after dispatch.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {

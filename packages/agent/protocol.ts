@@ -2744,6 +2744,16 @@ export interface MatterUsage {
   byAgent: MatterTokenBreakdown[];
 }
 
+export type MatterRunSessionMode = "clean" | "resumed" | "fresh";
+
+export interface MatterEngineSessionSummary {
+  runtimeProviderId: string;
+  turnCount: number;
+  contextInputTokens?: number;
+  contextWindowTokens?: number;
+  updatedAt: number;
+}
+
 export interface MatterRunSummary {
   runId: string;
   taskId: string;
@@ -2753,6 +2763,7 @@ export interface MatterRunSummary {
   runtimeProviderId?: string;
   runtimeModel?: string;
   reasoningEffort?: ReasoningEffortLevel;
+  sessionMode?: MatterRunSessionMode;
   usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
@@ -2800,6 +2811,8 @@ export interface MatterXray {
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
+  /** Active preserved per-engine sessions for this Matter (isolated by runtimeProviderId). */
+  engineSessions?: MatterEngineSessionSummary[];
   threadPage?: { nextCursor?: string; rootTurnIncluded: boolean };
   /** The cloud cache may hold only part of the conversation while its computer is offline. */
   historyLimited?: boolean;

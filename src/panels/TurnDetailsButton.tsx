@@ -68,6 +68,18 @@ export function TurnDetailsCardContent({
             </span>
           </div>
         )}
+        {details.sessionLabel && (
+          <div className="pp-turn-details-row">
+            <span className="pp-turn-details-key">{tr("会话", "Session")}</span>
+            <span
+              className="pp-turn-details-val"
+              data-session-tone={details.sessionTone}
+              title={details.sessionLabel}
+            >
+              {details.sessionLabel}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="pp-turn-details-section" data-divided="">
