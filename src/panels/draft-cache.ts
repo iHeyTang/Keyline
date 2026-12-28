@@ -8,8 +8,13 @@ import {
   type AgentDraftAttachment,
   type AgentDraftCommand,
   type AgentDraftContextRef,
+  type AgentDraftQuote,
   type AgentDraftSkillRef,
 } from "./agent-draft.ts";
+import {
+  extractNormalizedSelectionText,
+  MAX_DRAFT_QUOTES,
+} from "../shared/conversation-selection-quote.ts";
 
 export interface DraftStorageLike {
   getItem(key: string): string | null;
@@ -40,6 +45,7 @@ interface SerializedAgentDraft {
   command?: AgentDraftCommand;
   skills?: AgentDraftSkillRef[];
   contextRefs?: AgentDraftContextRef[];
+  quotes?: AgentDraftQuote[];
 }
 
 interface PersistedDraftRecord {
@@ -109,6 +115,7 @@ export function isAgentDraftEmpty(draft: AgentDraft | null | undefined): boolean
   if (draft.task) return false;
   if (draft.skills && draft.skills.length > 0) return false;
   if (draft.contextRefs && draft.contextRefs.length > 0) return false;
+  if (draft.quotes && draft.quotes.length > 0) return false;
   return true;
 }
 
@@ -147,6 +154,7 @@ function serializeDraftForStorage(draft: AgentDraft): SerializedAgentDraft | nul
   const attachments = sanitizeSerializedAttachments(draft.attachments);
   const skills = draft.skills?.length ? draft.skills : undefined;
   const contextRefs = draft.contextRefs?.length ? draft.contextRefs : undefined;
+  const quotes = draft.quotes?.length ? draft.quotes.slice(-MAX_DRAFT_QUOTES) : undefined;
 
   const hasPersistedContent =
     text.trim().length > 0
@@ -155,7 +163,8 @@ function serializeDraftForStorage(draft: AgentDraft): SerializedAgentDraft | nul
     || Boolean(draft.replyTo)
     || Boolean(draft.task)
     || Boolean(skills)
-    || Boolean(contextRefs);
+    || Boolean(contextRefs)
+    || Boolean(quotes);
 
   if (!hasPersistedContent) return null;
 
@@ -167,6 +176,7 @@ function serializeDraftForStorage(draft: AgentDraft): SerializedAgentDraft | nul
     ...(draft.command ? { command: draft.command } : {}),
     ...(skills ? { skills } : {}),
     ...(contextRefs ? { contextRefs } : {}),
+    ...(quotes ? { quotes } : {}),
   };
 }
 
@@ -255,6 +265,28 @@ function deserializeDraftFromStorage(raw: unknown): AgentDraft | null {
     task = { id: raw.task.id, title: raw.task.title };
   }
 
+  let quotes: AgentDraftQuote[] | undefined;
+  if (Array.isArray(raw.quotes)) {
+    const parsed: AgentDraftQuote[] = [];
+    for (const item of raw.quotes) {
+      if (!isPlainObject(item) || typeof item.text !== "string") continue;
+      const cleanText = extractNormalizedSelectionText(item.text);
+      if (!cleanText) continue;
+      const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : crypto.randomUUID();
+      const sourceLabel = typeof item.sourceLabel === "string" && item.sourceLabel.trim()
+        ? item.sourceLabel.trim().slice(0, 80)
+        : undefined;
+      parsed.push({
+        id,
+        text: cleanText,
+        ...(sourceLabel ? { sourceLabel } : {}),
+        ...(item.includeSourceInPrompt === true ? { includeSourceInPrompt: true } : {}),
+      });
+      if (parsed.length >= MAX_DRAFT_QUOTES) break;
+    }
+    if (parsed.length > 0) quotes = parsed;
+  }
+
   const restored: AgentDraft = {
     requestId: crypto.randomUUID(),
     text,
@@ -264,6 +296,7 @@ function deserializeDraftFromStorage(raw: unknown): AgentDraft | null {
     ...(command ? { command } : {}),
     ...(skills ? { skills } : {}),
     ...(contextRefs ? { contextRefs } : {}),
+    ...(quotes ? { quotes } : {}),
   };
 
   return isAgentDraftEmpty(restored) ? null : restored;

@@ -75,7 +75,7 @@ import {
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { buildMatterGroupRoster } from "../shared/matter-group-members";
-import { addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { addAgentDraftQuote, addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
@@ -99,6 +99,8 @@ import {
 } from "../shared/running-send-mode";
 import { useRunningSendMode } from "../shared/use-running-send-mode";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
+import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
 import { UserMessageText } from "./UserMessageText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider, type MatterNewTaskPrefill } from "./AgentSnippetCard";
@@ -808,8 +810,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const {
     store: instructionDraftStore,
     updateDraft: setInstructionDraft,
-    hasText: instructionHasText,
-    hasAttachments: instructionHasAttachments,
+    hasContent: instructionHasContent,
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
@@ -1861,6 +1862,18 @@ export const MatterXrayView = memo(function MatterXrayView({
     requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, merged.text.length));
   }, [instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen]);
 
+  const handleQuoteSelectionToMainTask = useCallback((quote: {
+    text: string;
+    sourceLabel?: string;
+    includeSourceInPrompt?: boolean;
+  }) => {
+    setInstructionDraft((prev) => addAgentDraftQuote(prev, quote));
+    taskSidebar.setFullscreen(false);
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, instructionDraftStore.getSnapshot().text.length);
+    });
+  }, [instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen]);
+
   const taskSideChatExt = useTaskSideChatExtension({
     enabled: !embedded && Boolean(matterId),
     matterId,
@@ -1892,8 +1905,19 @@ export const MatterXrayView = memo(function MatterXrayView({
     onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
     onBindSideChatTab: handleBindTaskSideChatTab,
     onReferenceToMainTask: handleReferenceFromSideChat,
+    onQuoteSelectionToMainTask: handleQuoteSelectionToMainTask,
     onCreateNewTask: onOpenNewTask,
   });
+
+  const handleQuoteSelectionToSideChat = useCallback((quotedText: string) => {
+    if (!taskSidebar.open || taskSidebar.activeExtensionId !== "sidechat") {
+      openTaskSideChatTab();
+    }
+    taskSideChatExt.quoteToActiveTab({
+      text: quotedText,
+      sourceLabel: tr("主任务", "Main Task"),
+    });
+  }, [taskSidebar.open, taskSidebar.activeExtensionId, openTaskSideChatTab, taskSideChatExt.quoteToActiveTab, tr]);
 
   useEffect(() => {
     if (embedded || !sideChatRevealRequest || !matterId) return;
@@ -3129,7 +3153,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!activeCommand && bodyText.trim().startsWith("/")) {
       const parsed = parseLeadingSlashInput(bodyText, availableSkills, matterSlashCommands);
       if (parsed?.kind === "builtin") {
-        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setInstructionDraft((current) => ({
             ...current,
             text: "",
@@ -3160,7 +3184,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             description: parsed.skill.description,
           });
         }
-        if (!parsed.body && submission.attachments.length === 0) {
+        if (!parsed.body && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setInstructionDraft((current) => ({
             ...current,
             text: "",
@@ -3174,7 +3198,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -3199,7 +3223,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       const orgId=matter.task.orgId;
       const trigger=matter.task.automationSource?.kind;
       if ((matter.task.scheduleId || trigger==="watcher" || trigger==="signal_flow") && orgId && isTauri() && !activeCommand && !activeSkills.length
-        && !submission.attachments.length && !submission.contextRefs?.length && !options?.alternateSubmit
+        && !submission.attachments.length && !submission.contextRefs?.length && !submission.quotes?.length && !options?.alternateSubmit
         && !hasActiveLeadTurn && !pendingDecisions.length && !matter.pendingDecisionCount
         && matter.task.status==="completed" && composedText.length<=350) {
         if (trigger==="watcher" || trigger==="signal_flow") {
@@ -5267,6 +5291,25 @@ export const MatterXrayView = memo(function MatterXrayView({
         {threadHistoryReady && threadScroll.showLatest && (
           <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("instant")} />
         )}
+        <ConversationSelectionQuoteBar
+          container={threadScroll.streamEl}
+          disabled={!threadHistoryReady || shareSelectMode}
+          primaryAction={{
+            label: tr("引用", "Quote"),
+            shortcutKey: "L",
+            onSelect: (quotedText) => {
+              setInstructionDraft((prev) => addAgentDraftQuote(prev, { text: quotedText }));
+              requestAnimationFrame(() => {
+                applyPrefillFocusToComposer(composerRef.current, instructionDraftStore.getSnapshot().text.length);
+              });
+            },
+          }}
+          secondaryAction={!embedded && taskSideChatExt.extension ? {
+            label: tr("侧边提问", "Side Question"),
+            shortcutKey: "E",
+            onSelect: handleQuoteSelectionToSideChat,
+          } : undefined}
+        />
       </div>
 
       {triggerReview && triggerReview.taskId===matterId && matter.task.orgId && <TriggerRevision
@@ -5952,8 +5995,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             : undefined}
           pending={instructing}
           available={!instructing}
-          showStop={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments}
-          runActions={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments ? (
+          showStop={canStopCurrentTurn && !instructionHasContent}
+          runActions={canStopCurrentTurn && !instructionHasContent ? (
             <Tooltip
               content={isStoppingTurn ? tr("正在停止回复", "Stopping reply") : tr("停止当前回复", "Stop current reply")}
               placement="up"

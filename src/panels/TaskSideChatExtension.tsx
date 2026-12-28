@@ -42,6 +42,8 @@ import {
   type ApprovalResolveOutcome,
 } from "../shared/approval-presentation.ts";
 import { useI18n } from "../shared/i18n";
+import { applyPrefillFocusToComposer } from "../shared/composer-prefill";
+import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
@@ -57,11 +59,12 @@ import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { ChatTurnRow } from "./ChatTurnRow";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import { formatRelativeDay } from "./DocumentSidebar";
 import type { CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { emptyAgentDraft, type AgentDraft } from "./agent-draft";
+import { addAgentDraftQuote, emptyAgentDraft, type AgentDraft } from "./agent-draft";
 import type { ToolImageTarget } from "./agent-image";
 import type { WorkbenchSource } from "./workbench-context";
 import { encodeDraftAttachments } from "./workspace-window-helpers";
@@ -112,6 +115,7 @@ export interface UseTaskSideChatExtensionOptions {
   onTriggerWakeupWatchNow?: (watchId: string) => Promise<void> | void;
   onBindSideChatTab?: (tabId: string, channelId: string | null, title?: string) => void;
   onReferenceToMainTask: (text: string) => void;
+  onQuoteSelectionToMainTask?: (quote: { text: string; sourceLabel?: string; includeSourceInPrompt?: boolean }) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
 }
 
@@ -238,7 +242,10 @@ interface TaskSideChatTabPaneProps {
   onCheckWakeupWatchNow?: UseTaskSideChatExtensionOptions["onCheckWakeupWatchNow"];
   onTriggerWakeupWatchNow?: UseTaskSideChatExtensionOptions["onTriggerWakeupWatchNow"];
   onReferenceToMainTask: (text: string) => void;
+  onQuoteSelectionToMainTask?: (quote: { text: string; sourceLabel?: string; includeSourceInPrompt?: boolean }) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
+  pendingQuote?: { id: string; text: string; sourceLabel?: string } | null;
+  onConsumePendingQuote?: (id: string) => void;
 }
 
 function TaskSideChatTabPane({
@@ -281,7 +288,10 @@ function TaskSideChatTabPane({
   onCheckWakeupWatchNow,
   onTriggerWakeupWatchNow,
   onReferenceToMainTask,
+  onQuoteSelectionToMainTask,
   onCreateNewTask,
+  pendingQuote,
+  onConsumePendingQuote,
 }: TaskSideChatTabPaneProps) {
   const { tr } = useI18n();
 
@@ -345,6 +355,11 @@ function TaskSideChatTabPane({
   const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const [streamEl, setStreamEl] = useState<HTMLDivElement | null>(null);
+  const setStreamNode = useCallback((node: HTMLDivElement | null) => {
+    streamRef.current = node;
+    setStreamEl(node);
+  }, []);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const activeChannelIdRef = useRef<string | null>(boundChannelId);
@@ -624,6 +639,18 @@ function TaskSideChatTabPane({
     }
   }, [open, active, boundChannelId, orderedRuns.length]);
 
+  useEffect(() => {
+    if (!open || !active || !pendingQuote) return;
+    onConsumePendingQuote?.(pendingQuote.id);
+    setComposerDraft((prev) => addAgentDraftQuote(prev, {
+      text: pendingQuote.text,
+      sourceLabel: pendingQuote.sourceLabel,
+    }));
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, composerDraftStore.getSnapshot().text.length);
+    });
+  }, [open, active, pendingQuote, onConsumePendingQuote, setComposerDraft, composerDraftStore]);
+
   const handleStreamScroll = () => {
     const el = streamRef.current;
     if (!el) return;
@@ -778,7 +805,7 @@ function TaskSideChatTabPane({
           return;
         }
         if (parsed.command.kind === "mode") {
-          if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+          if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0 && !(submission.quotes?.length)) {
             setComposerDraft((current) => ({
               ...current,
               text: "",
@@ -810,7 +837,7 @@ function TaskSideChatTabPane({
             description: parsed.skill.description,
           });
         }
-        if (!parsed.body && submission.attachments.length === 0) {
+        if (!parsed.body && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           setComposerDraft((current) => ({
             ...current,
             text: "",
@@ -824,7 +851,7 @@ function TaskSideChatTabPane({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -839,7 +866,7 @@ function TaskSideChatTabPane({
     try {
       let targetChannelId = boundChannelId;
       if (!targetChannelId) {
-        const titleSource = bodyText.trim() || composedText.trim() || submission.attachments[0]?.name || "";
+        const titleSource = bodyText.trim() || submission.quotes?.[0]?.text || composedText.trim() || submission.attachments[0]?.name || "";
         const title = deriveSideChatTitleLocal(titleSource, tr("侧边聊天", "Side Chat"));
         const created = await invoke<Channel>("agent_workspace_rpc", {
           method: "channel_create",
@@ -1088,7 +1115,7 @@ function TaskSideChatTabPane({
       </div>
 
       {/* Main-chat-parity conversation stream */}
-      <div ref={streamRef} className="agent-history pp-sidechat-stream" onScroll={handleStreamScroll}>
+      <div ref={setStreamNode} className="agent-history pp-sidechat-stream" onScroll={handleStreamScroll}>
         <div className="agent-history-inner pp-sidechat-stream-inner">
           {loadingSnapshot && !hasRuns ? (
             <div className="pp-sidechat-empty">
@@ -1263,6 +1290,37 @@ function TaskSideChatTabPane({
           )}
         </div>
       </div>
+
+      <ConversationSelectionQuoteBar
+        container={streamEl}
+        disabled={!open || !active || !hasRuns}
+        primaryAction={{
+          label: tr("引用", "Quote"),
+          shortcutKey: "L",
+          onSelect: (quotedText) => {
+            setComposerDraft((prev) => addAgentDraftQuote(prev, { text: quotedText }));
+            requestAnimationFrame(() => {
+              applyPrefillFocusToComposer(composerRef.current, composerDraftStore.getSnapshot().text.length);
+            });
+          },
+        }}
+        secondaryAction={{
+          label: tr("引用回主任务", "Quote to Task"),
+          shortcutKey: "E",
+          onSelect: (quotedText) => {
+            const partnerName = selectedAgent?.name ?? tr("伙伴", "Partner");
+            if (onQuoteSelectionToMainTask) {
+              onQuoteSelectionToMainTask({
+                text: quotedText,
+                sourceLabel: tr("来自侧边聊天 · {name}", "From Side Chat · {name}", { name: partnerName }),
+                includeSourceInPrompt: true,
+              });
+            } else {
+              onReferenceToMainTask(formatReferenceQuote(partnerName, quotedText));
+            }
+          },
+        }}
+      />
 
       {/* Live docks — exact parity with main conversation */}
       {boundChannelId && selectedAgent && (
@@ -1469,6 +1527,7 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
   extension: ConversationSidebarExtension | null;
   channels: readonly Channel[];
   refreshChannels: () => void;
+  quoteToActiveTab: (quote: { text: string; sourceLabel?: string }) => void;
 } {
   const {
     enabled,
@@ -1501,13 +1560,24 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onTriggerWakeupWatchNow,
     onBindSideChatTab,
     onReferenceToMainTask,
+    onQuoteSelectionToMainTask,
     onCreateNewTask,
   } = options;
   const { tr } = useI18n();
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [tabMetaById, setTabMetaById] = useState<Record<string, SideChatTabRuntimeMeta>>({});
+  const [pendingQuote, setPendingQuote] = useState<{ id: string; text: string; sourceLabel?: string } | null>(null);
   const handlesRef = useRef<Map<string, SideChatTabActionHandle>>(new Map());
+
+  const quoteToActiveTab = useCallback((quote: { text: string; sourceLabel?: string }) => {
+    if (!quote.text.trim()) return;
+    setPendingQuote({ id: crypto.randomUUID(), text: quote.text, sourceLabel: quote.sourceLabel });
+  }, []);
+
+  const consumePendingQuote = useCallback((id: string) => {
+    setPendingQuote((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
 
   const activeAgents = useMemo(
     () => agents.filter((a) => !a.archived && (!matterOrgId || !a.orgId || a.orgId === matterOrgId)),
@@ -1689,7 +1759,10 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             onCheckWakeupWatchNow={onCheckWakeupWatchNow}
             onTriggerWakeupWatchNow={onTriggerWakeupWatchNow}
             onReferenceToMainTask={onReferenceToMainTask}
+            onQuoteSelectionToMainTask={onQuoteSelectionToMainTask}
             onCreateNewTask={onCreateNewTask}
+            pendingQuote={pendingQuote}
+            onConsumePendingQuote={consumePendingQuote}
           />
         );
       },
@@ -1734,7 +1807,10 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onCheckWakeupWatchNow,
     onTriggerWakeupWatchNow,
     onReferenceToMainTask,
+    onQuoteSelectionToMainTask,
     onCreateNewTask,
+    pendingQuote,
+    consumePendingQuote,
     tr,
   ]);
 
@@ -1742,5 +1818,6 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     extension,
     channels,
     refreshChannels,
+    quoteToActiveTab,
   };
 }

@@ -26,6 +26,7 @@ import { AgentBrainGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { ReviewQueueDock } from "./ReviewQueueDock";
+import { formatQuotePreviewText } from "../shared/conversation-selection-quote";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
@@ -443,6 +444,7 @@ export const AgentComposer = memo(function AgentComposer({
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const [expandedQuoteIds, setExpandedQuoteIds] = useState<Record<string, boolean>>({});
   const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
   onPreviewOpenChangeRef.current = onPreviewOpenChange;
   const activeBrowserScope = useRef(browserScopeId);
@@ -518,7 +520,8 @@ export const AgentComposer = memo(function AgentComposer({
       || draft.attachments.length
       || draft.command?.allowEmptyBody
       || (draft.skills?.length ?? 0) > 0
-      || (draft.contextRefs?.length ?? 0) > 0,
+      || (draft.contextRefs?.length ?? 0) > 0
+      || (draft.quotes?.length ?? 0) > 0,
     );
 
   const activeTrigger = useMemo(() => {
@@ -1920,6 +1923,70 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
+        {(draft.quotes?.length ?? 0) > 0 && (
+          <div className="agent-draft-quotes" aria-label={tr("已引用的对话片段", "Quoted excerpts")}>
+            {draft.quotes!.map((quote) => {
+              const expanded = Boolean(expandedQuoteIds[quote.id]);
+              return (
+                <div
+                  key={quote.id}
+                  className="agent-draft-quote"
+                  data-expanded={expanded || undefined}
+                >
+                  <button
+                    type="button"
+                    className="agent-draft-quote-toggle"
+                    aria-expanded={expanded}
+                    title={quote.text}
+                    onClick={() =>
+                      setExpandedQuoteIds((prev) => ({ ...prev, [quote.id]: !prev[quote.id] }))
+                    }
+                  >
+                    <span className="agent-draft-quote-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M4.2 3.2v4.6a2.8 2.8 0 0 0 2.8 2.8h5.2" />
+                        <path d="m9.6 8 2.6 2.6-2.6 2.6" />
+                      </svg>
+                    </span>
+                    <span className="agent-draft-quote-content">
+                      {quote.sourceLabel && (
+                        <span className="agent-draft-quote-source">{quote.sourceLabel}</span>
+                      )}
+                      <span className="agent-draft-quote-text">
+                        {expanded ? quote.text : formatQuotePreviewText(quote.text)}
+                      </span>
+                    </span>
+                  </button>
+                  <Tooltip content={tr("移除引用", "Remove quote")} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="agent-draft-quote-remove"
+                      disabled={pending}
+                      aria-label={tr("移除引用", "Remove quote")}
+                      onClick={() => {
+                        setExpandedQuoteIds((prev) => {
+                          if (!(quote.id in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[quote.id];
+                          return next;
+                        });
+                        onDraftChange((current) => ({
+                          ...current,
+                          quotes: (current.quotes ?? []).filter((item) => item.id !== quote.id),
+                          requestId: crypto.randomUUID(),
+                        }));
+                      }}
+                    >
+                      ×
+                    </button>
+                  )} />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {(draft.task || draft.replyTo) && (
           <div className="agent-draft-references">
             {draft.task && (
@@ -2126,7 +2193,7 @@ export const AgentComposer = memo(function AgentComposer({
               onDraftChange(current=>({...addAgentDraftInput(current,text,[]),attachments,requestId:crypto.randomUUID()}));
             }}
             question={draft.text}
-            suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length)}
+            suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length && !draft.quotes?.length)}
             mentionIds={mentionAgents.map(a => a.id)}
             currentAgentId={currentAgentId}
             onMention={name => {
