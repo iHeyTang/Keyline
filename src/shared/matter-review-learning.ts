@@ -179,3 +179,49 @@ export function isLegacyMigratableChannel(
   }
   return Boolean(ch.lastReplyAt);
 }
+
+export interface ParallelSubtaskLike {
+  id: string;
+  status: string;
+  parentTaskId?: string | null;
+  createdAt?: number;
+  finishedAt?: number | null;
+}
+
+/**
+ * Selects only the currently active parallel wave of subtasks for the pinned
+ * bottom progress dock. Once all subtasks finish, returns an empty array so
+ * the dock disappears automatically and completed subtasks stay in their
+ * chronological position inside the conversation stream.
+ */
+export function selectActiveParallelSubtasks<T extends ParallelSubtaskLike>(
+  foldableSubtasks: readonly T[],
+  rootTaskId?: string | null,
+): T[] {
+  const active = foldableSubtasks.filter((s) => s.status === "running" || s.status === "queued");
+  if (active.length === 0) return [];
+
+  const activeParentIds = new Set(
+    active
+      .map((s) => s.parentTaskId)
+      .filter((pid): pid is string => Boolean(pid && pid !== rootTaskId)),
+  );
+  let earliestActiveCreatedAt = Infinity;
+  for (const s of active) {
+    if (typeof s.createdAt === "number" && s.createdAt < earliestActiveCreatedAt) {
+      earliestActiveCreatedAt = s.createdAt;
+    }
+  }
+
+  const wave = foldableSubtasks.filter((sub) => {
+    if (sub.status === "running" || sub.status === "queued") return true;
+    if (sub.parentTaskId && activeParentIds.has(sub.parentTaskId)) return true;
+    if (earliestActiveCreatedAt !== Infinity) {
+      if (typeof sub.finishedAt === "number" && sub.finishedAt >= earliestActiveCreatedAt) return true;
+      if (typeof sub.createdAt === "number" && Math.abs(sub.createdAt - earliestActiveCreatedAt) <= 60_000) return true;
+    }
+    return false;
+  });
+
+  return wave.length >= 2 ? wave : [];
+}

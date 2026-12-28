@@ -924,7 +924,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.ok(linkedRunIdx !== -1 && matchReviewIdx > linkedRunIdx, "linkedRunSummary must be initialized BEFORE matchingReviewRecord (no TDZ)");
   assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
   assert.match(xraySrc, /matchReviewForTimelineItem\(/);
-  assert.match(xraySrc, /foldableSubtasks\.length >= 2/);
+  assert.match(xraySrc, /liveParallelSubtasks\.length >= 2/);
   assert.match(reviewCardsSrc, /role="radio"/);
   assert.match(reviewCardsSrc, /aria-checked=/);
   assert.match(reviewCardsSrc, /canActOnReviewVerdict/);

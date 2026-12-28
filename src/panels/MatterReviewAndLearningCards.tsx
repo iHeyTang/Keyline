@@ -4,7 +4,9 @@ import type {
   BackgroundTask,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+import { runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { useI18n } from "../shared/i18n";
+import { formatCompactModelLabel } from "../shared/runtime-inheritance";
 import {
   canActOnReviewVerdict,
   type LearningReceiptLike,
@@ -440,18 +442,39 @@ export function QuietParallelSquadCard({
     [subtasks],
   );
   const providerList = useMemo(() => [...providersById.values()], [providersById]);
+
+  const engineBadges = useMemo(() => {
+    const seen = new Map<string, { key: string; provider?: RuntimeProviderRecord; label: string; busy: boolean }>();
+    for (const sub of visible) {
+      const ag = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
+      const resolvedProviderId = sub.runtimeProviderId ?? ag?.runtimeProviderId;
+      const prov = resolvedProviderId ? providersById.get(resolvedProviderId) : undefined;
+      const key = prov ? runtimeEngineKey(prov) : (resolvedProviderId ?? "default");
+      const isBusy = sub.status === "running" || sub.status === "queued";
+      const existing = seen.get(key);
+      if (existing) {
+        if (isBusy) existing.busy = true;
+      } else {
+        const label = prov?.name ?? (resolvedProviderId ? normalizeEngineProviderLabel(resolvedProviderId, providerList) : "AI");
+        seen.set(key, { key, provider: prov, label, busy: isBusy });
+      }
+    }
+    return [...seen.values()].slice(0, 4);
+  }, [visible, agentsById, providersById, providerList]);
+
   if (visible.length === 0) return null;
 
   const running = visible.filter((s) => s.status === "running" || s.status === "queued");
   const completed = visible.filter((s) => s.status === "completed");
   const failed = visible.filter((s) => s.status === "failed");
+  const fallbackAgent = visible[0]?.assigneeAgentId ? agentsById.get(visible[0].assigneeAgentId) : undefined;
 
   return (
     <section
       className="kl-quiet-squad-card"
       data-running={running.length > 0 || undefined}
       data-expanded={expanded || undefined}
-      aria-label={tr("专精小队协作进度", "Specialist squad progress")}
+      aria-label={tr("后台并行步骤进度", "Background parallel steps progress")}
     >
       <button
         type="button"
@@ -460,23 +483,36 @@ export function QuietParallelSquadCard({
         onClick={onToggleExpand}
       >
         <span className="kl-quiet-squad-avatars">
-          {visible.slice(0, 5).map((sub) => {
-            const ag = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : undefined;
-            const isBusy = sub.status === "running" || sub.status === "queued";
-            return (
-              <span key={sub.id} className="kl-quiet-squad-avatar-chip" data-busy={isBusy || undefined}>
-                <PartnerAvatar agent={ag} size="xs" animated={isBusy} scene={isBusy ? "tooling" : "idle"} fallbackLabel="AI" />
+          {engineBadges.some((b) => b.provider) ? (
+            engineBadges.map((chip) => (
+              <span
+                key={chip.key}
+                className="kl-quiet-squad-engine-chip"
+                data-busy={chip.busy || undefined}
+                title={chip.label}
+              >
+                {chip.provider ? (
+                  <RuntimeEngineIcon provider={chip.provider} size={14} />
+                ) : (
+                  <PartnerAvatar agent={fallbackAgent} size="xs" animated={chip.busy} scene={chip.busy ? "tooling" : "idle"} fallbackLabel="AI" />
+                )}
               </span>
-            );
-          })}
+            ))
+          ) : (
+            <span className="kl-quiet-squad-avatar-chip" data-busy={running.length > 0 || undefined}>
+              <PartnerAvatar agent={fallbackAgent} size="xs" animated={running.length > 0} scene={running.length > 0 ? "tooling" : "idle"} fallbackLabel="AI" />
+            </span>
+          )}
         </span>
         <span className="kl-quiet-squad-copy">
           <strong>
             {running.length > 0
-              ? tr("专精小队并行推进中 · {running} 进行中 / {done} 已完成", "Squad running in parallel · {running} active / {done} done", { running: running.length, done: completed.length })
+              ? (completed.length > 0
+                ? tr("后台并行推进中 · {running} 进行中 / {done} 已完成", "Running in parallel · {running} active / {done} done", { running: running.length, done: completed.length })
+                : tr("后台并行推进中 · {running} 项进行中", "Running in parallel · {running} active", { running: running.length }))
               : failed.length > 0
-                ? tr("小队协作完成 · {done} 完成 / {failed} 受阻", "Squad finished · {done} done / {failed} blocked", { done: completed.length, failed: failed.length })
-                : tr("专精小队已完成 {total} 路协同", "Squad completed {total} parallel steps", { total: visible.length })}
+                ? tr("后台并行完成 · {done} 完成 / {failed} 受阻", "Parallel steps finished · {done} done / {failed} blocked", { done: completed.length, failed: failed.length })
+                : tr("后台已完成 {total} 个并行步骤", "Completed {total} parallel steps", { total: visible.length })}
           </strong>
         </span>
         <span className="kl-quiet-squad-toggle">
@@ -490,6 +526,8 @@ export function QuietParallelSquadCard({
             const resolvedProviderId = sub.runtimeProviderId ?? ag?.runtimeProviderId;
             const prov = resolvedProviderId ? providersById.get(resolvedProviderId) : undefined;
             const engineLabel = prov?.name ?? (resolvedProviderId ? normalizeEngineProviderLabel(resolvedProviderId, providerList) : "");
+            const modelShort = sub.runtimeModel ? formatCompactModelLabel(sub.runtimeModel) : "";
+            const badgeText = [engineLabel, modelShort].filter(Boolean).join(" · ");
             const isBusy = sub.status === "running" || sub.status === "queued";
             const statusText = sub.status === "completed"
               ? tr("已完成", "Done")
@@ -502,9 +540,14 @@ export function QuietParallelSquadCard({
                     : tr("已停止", "Stopped");
             const rowContent = (
               <>
-                <PartnerAvatar agent={ag} size="xs" animated={isBusy} scene={isBusy ? "tooling" : "idle"} fallbackLabel="AI" />
-                <span className="kl-quiet-squad-actor">{ag?.name ?? tr("专精", "Specialist")}</span>
-                {engineLabel && <span className="kl-quiet-squad-engine">{engineLabel}</span>}
+                {prov ? (
+                  <span className="kl-quiet-squad-row-icon" data-busy={isBusy || undefined}>
+                    <RuntimeEngineIcon provider={prov} size={14} />
+                  </span>
+                ) : (
+                  <PartnerAvatar agent={ag} size="xs" animated={isBusy} scene={isBusy ? "tooling" : "idle"} fallbackLabel="AI" />
+                )}
+                {badgeText && <span className="kl-quiet-squad-engine">{badgeText}</span>}
                 <span className="kl-quiet-squad-title">{sub.title}</span>
                 <span className="kl-quiet-squad-status" data-status={sub.status}>{statusText}</span>
               </>
@@ -550,7 +593,7 @@ export function LearningReceiptStrip({
     <div className="kl-learning-receipts" aria-label={tr("本次自主学习沉淀", "Learned preferences")}>
       {visible.slice(-3).map((r) => {
         const badgeLabel = r.scopeLabel
-          || (r.scope.startsWith("agent:") ? tr("专精经验", "Craft Memory") : tr("全局偏好", "Global Preference"));
+          || (r.scope.startsWith("agent:") ? tr("伙伴经验", "Partner Memory") : tr("全局偏好", "Global Preference"));
         return (
           <div key={r.id} className="kl-learning-receipt-row">
             <span className="kl-learning-receipt-badge">{badgeLabel}</span>

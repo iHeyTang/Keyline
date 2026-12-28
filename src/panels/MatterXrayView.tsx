@@ -24,6 +24,7 @@ import {
   matchReviewForTimelineItem,
   mergeLearningReceipts,
   normalizeLearningReceipt,
+  selectActiveParallelSubtasks,
   type LearningReceiptLike,
 } from "../shared/matter-review-learning";
 import {
@@ -2184,11 +2185,19 @@ export const MatterXrayView = memo(function MatterXrayView({
       return true;
     });
   }, [subtasks, pendingDecisions, foldedApprovals.approvalsByRunId, runsByTask]);
-  const foldableSubtaskIds = useMemo(
-    () => new Set(foldableSubtasks.map((s) => s.id)),
-    [foldableSubtasks],
+  const liveParallelSubtasks = useMemo(
+    () => selectActiveParallelSubtasks(foldableSubtasks, matter?.task.id),
+    [foldableSubtasks, matter?.task.id],
   );
-  const canFoldQuietParallelSquad = foldableSubtasks.length >= 2;
+  const liveParallelSubtaskIds = useMemo(
+    () => new Set(liveParallelSubtasks.map((s) => s.id)),
+    [liveParallelSubtasks],
+  );
+  const canFoldQuietParallelSquad = liveParallelSubtasks.length >= 2;
+
+  useEffect(() => {
+    if (!canFoldQuietParallelSquad) setSquadProcessExpanded(false);
+  }, [canFoldQuietParallelSquad]);
 
   const presentationCtx = useMemo(() => ({
     rootTaskId: matter?.task.id ?? "",
@@ -2432,7 +2441,6 @@ export const MatterXrayView = memo(function MatterXrayView({
         collapsedAutonomousChainSet,
       );
       if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
-      const subtaskIdSet = new Set(subtasks.map((s) => s.id));
       return rows.filter((row) => {
         if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
         const entry = row.item.entry;
@@ -2444,8 +2452,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         if (turnStatus === "failed" || turnStatus === "stopped" || turnStatus === "interrupted") return true;
         const linkedApprovals = entryApprovalsById.get(entry.id);
         if (linkedApprovals?.some((a) => a.status === "pending")) return true;
-        const isFoldable = !ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtaskIdSet.has(ev.taskId);
-        return !isFoldable;
+        return !(ev.taskId && liveParallelSubtaskIds.has(ev.taskId));
       });
     },
     [
@@ -2457,9 +2464,8 @@ export const MatterXrayView = memo(function MatterXrayView({
       collapsedAutonomousChainSet,
       canFoldQuietParallelSquad,
       squadProcessExpanded,
-      subtasks,
       entryApprovalsById,
-      foldableSubtaskIds,
+      liveParallelSubtaskIds,
     ],
   );
 
@@ -5300,7 +5306,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         )}
         {canFoldQuietParallelSquad && (
           <QuietParallelSquadCard
-            subtasks={foldableSubtasks}
+            subtasks={liveParallelSubtasks}
             agentsById={agentsById}
             providersById={providersById}
             expanded={squadProcessExpanded}
@@ -6167,7 +6173,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onPatchLedger={handlePatchLedger}
             onReconcileFromHistory={handleReconcileLedger}
             onJumpToTurn={(taskId) => {
-              if (foldableSubtaskIds.has(taskId)) {
+              if (liveParallelSubtaskIds.has(taskId)) {
                 setSquadProcessExpanded(true);
               }
               setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" });
