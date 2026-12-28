@@ -88,8 +88,10 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
 import { incomingDraftAttachments, rememberToolHandoff, validToolReturn } from "../shared/tool-return";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
+import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
 import {
   addAgentDraftInput,
+  addAgentDraftQuote,
   draftWorkRelations,
   emptyAgentDraft,
   type AgentDraft,
@@ -117,6 +119,7 @@ import {
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
 import { ConversationShareSelectBar } from "./ConversationShareSelectBar";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { CopyActionIcon } from "./RunExecutionTrace";
@@ -3215,7 +3218,7 @@ export function AgentWorkspaceWindow({
           await executeSlashAction(parsed.command, parsed.body);
           return;
         }
-        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+        if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           updateDraft((current) => ({
             ...current,
             text: "",
@@ -3247,7 +3250,7 @@ export function AgentWorkspaceWindow({
             description: parsed.skill.description,
           });
         }
-        if (!parsed.body && submission.attachments.length === 0) {
+        if (!parsed.body && submission.attachments.length === 0 && !(submission.quotes?.length)) {
           updateDraft((current) => ({
             ...current,
             text: "",
@@ -3261,7 +3264,7 @@ export function AgentWorkspaceWindow({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -6006,7 +6009,7 @@ export function AgentWorkspaceWindow({
     }
 
     const composedText = composeComposerPrompt({
-      text: bodyText,
+      text: prependDraftQuotesToText(bodyText, submission.quotes),
       command: activeCommand,
       skills: activeSkills,
       contextRefs: submission.contextRefs,
@@ -10129,6 +10132,20 @@ export function AgentWorkspaceWindow({
                     {!awaitingChatHistory && chatScroll.showLatest && hasRuns && (
                       <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
                     )}
+                    <ConversationSelectionQuoteBar
+                      container={chatScroll.streamEl}
+                      disabled={awaitingChatHistory || !hasRuns || chatShareSelectMode}
+                      primaryAction={{
+                        label: tr("引用", "Quote"),
+                        shortcutKey: "L",
+                        onSelect: (quotedText) => {
+                          updateDraft((prev) => addAgentDraftQuote(prev, { text: quotedText }));
+                          requestAnimationFrame(() => {
+                            applyPrefillFocusToComposer(composerRef.current, chatDraftStore.getSnapshot().text.length);
+                          });
+                        },
+                      }}
+                    />
             </>
           );
 

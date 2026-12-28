@@ -2812,6 +2812,8 @@
   align-items: center;
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity 120ms ease;
 }
 

@@ -11,7 +11,7 @@ function readPartnerCreation(summary?: MatterSummary): PartnerCreationState | un
 // A plain creation request can ask for a card. Preserve structured chat commands and references.
 export function shouldStartPartnerCreation(draft: AgentDraft): boolean {
   return !draft.command && !draft.replyTo && !draft.task && !draft.skills?.length
-    && !draft.contextRefs?.length && !draft.attachments.length
+    && !draft.contextRefs?.length && !draft.quotes?.length && !draft.attachments.length
     && isExplicitPartnerCreationRequest(draft.text);
 }
 

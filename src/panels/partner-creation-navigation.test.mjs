@@ -14,7 +14,7 @@ test("only explicit, standalone creation commands request a card from chat", () 
   for (const text of ["帮我处理琐事", "帮我优化创建伙伴的页面", "请问怎么新建伙伴？", "不要帮我创建伙伴"]) {
     assert.equal(shouldStartPartnerCreation({ ...draft, text }), false, text);
   }
-  for (const extra of [{ command: {} }, { skills: [{}] }, { attachments: [{}] }, { contextRefs: [{}] }, { replyTo: {} }, { task: {} }]) {
+  for (const extra of [{ command: {} }, { skills: [{}] }, { attachments: [{}] }, { contextRefs: [{}] }, { quotes: [{}] }, { replyTo: {} }, { task: {} }]) {
     assert.equal(shouldStartPartnerCreation({ ...draft, ...extra }), false);
   }
 });

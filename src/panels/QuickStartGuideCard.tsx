@@ -580,6 +580,16 @@ function ShortcutsReferencePanel({
       renderKey: () => <KeyCombo combo={{ keys: ["$"] }} />,
     },
     {
+      id: "quote-selection",
+      label: tr("引用选中的对话内容", "Quote selected conversation text"),
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "L"] }} />,
+    },
+    {
+      id: "side-question",
+      label: tr("对选中内容发起侧边提问", "Side question on selection"),
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "E"] }} />,
+    },
+    {
       id: "send",
       label: tr("发送消息", "Send message"),
       renderKey: () => <KeyCombo combo={{ keys: [enter] }} />,
