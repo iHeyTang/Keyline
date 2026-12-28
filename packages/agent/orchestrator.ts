@@ -1803,7 +1803,9 @@ export class TeamOrchestrator {
     threadPage?: { before?: string };
     sourceTaskId?: string;
     reviewerAgentId: string;
+    callerProviderId?: string;
     reviewerProviderId?: string;
+    resolvedReviewerProviderId?: string;
     reasoningEffort?: ReasoningEffortLevel;
     requestedBy: "boss" | "agent";
     callerAgentId?: string;
@@ -1960,6 +1962,7 @@ export class TeamOrchestrator {
         },
       }, reviewTask.createdAt);
     } else {
+      const relayToProviderId = params.reviewerProviderId?.trim() || params.resolvedReviewerProviderId?.trim() || reviewer.runtimeProviderId;
       this.store.workspace.sendMail({
         channelId,
         taskId: reviewTask.id,
@@ -1973,11 +1976,14 @@ export class TeamOrchestrator {
         metadata: {
           matterRelay: true,
           relayIntent: "review",
+          contextMode: "clean",
           relayHop: relayHop ?? 1,
           relayMaxHops: waveState.maxHops,
           relayWaveId: waveState.waveId,
           ...(params.callerAgentId ? { relayFromAgentId: params.callerAgentId } : {}),
           relayToAgentId: reviewer.id,
+          ...(params.callerProviderId?.trim() ? { relayFromProviderId: params.callerProviderId.trim() } : {}),
+          ...(relayToProviderId ? { relayToProviderId } : {}),
           ...(params.sourceTaskId ? { sourceTaskId: params.sourceTaskId } : {}),
           wokenTaskId: reviewTask.id,
           freshContext: true,

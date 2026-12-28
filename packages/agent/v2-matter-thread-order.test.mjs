@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
+import { buildMatterAutonomousWorkModel } from "../../src/shared/matter-autonomous-work.ts";
+import { classifyMatterTimelineItem } from "../../src/shared/matter-thread-presentation.ts";
 import { buildRunExecutionTrace } from "./execution-trace.ts";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
@@ -916,4 +918,136 @@ test("same-millisecond parallel fan-out under running root stays stably ordered 
   store.saveAssistant(runB.id, runB.assistantId, "仓库 B 复核通过。");
   store.finish(runB.id, "completed");
   assert.deepEqual(getTurnOrder(), ["root", revA, revB]);
+});
+
+test("legacy relay mail with stale root sourceTaskId dispatched during a later follow-up still anchors between follow-up and woken review", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-legacy-relay-anchor-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  engine.tickBackground = () => ({ needsConnection: false });
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const agy = store.workspace.upsertProvider({
+    id: "rt:agy",
+    kind: "cli_process",
+    preset: "agy",
+    name: "Antigravity",
+    command: "agy",
+    available: true,
+  });
+  const codex = store.workspace.upsertProvider({
+    id: "rt:codex",
+    kind: "cli_process",
+    preset: "codex",
+    name: "Codex CLI",
+    command: "codex",
+    available: true,
+  });
+  const org = engine.handle("organization_upsert", { name: "Anchor", mission: "历史跨引擎复核排序" });
+  const lead = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", runtimeProviderId: agy.id });
+  const matter = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "滚动性能优化",
+    text: "首轮排查",
+    ownerAgentId: lead.id,
+    runtimeProviderId: agy.id,
+  });
+  const rootRun = store.begin({
+    requestId: "legacy-root",
+    text: matter.task.text,
+    channelId: matter.task.channelId,
+    agentId: lead.id,
+    connection: mockConn,
+  }, matter.task.text, matter.task.id);
+  store.saveAssistant(rootRun.id, rootRun.assistantId, "首轮排查完成。");
+  store.finish(rootRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(matter.task.id, "completed", "首轮排查完成。");
+
+  await pause(25);
+  engine.handle("matter_instruct", { taskId: matter.task.id, instruction: "修复并交给 Codex 复审" });
+  const followup = store.background.listFollowupsForMatter(matter.task.id).at(-1);
+  assert.ok(followup);
+  const fRun = store.begin({
+    requestId: "legacy-followup",
+    text: followup.text,
+    channelId: matter.task.channelId,
+    agentId: lead.id,
+    connection: mockConn,
+  }, followup.text, followup.id);
+
+  await pause(15);
+  // Simulate legacy bug: relay mail created mid-followup with `sourceTaskId` mistakenly set to the older root Matter ID.
+  const dispatched = engine.orchestrator.dispatchMatterHandoff({
+    channelId: matter.task.channelId,
+    rootTaskId: matter.task.id,
+    sourceTaskId: matter.task.id,
+    fromAgentId: lead.id,
+    toAgentId: lead.id,
+    fromProviderId: agy.id,
+    toProviderId: codex.id,
+    toModel: "gpt-6.3-astra",
+    intent: "review",
+    contextMode: "clean",
+    subject: "Round 4 Review",
+    summary: "请只读复审最新改动",
+    deferTick: true,
+  });
+  assert.ok(dispatched.wokenTaskId);
+
+  // Followup finishes AFTER dispatching the review mail
+  await pause(20);
+  store.saveAssistant(fRun.id, fRun.assistantId, "已完成整改并交由 Codex 复审。");
+  store.finish(fRun.id, "completed");
+  engine.orchestrator.onTaskRunFinished(followup.id, "completed", "已完成整改并交由 Codex 复审。");
+
+  const xray = store.getMatterXray(matter.task.id);
+  const model = buildMatterThreadModel({
+    matter: xray.matter,
+    timeline: xray.timeline,
+    rootRunSummary: xray.runsByTask[matter.task.id],
+    runsByTask: xray.runsByTask,
+  });
+  const ids = model.entries
+    .filter((e) => e.kind === "timeline" && (
+      (e.item.kind === "followup" && e.item.taskId === followup.id)
+      || (e.item.kind === "mail" && e.item.subKind === "review_request")
+      || (e.item.kind === "subtask_event" && e.item.taskId === dispatched.wokenTaskId)
+    ))
+    .map((e) => `${e.item.kind}:${e.item.subKind}`);
+  assert.deepEqual(ids, [
+    "followup:followup_completed",
+    "mail:review_request",
+    "subtask_event:review_queued",
+  ]);
+
+  // Verify the full UI timeline model folds the relay mail and unifies followup + review into ONE timeline group
+  const presentations = new Map();
+  const presCtx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline: xray.timeline };
+  for (const entry of model.entries) {
+    if (entry.kind === "timeline") {
+      presentations.set(entry.item.id, classifyMatterTimelineItem(entry.item, presCtx));
+    }
+  }
+  const autoModel = buildMatterAutonomousWorkModel({
+    matter: xray.matter,
+    entries: model.entries,
+    presentations,
+    runsByTask: xray.runsByTask,
+    rootRunSummary: xray.runsByTask[matter.task.id],
+  });
+  assert.equal(autoModel.groups.length, 1);
+  assert.equal(autoModel.groups[0].hasEngineSwitch, true);
+  assert.deepEqual(autoModel.groups[0].taskIds, [followup.id, dispatched.wokenTaskId]);
+  assert.equal(autoModel.groups[0].rounds[0].runtimeProviderId, agy.id);
+  assert.equal(autoModel.groups[0].rounds[1].runtimeProviderId, codex.id);
+  assert.equal(autoModel.groups[0].rounds[1].runtimeModel, "gpt-6.3-astra");
+  assert.equal(autoModel.groups[0].rounds[1].wokenBy?.kind, "engine_handoff");
+  const reviewMailEntry = model.entries.find((e) => e.kind === "timeline" && e.item.kind === "mail" && e.item.subKind === "review_request");
+  assert.ok(reviewMailEntry && autoModel.foldedTriggerEntryIds.has(reviewMailEntry.id));
 });

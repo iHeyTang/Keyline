@@ -11941,7 +11941,8 @@ export class AgentEngine {
     }
 
     const callerTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
-    const callerProviderId = callerTask?.runtimeProviderId
+    const callerProviderId = grant.runtimeProviderId
+      || callerTask?.runtimeProviderId
       || grant.agent.runtimeProviderId
       || availableProviders[0]?.id;
     const sameAgentAsCaller = reviewerAgent.id === grant.agentId;
@@ -11955,7 +11956,9 @@ export class AgentEngine {
         rootTaskId: grant.rootTaskId,
         ...(grant.taskId ? { sourceTaskId: grant.taskId } : {}),
         reviewerAgentId: reviewerAgent.id,
+        ...(callerProviderId ? { callerProviderId } : {}),
         ...(input.reviewerProviderId && reviewerProvider ? { reviewerProviderId: reviewerProvider.id } : {}),
+        ...(reviewerProvider ? { resolvedReviewerProviderId: reviewerProvider.id } : {}),
         requestedBy: "agent",
         callerAgentId: grant.agentId,
         ...(input.returnToAgentId ? { returnToAgentId: input.returnToAgentId } : {}),

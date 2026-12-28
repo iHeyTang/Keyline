@@ -14,6 +14,7 @@ import {
   formatRunElapsedDuration,
   summarizeExecutionTrace,
 } from "../../packages/agent/execution-trace.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { useI18n } from "../shared/i18n";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
@@ -21,11 +22,13 @@ import {
   buildAutonomousWorkHeadline,
   formatAutonomousDurationLabel,
   formatAutonomousRoundTime,
+  isEngineRelayTriggerKind,
   type AutonomousRoundPlacement,
   type AutonomousRoundTrigger,
 } from "../shared/matter-autonomous-work";
 import type { MatterRunTraceSegment } from "../shared/matter-thread-order";
 import { mergeWikiUpdateReceipts, type WikiUpdateReceipt } from "../shared/matter-thread-receipts";
+import { formatCompactModelLabel } from "../shared/runtime-inheritance";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { AgentArtifactList, type AgentArtifactFile } from "./AgentArtifactPreview";
 import type { ToolImageTarget } from "./agent-image";
@@ -33,11 +36,26 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { InlineTurnWikiReceipts } from "./MatterThreadReceiptRow";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import type { CliLogEntry } from "./PaperclipViews";
-import { PartnerAvatar } from "./PartnerAvatar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
 import { TurnDetailsButton } from "./TurnDetailsButton";
+import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
+
+function formatStepEngineLabel(
+  provider?: RuntimeProviderRecord,
+  modelId?: string,
+): string {
+  const engineName = provider
+    ? (findRuntimeCatalogEntry(provider)?.shortName ?? provider.name)
+    : "";
+  const compactModel = modelId ? formatCompactModelLabel(modelId) : "";
+  if (compactModel && engineName && !compactModel.toLowerCase().includes(engineName.toLowerCase())) {
+    return `${engineName} · ${compactModel}`;
+  }
+  return compactModel || engineName;
+}
 
 export interface AutonomousWorkStepRowProps {
   placement: AutonomousRoundPlacement;
@@ -167,6 +185,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const { tr } = useI18n();
   const { group, round, role } = placement;
   const [outcomeDetailOpen, setOutcomeDetailOpen] = useState(false);
+  const [relayDetailOpen, setRelayDetailOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const showPartnerHeader = (!collapsed && role === "head") || (collapsed && role === "tail");
@@ -350,6 +369,28 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const roundApprovals = showTimelineStep ? entryApprovalsById.get(round.entry.id) : undefined;
   const roundTime = showTimelineStep ? formatAutonomousRoundTime(round, { nowMs }) : "";
   const outcomeTrigger = round.outcomeTrigger;
+  const relayTrigger = round.wokenBy && isEngineRelayTriggerKind(round.wokenBy.kind)
+    ? round.wokenBy
+    : undefined;
+  const stepProvider = group.hasEngineSwitch
+    ? resolveTurnProvider(
+        round.runtimeProviderId ?? round.runSummary?.runtimeProviderId ?? round.relay?.toProviderId,
+        providersById,
+        displayAgent,
+        ownerProvider ?? undefined,
+      )
+    : undefined;
+  const stepModelId = round.runtimeModel ?? round.runSummary?.runtimeModel ?? round.relay?.toModel;
+  const stepEngineLabel = group.hasEngineSwitch ? formatStepEngineLabel(stepProvider, stepModelId) : "";
+  const isCleanContextStep = Boolean(
+    round.relay?.contextMode === "clean" || round.runSummary?.sessionMode === "clean",
+  );
+  const tailProvider = resolveTurnProvider(
+    tail.runtimeProviderId ?? tail.runSummary?.runtimeProviderId ?? tail.relay?.toProviderId,
+    providersById,
+    displayAgent,
+    ownerProvider ?? undefined,
+  );
   const waitingTag = isTailRow && isWaitingPhase
     ? (group.activeCommands.length === 1
         ? tr("后台运行中 · {label}", "Running · {label}", { label: group.activeCommands[0]!.label })
@@ -364,6 +405,24 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const stepHeaderLeading = (
     <>
       {roundTime && <time className="pp-autowork-step-time">{roundTime}</time>}
+      {group.hasEngineSwitch && stepEngineLabel && (
+        <span className="pp-autowork-engine-pill" title={stepEngineLabel}>
+          {stepProvider && <RuntimeEngineIcon provider={stepProvider} size={11} />}
+          <span>{stepEngineLabel}</span>
+        </span>
+      )}
+      {relayTrigger && (
+        <StepOutcomeTriggerChip
+          trigger={relayTrigger}
+          detailOpen={relayDetailOpen}
+          onToggleDetail={() => setRelayDetailOpen((open) => !open)}
+        />
+      )}
+      {isCleanContextStep && (
+        <span className="pp-autowork-step-tag" data-tone="muted">
+          {tr("干净上下文", "Clean context")}
+        </span>
+      )}
       {outcomeTrigger && (
         <StepOutcomeTriggerChip
           trigger={outcomeTrigger}
@@ -402,14 +461,21 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           data-open={!collapsed || undefined}
           data-running={isInProgress || undefined}
         >
-          <PartnerAvatar
+          <TurnAvatarWithEngine
             agent={displayAgent}
             size="md"
             animated={isInProgress}
             scene={scene}
             fallbackLabel="PM"
+            matterRun={tail.runSummary}
+            status={isRunningPhase ? "running" : isTailFailed ? "failed" : isTailStopped ? "stopped" : isTailInterrupted ? "interrupted" : "completed"}
+            startedAt={tail.runSummary?.startedAt ?? tail.startedAt}
+            provider={tailProvider}
+            modelId={tail.runtimeModel ?? tail.runSummary?.runtimeModel}
+            reasoningEffort={tail.runSummary?.reasoningEffort}
+            providers={runtimeProviders}
           />
-          <strong className="pp-assistant-name">{agentName}</strong>
+          {isInterveningAgent && <strong className="pp-assistant-name">{agentName}</strong>}
           {incompletePill && (
             <span className="pp-handoff-kind-pill" data-tone={incompletePill.tone}>
               {incompletePill.label}
@@ -494,9 +560,19 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
             ) : (
               <div className="pp-autowork-step-head">
                 {stepHeaderLeading}
-                {isTailRow && isRunningPhase && round.status === "queued" && (
-                  <span className="pp-autowork-step-status">{tr("排队等待续跑…", "Queued to resume…")}</span>
+                {isTailRow && isRunningPhase && (
+                  <span className="pp-autowork-step-status">
+                    {round.status === "queued"
+                      ? (relayTrigger ? tr("排队等待开始…", "Queued to start…") : tr("排队等待续跑…", "Queued to resume…"))
+                      : (isCleanContextStep ? tr("正在独立上下文中执行…", "Running in isolated context…") : tr("正在推进…", "Working…"))}
+                  </span>
                 )}
+              </div>
+            )}
+
+            {relayTrigger && relayDetailOpen && relayTrigger.detail && (
+              <div className="pp-autowork-wake-detail" role="region" aria-label={tr("交接说明", "Handoff brief")}>
+                <div>{relayTrigger.detail}</div>
               </div>
             )}
 

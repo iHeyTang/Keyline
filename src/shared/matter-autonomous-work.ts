@@ -30,7 +30,25 @@ export type AutonomousTriggerKind =
   | "auto_resume_dependency"
   | "auto_resume_schedule"
   | "signal_flow_wake"
-  | "silent_continuity_advance";
+  | "silent_continuity_advance"
+  | "engine_handoff"
+  | "engine_return";
+
+export function isEngineRelayTriggerKind(kind: AutonomousTriggerKind): boolean {
+  return kind === "engine_handoff" || kind === "engine_return";
+}
+
+export interface AutonomousRoundRelayMeta {
+  intent?: "collaborate" | "review" | "revision" | "report_back";
+  contextMode?: "clean" | "continue";
+  fromProviderId?: string;
+  toProviderId?: string;
+  toModel?: string;
+  returnToProviderId?: string;
+  autoReturn?: boolean;
+  isReview?: boolean;
+  isIndependentReview?: boolean;
+}
 
 export type AutonomousWorkPhase =
   | "running"
@@ -82,6 +100,12 @@ export interface AutonomousWorkRound {
   outcomeTrigger?: AutonomousRoundTrigger;
   /** Quiet runtime continuity notices (e.g. restart/failover) absorbed right before this round. */
   continuityNotices: SystemNoticeItem[];
+  /** Resolved runtime provider ID for this round when recorded on run summary or relay metadata. */
+  runtimeProviderId?: string;
+  /** Resolved runtime model ID for this round when recorded on run summary or relay metadata. */
+  runtimeModel?: string;
+  /** Cross-engine or clean-context relay metadata when this round is a handed-off / review step. */
+  relay?: AutonomousRoundRelayMeta;
 }
 
 export interface MatterAutonomousWorkGroup {
@@ -95,6 +119,8 @@ export interface MatterAutonomousWorkGroup {
   agentId: string;
   phase: AutonomousWorkPhase;
   rounds: AutonomousWorkRound[];
+  /** True when the chain spans an engine/model handoff, clean-context relay, or multiple runtimes. */
+  hasEngineSwitch: boolean;
   /** Entry IDs of absorbed wake triggers and continuity notices (always omitted as standalone rows). */
   foldedTriggerEntryIds: Set<string>;
   /** All entry IDs absorbed when the group is collapsed (prior rounds + wake triggers + continuity notices). */
@@ -213,9 +239,20 @@ function truncateText(text: string, maxLen: number): string {
 /**
  * Returns the autonomous resume trigger kind if a timeline item is a system-generated
  * self-continuation trigger (background command completion, async wakeup watch hit,
- * dependency/schedule auto-resume, or signal flow wake).
+ * dependency/schedule auto-resume, signal flow wake, silent continuity advance, or a
+ * same-partner cross-engine / fresh-context handoff or auto-return relay).
  */
 export function detectAutonomousTriggerKind(ev: MatterTimelineItem): AutonomousTriggerKind | null {
+  if (
+    ev.kind === "mail"
+    && (ev.subKind === "handoff" || ev.subKind === "review_request")
+    && ev.metadata?.matterRelay === true
+    && (!ev.fromAgentId || !ev.toAgentId || ev.fromAgentId === ev.toAgentId)
+  ) {
+    const relayIntent = asTrimmedString(ev.metadata?.relayIntent);
+    const isReturn = ev.metadata?.autoReturn === true || relayIntent === "report_back";
+    return isReturn ? "engine_return" : "engine_handoff";
+  }
   if (ev.kind !== "mail" || ev.subKind !== "boss_instruction") return null;
   if (ev.metadata?.approvalId) return null;
   const triggerKind = asTrimmedString(ev.metadata?.triggerKind);
@@ -385,6 +422,26 @@ export function formatAutonomousTriggerShortLabel(
       : tr("自动衔接", "Auto-continued");
   }
 
+  if (kind === "engine_return") {
+    return tr("交回续跑", "Returned to main");
+  }
+
+  if (kind === "engine_handoff") {
+    const relayIntent = asTrimmedString(meta?.relayIntent);
+    const isReview = ev.subKind === "review_request"
+      || relayIntent === "review"
+      || meta?.independentReview === true;
+    if (isReview) {
+      return (meta?.independentReview === true || meta?.contextMode === "clean" || meta?.freshContext === true)
+        ? tr("独立复核", "Independent review")
+        : tr("复核", "Review");
+    }
+    if (relayIntent === "revision") {
+      return tr("接力修改", "Revision handoff");
+    }
+    return tr("引擎接力", "Engine handoff");
+  }
+
   return tr("订阅信号触发", "Signal wake");
 }
 
@@ -425,6 +482,75 @@ interface LeadTurnDescriptor {
   artifactIds: string[];
   runSummary?: MatterRunSummary;
   error?: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
+  relay?: AutonomousRoundRelayMeta;
+  /** True for `subtask_event` rounds (only join an existing chain via a matching relay trigger). */
+  isSubtaskRelayCandidate?: boolean;
+}
+
+function extractRelayMetaFromRecord(
+  meta: Record<string, unknown> | undefined,
+  opts?: { isReview?: boolean; sessionMode?: MatterRunSummary["sessionMode"] },
+): AutonomousRoundRelayMeta | undefined {
+  if (!meta && !opts?.isReview && opts?.sessionMode !== "clean") return undefined;
+  const rawIntent = asTrimmedString(meta?.relayIntent);
+  const intent = (
+    rawIntent === "collaborate"
+    || rawIntent === "review"
+    || rawIntent === "revision"
+    || rawIntent === "report_back"
+  ) ? rawIntent : undefined;
+  const rawContext = meta?.contextMode === "clean" || meta?.contextMode === "continue"
+    ? meta.contextMode
+    : (meta?.freshContext === true || opts?.sessionMode === "clean" ? "clean" : undefined);
+  const fromProviderId = asTrimmedString(meta?.relayFromProviderId);
+  const toProviderId = asTrimmedString(meta?.relayToProviderId) ?? asTrimmedString(meta?.reviewerProviderId);
+  const toModel = asTrimmedString(meta?.relayToModel);
+  const returnToProviderId = asTrimmedString(meta?.returnToProviderId);
+  const autoReturn = meta?.autoReturn === true ? true : undefined;
+  const isIndependentReview = meta?.independentReview === true ? true : undefined;
+  const isReview = (opts?.isReview || intent === "review" || isIndependentReview) ? true : undefined;
+  if (
+    !intent
+    && !rawContext
+    && !fromProviderId
+    && !toProviderId
+    && !toModel
+    && !returnToProviderId
+    && !autoReturn
+    && !isReview
+  ) {
+    return undefined;
+  }
+  return {
+    ...(intent ? { intent } : {}),
+    ...(rawContext ? { contextMode: rawContext } : {}),
+    ...(fromProviderId ? { fromProviderId } : {}),
+    ...(toProviderId ? { toProviderId } : {}),
+    ...(toModel ? { toModel } : {}),
+    ...(returnToProviderId ? { returnToProviderId } : {}),
+    ...(autoReturn ? { autoReturn: true } : {}),
+    ...(isReview ? { isReview: true } : {}),
+    ...(isIndependentReview ? { isIndependentReview: true } : {}),
+  };
+}
+
+function mergeRelayMeta(
+  base: AutonomousRoundRelayMeta | undefined,
+  fromTrigger: AutonomousRoundRelayMeta | undefined,
+): AutonomousRoundRelayMeta | undefined {
+  if (!base && !fromTrigger) return undefined;
+  return {
+    ...(fromTrigger ?? {}),
+    ...(base ?? {}),
+    ...(base?.contextMode || fromTrigger?.contextMode
+      ? { contextMode: base?.contextMode ?? fromTrigger?.contextMode }
+      : {}),
+    ...(base?.isReview || fromTrigger?.isReview ? { isReview: true } : {}),
+    ...(base?.isIndependentReview || fromTrigger?.isIndependentReview ? { isIndependentReview: true } : {}),
+    ...(base?.autoReturn || fromTrigger?.autoReturn ? { autoReturn: true } : {}),
+  };
 }
 
 function extractLeadTurnDescriptor(params: {
@@ -443,6 +569,8 @@ function extractLeadTurnDescriptor(params: {
     const artifactIds = entry.kind === "root_report"
       ? (matter.task.result?.artifacts ?? []).map((a) => a.id)
       : [];
+    const runtimeProviderId = runSummary?.runtimeProviderId ?? matter.task.runtimeProviderId ?? undefined;
+    const runtimeModel = runSummary?.runtimeModel ?? matter.task.runtimeModel ?? undefined;
     return {
       entry,
       entryIndex,
@@ -455,6 +583,8 @@ function extractLeadTurnDescriptor(params: {
       artifactIds,
       runSummary,
       error: matter.task.error ?? runSummary?.error,
+      ...(runtimeProviderId ? { runtimeProviderId } : {}),
+      ...(runtimeModel ? { runtimeModel } : {}),
     };
   }
   if (entry.kind === "timeline" && entry.item.kind === "followup" && entry.item.taskId) {
@@ -465,6 +595,9 @@ function extractLeadTurnDescriptor(params: {
     const runSummary = runsByTask[taskId];
     const displayAt = asNumber(ev.metadata?.displayAt) ?? ev.at;
     const startedAt = runSummary?.startedAt ?? asNumber(ev.metadata?.createdAt) ?? displayAt;
+    const runtimeProviderId = runSummary?.runtimeProviderId ?? asTrimmedString(ev.metadata?.relayToProviderId);
+    const runtimeModel = runSummary?.runtimeModel ?? asTrimmedString(ev.metadata?.relayToModel);
+    const relay = extractRelayMetaFromRecord(ev.metadata, { sessionMode: runSummary?.sessionMode });
     return {
       entry,
       entryIndex,
@@ -477,6 +610,49 @@ function extractLeadTurnDescriptor(params: {
       artifactIds: ev.artifactIds ? [...ev.artifactIds] : [],
       runSummary,
       error: asTrimmedString(ev.metadata?.error) ?? runSummary?.error,
+      ...(runtimeProviderId ? { runtimeProviderId } : {}),
+      ...(runtimeModel ? { runtimeModel } : {}),
+      ...(relay ? { relay } : {}),
+    };
+  }
+  if (entry.kind === "timeline" && entry.item.kind === "subtask_event" && entry.item.taskId) {
+    const pres = presentations.get(entry.item.id);
+    if (pres && pres.kind !== "agent_message") return null;
+    const ev = entry.item;
+    const taskId = ev.taskId!;
+    const runSummary = runsByTask[taskId];
+    const displayAt = asNumber(ev.metadata?.displayAt) ?? ev.at;
+    const startedAt = runSummary?.startedAt ?? asNumber(ev.metadata?.createdAt) ?? displayAt;
+    const rawStatus = asTrimmedString(ev.metadata?.status)
+      ?? (ev.subKind.startsWith("review_") ? ev.subKind.slice("review_".length) : ev.subKind);
+    const status: BackgroundTask["status"] = (
+      rawStatus === "queued"
+      || rawStatus === "running"
+      || rawStatus === "completed"
+      || rawStatus === "failed"
+      || rawStatus === "stopped"
+      || rawStatus === "interrupted"
+    ) ? rawStatus : "completed";
+    const isReview = ev.metadata?.taskKind === "review" || ev.subKind.startsWith("review_");
+    const runtimeProviderId = runSummary?.runtimeProviderId ?? asTrimmedString(ev.metadata?.relayToProviderId);
+    const runtimeModel = runSummary?.runtimeModel ?? asTrimmedString(ev.metadata?.relayToModel);
+    const relay = extractRelayMetaFromRecord(ev.metadata, { isReview, sessionMode: runSummary?.sessionMode });
+    return {
+      entry,
+      entryIndex,
+      taskId,
+      agentId: ev.fromAgentId ?? runSummary?.agentId ?? matter.ownerAgentId,
+      status,
+      body: (ev.body ?? "").trim(),
+      startedAt,
+      at: displayAt,
+      artifactIds: ev.artifactIds ? [...ev.artifactIds] : [],
+      runSummary,
+      error: asTrimmedString(ev.metadata?.error) ?? runSummary?.error,
+      ...(runtimeProviderId ? { runtimeProviderId } : {}),
+      ...(runtimeModel ? { runtimeModel } : {}),
+      ...(relay ? { relay } : {}),
+      isSubtaskRelayCandidate: true,
     };
   }
   return null;
@@ -556,26 +732,39 @@ export function buildMatterAutonomousWorkModel(params: {
     roundNumber: number,
     wokenBy?: AutonomousRoundTrigger,
     continuityNotices: SystemNoticeItem[] = [],
-  ): AutonomousWorkRound => ({
-    roundNumber,
-    entry: desc.entry,
-    entryIndex: desc.entryIndex,
-    taskId: desc.taskId,
-    agentId: desc.agentId,
-    status: desc.status,
-    body: desc.body,
-    previewText: formatAutonomousRoundPreview(desc.body),
-    startedAt: desc.startedAt,
-    at: desc.at,
-    artifactIds: desc.artifactIds,
-    runSummary: desc.runSummary,
-    durationMs: resolveRoundDurationMs(desc.runSummary, nowMs),
-    tokens: resolveRoundTokens(desc.runSummary),
-    costUsd: resolveRoundCostUsd(desc.runSummary),
-    ...(desc.error ? { error: desc.error } : {}),
-    ...(wokenBy ? { wokenBy } : {}),
-    continuityNotices,
-  });
+  ): AutonomousWorkRound => {
+    const triggerRelayMeta = wokenBy && isEngineRelayTriggerKind(wokenBy.kind)
+      ? extractRelayMetaFromRecord(wokenBy.item.metadata, {
+          isReview: wokenBy.item.subKind === "review_request",
+        })
+      : undefined;
+    const relay = mergeRelayMeta(desc.relay, triggerRelayMeta);
+    const runtimeProviderId = desc.runtimeProviderId ?? relay?.toProviderId;
+    const runtimeModel = desc.runtimeModel ?? relay?.toModel;
+    return {
+      roundNumber,
+      entry: desc.entry,
+      entryIndex: desc.entryIndex,
+      taskId: desc.taskId,
+      agentId: desc.agentId,
+      status: desc.status,
+      body: desc.body,
+      previewText: formatAutonomousRoundPreview(desc.body),
+      startedAt: desc.startedAt,
+      at: desc.at,
+      artifactIds: desc.artifactIds,
+      runSummary: desc.runSummary,
+      durationMs: resolveRoundDurationMs(desc.runSummary, nowMs),
+      tokens: resolveRoundTokens(desc.runSummary),
+      costUsd: resolveRoundCostUsd(desc.runSummary),
+      ...(desc.error ? { error: desc.error } : {}),
+      ...(wokenBy ? { wokenBy } : {}),
+      continuityNotices,
+      ...(runtimeProviderId ? { runtimeProviderId } : {}),
+      ...(runtimeModel ? { runtimeModel } : {}),
+      ...(relay ? { relay } : {}),
+    };
+  };
 
   const flushChain = () => {
     if (!current) {
@@ -699,6 +888,32 @@ export function buildMatterAutonomousWorkModel(params: {
       }
     }
 
+    // Backfill earlier round's provider from a following cross-engine relay's `fromProviderId`
+    // when the earlier run summary did not explicitly hydrate `runtimeProviderId`.
+    for (let i = 0; i < rounds.length - 1; i += 1) {
+      const cur = rounds[i]!;
+      const next = rounds[i + 1]!;
+      if (!cur.runtimeProviderId && next.relay?.fromProviderId) {
+        cur.runtimeProviderId = next.relay.fromProviderId;
+      }
+    }
+
+    const distinctProviders = new Set<string>();
+    const distinctModels = new Set<string>();
+    let hasRelayStep = false;
+    for (const r of rounds) {
+      if (r.runtimeProviderId) distinctProviders.add(r.runtimeProviderId);
+      if (r.runtimeModel) distinctModels.add(r.runtimeModel);
+      if (
+        (r.wokenBy && isEngineRelayTriggerKind(r.wokenBy.kind))
+        || r.relay?.contextMode === "clean"
+        || Boolean(r.relay?.returnToProviderId)
+      ) {
+        hasRelayStep = true;
+      }
+    }
+    const hasEngineSwitch = hasRelayStep || distinctProviders.size > 1 || distinctModels.size > 1;
+
     const group: MatterAutonomousWorkGroup = {
       id: `autowork:${tail.taskId}`,
       tailTaskId: tail.taskId,
@@ -707,6 +922,7 @@ export function buildMatterAutonomousWorkModel(params: {
       agentId: chain.agentId,
       phase,
       rounds,
+      hasEngineSwitch,
       foldedTriggerEntryIds: groupFoldedTriggers,
       foldedEntryIds: groupFolded,
       taskIds: rounds.map((r) => r.taskId),
@@ -741,30 +957,56 @@ export function buildMatterAutonomousWorkModel(params: {
       const pres = presentations.get(entry.item.id);
       const triggerKind = detectAutonomousTriggerKind(entry.item);
       if (triggerKind) {
-        // Note: paired `silent_continuity_advance` mails are classified as `hidden` by
-        // `classifyMatterTimelineItem`, so detect autonomous triggers before skipping hidden items.
+        // Note: paired `silent_continuity_advance` and delegated cross-engine relay mails may be
+        // classified as `hidden` by `classifyMatterTimelineItem`, so detect autonomous triggers
+        // before skipping hidden items.
         const noticePres = pres?.kind === "system_notice" ? pres : undefined;
+        const isRelay = isEngineRelayTriggerKind(triggerKind);
         const metaTriggerLabel = asTrimmedString(entry.item.metadata?.triggerLabel);
-        const fullLabel = noticePres?.label || metaTriggerLabel || entry.item.title || tr("已自动续跑", "Auto-resumed");
+        const fullLabel = noticePres?.label
+          || metaTriggerLabel
+          || (isRelay ? formatAutonomousTriggerShortLabel(entry.item, triggerKind, entry.item.title || "") : entry.item.title)
+          || tr("已自动续跑", "Auto-resumed");
+        const relayDetail = isRelay
+          ? (() => {
+              const titleText = entry.item.title?.trim() ?? "";
+              const bodyText = entry.item.body?.trim() ?? "";
+              const nextActionText = asTrimmedString(entry.item.metadata?.nextAction) ?? "";
+              const parts: string[] = [];
+              if (titleText && !titleText.startsWith("邀请「")) parts.push(titleText);
+              if (bodyText && bodyText !== titleText) parts.push(bodyText);
+              if (nextActionText && !bodyText.includes(nextActionText)) parts.push(nextActionText);
+              return parts.length > 0 ? parts.join("\n\n") : undefined;
+            })()
+          : undefined;
         const detail = noticePres?.detail
+          || relayDetail
           || asTrimmedString(entry.item.metadata?.continuityReason)
           || asTrimmedString(entry.item.body);
         const entityLabel = extractTriggerEntityLabel(entry.item, triggerKind, fullLabel);
         const commandPreview = extractTriggerCommandPreview(entry.item, triggerKind);
+        const defaultTone: SystemNoticeTone = triggerKind === "silent_continuity_advance"
+          ? "muted"
+          : triggerKind === "engine_return"
+            ? "ready"
+            : "accent";
         const trigger: AutonomousRoundTrigger = {
           entryId: entry.id,
           item: entry.item,
           kind: triggerKind,
           shortLabel: formatAutonomousTriggerShortLabel(entry.item, triggerKind, fullLabel),
           fullLabel,
-          tone: noticePres?.tone ?? (triggerKind === "silent_continuity_advance" ? "muted" : "accent"),
+          tone: isRelay ? defaultTone : (noticePres?.tone ?? defaultTone),
           ...(detail ? { detail } : {}),
           ...(commandPreview ? { commandPreview } : {}),
           ...(entityLabel ? { label: entityLabel } : {}),
-          at: noticePres?.displayAt ?? entry.at,
-          followupTaskId: asTrimmedString(entry.item.metadata?.followupTaskId),
+          at: noticePres?.displayAt ?? asNumber(entry.item.metadata?.displayAt) ?? entry.at,
+          followupTaskId: asTrimmedString(entry.item.metadata?.followupTaskId)
+            ?? asTrimmedString(entry.item.metadata?.wokenTaskId)
+            ?? asTrimmedString(entry.item.metadata?.reviewTaskId),
           asyncSourceTaskId: asTrimmedString(entry.item.metadata?.asyncSourceTaskId)
-            ?? asTrimmedString(entry.item.metadata?.supersededTaskId),
+            ?? asTrimmedString(entry.item.metadata?.supersededTaskId)
+            ?? asTrimmedString(entry.item.metadata?.sourceTaskId),
         };
         if (current) {
           pendingTriggers.push({ trigger });
@@ -797,10 +1039,17 @@ export function buildMatterAutonomousWorkModel(params: {
 
     if (lead) {
       if (current && lead.agentId === current.agentId && pendingTriggers.length > 0 && entry.kind === "timeline") {
-        // Match explicit `followupTaskId` first; fall back to the earliest unlinked trigger.
-        let matchIdx = pendingTriggers.findIndex((pt) => pt.trigger.followupTaskId === lead.taskId);
+        // Subtask/review turns only match relay triggers (`engine_handoff` / `engine_return`);
+        // followup turns match non-relay triggers or an explicitly linked relay trigger.
+        const isCompatibleTrigger = (pt: PendingTriggerRecord) => (
+          lead.isSubtaskRelayCandidate
+            ? isEngineRelayTriggerKind(pt.trigger.kind)
+            : (!isEngineRelayTriggerKind(pt.trigger.kind) || pt.trigger.followupTaskId === lead.taskId)
+        );
+        // Match explicit `followupTaskId` / `wokenTaskId` first; fall back to the earliest unlinked compatible trigger.
+        let matchIdx = pendingTriggers.findIndex((pt) => isCompatibleTrigger(pt) && pt.trigger.followupTaskId === lead.taskId);
         if (matchIdx < 0) {
-          matchIdx = pendingTriggers.findIndex((pt) => !pt.trigger.followupTaskId);
+          matchIdx = pendingTriggers.findIndex((pt) => isCompatibleTrigger(pt) && !pt.trigger.followupTaskId);
         }
         if (matchIdx >= 0) {
           const matched = pendingTriggers.splice(matchIdx, 1)[0]!;
@@ -810,13 +1059,17 @@ export function buildMatterAutonomousWorkModel(params: {
           current.absorbedEntryIds.add(matched.trigger.entryId);
           for (const c of continuity) current.absorbedEntryIds.add(c.entryId);
 
-          const prevRound = current.rounds[current.rounds.length - 1]!;
-          const sourceRound = matched.trigger.asyncSourceTaskId
-            ? current.rounds.find((r) => r.taskId === matched.trigger.asyncSourceTaskId)
-            : undefined;
-          const targetOutcomeRound = sourceRound && !sourceRound.outcomeTrigger ? sourceRound : prevRound;
-          if (!targetOutcomeRound.outcomeTrigger) {
-            targetOutcomeRound.outcomeTrigger = matched.trigger;
+          // Async / continuity triggers annotate the prior round that waited on them (`outcomeTrigger`);
+          // engine relay triggers belong on the newly woken round (`wokenBy` + engine badge) to avoid duplication.
+          if (!isEngineRelayTriggerKind(matched.trigger.kind)) {
+            const prevRound = current.rounds[current.rounds.length - 1]!;
+            const sourceRound = matched.trigger.asyncSourceTaskId
+              ? current.rounds.find((r) => r.taskId === matched.trigger.asyncSourceTaskId)
+              : undefined;
+            const targetOutcomeRound = sourceRound && !sourceRound.outcomeTrigger ? sourceRound : prevRound;
+            if (!targetOutcomeRound.outcomeTrigger) {
+              targetOutcomeRound.outcomeTrigger = matched.trigger;
+            }
           }
 
           current.rounds.push(
@@ -1021,12 +1274,18 @@ export function buildAutonomousWorkHeadline(
         tone: "running",
       };
     }
+    const tail = group.rounds[n - 1]!;
+    const relayFocus = tail.wokenBy && isEngineRelayTriggerKind(tail.wokenBy.kind)
+      ? tail.wokenBy.shortLabel
+      : undefined;
     const stepLead = planInfo.totalCount > 0 && planInfo.stepFraction
       ? tr("第 {frac} 步", "Step {frac}", { frac: planInfo.stepFraction })
       : undefined;
     const focusLabel = liveStep
       ? truncateText(liveStep, 40)
-      : (planInfo.activeTitle ? truncateText(planInfo.activeTitle, 36) : undefined);
+      : (planInfo.activeTitle
+        ? truncateText(planInfo.activeTitle, 36)
+        : relayFocus);
     const secondaryParts = [
       stepLead,
       focusLabel,
@@ -1094,7 +1353,7 @@ export function buildAutonomousWorkHeadline(
   const secondaryParts = [
     planInfo.totalCount > 0
       ? tr("完成 {done}/{total} 步", "{done}/{total} steps", { done: planInfo.completedCount, total: planInfo.totalCount })
-      : undefined,
+      : (group.hasEngineSwitch ? tr("{n} 步", "{n} steps", { n }) : undefined),
     durationLabel ? tr("耗时 {duration}", "{duration}", { duration: durationLabel }) : undefined,
     usageLabel,
   ].filter(Boolean);

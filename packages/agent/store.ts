@@ -3513,7 +3513,7 @@ export class AgentStore {
         },
       });
     }
-    const completedLeadTurnWindows: { startedAt: number; endedAt: number }[] = [];
+    const completedLeadTurnWindows: { taskId: string; startedAt: number; endedAt: number }[] = [];
     const completedTurnEndByTaskId = new Map<string, number>();
     if (matter.task.status !== "queued" && matter.task.status !== "running") {
       const rootSummaryRun = runsByTask[matter.task.id];
@@ -3522,6 +3522,7 @@ export class AgentStore {
         ?? rootSummaryRun?.updatedAt
         ?? matter.task.updatedAt;
       completedLeadTurnWindows.push({
+        taskId: matter.task.id,
         startedAt: Math.min(matter.task.createdAt, rootSummaryRun?.startedAt ?? matter.task.createdAt),
         endedAt: rootEnd,
       });
@@ -3532,6 +3533,7 @@ export class AgentStore {
       const fSummaryRun = runsByTask[f.id];
       const fEnd = f.finishedAt ?? fSummaryRun?.updatedAt ?? f.updatedAt;
       completedLeadTurnWindows.push({
+        taskId: f.id,
         startedAt: Math.min(f.createdAt, fSummaryRun?.startedAt ?? f.createdAt),
         endedAt: fEnd,
       });
@@ -3606,9 +3608,16 @@ export class AgentStore {
         if (senderAt !== undefined && anchorAt <= senderAt) {
           anchorAt = senderAt + 1;
         }
-      } else {
+      }
+      // Fallback for legacy/misattributed relay mails (no `sourceTaskId`, or `sourceTaskId` recorded
+      // as the root Matter ID when dispatched during a later follow-up turn): anchor after the
+      // completed lead turn whose execution window actually emitted this mail.
+      if (!sourceTaskId || sourceTaskId === rootTask.id) {
         for (const win of completedLeadTurnWindows) {
-          if (m.createdAt >= win.startedAt - 1_000 && m.createdAt <= win.endedAt + 1_000 && anchorAt <= win.endedAt) {
+          const minStart = sourceTaskId === rootTask.id && win.taskId !== rootTask.id
+            ? win.startedAt
+            : win.startedAt - 1_000;
+          if (m.createdAt >= minStart && m.createdAt <= win.endedAt + 1_000 && anchorAt <= win.endedAt) {
             anchorAt = win.endedAt + 1;
           }
         }

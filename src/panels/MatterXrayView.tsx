@@ -2478,6 +2478,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       );
       if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
       return rows.filter((row) => {
+        if (row.autonomousStep) return true;
         if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
         const entry = row.item.entry;
         const ev = entry.item;

@@ -10,6 +10,7 @@ import {
   formatAutonomousRoundTime,
   getAutonomousRecentRounds,
 } from "./matter-autonomous-work.ts";
+import { matterThreadRows } from "../panels/matter-thread-rows.ts";
 
 function makeMatter(overrides = {}) {
   const baseTask = {
@@ -878,4 +879,279 @@ test("surfaces command/watch labels, command previews, and unified ExecutionPlan
   assert.equal(histModel.groups[0].executionPlan?.steps.length, 2);
   const doneHeadline = buildAutonomousWorkHeadline(histModel.groups[0]);
   assert.match(doneHeadline.secondary ?? "", /完成 2\/2 步/);
+});
+
+test("unifies same-partner cross-engine review handoff (without autoReturn) into one vertical timeline", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-user-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "补充指示",
+      body: "修完 P1/P2 后让 Codex 复审一下",
+      at: 10_000,
+      metadata: { followupTaskId: "f-fix", displayAt: 10_000 },
+    },
+    {
+      id: "followup:f-fix",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-fix",
+      fromAgentId: "agent-dev",
+      title: "修复完成",
+      body: "已完成三轮复审遗留项整改，现已交由 Codex CLI（gpt-6.3-astra）进行第四轮只读复审。",
+      at: 20_000,
+      metadata: { status: "completed", displayAt: 20_000 },
+    },
+    {
+      id: "mail-review-relay",
+      kind: "mail",
+      subKind: "review_request",
+      taskId: "rev-4",
+      fromAgentId: "agent-dev",
+      toAgentId: "agent-dev",
+      title: "Re-Review (Round 4)",
+      body: "请核查三轮复审整改是否全部关闭",
+      at: 20_001,
+      metadata: {
+        matterRelay: true,
+        relayIntent: "review",
+        contextMode: "clean",
+        freshContext: true,
+        relayFromProviderId: "rt:agy",
+        relayToProviderId: "rt:codex",
+        relayToModel: "gpt-6.3-astra",
+        sourceTaskId: "f-fix",
+        wokenTaskId: "rev-4",
+        reviewTaskId: "rev-4",
+        independentReview: true,
+        systemReviewDispatch: true,
+      },
+    },
+    {
+      id: "review-turn:rev-4",
+      kind: "subtask_event",
+      subKind: "review_running",
+      taskId: "rev-4",
+      fromAgentId: "agent-dev",
+      title: "Re-Review (Round 4)",
+      body: "",
+      at: 20_002,
+      metadata: {
+        taskKind: "review",
+        status: "running",
+        displayAt: 20_002,
+        relayIntent: "review",
+        contextMode: "clean",
+        relayFromProviderId: "rt:agy",
+        relayToProviderId: "rt:codex",
+        relayToModel: "gpt-6.3-astra",
+        independentReview: true,
+      },
+    },
+  ];
+
+  const { autoModel } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "f-fix": { runId: "r-fix", status: "completed", startedAt: 10_500, updatedAt: 20_000, finishedAt: 20_000, durationMs: 90_000, tools: [] },
+      "rev-4": {
+        runId: "r-rev4",
+        status: "running",
+        runtimeProviderId: "rt:codex",
+        runtimeModel: "gpt-6.3-astra",
+        sessionMode: "clean",
+        startedAt: 20_100,
+        updatedAt: 25_000,
+        durationMs: 4_900,
+        tools: [{ id: "t1", name: "shell", status: "running", startedAt: 21_000 }],
+      },
+    },
+  });
+
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.id, "autowork:rev-4");
+  assert.equal(group.phase, "running");
+  assert.equal(group.hasEngineSwitch, true);
+  assert.deepEqual(group.taskIds, ["f-fix", "rev-4"]);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-review-relay"), true);
+  assert.equal(group.rounds[0].runtimeProviderId, "rt:agy", "earlier round provider backfilled from relayFromProviderId");
+  assert.equal(group.rounds[0].outcomeTrigger, undefined, "relay trigger stays on woken step rather than duplicating on prior step");
+  assert.equal(group.rounds[1].runtimeProviderId, "rt:codex");
+  assert.equal(group.rounds[1].runtimeModel, "gpt-6.3-astra");
+  assert.equal(group.rounds[1].relay?.contextMode, "clean");
+  assert.equal(group.rounds[1].wokenBy?.kind, "engine_handoff");
+  assert.equal(group.rounds[1].wokenBy?.shortLabel, "独立复核");
+
+  const headline = buildAutonomousWorkHeadline(group);
+  assert.equal(headline.primary, "自主推进中");
+  assert.match(headline.secondary ?? "", /独立复核/);
+
+  // Verify matterThreadRows renders an unbroken 2-step vertical rail and omits the folded relay mail row
+  const threadModel = buildMatterThreadModel({ matter, timeline, rootRunSummary: undefined, runsByTask: {} });
+  const presMap = new Map();
+  const presCtx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline };
+  for (const e of threadModel.entries) {
+    if (e.kind === "timeline") presMap.set(e.item.id, classifyMatterTimelineItem(e.item, presCtx));
+  }
+  const items = threadModel.entries.map((entry, entryIndex) => ({ kind: "entry", entry, entryIndex }));
+  const rows = matterThreadRows(items, presMap, matter.task.id, true, autoModel);
+  const autoRows = rows.filter((r) => r.autonomousStep);
+  assert.equal(autoRows.length, 2);
+  assert.equal(autoRows[0].autonomousStep.role, "head");
+  assert.equal(autoRows[0].autonomousStep.hasNext, true);
+  assert.equal(autoRows[1].autonomousStep.role, "tail");
+  assert.equal(autoRows[1].autonomousStep.hasNext, false);
+  assert.equal(autoRows[1].spaceBefore, undefined, "same-chain steps must stay vertically connected without extra gap");
+  assert.equal(rows.some((r) => r.key === "mail-review-relay"), false, "absorbed relay mail must not leak as standalone row");
+});
+
+test("unifies 3-step cross-engine auto-return relay (Lead -> Codex -> Return to Lead) even when split notices are hidden", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-handoff-out",
+      kind: "mail",
+      subKind: "handoff",
+      taskId: "root-1",
+      fromAgentId: "agent-dev",
+      toAgentId: "agent-dev",
+      title: "请核查并发锁",
+      body: "请重点检查 cache.ts 并发竞态",
+      at: 3_000,
+      metadata: {
+        matterRelay: true,
+        relayIntent: "review",
+        contextMode: "clean",
+        freshContext: true,
+        relayFromProviderId: "rt:agy",
+        relayToProviderId: "rt:codex",
+        relayToModel: "gpt-5.4",
+        returnToProviderId: "rt:agy",
+        wokenTaskId: "sub-codex",
+      },
+    },
+    {
+      id: "review-turn:sub-codex",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "sub-codex",
+      fromAgentId: "agent-dev",
+      title: "请核查并发锁",
+      body: "发现第 42 行竞态问题。",
+      at: 6_000,
+      metadata: {
+        taskKind: "review",
+        status: "completed",
+        contextMode: "clean",
+        relayIntent: "review",
+        relayFromProviderId: "rt:agy",
+        relayToProviderId: "rt:codex",
+        relayToModel: "gpt-5.4",
+        returnToProviderId: "rt:agy",
+      },
+    },
+    {
+      id: "mail-handoff-return",
+      kind: "mail",
+      subKind: "handoff",
+      taskId: "sub-codex",
+      fromAgentId: "agent-dev",
+      toAgentId: "agent-dev",
+      title: "回传结果",
+      body: "Codex 已完成复核，自动交回主引擎收口",
+      at: 6_001,
+      metadata: {
+        matterRelay: true,
+        relayIntent: "report_back",
+        autoReturn: true,
+        contextMode: "continue",
+        relayFromProviderId: "rt:codex",
+        relayToProviderId: "rt:agy",
+        wokenTaskId: "sub-return",
+      },
+    },
+    {
+      id: "subtask-done:sub-return",
+      kind: "subtask_event",
+      subKind: "completed",
+      taskId: "sub-return",
+      fromAgentId: "agent-dev",
+      title: "回传结果",
+      body: "已修复第 42 行竞态并通过全部单测。",
+      at: 9_000,
+      metadata: {
+        taskKind: "subtask",
+        status: "completed",
+        relayIntent: "report_back",
+        autoReturn: true,
+        relayFromProviderId: "rt:codex",
+        relayToProviderId: "rt:agy",
+      },
+    },
+  ];
+
+  const { autoModel, presentations } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "root-1": { runId: "r-root", status: "completed", runtimeProviderId: "rt:agy", startedAt: 1_000, updatedAt: 2_900, finishedAt: 2_900, durationMs: 1_900, tools: [] },
+      "sub-codex": { runId: "r-codex", status: "completed", runtimeProviderId: "rt:codex", runtimeModel: "gpt-5.4", sessionMode: "clean", startedAt: 3_100, updatedAt: 6_000, finishedAt: 6_000, durationMs: 2_900, tools: [] },
+      "sub-return": { runId: "r-return", status: "completed", runtimeProviderId: "rt:agy", sessionMode: "resumed", startedAt: 6_100, updatedAt: 9_000, finishedAt: 9_000, durationMs: 2_900, tools: [] },
+    },
+  });
+
+  // Both split notices are hidden by classifyMatterTimelineItem, yet buildMatterAutonomousWorkModel
+  // still chains all 3 turns into one continuous vertical timeline.
+  assert.equal(presentations.get("mail-handoff-out")?.kind, "hidden");
+  assert.equal(presentations.get("mail-handoff-return")?.kind, "hidden");
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.phase, "delivered");
+  assert.equal(group.hasEngineSwitch, true);
+  assert.deepEqual(group.taskIds, ["root-1", "sub-codex", "sub-return"]);
+  assert.equal(group.rounds[1].wokenBy?.kind, "engine_handoff");
+  assert.equal(group.rounds[2].wokenBy?.kind, "engine_return");
+  assert.equal(group.rounds[2].wokenBy?.shortLabel, "交回续跑");
+  assert.equal(autoModel.roundByEntryId.get("root-report")?.role, "head");
+  assert.equal(autoModel.roundByEntryId.get("review-turn:sub-codex")?.role, "middle");
+  assert.equal(autoModel.roundByEntryId.get("subtask-done:sub-return")?.role, "tail");
+  const doneHeadline = buildAutonomousWorkHeadline(group);
+  assert.match(doneHeadline.secondary ?? "", /3 步/);
+});
+
+test("keeps multi-partner review handoff (different agents) outside the lead autonomous timeline", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-peer-review",
+      kind: "mail",
+      subKind: "review_request",
+      taskId: "qa-rev-1",
+      fromAgentId: "agent-dev",
+      toAgentId: "agent-qa",
+      title: "邀请独立审校",
+      body: "请帮我审校实现",
+      at: 3_000,
+      metadata: { matterRelay: true, relayIntent: "review", wokenTaskId: "qa-rev-1" },
+    },
+    {
+      id: "review-turn:qa-rev-1",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "qa-rev-1",
+      fromAgentId: "agent-qa",
+      title: "独立审校",
+      body: "审校通过",
+      at: 6_000,
+      metadata: { taskKind: "review", status: "completed" },
+    },
+  ];
+  const { autoModel } = buildModel({ matter, timeline });
+  assert.equal(autoModel.groups.length, 0);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-peer-review"), false);
 });
