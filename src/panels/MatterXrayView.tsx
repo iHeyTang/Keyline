@@ -209,8 +209,7 @@ import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ComposerRuntimePicker } from "./ComposerRuntimePicker";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
-import { resolveRuntimeInheritance, formatCompactModelLabel, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
-import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
+import { resolveRuntimeInheritance, type RuntimeSelectionValue } from "../shared/runtime-inheritance";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
@@ -819,16 +818,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
   const [liveLearningReceipts, setLiveLearningReceipts] = useState<LearningReceiptLike[]>([]);
-  const [nextTurnContextMode, setNextTurnContextMode] = useState<"continue" | "clean">("continue");
-  const [oneShotAutoReturn, setOneShotAutoReturn] = useState<RuntimeSelectionValue | null>(null);
-  const [originRuntimeBeforeSwitch, setOriginRuntimeBeforeSwitch] = useState<RuntimeSelectionValue | null>(null);
 
   useEffect(() => {
     setLiveLearningReceipts([]);
     setSquadProcessExpanded(false);
-    setNextTurnContextMode("continue");
-    setOneShotAutoReturn(null);
-    setOriginRuntimeBeforeSwitch(null);
     if (!matterId) return;
     let mounted = true;
     let unlisten: (() => void) | null = null;
@@ -3249,31 +3242,14 @@ export const MatterXrayView = memo(function MatterXrayView({
       }
       const message = await instructionContext.prepare(composedText);
       const shouldSkipMentionFanout = skipMentionRouting;
-      const activeContextMode = nextTurnContextMode;
-      const activeOneShot = oneShotAutoReturn;
-      const instructOptions = {
-        ...(shouldSkipMentionFanout ? { skipMentionFanout: true } : {}),
-        ...(activeContextMode === "clean" ? { contextMode: "clean" as const } : {}),
-        ...(activeOneShot?.runtimeProviderId ? {
-          autoReturn: true,
-          oneShotRuntime: {
-            runtimeProviderId: activeOneShot.runtimeProviderId,
-            runtimeModel: activeOneShot.runtimeModel ?? null,
-            reasoningEffort: activeOneShot.reasoningEffort ?? null,
-          },
-        } : {}),
-      };
       await onInstructMatter(
         submittedMatterId,
         message,
         submission.attachments,
         deliveryMode,
-        Object.keys(instructOptions).length > 0 ? instructOptions : undefined,
+        shouldSkipMentionFanout ? { skipMentionFanout: true } : undefined,
       );
       setSkipMentionRouting(false);
-      setNextTurnContextMode("continue");
-      setOneShotAutoReturn(null);
-      setOriginRuntimeBeforeSwitch(null);
       instructionContext.reset();
       lastAutoSummonTextRef.current = undefined;
       composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
@@ -5807,98 +5783,6 @@ export const MatterXrayView = memo(function MatterXrayView({
               </div>
             </div>
           ) : undefined;
-          const currentSpace = matter?.task.projectId
-            ? projects.find((p) => p.id === matter.task.projectId) ?? null
-            : null;
-          const persistedRuntimeValue: RuntimeSelectionValue = runtimeOverride ?? {
-            runtimeProviderId: matter?.task.runtimeProviderId ?? null,
-            runtimeModel: matter?.task.runtimeModel ?? null,
-            reasoningEffort: matter?.task.reasoningEffort ?? null,
-          };
-          const effectivePersistedRuntime = resolveRuntimeInheritance({
-            providers: runtimeProviders,
-            override: persistedRuntimeValue,
-            space: currentSpace,
-            partner: owner ?? null,
-          });
-          const pickerRuntimeValue: RuntimeSelectionValue = oneShotAutoReturn ?? persistedRuntimeValue;
-          const effectivePickerRuntime = resolveRuntimeInheritance({
-            providers: runtimeProviders,
-            override: pickerRuntimeValue,
-            space: currentSpace,
-            partner: owner ?? null,
-          });
-          const latestExecutedProvider = (() => {
-            const sessions = xray?.engineSessions ?? [];
-            if (sessions.length > 0) {
-              const latestSession = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-              const prov = latestSession ? providersById.get(latestSession.runtimeProviderId) : undefined;
-              if (prov) return prov;
-            }
-            return rootTurnProvider;
-          })();
-          const originProvider = originRuntimeBeforeSwitch?.runtimeProviderId
-            ? providersById.get(originRuntimeBeforeSwitch.runtimeProviderId)
-            : undefined;
-          const returnTargetProvider = (() => {
-            const picked = effectivePickerRuntime.effectiveProvider;
-            if (!picked) return null;
-            if (oneShotAutoReturn && effectivePersistedRuntime.effectiveProvider) {
-              return runtimeEngineKey(effectivePersistedRuntime.effectiveProvider) !== runtimeEngineKey(picked)
-                ? effectivePersistedRuntime.effectiveProvider
-                : null;
-            }
-            if (latestExecutedProvider && runtimeEngineKey(latestExecutedProvider) !== runtimeEngineKey(picked)) {
-              return latestExecutedProvider;
-            }
-            if (originProvider && runtimeEngineKey(originProvider) !== runtimeEngineKey(picked)) {
-              return originProvider;
-            }
-            return null;
-          })();
-          const compactProvName = (prov?: RuntimeProviderRecord | null) => (
-            prov ? (findRuntimeCatalogEntry(prov)?.shortName ?? prov.name) : ""
-          );
-          const turnModeStripNode = (nextTurnContextMode === "clean" || Boolean(oneShotAutoReturn?.runtimeProviderId)) ? (() => {
-            const targetProv = effectivePickerRuntime.effectiveProvider;
-            const targetName = compactProvName(targetProv);
-            const targetModelText = effectivePickerRuntime.effectiveModel
-              ? formatCompactModelLabel(effectivePickerRuntime.effectiveModel)
-              : "";
-            const targetLabel = targetModelText && targetName && !targetModelText.toLowerCase().includes(targetName.toLowerCase())
-              ? `${targetName} · ${targetModelText}`
-              : (targetName || targetModelText);
-            const returnName = compactProvName(returnTargetProvider);
-            const summaryText = oneShotAutoReturn?.runtimeProviderId && returnName
-              ? (nextTurnContextMode === "clean"
-                ? tr("子任务派单：{to} · 干净上下文 · 完成后自动交回 {from}（主线会话保留中）", "Sub-task: {to} · Clean context · Auto-returns to {from} (main session preserved)", { to: targetLabel, from: returnName })
-                : tr("子任务派单：{to} · 完成后自动交回 {from}（主线会话保留中）", "Sub-task: {to} · Auto-returns to {from} (main session preserved)", { to: targetLabel, from: returnName }))
-              : tr("本轮：干净上下文（不带此前讨论，原会话与缓存不受影响）", "Next turn: Clean context (no prior chat; existing sessions & caches stay intact)");
-            return (
-              <div className="pp-composer-turn-mode-strip" role="status">
-                <span className="pp-composer-turn-mode-main" title={summaryText}>
-                  <span className="pp-composer-turn-mode-dot" aria-hidden="true" />
-                  <span>{summaryText}</span>
-                </span>
-                <button
-                  type="button"
-                  className="pp-composer-turn-mode-clear"
-                  onClick={() => {
-                    setNextTurnContextMode("continue");
-                    setOneShotAutoReturn(null);
-                  }}
-                >
-                  {tr("取消", "Reset")}
-                </button>
-              </div>
-            );
-          })() : null;
-          const combinedStatusBanner = (composerStatusBanner || turnModeStripNode) ? (
-            <>
-              {composerStatusBanner}
-              {turnModeStripNode}
-            </>
-          ) : undefined;
           const activePeerNames = groupRoster.activePeerMembers
             .slice(0, 2)
             .map((m) => m.agent.name)
@@ -6062,8 +5946,22 @@ export const MatterXrayView = memo(function MatterXrayView({
           draftStore={instructionDraftStore}
           workbenchContext={instructionContext.menu}
           stateTone={composerStateTone}
-          statusBanner={combinedStatusBanner}
+          statusBanner={composerStatusBanner}
           leadingAction={(onSelectSafetyMode || onSelectRuntime) ? (() => {
+            const currentSpace = matter?.task.projectId
+              ? projects.find((p) => p.id === matter.task.projectId) ?? null
+              : null;
+            const currentRuntimeValue: RuntimeSelectionValue = runtimeOverride ?? {
+              runtimeProviderId: matter?.task.runtimeProviderId ?? null,
+              runtimeModel: matter?.task.runtimeModel ?? null,
+              reasoningEffort: matter?.task.reasoningEffort ?? null,
+            };
+            const effectiveRuntime = resolveRuntimeInheritance({
+              providers: runtimeProviders,
+              override: currentRuntimeValue,
+              space: currentSpace,
+              partner: owner ?? null,
+            });
             return (
               <div className="pp-composer-leading-group">
                 {onSelectSafetyMode && (
@@ -6071,7 +5969,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     mode={safetyOverrideMode}
                     lockedReadonly={owner?.executionSafetyMode === "readonly"}
                     scopeLabel={tr("当前任务", "Current task")}
-                    provider={effectivePickerRuntime.effectiveProvider ?? ownerProvider}
+                    provider={effectiveRuntime.effectiveProvider ?? ownerProvider}
                     disabled={instructing}
                     onSelectMode={onSelectSafetyMode}
                     onResetToDefault={onResetSafetyMode}
@@ -6080,73 +5978,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {onSelectRuntime && runtimeProviders.length > 0 && (
                   <ComposerRuntimePicker
                     providers={runtimeProviders}
-                    value={pickerRuntimeValue}
+                    value={currentRuntimeValue}
                     space={currentSpace}
                     partner={owner ?? null}
                     scopeLabel={tr("当前任务", "Current task")}
                     disabled={instructing}
                     engineSessions={xray?.engineSessions}
-                    contextMode={nextTurnContextMode}
-                    onContextModeChange={setNextTurnContextMode}
-                    returnTargetProvider={returnTargetProvider}
-                    autoReturn={Boolean(oneShotAutoReturn?.runtimeProviderId)}
-                    onAutoReturnChange={(enabled) => {
-                      if (enabled) {
-                        const targetId = effectivePickerRuntime.effectiveProviderId;
-                        if (!targetId || !returnTargetProvider) return;
-                        setNextTurnContextMode("clean");
-                        setOneShotAutoReturn({
-                          runtimeProviderId: targetId,
-                          runtimeModel: effectivePickerRuntime.effectiveModel || null,
-                          reasoningEffort: effectivePickerRuntime.effectiveReasoningEffort || null,
-                        });
-                        if (originRuntimeBeforeSwitch && originRuntimeBeforeSwitch.runtimeProviderId === returnTargetProvider.id) {
-                          onSelectRuntime(originRuntimeBeforeSwitch);
-                        } else if (returnTargetProvider.id === effectivePersistedRuntime.inheritedProviderId && onResetRuntime) {
-                          onResetRuntime();
-                        } else {
-                          onSelectRuntime({
-                            runtimeProviderId: returnTargetProvider.id,
-                            runtimeModel: null,
-                            reasoningEffort: null,
-                          });
-                        }
-                      } else if (oneShotAutoReturn) {
-                        const promoted = oneShotAutoReturn;
-                        setOneShotAutoReturn(null);
-                        setNextTurnContextMode("continue");
-                        onSelectRuntime(promoted);
-                      }
-                    }}
-                    onChange={(next) => {
-                      if (oneShotAutoReturn) {
-                        const pickedProv = next.runtimeProviderId ? providersById.get(next.runtimeProviderId) : undefined;
-                        if (
-                          pickedProv
-                          && effectivePersistedRuntime.effectiveProvider
-                          && runtimeEngineKey(pickedProv) === runtimeEngineKey(effectivePersistedRuntime.effectiveProvider)
-                        ) {
-                          setOneShotAutoReturn(null);
-                          onSelectRuntime(next);
-                          return;
-                        }
-                        setOneShotAutoReturn(next);
-                        return;
-                      }
-                      if (!originRuntimeBeforeSwitch && effectivePersistedRuntime.effectiveProviderId) {
-                        setOriginRuntimeBeforeSwitch({
-                          runtimeProviderId: effectivePersistedRuntime.effectiveProviderId,
-                          runtimeModel: effectivePersistedRuntime.effectiveModel || null,
-                          reasoningEffort: effectivePersistedRuntime.effectiveReasoningEffort || null,
-                        });
-                      }
-                      onSelectRuntime(next);
-                    }}
-                    onResetToDefault={() => {
-                      setOneShotAutoReturn(null);
-                      setOriginRuntimeBeforeSwitch(null);
-                      onResetRuntime?.();
-                    }}
+                    onChange={onSelectRuntime}
+                    onResetToDefault={onResetRuntime}
                     onOpenRuntimeSettings={onOpenRuntimeSettings}
                   />
                 )}
