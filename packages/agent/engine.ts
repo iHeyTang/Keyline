@@ -2342,6 +2342,7 @@ export class AgentEngine {
     this.signalFlows = new SignalFlowEngine({
       onDecision:d=>captureSignalDecision(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",d),
       store: store.signalFlows,
+      triggerRuntime: this.triggerRuntime,
       pollPluginSource: flow => this.capabilities.pollSubscription(flow),
       linkedPluginMatter: id => this.capabilities.linkedMatter(id),
       syncPluginMatter: (id, taskId) => this.capabilities.syncMatter(id, taskId),
@@ -2547,11 +2548,6 @@ export class AgentEngine {
         if (!this.closed) this.publish(this.snapshot());
       },
     });
-    this.triggerRuntime.subscribeConnectorEvents(
-      "signal-flows",
-      (obs) => this.signalFlows.ingestConnectorEvent(obs).then(() => {}),
-      { deduplicate: false, propagateErrors: true },
-    );
     this.webWatchers = new WebWatcherService({
       store: store.webWatchers,
       onChanged: (watcher, diffSummary, excerpt) => {
@@ -2672,6 +2668,41 @@ export class AgentEngine {
         return this.handle(method, args);
       },
       onWakeSignal: (token, payload, meta) => this.asyncWakeups.handleWebhookSignal(token, payload, meta),
+      onSignalWebhook: async (slug, payload, meta) => {
+        const matched = this.store.signalFlows.findWebhookTrigger(slug);
+        if (!matched || matched.trigger.source.kind !== "webhook") {
+          return { ok: false, status: 404, error: "未找到匹配的 Webhook 连线流。" };
+        }
+        if (!meta.authenticatedByBearer && !matched.trigger.source.secretToken) {
+          return {
+            ok: false,
+            status: 401,
+            error: "该 Webhook 未配置验签密钥，请携带 Keyline CLI Bearer Token 或配置 secretToken 后重试。",
+          };
+        }
+        const res = await this.triggerRuntime.dispatchWebhook<{
+          ok: boolean;
+          flowId?: string;
+          dispatched: number;
+          queued: number;
+          skipped: number;
+          error?: string;
+        }>("signal_flow", {
+          slugOrToken: slug,
+          payload,
+          secretToken: meta.secretToken,
+          source: meta.source,
+        });
+        if (!res) {
+          return { ok: false, status: 404, error: "未找到匹配的 Webhook 连线流。" };
+        }
+        if (res.dispatched > 0) this.tickBackground();
+        this.publish(this.snapshot());
+        return {
+          ...res,
+          status: res.ok ? 200 : (res.error?.includes("密钥") ? 401 : 400),
+        };
+      },
       onStatusSummary: () => ({
         headless: this.headlessMode,
         remoteAdmin: this.headlessRemoteAdmin,
@@ -7638,7 +7669,13 @@ export class AgentEngine {
           ? args.orgId.trim()
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
         const rawInput = (args.flow && typeof args.flow === "object" ? args.flow : args) as Record<string, unknown>;
-        if (!rawInput.source || typeof rawInput.source !== "object") {
+        const rawTriggers = Array.isArray(rawInput.triggers)
+          ? (rawInput.triggers as SignalFlowRuleInput["triggers"])
+          : undefined;
+        const primarySource = (rawInput.source && typeof rawInput.source === "object"
+          ? rawInput.source
+          : rawTriggers?.[0]?.source) as SignalFlowRuleInput["source"] | undefined;
+        if (!primarySource || typeof primarySource !== "object") {
           throw new Error("缺少数据源配置（source）。");
         }
         if (!rawInput.target || typeof rawInput.target !== "object") {
@@ -7655,7 +7692,8 @@ export class AgentEngine {
           title,
           ...(typeof rawInput.description === "string" ? { description: rawInput.description } : {}),
           ...(typeof rawInput.enabled === "boolean" ? { enabled: rawInput.enabled } : {}),
-          source: rawInput.source as SignalFlowRuleInput["source"],
+          source: primarySource,
+          ...(rawTriggers ? { triggers: rawTriggers } : {}),
           ...(rawInput.filter && typeof rawInput.filter === "object" ? { filter: rawInput.filter as SignalFlowRuleInput["filter"] } : {}),
           ...(rawInput.governor && typeof rawInput.governor === "object" ? { governor: rawInput.governor as SignalFlowRuleInput["governor"] } : {}),
           target: rawInput.target as SignalFlowRuleInput["target"],
@@ -21896,7 +21934,19 @@ export class AgentEngine {
         const payloadObj = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
           ? (args.payload as Record<string, unknown>)
           : {};
-        const res = await this.signalFlows.ingestWebhook(flowSlug, payloadObj, secretToken);
+        const res = (await this.triggerRuntime.dispatchWebhook<{
+          ok: boolean;
+          flowId?: string;
+          dispatched: number;
+          queued: number;
+          skipped: number;
+          error?: string;
+        }>("signal_flow", {
+          slugOrToken: flowSlug,
+          payload: payloadObj,
+          secretToken,
+          source: "rpc:automation_webhook_trigger",
+        })) ?? await this.signalFlows.ingestWebhook(flowSlug, payloadObj, secretToken);
         if (res.dispatched > 0) this.tickBackground();
         this.publish(this.snapshot());
         return {

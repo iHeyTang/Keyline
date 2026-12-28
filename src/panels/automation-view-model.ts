@@ -1,18 +1,21 @@
 import type { RepositoryWatcher, RepositoryWatchEventType, RepositoryWatchReplyMode } from "../plugins/watcher.ts";
 import { message, repositoryProvider } from "../plugins/provider-ui.ts";
 import { automationSource, automationSources } from "../plugins/automation.ts";
-import type {
-  AutomationRuleKind,
-  AutomationTaskSource,
-  BackgroundTask,
-  FolderWatcher,
-  MatterSummary,
-  QuickAction,
-  SignalFlowRule,
-  SignalSourceKind,
-  SignalTargetConfig,
-  TaskProject,
-  TaskSchedule,
+import {
+  getSignalFlowTriggers,
+  type AutomationRuleKind,
+  type AutomationTaskSource,
+  type BackgroundTask,
+  type FolderWatcher,
+  type MatterSummary,
+  type QuickAction,
+  type SignalFlowRule,
+  type SignalSourceKind,
+  type SignalTargetConfig,
+  type SignalTriggerBinding,
+  type SignalTriggerRole,
+  type TaskProject,
+  type TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { getIntlLocale, isEnglish, tr } from "../shared/i18n.ts";
 import { isMatterUnseen, resolveMatterInteractionState } from "../shared/matter-disposition.ts";
@@ -176,6 +179,69 @@ export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
     case "web_url": return tr("网页变更", "Webpage Change");
     case "folder": return tr("本地目录", "Local Folder");
     case "webhook": return tr("Webhook 回调", "Webhook");
+  }
+}
+
+export function formatSignalTriggerRoleLabel(role: SignalTriggerRole): string {
+  return role === "fallback" ? tr("兜底", "Fallback") : tr("主触发", "Primary");
+}
+
+export function hasPullableSignalTrigger(
+  flow: Pick<SignalFlowRule, "source" | "triggers">,
+): boolean {
+  return getSignalFlowTriggers(flow).some(
+    (t) => t.source.kind !== "connector_event" && t.source.kind !== "webhook",
+  );
+}
+
+export function formatSignalFlowSourcesSummary(
+  flow: Pick<SignalFlowRule, "source" | "triggers">,
+): string {
+  const triggers = getSignalFlowTriggers(flow);
+  if (triggers.length <= 1) {
+    return formatSignalSourceKindLabel(flow.source.kind);
+  }
+  const firstLabel = formatSignalSourceKindLabel(triggers[0]!.source.kind);
+  const second = triggers[1]!;
+  const secondBase = formatSignalSourceKindLabel(second.source.kind);
+  if (triggers.length === 2) {
+    const secondLabel = second.role === "fallback"
+      ? tr("{label}兜底", "{label} fallback", { label: secondBase })
+      : secondBase;
+    return `${firstLabel} + ${secondLabel}`;
+  }
+  return tr("{first} + {second} 等 {count} 路", "{first} + {second} +{more}", {
+    first: firstLabel,
+    second: secondBase,
+    count: triggers.length,
+    more: triggers.length - 2,
+  });
+}
+
+export function formatSignalTriggerDetailLine(trigger: SignalTriggerBinding): string {
+  const src = trigger.source;
+  switch (src.kind) {
+    case "connector_event":
+      return src.externalChatId?.trim() || src.platform?.trim() || tr("已连接渠道", "Connected channels");
+    case "web_url": {
+      const clean = src.url.trim();
+      try {
+        const parsed = new URL(clean);
+        return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`.slice(0, 44);
+      } catch {
+        return clean.slice(0, 44) || tr("网页地址", "Web URL");
+      }
+    }
+    case "folder":
+      return formatWatcherFolderLabel(src.folderPath);
+    case "micro_tool":
+      return src.toolId.trim() || tr("小工具", "Micro-Tool");
+    case "webhook":
+      return `/api/webhooks/signal/${src.pathSlug?.trim() || "default"}`;
+    case "github_repo":
+      return src.repo.trim() || tr("代码仓库", "Repository");
+    case "feishu_bitable":
+      return src.tableId?.trim() || src.urlOrToken.trim().slice(0, 32) || tr("多维表格", "Base");
   }
 }
 
@@ -518,7 +584,7 @@ export function getUnifiedAutomationRuleProjectId(rule: UnifiedAutomationRule): 
 export function formatAutomationRuleRailSubtitle(rule: UnifiedAutomationRule): string {
   let summary = "";
   if (rule.kind === "signal_flow") {
-    summary = `${formatSignalSourceKindLabel(rule.flow.source.kind)} → ${formatSignalTargetKindLabel(rule.flow.target.kind)}`;
+    summary = `${formatSignalFlowSourcesSummary(rule.flow)} → ${formatSignalTargetKindLabel(rule.flow.target.kind)}`;
   } else if (rule.kind === "schedule") {
     summary = describeScheduleRule(rule.schedule);
     if (rule.schedule.setupRequired?.length) return tr("{summary} · 待配置", "{summary} · Setup required", { summary });
@@ -557,9 +623,14 @@ export function filterUnifiedAutomationRules(params: {
       agentName,
     ];
     if (rule.kind === "signal_flow") {
+      const allTriggerLabels = getSignalFlowTriggers(rule.flow).flatMap((t) => [
+        formatSignalSourceKindLabel(t.source.kind),
+        t.label ?? "",
+      ]);
       haystacks.push(
         rule.flow.description ?? "",
-        formatSignalSourceKindLabel(rule.flow.source.kind),
+        formatSignalFlowSourcesSummary(rule.flow),
+        ...allTriggerLabels,
         formatSignalTargetKindLabel(rule.flow.target.kind),
       );
     } else if (rule.kind === "schedule") {

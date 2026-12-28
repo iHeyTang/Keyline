@@ -5,19 +5,26 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalJsonStringify, hashCanonicalObject } from "./sync-conflicts.ts";
 import type { DatabaseSync } from "node:sqlite";
-import type {
-  SignalEffectPolicy,
-  SignalEntityState,
-  SignalEntityStatus,
-  SignalFilterConfig,
-  SignalFlowRule,
-  SignalFlowRuleInput,
-  SignalFlowRunRecord,
-  SignalGovernorConfig,
-  SignalSourceConfig,
-  SignalSourceKind,
-  SignalTargetConfig,
+import {
+  getSignalFlowTriggers,
+  type SignalEffectPolicy,
+  type SignalEntityState,
+  type SignalEntityStatus,
+  type SignalFilterConfig,
+  type SignalFlowRule,
+  type SignalFlowRuleInput,
+  type SignalFlowRunRecord,
+  type SignalGovernorConfig,
+  type SignalSourceConfig,
+  type SignalSourceKind,
+  type SignalTargetConfig,
+  type SignalTriggerBinding,
+  type SignalTriggerBindingInput,
+  type SignalTriggerRole,
+  type SignalTriggerRuntimeState,
 } from "./protocol.ts";
+
+export const MAX_TRIGGERS_PER_FLOW = 6;
 
 // One provider can reuse the same entity IDs in different accounts, folders or tables.
 // A polling interval, glob, view filter or password change alone doesn't move the object.
@@ -38,27 +45,168 @@ export function signalSourceIdentity(source: SignalSourceConfig): string {
   }
 }
 
+function normalizeFlowTriggersInput(
+  inputSource: SignalSourceConfig | undefined,
+  inputTriggers: readonly SignalTriggerBindingInput[] | undefined,
+  existing?: SignalFlowRule,
+): { source: SignalSourceConfig; triggers: SignalTriggerBinding[]; persistTriggers: boolean } {
+  const existingTriggers = existing ? getSignalFlowTriggers(existing) : [];
+  let rawItems: SignalTriggerBindingInput[];
+
+  if (Array.isArray(inputTriggers) && inputTriggers.length > 0) {
+    if (inputTriggers.length > MAX_TRIGGERS_PER_FLOW) {
+      throw new Error(`每条自动化规则最多配置 ${MAX_TRIGGERS_PER_FLOW} 路触发源。`);
+    }
+    rawItems = inputTriggers.map((item) => {
+      if (!item || typeof item !== "object" || !item.source || typeof item.source !== "object" || typeof item.source.kind !== "string") {
+        throw new Error("触发源配置无效：每路触发源必须提供合法的 source。");
+      }
+      return { ...item };
+    });
+    // Preserve backward compatibility for callers that spread `{ ...existing, source: nextSource }` without touching `triggers`.
+    if (
+      existing
+      && existing.triggers
+      && inputSource
+      && isDeepStrictEqual(inputTriggers, existing.triggers)
+      && !isDeepStrictEqual(inputSource, existing.source)
+    ) {
+      rawItems[0] = { ...rawItems[0]!, source: inputSource };
+    }
+  } else {
+    if (!inputSource || typeof inputSource !== "object" || typeof inputSource.kind !== "string") {
+      throw new Error("缺少数据源配置（source）。");
+    }
+    rawItems = [{ id: "primary", role: "primary", source: inputSource }];
+  }
+
+  const usedIds = new Set<string>();
+  const triggers: SignalTriggerBinding[] = rawItems.map((item, idx) => {
+    const role: SignalTriggerRole = item.role === "fallback"
+      ? "fallback"
+      : item.role === "primary"
+        ? "primary"
+        : (idx === 0 ? "primary" : "fallback");
+    const label = typeof item.label === "string" && item.label.trim()
+      ? item.label.trim().slice(0, 80)
+      : undefined;
+    const rawId = typeof item.id === "string" ? item.id.trim() : "";
+    let id: string;
+    if (rawId && rawId.length <= 80 && !usedIds.has(rawId)) {
+      id = rawId;
+    } else if (idx === 0 && !usedIds.has("primary")) {
+      id = "primary";
+    } else {
+      const identity = signalSourceIdentity(item.source);
+      const matchedExisting = existingTriggers.find(
+        (prev) => !usedIds.has(prev.id) && signalSourceIdentity(prev.source) === identity,
+      );
+      id = matchedExisting ? matchedExisting.id : `strg_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    }
+    usedIds.add(id);
+    return {
+      id,
+      role,
+      ...(label ? { label } : {}),
+      source: item.source,
+    };
+  });
+
+  if (!triggers.some((t) => t.role === "primary")) {
+    triggers[0] = { ...triggers[0]!, role: "primary" };
+  }
+
+  const persistTriggers = triggers.length > 1;
+  if (!persistTriggers) {
+    // Canonicalize single-trigger rules to `id: "primary"` so `signal_trigger_states`
+    // and `getSignalFlowTriggers` never diverge when collapsing multi-trigger rules back to 1 source.
+    triggers[0] = { ...triggers[0]!, id: "primary", role: "primary" };
+  }
+
+  return {
+    source: triggers[0]!.source,
+    triggers,
+    persistTriggers,
+  };
+}
+
+function resolveNextTriggersPreview(existing: SignalFlowRule | undefined, input: SignalFlowRuleInput): SignalTriggerBinding[] {
+  try {
+    return normalizeFlowTriggersInput(input.source, input.triggers, existing).triggers;
+  } catch {
+    return [{ id: "primary", role: "primary", source: input.source }];
+  }
+}
+
 function scopeChanged(existing: SignalFlowRule, input: SignalFlowRuleInput): boolean {
-  return (input.orgId !== undefined && (input.orgId || undefined) !== existing.orgId)
+  if (
+    (input.orgId !== undefined && (input.orgId || undefined) !== existing.orgId)
     || (input.projectId !== undefined && (input.projectId || undefined) !== existing.projectId)
-    || signalSourceIdentity(existing.source) !== signalSourceIdentity(input.source);
+  ) {
+    return true;
+  }
+  const existingIdentities = new Set(getSignalFlowTriggers(existing).map((t) => signalSourceIdentity(t.source)));
+  const nextTriggers = resolveNextTriggersPreview(existing, input);
+  // Adding or removing a fallback trigger keeps the shared entity ledger alive so triggers deduplicate across sources.
+  // Only replacing ALL sources with completely disjoint identities archives the prior scope.
+  return !nextTriggers.some((t) => existingIdentities.has(signalSourceIdentity(t.source)));
+}
+
+function triggerRangeSignature(source: SignalSourceConfig, filter: SignalFilterConfig): string {
+  const { pollIntervalSec, seedExisting, ...selection } = source as SignalSourceConfig & { pollIntervalSec?: number; seedExisting?: boolean };
+  const { packBinding, ...conditions } = filter;
+  return canonicalJsonStringify([selection, conditions]);
+}
+
+export function needsTriggerBaseline(
+  existingSource: SignalSourceConfig | undefined,
+  existingFilter: SignalFilterConfig | undefined,
+  existingCursor: string | undefined,
+  nextSource: SignalSourceConfig,
+  nextFilter: SignalFilterConfig | undefined,
+  target: SignalTargetConfig,
+): boolean {
+  if (isPluginTarget(target) || nextSource.kind === "connector_event" || nextSource.kind === "webhook") return false;
+  if (!existingSource) return false;
+  if (signalSourceIdentity(existingSource) !== signalSourceIdentity(nextSource)) return true;
+  if (existingCursor) return false;
+  return triggerRangeSignature(existingSource, existingFilter ?? {}) !== triggerRangeSignature(nextSource, nextFilter ?? existingFilter ?? {});
 }
 
 // Treat a revision as an explicit boundary even when the original rule was configured
 // to process existing items on creation. A live incremental cursor already is a boundary.
 export function needsSignalBaseline(existing: SignalFlowRule, next: SignalFlowRuleInput): boolean {
-  if (isPluginTarget(next.target) || next.source.kind === "connector_event" || next.source.kind === "webhook") return false;
+  if (isPluginTarget(next.target)) return false;
+  const nextTriggers = resolveNextTriggersPreview(existing, next);
+  const primaryNext = nextTriggers[0]?.source ?? next.source;
+  if (primaryNext.kind === "connector_event" || primaryNext.kind === "webhook") {
+    return false;
+  }
   if (scopeChanged(existing, next)) return true;
+  if (signalSourceIdentity(existing.source) !== signalSourceIdentity(primaryNext)) return true;
   if (existing.cursor) return false;
-  const range = (source: SignalSourceConfig, filter: SignalFilterConfig) => {
-    const { pollIntervalSec, seedExisting, ...selection } = source as SignalSourceConfig & { pollIntervalSec?: number; seedExisting?: boolean };
-    const { packBinding, ...conditions } = filter;
-    return canonicalJsonStringify([selection, conditions]);
-  };
-  return range(existing.source, existing.filter) !== range(next.source, next.filter ?? existing.filter);
+  return triggerRangeSignature(existing.source, existing.filter) !== triggerRangeSignature(primaryNext, next.filter ?? existing.filter);
 }
 
-const baselineSetting = (id: string) => "baseline:" + id;
+/**
+ * Returns true if saving `next` over `existing` will require reseeding at least one pull trigger.
+ */
+export function needsAnyTriggerBaseline(existing: SignalFlowRule, next: SignalFlowRuleInput): boolean {
+  if (needsSignalBaseline(existing, next)) return true;
+  if (isPluginTarget(next.target)) return false;
+  const existingTriggers = getSignalFlowTriggers(existing);
+  const existingById = new Map(existingTriggers.map((t) => [t.id, t]));
+  const nextTriggers = resolveNextTriggersPreview(existing, next);
+  return nextTriggers.some((trg, idx) => {
+    const prev = existingById.get(trg.id) ?? (idx === 0 ? (existingById.get("primary") ?? existingTriggers[0]) : undefined);
+    const prevCursor = existing.triggerStates?.[prev?.id ?? trg.id]?.cursor ?? (idx === 0 ? existing.cursor : undefined);
+    return needsTriggerBaseline(prev?.source, existing.filter, prevCursor, trg.source, next.filter ?? existing.filter, next.target);
+  });
+}
+
+const baselineSetting = (id: string, triggerId?: string) => (
+  triggerId && triggerId !== "primary" ? `baseline:${id}:${triggerId}` : `baseline:${id}`
+);
 const archivedScope = (id: string, orgId: string | null | undefined, projectId: string | null | undefined, source: SignalSourceConfig) =>
   "detached:" + hashCanonicalObject([id, orgId ?? null, projectId ?? null, signalSourceIdentity(source)]);
 
@@ -137,6 +285,7 @@ type FlowRow = {
   description: string | null;
   enabled: number;
   source_json: string;
+  triggers_json?: string | null;
   filter_json: string;
   governor_json: string;
   target_json: string;
@@ -176,6 +325,20 @@ type EntityRow = {
   metadata_json: string | null;
 };
 
+type TriggerStateRow = {
+  flow_id: string;
+  trigger_id: string;
+  source_identity: string | null;
+  cursor: string | null;
+  seeded: number;
+  trigger_count: number;
+  consecutive_errors: number;
+  last_polled_at: number | null;
+  last_triggered_at: number | null;
+  last_error: string | null;
+  updated_at: number;
+};
+
 type RunRow = {
   id: string;
   flow_id: string;
@@ -205,6 +368,7 @@ export class SignalFlowStore {
         description TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
         source_json TEXT NOT NULL,
+        triggers_json TEXT,
         filter_json TEXT NOT NULL DEFAULT '{}',
         governor_json TEXT NOT NULL DEFAULT '{}',
         target_json TEXT NOT NULL,
@@ -224,6 +388,23 @@ export class SignalFlowStore {
       );
       CREATE INDEX IF NOT EXISTS idx_signal_flow_rules_org
         ON signal_flow_rules(org_id, enabled, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS signal_trigger_states (
+        flow_id TEXT NOT NULL,
+        trigger_id TEXT NOT NULL,
+        source_identity TEXT,
+        cursor TEXT,
+        seeded INTEGER NOT NULL DEFAULT 0,
+        trigger_count INTEGER NOT NULL DEFAULT 0,
+        consecutive_errors INTEGER NOT NULL DEFAULT 0,
+        last_polled_at INTEGER,
+        last_triggered_at INTEGER,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (flow_id, trigger_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_signal_trigger_states_flow
+        ON signal_trigger_states(flow_id, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS signal_entity_states (
         source_id TEXT NOT NULL,
@@ -294,7 +475,12 @@ export class SignalFlowStore {
     return this.snapshots.has(flow) && this.snapshots.get(flow) === this.revisions.get(flow.id);
   }
 
-  hasPendingBaseline(id: string): boolean {
+  hasPendingBaseline(id: string, triggerId?: string): boolean {
+    if (triggerId && triggerId !== "primary") {
+      return Boolean(
+        this.db.prepare("SELECT 1 FROM signal_flow_settings WHERE key = ?").get(baselineSetting(id, triggerId)),
+      );
+    }
     return !!this.db.prepare("SELECT 1 FROM signal_flow_settings WHERE key = ?").get(baselineSetting(id));
   }
 
@@ -309,7 +495,78 @@ export class SignalFlowStore {
     }
   }
 
-  private mapFlow(row: FlowRow): SignalFlowRule {
+  private mapTriggerState(row: TriggerStateRow): SignalTriggerRuntimeState {
+    return {
+      triggerId: row.trigger_id,
+      ...(row.cursor ? { cursor: row.cursor } : {}),
+      seeded: Boolean(row.seeded),
+      triggerCount: Number(row.trigger_count) || 0,
+      consecutiveErrors: Number(row.consecutive_errors) || 0,
+      ...(row.last_polled_at != null ? { lastPolledAt: Number(row.last_polled_at) } : {}),
+      ...(row.last_triggered_at != null ? { lastTriggeredAt: Number(row.last_triggered_at) } : {}),
+      ...(row.last_error ? { lastError: row.last_error } : {}),
+    };
+  }
+
+  private hasTriggerStatesTable(): boolean {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_trigger_states'").get(),
+    );
+  }
+
+  listTriggerStates(flowId: string): Record<string, SignalTriggerRuntimeState> {
+    if (!this.hasTriggerStatesTable()) return {};
+    const rows = this.db.prepare(
+      `SELECT * FROM signal_trigger_states WHERE flow_id = ? ORDER BY updated_at DESC`,
+    ).all(flowId) as TriggerStateRow[];
+    const out: Record<string, SignalTriggerRuntimeState> = {};
+    for (const row of rows) {
+      out[row.trigger_id] = this.mapTriggerState(row);
+    }
+    return out;
+  }
+
+  getTriggerState(flowId: string, triggerId: string): SignalTriggerRuntimeState | undefined {
+    if (this.hasTriggerStatesTable()) {
+      const row = this.db.prepare(
+        `SELECT * FROM signal_trigger_states WHERE flow_id = ? AND trigger_id = ?`,
+      ).get(flowId, triggerId) as TriggerStateRow | undefined;
+      if (row) return this.mapTriggerState(row);
+    }
+    if (triggerId === "primary") {
+      const flow = this.getFlow(flowId);
+      if (flow) {
+        return {
+          triggerId: "primary",
+          ...(flow.cursor ? { cursor: flow.cursor } : {}),
+          seeded: flow.seeded,
+          triggerCount: flow.triggerCount,
+          consecutiveErrors: flow.consecutiveErrors,
+          ...(flow.lastPolledAt != null ? { lastPolledAt: flow.lastPolledAt } : {}),
+          ...(flow.lastTriggeredAt != null ? { lastTriggeredAt: flow.lastTriggeredAt } : {}),
+          ...(flow.lastError ? { lastError: flow.lastError } : {}),
+        };
+      }
+    }
+    return undefined;
+  }
+
+  private mapFlow(
+    row: FlowRow,
+    preloadedTriggerStates?: ReadonlyMap<string, Record<string, SignalTriggerRuntimeState>>,
+  ): SignalFlowRule {
+    const primarySource = parseJsonSafe<SignalSourceConfig>(row.source_json, { kind: "webhook" });
+    const parsedTriggers = parseJsonSafe<SignalTriggerBinding[] | null>(row.triggers_json, null);
+    const validTriggers = Array.isArray(parsedTriggers) && parsedTriggers.length > 1
+      ? parsedTriggers.filter(
+        (t): t is SignalTriggerBinding => Boolean(t && typeof t === "object" && typeof t.id === "string" && t.source && typeof t.source.kind === "string"),
+      )
+      : null;
+    const hasMultiTriggers = Boolean(validTriggers && validTriggers.length > 1);
+    const triggerStates = hasMultiTriggers
+      ? (preloadedTriggerStates ? (preloadedTriggerStates.get(row.id) ?? {}) : this.listTriggerStates(row.id))
+      : undefined;
+
     const flow: SignalFlowRule = {
       id: row.id,
       ...(row.org_id ? { orgId: row.org_id } : {}),
@@ -317,7 +574,9 @@ export class SignalFlowStore {
       title: row.title,
       ...(row.description ? { description: row.description } : {}),
       enabled: Boolean(row.enabled),
-      source: parseJsonSafe<SignalSourceConfig>(row.source_json, { kind: "webhook" }),
+      source: hasMultiTriggers ? validTriggers![0]!.source : primarySource,
+      ...(hasMultiTriggers ? { triggers: validTriggers! } : {}),
+      ...(hasMultiTriggers && triggerStates && Object.keys(triggerStates).length > 0 ? { triggerStates } : {}),
       filter: parseJsonSafe<SignalFilterConfig>(row.filter_json, {}),
       governor: normalizeGovernor(parseJsonSafe<SignalGovernorConfig>(row.governor_json, {})),
       target: parseJsonSafe<SignalTargetConfig>(row.target_json, { kind: "create_matter" }),
@@ -392,7 +651,22 @@ export class SignalFlowStore {
     const rows = this.db.prepare(
       `SELECT * FROM signal_flow_rules ${where} ORDER BY enabled DESC, updated_at DESC`,
     ).all(...(params as [])) as FlowRow[];
-    return rows.map((r) => this.mapFlow(r));
+    const multiIds = rows.filter((r) => Boolean(r.triggers_json)).map((r) => r.id);
+    const statesByFlow = new Map<string, Record<string, SignalTriggerRuntimeState>>();
+    if (multiIds.length > 0 && this.hasTriggerStatesTable()) {
+      const stateRows = this.db.prepare(
+        `SELECT * FROM signal_trigger_states WHERE flow_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC`,
+      ).all(JSON.stringify(multiIds)) as TriggerStateRow[];
+      for (const sRow of stateRows) {
+        let bucket = statesByFlow.get(sRow.flow_id);
+        if (!bucket) {
+          bucket = {};
+          statesByFlow.set(sRow.flow_id, bucket);
+        }
+        bucket[sRow.trigger_id] = this.mapTriggerState(sRow);
+      }
+    }
+    return rows.map((r) => this.mapFlow(r, statesByFlow));
   }
 
   getFlow(id: string): SignalFlowRule | undefined {
@@ -406,13 +680,27 @@ export class SignalFlowStore {
     if (!flow?.orgId || flow.orgId !== activeOrgId) throw new Error("订阅不属于当前组织。");
   }
 
-  findWebhookFlow(idOrSlug: string): SignalFlowRule | undefined {
+  findWebhookTrigger(idOrSlug: string): { flow: SignalFlowRule; trigger: SignalTriggerBinding } | undefined {
     const clean = idOrSlug.trim();
     if (!clean) return undefined;
     const direct = this.getFlow(clean);
-    if (direct && direct.source.kind === "webhook") return direct;
+    if (direct && !isPluginTarget(direct.target)) {
+      const directHook = getSignalFlowTriggers(direct).find((t) => t.source.kind === "webhook");
+      if (directHook) return { flow: direct, trigger: directHook };
+    }
     const all = this.listFlows({ enabledOnly: true });
-    return all.find((f) => f.source.kind === "webhook" && f.source.pathSlug?.trim() === clean);
+    for (const f of all) {
+      if (isPluginTarget(f.target)) continue;
+      const matched = getSignalFlowTriggers(f).find(
+        (t) => t.source.kind === "webhook" && t.source.pathSlug?.trim() === clean,
+      );
+      if (matched) return { flow: f, trigger: matched };
+    }
+    return undefined;
+  }
+
+  findWebhookFlow(idOrSlug: string): SignalFlowRule | undefined {
+    return this.findWebhookTrigger(idOrSlug)?.flow;
   }
 
   upsertFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
@@ -428,13 +716,24 @@ export class SignalFlowStore {
   // part of a portable flow, a template, an MCP tool argument or a sync payload.
   saveDeliveryFlow(input: SignalFlowRuleInput, revoking = false) {
     if (isPluginTarget(input.target) || input.id?.startsWith("flow:plugin:")) throw new Error("无效的交付目标。");
+    if (
+      input.triggers !== undefined
+      && !(
+        Array.isArray(input.triggers)
+        && input.triggers.length === 1
+        && (input.triggers[0]?.role === undefined || input.triggers[0]?.role === "primary")
+        && isDeepStrictEqual(input.triggers[0]?.source, input.source)
+      )
+    ) {
+      throw new Error("本机自动交付规则仅支持单一仓库触发源。");
+    }
     if (revoking && input.id) {
       // Revoking a grant alone cannot reroute a queued event. Any accompanying
       // edit still passes through saveFlow, including its dispatch/queue guard.
       const current = this.getFlow(input.id);
       if (current) {
         const config = (r:SignalFlowRuleInput) => canonicalJsonStringify([
-          r.orgId, r.projectId, r.title, r.description, r.enabled, r.source, r.filter, r.target,
+          r.orgId, r.projectId, r.title, r.description, r.enabled, r.source, r.triggers ?? null, r.filter, r.target,
           normalizeGovernor(r.governor), normalizeEffectPolicy(r.effectPolicy),
           r.runtimeProviderId ?? null, r.runtimeOverride ?? null,
         ]);
@@ -511,13 +810,32 @@ export class SignalFlowStore {
     const orgId = input.orgId !== undefined ? (input.orgId?.trim() || null) : (existing?.orgId ?? null);
     const projectId = input.projectId !== undefined ? (input.projectId?.trim() || null) : (existing?.projectId ?? null);
     const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing ? (existing.enabled ? 1 : 0) : 1);
+    const { source: effectiveSource, triggers: normalizedTriggers, persistTriggers } = normalizeFlowTriggersInput(
+      input.source,
+      input.triggers,
+      existing,
+    );
+    const triggersJson = persistTriggers ? JSON.stringify(normalizedTriggers) : null;
+    const plugin = isPluginTarget(input.target);
+    if (plugin && normalizedTriggers.length !== 1) {
+      throw new Error("插件动作仅支持单一受信任业务事件源，禁止配置多触发源。");
+    }
     const filter = { ...(input.filter ?? existing?.filter ?? {}) };
     const binding = existing?.filter.packBinding;
     if (binding) {
       if (binding.pending && enabled) throw new Error("请先配置并保存事件，再手动开启。");
       filter.packBinding = { ...binding, pending: binding.pending && filter.packBinding?.pending !== false };
     }
-    this.checkImportedFlow({...input, id, orgId: orgId ?? undefined, projectId, filter}, !!enabled);
+    const normalizedInput: SignalFlowRuleInput = {
+      ...input,
+      id,
+      orgId: orgId ?? undefined,
+      projectId,
+      source: effectiveSource,
+      ...(persistTriggers ? { triggers: normalizedTriggers } : { triggers: undefined }),
+      filter,
+    };
+    this.checkImportedFlow(normalizedInput, !!enabled);
     const governor = normalizeGovernor(input.governor ?? existing?.governor);
     const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
     const runtimeProviderId = input.runtimeProviderId !== undefined
@@ -529,19 +847,66 @@ export class SignalFlowStore {
     const runtimeOverrideJson = rawRuntimeOverride && typeof rawRuntimeOverride === "object" && !Array.isArray(rawRuntimeOverride) && Object.keys(rawRuntimeOverride).length > 0
       ? JSON.stringify(rawRuntimeOverride)
       : null;
+    const hasTriggerStates = this.hasTriggerStatesTable();
+    const isPushOnly = (kind: SignalSourceKind) => kind === "connector_event" || kind === "webhook";
+
     if (existing) {
-      const plugin = isPluginTarget(input.target);
       if (plugin !== isPluginTarget(existing.target)) throw new Error("请使用本地插件设置管理自动化规则。");
       if (!plugin) this.assertCanRevise(id);
-      const changeScope = !plugin && scopeChanged(existing, input);
-      const reseed = needsSignalBaseline(existing, input);
+      const changeScope = !plugin && scopeChanged(existing, normalizedInput);
+      const reseed = needsSignalBaseline(existing, normalizedInput);
       const pluginChanged = isPluginTarget(input.target) && isPluginTarget(existing.target) &&
         (!isDeepStrictEqual(input.target.plugin.filters,existing.target.plugin.filters)
           || !isDeepStrictEqual(input.target.paramsTemplate,existing.target.paramsTemplate)
-          || !isDeepStrictEqual(input.source, existing.source));
-      const seeded = existing.seeded && !reseed && !changeScope && !pluginChanged ? 1 : 0;
-      const cursor = changeScope || pluginChanged ? null : existing.cursor ?? null;
-      const resume = enabled && (reseed || (plugin && (!existing.enabled || pluginChanged))) ? 1 : 0;
+          || !isDeepStrictEqual(effectiveSource, existing.source));
+      const existingTriggersList = getSignalFlowTriggers(existing);
+      const existingTriggersById = new Map(existingTriggersList.map((t) => [t.id, t]));
+      const existingStates = this.listTriggerStates(id);
+
+      const triggerPlans = normalizedTriggers.map((trg, idx) => {
+        const prevTrg = existingTriggersById.get(trg.id)
+          ?? (idx === 0 ? (existingTriggersById.get("primary") ?? existingTriggersList[0]) : undefined);
+        const prevState = existingStates[trg.id]
+          ?? (idx === 0 && prevTrg ? existingStates[prevTrg.id] : undefined)
+          ?? (idx === 0
+            ? {
+                triggerId: trg.id,
+                cursor: existing.cursor,
+                seeded: existing.seeded,
+                triggerCount: existing.triggerCount,
+                consecutiveErrors: existing.consecutiveErrors,
+                lastPolledAt: existing.lastPolledAt,
+                lastTriggeredAt: existing.lastTriggeredAt,
+                lastError: existing.lastError,
+              }
+            : undefined);
+        const trgScopeChanged = Boolean(prevTrg && signalSourceIdentity(prevTrg.source) !== signalSourceIdentity(trg.source));
+        const trgReseed = prevTrg
+          ? needsTriggerBaseline(prevTrg.source, existing.filter, prevState?.cursor, trg.source, filter, input.target)
+          : false;
+        const trgSeeded = prevTrg && prevState?.seeded && !trgReseed && !trgScopeChanged && !changeScope && !pluginChanged ? 1 : 0;
+        const trgCursor = (changeScope || trgScopeChanged || pluginChanged) ? null : (prevState?.cursor ?? null);
+        const trgResetErrors = Boolean(enabled && (trgReseed || trgScopeChanged || (plugin && (!existing.enabled || pluginChanged))));
+        return {
+          trg,
+          prevState,
+          trgReseed,
+          trgScopeChanged,
+          trgSeeded,
+          trgCursor,
+          trgResetErrors,
+        };
+      });
+
+      const primaryPlan = triggerPlans[0]!;
+      const seeded = persistTriggers
+        ? (triggerPlans.every((p) => isPushOnly(p.trg.source.kind) || p.trgSeeded === 1) ? 1 : 0)
+        : (existing.seeded && !reseed && !changeScope && !pluginChanged ? 1 : 0);
+      const cursor = (changeScope || pluginChanged || primaryPlan.trgScopeChanged)
+        ? null
+        : primaryPlan.trgCursor;
+      const resume = enabled && (reseed || triggerPlans.some((p) => p.trgResetErrors) || (plugin && (!existing.enabled || pluginChanged))) ? 1 : 0;
+
       this.db.exec("SAVEPOINT revise_signal_flow");
       try {
         if (changeScope) {
@@ -550,18 +915,67 @@ export class SignalFlowStore {
           const move = this.db.prepare(`UPDATE signal_entity_states SET source_id = ?, flow_id = ?
             WHERE source_id = ? AND (flow_id = ? OR flow_id IS NULL)`);
           move.run(archivedScope(id, existing.orgId, existing.projectId, existing.source), id, id, id);
-          move.run(id, id, archivedScope(id, orgId, projectId, input.source), id);
+          move.run(id, id, archivedScope(id, orgId, projectId, effectiveSource), id);
         }
-        if (reseed) {
-          this.db.prepare("INSERT OR REPLACE INTO signal_flow_settings(key,value_json,updated_at) VALUES (?, 'true', ?)")
-            .run(baselineSetting(id), now);
-        } else if (changeScope) {
+
+        // Remove stale per-trigger baseline markers & runtime state rows for removed or renamed triggers
+        const activeTriggerIds = new Set(normalizedTriggers.map((t) => t.id));
+        for (const prevTrg of existingTriggersList) {
+          if (!activeTriggerIds.has(prevTrg.id)) {
+            this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id, prevTrg.id));
+            if (hasTriggerStates) {
+              this.db.prepare("DELETE FROM signal_trigger_states WHERE flow_id = ? AND trigger_id = ?").run(id, prevTrg.id);
+            }
+          }
+        }
+        if (primaryPlan.trg.id !== "primary") {
           this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id));
         }
+
+        for (let idx = 0; idx < triggerPlans.length; idx += 1) {
+          const plan = triggerPlans[idx]!;
+          const needsBaselineMark = idx === 0 ? (reseed || plan.trgReseed) : plan.trgReseed;
+          if (needsBaselineMark) {
+            this.db.prepare("INSERT OR REPLACE INTO signal_flow_settings(key,value_json,updated_at) VALUES (?, 'true', ?)")
+              .run(baselineSetting(id, plan.trg.id), now);
+          } else if (plan.trgScopeChanged || changeScope) {
+            this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id, plan.trg.id));
+          }
+          if (hasTriggerStates) {
+            this.db.prepare(`
+              INSERT INTO signal_trigger_states (
+                flow_id, trigger_id, source_identity, cursor, seeded,
+                trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(flow_id, trigger_id) DO UPDATE SET
+                source_identity = excluded.source_identity,
+                cursor = excluded.cursor,
+                seeded = excluded.seeded,
+                consecutive_errors = CASE WHEN ? THEN 0 ELSE signal_trigger_states.consecutive_errors END,
+                last_error = CASE WHEN ? THEN NULL ELSE signal_trigger_states.last_error END,
+                updated_at = excluded.updated_at
+            `).run(
+              id,
+              plan.trg.id,
+              signalSourceIdentity(plan.trg.source),
+              plan.trgCursor,
+              plan.trgSeeded,
+              plan.prevState?.triggerCount ?? 0,
+              plan.trgResetErrors ? 0 : (plan.prevState?.consecutiveErrors ?? 0),
+              plan.prevState?.lastPolledAt ?? null,
+              plan.prevState?.lastTriggeredAt ?? null,
+              plan.trgResetErrors ? null : (plan.prevState?.lastError ?? null),
+              now,
+              plan.trgResetErrors ? 1 : 0,
+              plan.trgResetErrors ? 1 : 0,
+            );
+          }
+        }
+
         this.db.prepare(`
           UPDATE signal_flow_rules
           SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
-              source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
+              source_json = ?, triggers_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
               runtime_provider_id = ?, runtime_override_json = ?,
               cursor = ?, seeded = ?, updated_at = ?,
               consecutive_errors = CASE WHEN ? THEN 0 ELSE consecutive_errors END,
@@ -573,7 +987,8 @@ export class SignalFlowStore {
           title,
           description,
           enabled,
-          JSON.stringify(input.source),
+          JSON.stringify(effectiveSource),
+          triggersJson,
           JSON.stringify(filter),
           JSON.stringify(governor),
           JSON.stringify(input.target),
@@ -596,10 +1011,10 @@ export class SignalFlowStore {
       this.db.prepare(`
         INSERT INTO signal_flow_rules (
           id, org_id, project_id, title, description, enabled,
-          source_json, filter_json, governor_json, target_json, effect_policy_json,
+          source_json, triggers_json, filter_json, governor_json, target_json, effect_policy_json,
           runtime_provider_id, runtime_override_json,
           cursor, seeded, trigger_count, consecutive_errors, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?)
       `).run(
         id,
         orgId,
@@ -607,7 +1022,8 @@ export class SignalFlowStore {
         title,
         description,
         enabled,
-        JSON.stringify(input.source),
+        JSON.stringify(effectiveSource),
+        triggersJson,
         JSON.stringify(filter),
         JSON.stringify(governor),
         JSON.stringify(input.target),
@@ -617,6 +1033,17 @@ export class SignalFlowStore {
         now,
         now,
       );
+      if (hasTriggerStates) {
+        const insertState = this.db.prepare(`
+          INSERT OR REPLACE INTO signal_trigger_states (
+            flow_id, trigger_id, source_identity, cursor, seeded,
+            trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
+          ) VALUES (?, ?, ?, NULL, 0, 0, 0, NULL, NULL, NULL, ?)
+        `);
+        for (const trg of normalizedTriggers) {
+          insertState.run(id, trg.id, signalSourceIdentity(trg.source), now);
+        }
+      }
     }
     this.revisions.delete(id);
     return this.getFlow(id)!;
@@ -633,20 +1060,157 @@ export class SignalFlowStore {
       SET enabled = ?, consecutive_errors = CASE WHEN ? = 1 THEN 0 ELSE consecutive_errors END, updated_at = ?
       WHERE id = ?
     `).run(enabled ? 1 : 0, enabled ? 1 : 0, now, id);
+    if (enabled && this.hasTriggerStatesTable()) {
+      this.db.prepare(`
+        UPDATE signal_trigger_states
+        SET consecutive_errors = 0, updated_at = ?
+        WHERE flow_id = ?
+      `).run(now, id);
+    }
     if (enabled !== existing.enabled) this.revisions.delete(id);
     return this.getFlow(id)!;
   }
 
   deleteFlow(id: string): { id: string } {
     this.revisions.delete(id);
-    this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id));
+    this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ? OR key LIKE ?").run(
+      baselineSetting(id),
+      `${baselineSetting(id)}:%`,
+    );
     this.saveDeliveryEntry("rule",id,null);
     this.db.prepare("DELETE FROM signal_flow_settings WHERE key GLOB 'delivery:job:*' AND json_extract(value_json,'$.flowId') = ?").run(id);
+    if (this.hasTriggerStatesTable()) {
+      this.db.prepare(`DELETE FROM signal_trigger_states WHERE flow_id = ?`).run(id);
+    }
     this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(id);
     this.db.prepare(`DELETE FROM signal_flow_runs WHERE flow_id = ?`).run(id);
     this.db.prepare(`DELETE FROM signal_entity_states WHERE flow_id = ?`).run(id);
     this.db.prepare(`DELETE FROM signal_flow_rules WHERE id = ?`).run(id);
     return { id };
+  }
+
+  recordTriggerPollState(
+    flowId: string,
+    triggerId: string,
+    patch: {
+      polledAt: number;
+      sourceIdentity?: string;
+      cursor?: string | null;
+      seeded?: boolean;
+      error?: string | null;
+      incrementTrigger?: number;
+      lastTriggeredAt?: number;
+      lastEventTitle?: string;
+    },
+  ): void {
+    const existing = this.getFlow(flowId);
+    if (!existing) return;
+    const triggers = getSignalFlowTriggers(existing);
+    const primaryId = triggers[0]?.id ?? "primary";
+    const resolvedTriggerId = triggerId.trim() || primaryId;
+    const isMulti = triggers.length > 1;
+    const isPrimary = resolvedTriggerId === primaryId || resolvedTriggerId === "primary";
+
+    const prevTriggerState = this.getTriggerState(flowId, resolvedTriggerId);
+    const prevConsecutiveErrors = prevTriggerState
+      ? prevTriggerState.consecutiveErrors
+      : (isPrimary ? existing.consecutiveErrors : 0);
+    const prevTriggerCount = prevTriggerState
+      ? prevTriggerState.triggerCount
+      : (isPrimary ? existing.triggerCount : 0);
+    const prevCursor = prevTriggerState
+      ? (prevTriggerState.cursor ?? null)
+      : (isPrimary ? (existing.cursor ?? null) : null);
+    const prevSeeded = prevTriggerState
+      ? prevTriggerState.seeded
+      : (isPrimary ? existing.seeded : false);
+
+    const nextTrgConsecutiveErrors = patch.error ? prevConsecutiveErrors + 1 : 0;
+    const nextTrgTriggerCount = prevTriggerCount + (patch.incrementTrigger ?? 0);
+    const nextTrgCursor = patch.cursor === undefined ? prevCursor : patch.cursor;
+    const nextTrgSeeded = patch.seeded !== undefined ? (patch.seeded ? 1 : 0) : (prevSeeded ? 1 : 0);
+
+    if (this.hasTriggerStatesTable()) {
+      const matchedTrigger = triggers.find((t) => t.id === resolvedTriggerId);
+      const identity = patch.sourceIdentity ?? (matchedTrigger ? signalSourceIdentity(matchedTrigger.source) : null);
+      this.db.prepare(`
+        INSERT INTO signal_trigger_states (
+          flow_id, trigger_id, source_identity, cursor, seeded,
+          trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(flow_id, trigger_id) DO UPDATE SET
+          source_identity = COALESCE(excluded.source_identity, signal_trigger_states.source_identity),
+          cursor = excluded.cursor,
+          seeded = excluded.seeded,
+          trigger_count = excluded.trigger_count,
+          consecutive_errors = excluded.consecutive_errors,
+          last_polled_at = excluded.last_polled_at,
+          last_triggered_at = COALESCE(excluded.last_triggered_at, signal_trigger_states.last_triggered_at),
+          last_error = excluded.last_error,
+          updated_at = excluded.updated_at
+      `).run(
+        flowId,
+        resolvedTriggerId,
+        identity,
+        nextTrgCursor,
+        nextTrgSeeded,
+        nextTrgTriggerCount,
+        nextTrgConsecutiveErrors,
+        patch.polledAt,
+        patch.lastTriggeredAt ?? null,
+        patch.error ?? null,
+        patch.polledAt,
+      );
+    }
+
+    if (patch.seeded) {
+      this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(flowId, resolvedTriggerId));
+    }
+
+    const nextFlowTriggerCount = existing.triggerCount + (patch.incrementTrigger ?? 0);
+    const nextFlowCursor = isPrimary ? nextTrgCursor : (existing.cursor ?? null);
+
+    let nextFlowSeeded = nextTrgSeeded;
+    let nextFlowConsecutiveErrors = patch.error ? existing.consecutiveErrors + 1 : 0;
+    let nextFlowError: string | null = patch.error ?? null;
+
+    if (isMulti && this.hasTriggerStatesTable()) {
+      const states = this.listTriggerStates(flowId);
+      const pullTriggers = triggers.filter((t) => t.source.kind !== "connector_event" && t.source.kind !== "webhook");
+      nextFlowSeeded = pullTriggers.length === 0 || pullTriggers.every((t) => Boolean(states[t.id]?.seeded)) ? 1 : 0;
+      const errStates = Object.values(states).filter((s) => s.consecutiveErrors > 0);
+      nextFlowConsecutiveErrors = errStates.reduce((max, s) => Math.max(max, s.consecutiveErrors), 0);
+      nextFlowError = patch.error
+        ?? (errStates.length > 0 ? (errStates[0]?.lastError ?? null) : null);
+      if (nextFlowSeeded === 1) {
+        this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(flowId));
+      }
+    }
+
+    this.db.prepare(`
+      UPDATE signal_flow_rules
+      SET last_polled_at = ?,
+          cursor = ?,
+          seeded = ?,
+          last_error = ?,
+          consecutive_errors = ?,
+          trigger_count = ?,
+          last_triggered_at = COALESCE(?, last_triggered_at),
+          last_event_title = COALESCE(?, last_event_title),
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      patch.polledAt,
+      nextFlowCursor,
+      nextFlowSeeded,
+      nextFlowError,
+      nextFlowConsecutiveErrors,
+      nextFlowTriggerCount,
+      patch.lastTriggeredAt ?? null,
+      patch.lastEventTitle ?? null,
+      patch.polledAt,
+      flowId,
+    );
   }
 
   recordPollState(
@@ -663,37 +1227,8 @@ export class SignalFlowStore {
   ): void {
     const existing = this.getFlow(flowId);
     if (!existing) return;
-    const nextConsecutiveErrors = patch.error
-      ? existing.consecutiveErrors + 1
-      : 0;
-    const nextTriggerCount = existing.triggerCount + (patch.incrementTrigger ?? 0);
-    const nextCursor = patch.cursor === undefined ? (existing.cursor ?? null) : patch.cursor;
-    const nextSeeded = patch.seeded !== undefined ? (patch.seeded ? 1 : 0) : (existing.seeded ? 1 : 0);
-    this.db.prepare(`
-      UPDATE signal_flow_rules
-      SET last_polled_at = ?,
-          cursor = ?,
-          seeded = ?,
-          last_error = ?,
-          consecutive_errors = ?,
-          trigger_count = ?,
-          last_triggered_at = COALESCE(?, last_triggered_at),
-          last_event_title = COALESCE(?, last_event_title),
-          updated_at = ?
-      WHERE id = ?
-    `).run(
-      patch.polledAt,
-      nextCursor,
-      nextSeeded,
-      patch.error ?? null,
-      nextConsecutiveErrors,
-      nextTriggerCount,
-      patch.lastTriggeredAt ?? null,
-      patch.lastEventTitle ?? null,
-      patch.polledAt,
-      flowId,
-    );
-    if (patch.seeded) this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(flowId));
+    const primaryId = getSignalFlowTriggers(existing)[0]?.id ?? "primary";
+    this.recordTriggerPollState(flowId, primaryId, patch);
   }
 
   getEntityState(sourceId: string, entityKey: string): SignalEntityState | undefined {

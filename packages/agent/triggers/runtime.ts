@@ -1,5 +1,6 @@
 import { existsSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { expandHomePath } from "./adapters.ts";
 import type { ConnectorEventObservation } from "./types.ts";
 
 const DEFAULT_MAX_CONCURRENT_PROBES = 8;
@@ -7,6 +8,17 @@ const DEFAULT_MAX_SEEN_CONNECTOR_EVENTS = 512;
 const DEFAULT_FILE_DEBOUNCE_MS = 350;
 
 export type ConnectorEventListener = (obs: ConnectorEventObservation) => void | Promise<void>;
+
+export interface SharedWebhookDispatchRequest {
+  slugOrToken: string;
+  payload: unknown;
+  secretToken?: string;
+  source?: string;
+}
+
+export type SharedWebhookHandler<TResult = unknown> = (
+  request: SharedWebhookDispatchRequest,
+) => Promise<TResult> | TResult;
 
 export interface ConnectorEventSubscriptionOptions {
   /**
@@ -52,6 +64,7 @@ export class SharedTriggerRuntime {
   private readonly maxConcurrentProbes: number;
   private readonly maxSeenConnectorEvents: number;
   private readonly connectorSubscribers = new Map<string, ConnectorSubscriberEntry>();
+  private readonly webhookHandlers = new Map<string, SharedWebhookHandler>();
   private readonly directSeenConnectorEventIds: string[] = [];
   private readonly directSeenConnectorEventSet = new Set<string>();
   private readonly fileSubscriptions = new Map<string, FileSubscription>();
@@ -186,6 +199,32 @@ export class SharedTriggerRuntime {
     return this.recordDedupKey(this.directSeenConnectorEventIds, this.directSeenConnectorEventSet, obs);
   }
 
+  /**
+   * Register a named webhook route consumer (e.g. "wakeup_signal" or "signal_flow")
+   * on the shared Layer 1 runtime.
+   */
+  registerWebhookHandler<TResult = unknown>(
+    routeKey: string,
+    handler: SharedWebhookHandler<TResult>,
+  ): () => void {
+    this.webhookHandlers.set(routeKey, handler as SharedWebhookHandler);
+    return () => {
+      if (this.webhookHandlers.get(routeKey) === handler) {
+        this.webhookHandlers.delete(routeKey);
+      }
+    };
+  }
+
+  async dispatchWebhook<TResult = unknown>(
+    routeKey: string,
+    request: SharedWebhookDispatchRequest,
+  ): Promise<TResult | undefined> {
+    if (this.closed) return undefined;
+    const handler = this.webhookHandlers.get(routeKey);
+    if (!handler) return undefined;
+    return (await handler(request)) as TResult;
+  }
+
   syncFileSubscriptions(
     prefix: string,
     desired: ReadonlyArray<{ id: string; targetPath: string; onChange: () => void; debounceMs?: number }>,
@@ -251,10 +290,11 @@ export class SharedTriggerRuntime {
     }
     this.dirWatchers.clear();
     this.connectorSubscribers.clear();
+    this.webhookHandlers.clear();
   }
 
   private resolveWatchDir(targetPath: string): string | undefined {
-    const trimmed = targetPath.trim();
+    const trimmed = expandHomePath(targetPath);
     if (!trimmed) return undefined;
     try {
       const dirToWatch = existsSync(trimmed) && statSync(trimmed).isDirectory()

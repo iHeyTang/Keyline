@@ -37,6 +37,7 @@ import {
   formatAutomationRuleRailSubtitle,
   getUnifiedAutomationRuleProjectId,
   getUnifiedAutomationRuleTitle,
+  hasPullableSignalTrigger,
   mergeAutomationTriggeredMatters,
   resolveInitialAutomationStageView,
   sortUnifiedAutomationRules,
@@ -549,7 +550,7 @@ export function AutomationsWorkspaceView({
       ? tr("待配置本机来源", "Bind local source") : formatAutomationRuleRailSubtitle(rule);
     const isActive = viewMode === "tasks" && selectedRuleKey === rule.id;
     const runMeta = rule.kind === "signal_flow"
-      ? (rule.flow.source.kind !== "connector_event" && rule.flow.source.kind !== "webhook"
+      ? (hasPullableSignalTrigger(rule.flow)
         ? { label: tr("立即检测", "Check Now"), run: () => { void pollSignalFlowInWorkspace(rule.flow.id); } }
         : null)
       : rule.kind === "schedule"

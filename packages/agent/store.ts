@@ -5752,6 +5752,17 @@ export class AgentStore {
       if (hasTable("signal_flow_rules")) {
         const flowIds = toIdList(this.db.prepare("SELECT id FROM signal_flow_rules WHERE org_id = ?").all(cleanId));
         if (flowIds.length > 0) {
+          if (hasTable("signal_flow_settings")) {
+            for (const fid of flowIds) {
+              this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ? OR key LIKE ? OR key = ?").run(
+                `baseline:${fid}`,
+                `baseline:${fid}:%`,
+                `delivery:rule:${fid}`,
+              );
+              this.db.prepare("DELETE FROM signal_flow_settings WHERE key GLOB 'delivery:job:*' AND json_extract(value_json,'$.flowId') = ?").run(fid);
+            }
+          }
+          if (hasTable("signal_trigger_states")) deleteByIds("signal_trigger_states", "flow_id", flowIds);
           if (hasTable("signal_flow_runs")) deleteByIds("signal_flow_runs", "flow_id", flowIds);
           if (hasTable("signal_flow_pending_batches")) deleteByIds("signal_flow_pending_batches", "flow_id", flowIds);
           if (hasTable("signal_entity_states")) deleteByIds("signal_entity_states", "flow_id", flowIds);

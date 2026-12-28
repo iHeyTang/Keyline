@@ -1083,6 +1083,7 @@ export class AsyncWakeupManager {
   private readonly tickIntervalMs: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private unsubscribeConnectorBus?: () => void;
+  private unsubscribeWebhook?: () => void;
   private closed = false;
 
   constructor(deps: AsyncWakeupManagerDeps) {
@@ -1103,6 +1104,10 @@ export class AsyncWakeupManager {
         { deduplicate: true, propagateErrors: false },
       );
     }
+    this.unsubscribeWebhook = this.triggerRuntime.registerWebhookHandler(
+      "wakeup_signal",
+      (req) => this.handleWebhookSignal(req.slugOrToken, req.payload, { source: req.source ?? "webhook" }),
+    );
   }
 
   start(): void {
@@ -1124,6 +1129,8 @@ export class AsyncWakeupManager {
     }
     this.unsubscribeConnectorBus?.();
     this.unsubscribeConnectorBus = undefined;
+    this.unsubscribeWebhook?.();
+    this.unsubscribeWebhook = undefined;
     this.triggerRuntime.unsubscribeFilePrefix(WAKEUP_FILE_PREFIX);
     if (this.ownsTriggerRuntime) {
       this.triggerRuntime.stop();

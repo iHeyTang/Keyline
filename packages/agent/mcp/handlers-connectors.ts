@@ -621,8 +621,14 @@ export async function handleConnectorsMcpTool(
           throw new Error("仅主人会话可创建或更新连线流规则。");
         }
         const title = String(args.title ?? "").trim();
-        if (!title || !args.source || typeof args.source !== "object" || !args.target || typeof args.target !== "object") {
-          throw new Error("创建连线流需要 title、source 和 target。");
+        const rawTriggers = Array.isArray(args.triggers)
+          ? (args.triggers as SignalFlowRuleInput["triggers"])
+          : undefined;
+        const primarySource = (args.source && typeof args.source === "object"
+          ? args.source
+          : rawTriggers?.[0]?.source) as SignalFlowRuleInput["source"] | undefined;
+        if (!title || !primarySource || typeof primarySource !== "object" || !args.target || typeof args.target !== "object") {
+          throw new Error("创建连线流需要 title、source（或 triggers）和 target。");
         }
         const save = () => ctx.store.signalFlows.upsertFlow({
           ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
@@ -631,7 +637,8 @@ export async function handleConnectorsMcpTool(
           title,
           ...(typeof args.description === "string" ? { description: args.description } : {}),
           ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
-          source: args.source as SignalFlowRuleInput["source"],
+          source: primarySource,
+          ...(rawTriggers ? { triggers: rawTriggers } : {}),
           ...(args.filter && typeof args.filter === "object" ? { filter: args.filter as SignalFlowRuleInput["filter"] } : {}),
           ...(args.governor && typeof args.governor === "object" ? { governor: args.governor as SignalFlowRuleInput["governor"] } : {}),
           target: args.target as SignalFlowRuleInput["target"],

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SharedTriggerRuntime } from "./runtime.ts";
+import { fetchAndExtractWebContent, normalizeMicroToolSignalBatch } from "./adapters.ts";
 
 test("SharedTriggerRuntime deduplicates connector events, isolates listener errors, and pools fs.watch handles per directory", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-trigger-runtime-"));
@@ -112,4 +113,46 @@ test("SharedTriggerRuntime supports per-subscriber error propagation and retryab
   await runtime.publishConnectorEvent(obs);
   assert.equal(wakeupCalls, 1, "deduplicated wakeup subscriber must not re-fire on inbox retry");
   assert.equal(signalFlowAttempts, 2, "non-deduplicated SignalFlow subscriber must receive retry");
+});
+
+test("SharedTriggerRuntime routes registered webhooks and shared adapters normalize web & micro-tool outputs", async (t) => {
+  const runtime = new SharedTriggerRuntime();
+  t.after(() => runtime.stop());
+
+  const seen = [];
+  const unsub = runtime.registerWebhookHandler("signal_flow", async (req) => {
+    seen.push(req);
+    return { ok: true, slug: req.slugOrToken };
+  });
+
+  const res = await runtime.dispatchWebhook("signal_flow", {
+    slugOrToken: "ops-alerts",
+    payload: { id: "a1" },
+    secretToken: "sec-1",
+    source: "http:POST /webhook/",
+  });
+  assert.deepEqual(res, { ok: true, slug: "ops-alerts" });
+  assert.equal(seen.length, 1);
+  unsub();
+  assert.equal(await runtime.dispatchWebhook("signal_flow", { slugOrToken: "ops-alerts", payload: {} }), undefined);
+
+  const web = await fetchAndExtractWebContent({
+    url: "https://example.test/status",
+    extractMode: "text",
+    fetcher: async () => ({ ok: true, status: 200, statusText: "OK", text: "<html><body><h1>All Systems Go</h1></body></html>" }),
+  });
+  assert.equal(web.ok, true);
+  assert.match(web.extracted, /All Systems Go/);
+  assert.ok(web.hash.length > 0);
+
+  assert.deepEqual(normalizeMicroToolSignalBatch({ skipped: true, cursor: "c1" }), {
+    items: [],
+    nextCursor: "c1",
+    skipped: true,
+  });
+  assert.deepEqual(normalizeMicroToolSignalBatch({ items: [{ id: 1 }], cursor: "c2" }), {
+    items: [{ id: 1 }],
+    nextCursor: "c2",
+    skipped: false,
+  });
 });

@@ -698,6 +698,118 @@ export async function probeCommandTrigger(
   }
 }
 
+export interface SharedWebFetchResult {
+  ok: boolean;
+  status: number;
+  statusText?: string;
+  rawText: string;
+  extracted: string;
+  hash: string;
+}
+
+/**
+ * Shared Layer 1 web fetch & content extraction adapter used by both
+ * AsyncWakeupManager (`http_poll`) and SignalFlowEngine (`web_url`).
+ */
+export async function fetchAndExtractWebContent(params: {
+  url: string;
+  method?: "GET" | "POST" | "HEAD";
+  headers?: Record<string, string>;
+  body?: string;
+  selector?: string;
+  extractMode?: "text" | "html" | "links" | "json";
+  userAgent?: string;
+  timeoutMs?: number;
+  fetcher?: (
+    url: string,
+    init: RequestInit,
+  ) => Promise<{ ok: boolean; status: number; statusText?: string; text: string }>;
+}): Promise<SharedWebFetchResult> {
+  const method = params.method ?? "GET";
+  const timeoutMs = Math.max(1_000, params.timeoutMs ?? 15_000);
+  const fetcher = params.fetcher ?? (async (targetUrl: string, init: RequestInit) => {
+    const resp = await fetch(targetUrl, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = method === "HEAD" ? "" : await resp.text();
+    return { ok: resp.ok, status: resp.status, statusText: resp.statusText, text };
+  });
+
+  const headers: Record<string, string> = {
+    "User-Agent": params.userAgent ?? "Keyline-TriggerRuntime/1.0",
+    Accept: "application/json, text/html, text/plain, */*",
+    ...(params.headers ?? {}),
+  };
+  const init: RequestInit = {
+    method,
+    headers,
+    ...(method === "POST" && params.body !== undefined ? { body: params.body } : {}),
+  };
+
+  const resp = await fetcher(params.url, init);
+  if (!resp.ok) {
+    return {
+      ok: false,
+      status: resp.status,
+      statusText: resp.statusText,
+      rawText: resp.text,
+      extracted: "",
+      hash: "",
+    };
+  }
+
+  const { extracted, hash } = extractWebWatcherContent(resp.text, {
+    selector: params.selector,
+    extractMode: params.extractMode ?? "text",
+  });
+  return {
+    ok: true,
+    status: resp.status,
+    statusText: resp.statusText,
+    rawText: resp.text,
+    extracted,
+    hash,
+  };
+}
+
+/**
+ * Shared Layer 1 normalization for 0-Token micro-tool polling outputs.
+ */
+export function normalizeMicroToolSignalBatch(out: unknown): {
+  items: unknown[];
+  nextCursor?: string;
+  skipped: boolean;
+} {
+  if (out === null || out === undefined || out === false) {
+    return { items: [], skipped: true };
+  }
+  if (Array.isArray(out)) {
+    return { items: out, skipped: false };
+  }
+  if (typeof out === "object") {
+    const rec = out as Record<string, unknown>;
+    const nextCursor = typeof rec.cursor === "string" ? rec.cursor : undefined;
+    if (rec.skip === true || rec.skipped === true || rec.changed === false) {
+      return { items: [], ...(nextCursor !== undefined ? { nextCursor } : {}), skipped: true };
+    }
+    if (Array.isArray(rec.items)) {
+      return { items: rec.items, ...(nextCursor !== undefined ? { nextCursor } : {}), skipped: false };
+    }
+    if (Array.isArray(rec.signals)) {
+      return { items: rec.signals, ...(nextCursor !== undefined ? { nextCursor } : {}), skipped: false };
+    }
+    if (Array.isArray(rec.records)) {
+      return { items: rec.records, ...(nextCursor !== undefined ? { nextCursor } : {}), skipped: false };
+    }
+    return { items: [rec], ...(nextCursor !== undefined ? { nextCursor } : {}), skipped: false };
+  }
+  if (typeof out === "string" && out.trim()) {
+    return { items: [{ text: out.trim() }], skipped: false };
+  }
+  return { items: [], skipped: true };
+}
+
 export async function probeHttpTrigger(
   config: WakeupWatchConfig,
   state: TriggerProbeState,
@@ -708,29 +820,18 @@ export async function probeHttpTrigger(
   const matchMode = config.matchMode ?? "output_change";
 
   try {
-    const fetcher = deps.fetcher ?? (async (targetUrl: string, init: RequestInit) => {
-      const resp = await fetch(targetUrl, {
-        ...init,
-        signal: AbortSignal.timeout(15_000),
-      });
-      const text = method === "HEAD" ? "" : await resp.text();
-      return { ok: resp.ok, status: resp.status, text };
-    });
-
-    const headers: Record<string, string> = {
-      "User-Agent": "Keyline-AsyncWakeup/1.0",
-      Accept: "application/json, text/html, text/plain, */*",
-      ...(config.headers ?? {}),
-    };
-    const init: RequestInit = {
+    const resp = await fetchAndExtractWebContent({
+      url,
       method,
-      headers,
-      ...(method === "POST" && config.body !== undefined ? { body: config.body } : {}),
-    };
-
-    const resp = await fetcher(url, init);
+      headers: config.headers,
+      body: config.body,
+      selector: config.selector,
+      extractMode: config.extractMode ?? "text",
+      userAgent: "Keyline-AsyncWakeup/1.0",
+      fetcher: deps.fetcher,
+    });
     if (matchMode === "status_ok") {
-      const preview = boundText(resp.text.trim(), MAX_TRIGGER_PREVIEW_CHARS);
+      const preview = boundText(resp.rawText.trim(), MAX_TRIGGER_PREVIEW_CHARS);
       if (resp.ok) {
         return {
           outcome: "matched",
@@ -751,14 +852,11 @@ export async function probeHttpTrigger(
       return {
         outcome: "error",
         error: `HTTP ${resp.status}`,
-        outputPreview: boundText(resp.text, 600),
+        outputPreview: boundText(resp.rawText, 600),
       };
     }
 
-    const { extracted, hash } = extractWebWatcherContent(resp.text, {
-      selector: config.selector,
-      extractMode: config.extractMode ?? "text",
-    });
+    const { extracted, hash } = resp;
     const preview = boundText(extracted, MAX_TRIGGER_PREVIEW_CHARS);
 
     if (matchMode === "json_equals") {

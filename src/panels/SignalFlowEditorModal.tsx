@@ -3,7 +3,7 @@ import { useProviderUis } from "../plugins/provider-ui";
 import { automationSource, automationSources } from "../plugins/automation.ts";
 import { AutomationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { formatSignalSourceKindLabel } from "./automation-view-model";
+import { formatSignalSourceKindLabel, formatSignalTriggerRoleLabel } from "./automation-view-model";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -31,6 +31,9 @@ import {
   SignalSourceConfig,
   SignalSourceKind,
   SignalTargetConfig,
+  SignalTriggerBinding,
+  SignalTriggerBindingInput,
+  SignalTriggerRole,
   StagedActionTemplate,
   TaskProject,
   ToolRegistryRecord,
@@ -176,6 +179,130 @@ function buildPartnerSetupPrompt(userIntent: string): string {
   );
 }
 
+const MAX_EXTRA_TRIGGERS = 5;
+
+interface ExtraTriggerDraft {
+  id: string;
+  role: SignalTriggerRole;
+  label?: string;
+  sourceKind: SignalSourceKind;
+  pluginSource?: SignalSourceConfig;
+  connectorEndpointId: string;
+  connectorChatId: string;
+  includeNonMention: boolean;
+  sourceToolId: string;
+  webUrl: string;
+  folderPath: string;
+  webhookSlug: string;
+  webhookSecret: string;
+  pollIntervalSec: number;
+  seedExisting: boolean;
+}
+
+function createExtraTriggerDraftFromBinding(
+  binding: SignalTriggerBinding | SignalTriggerBindingInput,
+  index: number,
+  fallbackToolId: string,
+): ExtraTriggerDraft {
+  const src = binding.source;
+  const base: ExtraTriggerDraft = {
+    id: binding.id?.trim() || `strg_${Date.now().toString(36)}_${index}`,
+    role: binding.role === "primary" ? "primary" : "fallback",
+    ...(binding.label?.trim() ? { label: binding.label.trim() } : {}),
+    sourceKind: src.kind,
+    pluginSource: src,
+    connectorEndpointId: "",
+    connectorChatId: "",
+    includeNonMention: true,
+    sourceToolId: fallbackToolId,
+    webUrl: "",
+    folderPath: "",
+    webhookSlug: `hook-${Date.now().toString(36).slice(-5)}-${index + 1}`,
+    webhookSecret: "",
+    pollIntervalSec: 300,
+    seedExisting: true,
+  };
+  if (src.kind === "connector_event") {
+    base.connectorEndpointId = src.endpointId || "";
+    base.connectorChatId = src.externalChatId || "";
+    base.includeNonMention = src.includeNonMention !== false;
+  } else if (src.kind === "micro_tool") {
+    base.sourceToolId = src.toolId || fallbackToolId;
+    base.pollIntervalSec = src.pollIntervalSec ?? 300;
+    base.seedExisting = src.seedExisting !== false;
+  } else if (src.kind === "web_url") {
+    base.webUrl = src.url || "";
+    base.pollIntervalSec = src.pollIntervalSec ?? 300;
+    base.seedExisting = src.seedExisting !== false;
+  } else if (src.kind === "folder") {
+    base.folderPath = src.folderPath || "";
+    base.seedExisting = src.seedExisting !== false;
+  } else if (src.kind === "webhook") {
+    base.webhookSlug = src.pathSlug || "";
+    base.webhookSecret = src.secretToken || "";
+  } else {
+    base.pollIntervalSec = ("pollIntervalSec" in src && src.pollIntervalSec) || 300;
+    base.seedExisting = !("seedExisting" in src) || src.seedExisting !== false;
+  }
+  return base;
+}
+
+function buildExtraTriggerSource(
+  draft: ExtraTriggerDraft,
+  endpoints: readonly PlatformEndpoint[],
+  tr: typeof i18nTr,
+): SignalSourceConfig {
+  const editor = automationSource(draft.sourceKind);
+  if (editor) {
+    return editor.build(draft.pluginSource, draft.pollIntervalSec, draft.seedExisting, endpoints);
+  }
+  if (draft.sourceKind === "connector_event") {
+    const ep = endpoints.find((e) => e.id === draft.connectorEndpointId);
+    return {
+      kind: "connector_event",
+      ...(draft.connectorEndpointId ? { endpointId: draft.connectorEndpointId } : {}),
+      ...(ep ? { platform: ep.platform } : {}),
+      ...(draft.connectorChatId.trim() ? { externalChatId: draft.connectorChatId.trim() } : {}),
+      includeNonMention: draft.includeNonMention,
+      ignoreLocalBots: true,
+    };
+  }
+  if (draft.sourceKind === "micro_tool") {
+    return {
+      kind: "micro_tool",
+      toolId: draft.sourceToolId,
+      pollIntervalSec: Math.max(30, draft.pollIntervalSec),
+      seedExisting: draft.seedExisting,
+    };
+  }
+  if (draft.sourceKind === "web_url") {
+    return {
+      kind: "web_url",
+      url: draft.webUrl.trim(),
+      extractMode: draft.pluginSource?.kind === "web_url" && draft.pluginSource.extractMode
+        ? draft.pluginSource.extractMode
+        : "text",
+      pollIntervalSec: Math.max(60, draft.pollIntervalSec),
+      seedExisting: draft.seedExisting,
+    };
+  }
+  if (draft.sourceKind === "folder") {
+    return {
+      kind: "folder",
+      folderPath: draft.folderPath.trim(),
+      seedExisting: draft.seedExisting,
+    };
+  }
+  if (draft.sourceKind === "webhook") {
+    return {
+      kind: "webhook",
+      pathSlug: draft.webhookSlug.trim() || `hook-${Date.now().toString(36).slice(-5)}`,
+      ...(draft.webhookSecret.trim() ? { secretToken: draft.webhookSecret.trim() } : {}),
+    };
+  }
+  throw new Error(tr("请先安装并启用该自动化来源的插件。", "Enable the plugin for this source first."));
+}
+
 function deriveManualFlowTitle(
   explicitTitle: string,
   sourceKind: SignalSourceKind,
@@ -266,6 +393,8 @@ export function SignalFlowEditorModal({
 
   const [pollIntervalSec, setPollIntervalSec] = useState(180);
   const [seedExisting, setSeedExisting] = useState(true);
+  const [primaryTriggerId, setPrimaryTriggerId] = useState("primary");
+  const [extraTriggers, setExtraTriggers] = useState<ExtraTriggerDraft[]>([]);
 
   // Filter
   const [fieldPredicates, setFieldPredicates] = useState<SignalFieldPredicate[]>([]);
@@ -307,6 +436,7 @@ export function SignalFlowEditorModal({
   const delivery = useIssueDelivery(open, existingDeliveryFlow, orgId);
   const showDelivery = localEditor && !delivery.legacy && isIssueSource(sourceKind) && isTaskTarget(targetKind);
   const localProcessing = showDelivery && delivery.enabled;
+  const canConfigureMultiTriggers = !binding && !localProcessing && !delivery.inspection?.policy && preservedExecuteTarget?.actionType !== "plugin_action";
   const storedSource = initialFlow?.source;
   const storedEndpoint = storedSource && "endpointId" in storedSource ?
     endpoints.find(endpoint => endpoint.id === storedSource.endpointId) : undefined;
@@ -350,6 +480,12 @@ export function SignalFlowEditorModal({
     setInspectedFields([]);
     setSourceKind(flow.source.kind);
     setPluginSource(flow.source);
+    setPrimaryTriggerId(flow.triggers?.[0]?.id?.trim() || "primary");
+    setExtraTriggers(
+      Array.isArray(flow.triggers) && flow.triggers.length > 1
+        ? flow.triggers.slice(1).map((t, idx) => createExtraTriggerDraftFromBinding(t, idx, enabledMicroTools[0]?.id ?? ""))
+        : [],
+    );
     setDryRunResult(null);
     setManualError(null);
 
@@ -463,6 +599,8 @@ export function SignalFlowEditorModal({
     setWebhookSecret("");
     setPollIntervalSec(180);
     setSeedExisting(true);
+    setPrimaryTriggerId("primary");
+    setExtraTriggers([]);
     setFieldPredicates([]);
     setTextPattern("");
     setExcludePattern("");
@@ -578,6 +716,15 @@ export function SignalFlowEditorModal({
       sourceEditor?.titleHint(source),
     );
 
+    const builtExtras: SignalTriggerBindingInput[] = canConfigureMultiTriggers && extraTriggers.length > 0
+      ? extraTriggers.map((draft) => ({
+          id: draft.id,
+          role: draft.role,
+          ...(draft.label ? { label: draft.label } : {}),
+          source: buildExtraTriggerSource(draft, endpoints, tr),
+        }))
+      : [];
+
     const input: SignalFlowRuleInput = {
       ...(isEditingExisting ? { id: initialFlow.id } : {}),
       title: effectiveTitle,
@@ -585,6 +732,14 @@ export function SignalFlowEditorModal({
       ...(projectId ? { projectId } : {}),
       enabled: isEditingExisting ? initialFlow.enabled : true,
       source,
+      ...(builtExtras.length > 0
+        ? {
+            triggers: [
+              { id: primaryTriggerId || "primary", role: "primary", source },
+              ...builtExtras,
+            ],
+          }
+        : {}),
       filter: {
         ...(binding ? {packBinding: {...binding, pending: false}} : {}),
         filterToolId: manualBase?.filter?.filterToolId,
@@ -746,7 +901,7 @@ export function SignalFlowEditorModal({
     orgId, selectedEndpoint?.id, repo,
   );
   const checkingMaintenance = maintenancePending && !!delivery.draft.maintenance;
-  const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId]);
+  const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId, extraTriggers]);
   const previewKey = JSON.stringify([sourceKey, localProcessing, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
     projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction,
     pollIntervalSec, maxConcurrentActive, dailyDispatchLimit, batchWindowSec, writeMode, wikiDest, wikiPath]);
@@ -784,6 +939,64 @@ export function SignalFlowEditorModal({
       if (id === folderRequest.current) setPickingFolder(false);
     }
   };
+  const pickExtraFolder = async (extraId: string) => {
+    if (pickingFolder) return;
+    const id = ++folderRequest.current;
+    setPickingFolder(true);
+    setManualError(null);
+    try {
+      const next = await invoke<string | null>("agent_pick_directory", {
+        title: tr("选择要监听的本地文件夹", "Choose a local folder to watch"),
+      });
+      if (id === folderRequest.current && next?.trim()) {
+        setExtraTriggers((prev) => prev.map((item) => (
+          item.id === extraId ? { ...item, folderPath: next.trim() } : item
+        )));
+      }
+    } catch (err) {
+      if (id === folderRequest.current) setManualError(errorMessageText(err));
+    } finally {
+      if (id === folderRequest.current) setPickingFolder(false);
+    }
+  };
+  const handleAddExtraTrigger = () => {
+    if (!canConfigureMultiTriggers || extraTriggers.length >= MAX_EXTRA_TRIGGERS) return;
+    const isPrimaryPush = sourceKind === "connector_event" || sourceKind === "webhook";
+    const defaultKind: SignalSourceKind = isPrimaryPush
+      ? (enabledMicroTools.length > 0 ? "micro_tool" : "web_url")
+      : "webhook";
+    const nextIdx = extraTriggers.length + 1;
+    setExtraTriggers((prev) => [
+      ...prev,
+      {
+        id: `strg_${Date.now().toString(36)}_${nextIdx}`,
+        role: "fallback",
+        sourceKind: defaultKind,
+        connectorEndpointId: "",
+        connectorChatId: "",
+        includeNonMention: true,
+        sourceToolId: enabledMicroTools[0]?.id ?? "",
+        webUrl: "",
+        folderPath: "",
+        webhookSlug: `hook-${Date.now().toString(36).slice(-5)}-${nextIdx}`,
+        webhookSecret: "",
+        pollIntervalSec: 300,
+        seedExisting: true,
+      },
+    ]);
+    setDryRunResult(null);
+    setManualError(null);
+  };
+  const updateExtraTrigger = (extraId: string, patch: Partial<ExtraTriggerDraft>) => {
+    setExtraTriggers((prev) => prev.map((item) => (item.id === extraId ? { ...item, ...patch } : item)));
+    setDryRunResult(null);
+    setManualError(null);
+  };
+  const removeExtraTrigger = (extraId: string) => {
+    setExtraTriggers((prev) => prev.filter((item) => item.id !== extraId));
+    setDryRunResult(null);
+    setManualError(null);
+  };
   const applyMapping = (field: string, to: string) => {
     if (field === to.trim()) return;
     try {
@@ -801,7 +1014,27 @@ export function SignalFlowEditorModal({
     if (sourceKind === "folder" && !folderPath.trim()) return tr("请选择本机文件夹或输入绝对路径。", "Choose a local folder or enter its absolute path.");
     if (sourceKind === "web_url" && !/^https?:\/\/[^\s]+$/i.test(webUrl.trim())) return tr("请输入以 http 或 https 开头的完整网址。", "Enter a full http or https URL.");
     if (missingFields.length) return tr("请先选择与「{fields}」对应的本机列。", "Map these fields to local columns first: {fields}", {fields: missingFields.join(", ")});
-    return sourceEditor?.validate(pluginSource, endpoints);
+    const primaryPluginErr = sourceEditor?.validate(pluginSource, endpoints);
+    if (primaryPluginErr) return primaryPluginErr;
+    if (canConfigureMultiTriggers && extraTriggers.length > 0) {
+      for (let i = 0; i < extraTriggers.length; i += 1) {
+        const extra = extraTriggers[i]!;
+        const prefix = tr("第 {n} 路补充触发源：", "Trigger #{n}: ", { n: i + 2 });
+        if (extra.sourceKind === "folder" && !extra.folderPath.trim()) {
+          return `${prefix}${tr("请选择本机文件夹或输入绝对路径。", "Choose a local folder or enter its absolute path.")}`;
+        }
+        if (extra.sourceKind === "web_url" && !/^https?:\/\/[^\s]+$/i.test(extra.webUrl.trim())) {
+          return `${prefix}${tr("请输入以 http 或 https 开头的完整网址。", "Enter a full http or https URL.")}`;
+        }
+        if (extra.sourceKind === "micro_tool" && !extra.sourceToolId) {
+          return `${prefix}${tr("请选择用于拉取数据的小工具。", "Select a Micro-Tool to fetch data.")}`;
+        }
+        const extraEditor = automationSource(extra.sourceKind);
+        const extraPluginErr = extraEditor?.validate(extra.pluginSource, endpoints);
+        if (extraPluginErr) return `${prefix}${extraPluginErr}`;
+      }
+    }
+    return undefined;
   };
 
   const handleManualDryRun = async () => {
@@ -919,7 +1152,16 @@ export function SignalFlowEditorModal({
     }
   };
 
-  const canManualDryRun = !(binding && sourceKind === "micro_tool") && sourceOptions.some(option => option.value === sourceKind) && sourceKind !== "connector_event" && sourceKind !== "webhook";
+  const primaryPullable = !(binding && sourceKind === "micro_tool")
+    && sourceOptions.some((option) => option.value === sourceKind)
+    && sourceKind !== "connector_event"
+    && sourceKind !== "webhook";
+  const extraPullable = canConfigureMultiTriggers && extraTriggers.some(
+    (extra) => sourceOptions.some((option) => option.value === extra.sourceKind)
+      && extra.sourceKind !== "connector_event"
+      && extra.sourceKind !== "webhook",
+  );
+  const canManualDryRun = primaryPullable || extraPullable;
   const needsPreview = binding?.pending && canManualDryRun && (!dryRunResult?.ok || !currentPreview);
   const canNlDryRun = Boolean(
     nlDraft?.kind === "signal_flow"
@@ -995,7 +1237,14 @@ export function SignalFlowEditorModal({
           {dryRunResult.samples.map((s, idx) => (
             <div key={idx} className="pp-auto-dryrun-item">
               <div className="pp-auto-dryrun-item-head">
-                <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
+                <span className="pp-auto-dryrun-item-title">
+                  {extraTriggers.length > 0 && s.signal.triggerRole && (
+                    <span className="pp-auto-trigger-role-tag" style={{ marginInlineEnd: 6 }}>
+                      {formatSignalTriggerRoleLabel(s.signal.triggerRole)} · {formatSignalSourceKindLabel(s.signal.sourceKind)}
+                    </span>
+                  )}
+                  {s.signal.title || s.signal.entityKey}
+                </span>
                 <span
                   className="pp-auto-dryrun-item-status"
                   data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
@@ -1499,134 +1748,413 @@ export function SignalFlowEditorModal({
               )}
             </div>
 
-            {!binding && <CapsuleSelect
-              id="auto-trigger-kind"
-              disabled={localProcessing}
-              className="pp-onboard-select"
-              variant="compact"
-              selectedLabel={selectedSourceLabel}
-              value={sourceKind}
-              onChange={(e) => {
-                setSourceKind(e.target.value as SignalSourceKind);
-                setDryRunResult(null);
-                setManualError(null);
-              }}
-            >
-              {sourceOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </CapsuleSelect>}
-
-            {sourceEditor && <AutomationFields key={sourceKind} editor={sourceEditor} {...fieldProps} />}
-
-            {sourceKind === "connector_event" && (
-              <div className="pp-auto-modal-grid">
-                <CapsuleSelect
-                  aria-label={tr("外部渠道连接", "External channel connection")}
-                  className="pp-onboard-select"
-                  variant="compact"
-                  selectedLabel={selectedConnectorEndpoint
-                    ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}`
-                    : tr("全部已连接渠道", "All connected channels")}
-                  value={connectorEndpointId}
-                  onChange={(e) => {
-                    setConnectorEndpointId(e.target.value);
-                    if (e.target.value !== connectorEndpointId) setConnectorChatId("");
-                  }}
-                >
-                  <option value="">{tr("全部已连接渠道", "All connected channels")}</option>
-                  {endpoints.filter((ep) => ep.enabled).map((ep) => (
-                    <option key={ep.id} value={ep.id}>{ep.platform} · {ep.label}</option>
-                  ))}
-                </CapsuleSelect>
-                <input
-                  type="text"
-                  className="pp-onboard-input"
-                  value={connectorChatId}
-                  placeholder={tr("群 / 会话 ID（留空监听全部）", "Group / chat ID (leave empty for all)")}
-                  onChange={(e) => setConnectorChatId(e.target.value)}
-                />
-              </div>
-            )}
-
-            {sourceKind === "web_url" && (
-              <input
-                type="url"
-                className="pp-onboard-input"
-                value={webUrl}
-                placeholder="https://example.com/status"
-                id={binding ? "auto-trigger-kind" : undefined}
-                onChange={(e) => setWebUrl(e.target.value)}
-              />
-            )}
-
-            {sourceKind === "folder" && (
-              <>
-                <div className="pp-auto-trigger-input-row">
-                  <input
-                    id={binding ? "auto-trigger-kind" : undefined}
-                    type="text"
-                    aria-label={tr("本地文件夹路径", "Local folder path")}
-                    className="pp-onboard-input"
-                    value={folderPath}
-                    placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
-                    disabled={pickingFolder}
-                    onChange={(e) => setFolderPath(e.target.value)}
-                  />
-                  {isTauri() && <Button type="button" variant="glass" size="small" disabled={saving || pickingFolder || dryRunning}
-                    onClick={() => void pickFolder()}>{tr("选择文件夹", "Choose folder")}</Button>}
-                </div>
-                {initialFlow?.source.kind === "folder" && <small className="pp-onboard-optional">
-                  {initialFlow.source.extensions?.length
-                    ? tr("仅监听 {extensions} 文件", "Watch {extensions} files only", { extensions: initialFlow.source.extensions.join(", ").toUpperCase() })
-                    : tr("监听所有文件类型", "Watch all file types")}
-                  {initialFlow.source.recursive ? tr(" · 包含子文件夹", " · Includes subfolders") : tr(" · 不含子文件夹", " · Excludes subfolders")}
-                  {initialFlow.source.globPattern && " · " + initialFlow.source.globPattern}
-                </small>}
-              </>
-            )}
-
-            {sourceKind === "micro_tool" && (
-              enabledMicroTools.length > 0 ? (
-                <CapsuleSelect
-                  aria-label={tr("数据采集小工具", "Data collection Micro-Tool")}
-                  className="pp-onboard-select"
-                  variant="compact"
-                  selectedLabel={selectedSourceTool ? selectedSourceTool.title : tr("选择小工具", "Select Micro-Tool")}
-                  value={sourceToolId}
-                  onChange={(e) => {
-                    setSourceToolId(e.target.value);
-                    if (e.target.value !== sourceToolId) setLocalToolInput("");
-                  }}
-                >
-                  <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
-                  {enabledMicroTools.map((t) => (
-                    <option key={t.id} value={t.id}>{t.title}</option>
-                  ))}
-                </CapsuleSelect>
-              ) : (
-                <div className="pp-auto-readonly-note">
-                  {tr(
-                    "当前还没有自定义小工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。",
-                    "No custom Micro-Tools yet. Switch to \"Quick Create\" and click \"Configure with Partner\" to have a Partner build one for you.",
+            {(() => {
+              const multiActive = canConfigureMultiTriggers && extraTriggers.length > 0;
+              const primaryContent = (
+                <>
+                  {multiActive ? (
+                    <div className="pp-auto-trigger-card-head pp-auto-trigger-card-head-primary">
+                      <span className="pp-auto-trigger-role-tag">{tr("主触发", "Primary")}</span>
+                      {!binding && (
+                        <CapsuleSelect
+                          id="auto-trigger-kind"
+                          disabled={localProcessing}
+                          className="pp-onboard-select pp-auto-trigger-head-select"
+                          variant="compact"
+                          selectedLabel={selectedSourceLabel}
+                          value={sourceKind}
+                          onChange={(e) => {
+                            setSourceKind(e.target.value as SignalSourceKind);
+                            setDryRunResult(null);
+                            setManualError(null);
+                          }}
+                        >
+                          {sourceOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
+                        </CapsuleSelect>
+                      )}
+                    </div>
+                  ) : (
+                    !binding && <CapsuleSelect
+                      id="auto-trigger-kind"
+                      disabled={localProcessing}
+                      className="pp-onboard-select"
+                      variant="compact"
+                      selectedLabel={selectedSourceLabel}
+                      value={sourceKind}
+                      onChange={(e) => {
+                        setSourceKind(e.target.value as SignalSourceKind);
+                        setDryRunResult(null);
+                        setManualError(null);
+                      }}
+                    >
+                      {sourceOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </CapsuleSelect>
                   )}
-                </div>
-              )
-            )}
 
-            {sourceKind === "webhook" && (
-              <div className="pp-auto-readonly-note">
-                {isEn ? (
-                  <>
-                    After saving, send JSON events to the local callback URL <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code>.
-                  </>
-                ) : (
-                  <>
-                    保存后可向本地回调地址 <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code> 推送 JSON 事件。
-                  </>
-                )}
-              </div>
-            )}
+                  {sourceEditor && <AutomationFields key={sourceKind} editor={sourceEditor} {...fieldProps} />}
+
+                  {sourceKind === "connector_event" && (
+                    <div className="pp-auto-modal-grid">
+                      <CapsuleSelect
+                        aria-label={tr("外部渠道连接", "External channel connection")}
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={selectedConnectorEndpoint
+                          ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}`
+                          : tr("全部已连接渠道", "All connected channels")}
+                        value={connectorEndpointId}
+                        onChange={(e) => {
+                          setConnectorEndpointId(e.target.value);
+                          if (e.target.value !== connectorEndpointId) setConnectorChatId("");
+                        }}
+                      >
+                        <option value="">{tr("全部已连接渠道", "All connected channels")}</option>
+                        {endpoints.filter((ep) => ep.enabled).map((ep) => (
+                          <option key={ep.id} value={ep.id}>{ep.platform} · {ep.label}</option>
+                        ))}
+                      </CapsuleSelect>
+                      <input
+                        type="text"
+                        className="pp-onboard-input"
+                        value={connectorChatId}
+                        placeholder={tr("群 / 会话 ID（留空监听全部）", "Group / chat ID (leave empty for all)")}
+                        onChange={(e) => setConnectorChatId(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  {sourceKind === "web_url" && (
+                    <input
+                      type="url"
+                      className="pp-onboard-input"
+                      value={webUrl}
+                      placeholder="https://example.com/status"
+                      id={binding ? "auto-trigger-kind" : undefined}
+                      onChange={(e) => setWebUrl(e.target.value)}
+                    />
+                  )}
+
+                  {sourceKind === "folder" && (
+                    <>
+                      <div className="pp-auto-trigger-input-row">
+                        <input
+                          id={binding ? "auto-trigger-kind" : undefined}
+                          type="text"
+                          aria-label={tr("本地文件夹路径", "Local folder path")}
+                          className="pp-onboard-input"
+                          value={folderPath}
+                          placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
+                          disabled={pickingFolder}
+                          onChange={(e) => setFolderPath(e.target.value)}
+                        />
+                        {isTauri() && <Button type="button" variant="glass" size="small" disabled={saving || pickingFolder || dryRunning}
+                          onClick={() => void pickFolder()}>{tr("选择文件夹", "Choose folder")}</Button>}
+                      </div>
+                      {initialFlow?.source.kind === "folder" && <small className="pp-onboard-optional">
+                        {initialFlow.source.extensions?.length
+                          ? tr("仅监听 {extensions} 文件", "Watch {extensions} files only", { extensions: initialFlow.source.extensions.join(", ").toUpperCase() })
+                          : tr("监听所有文件类型", "Watch all file types")}
+                        {initialFlow.source.recursive ? tr(" · 包含子文件夹", " · Includes subfolders") : tr(" · 不含子文件夹", " · Excludes subfolders")}
+                        {initialFlow.source.globPattern && " · " + initialFlow.source.globPattern}
+                      </small>}
+                    </>
+                  )}
+
+                  {sourceKind === "micro_tool" && (
+                    enabledMicroTools.length > 0 ? (
+                      <CapsuleSelect
+                        aria-label={tr("数据采集小工具", "Data collection Micro-Tool")}
+                        className="pp-onboard-select"
+                        variant="compact"
+                        selectedLabel={selectedSourceTool ? selectedSourceTool.title : tr("选择小工具", "Select Micro-Tool")}
+                        value={sourceToolId}
+                        onChange={(e) => {
+                          setSourceToolId(e.target.value);
+                          if (e.target.value !== sourceToolId) setLocalToolInput("");
+                        }}
+                      >
+                        <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
+                        {enabledMicroTools.map((t) => (
+                          <option key={t.id} value={t.id}>{t.title}</option>
+                        ))}
+                      </CapsuleSelect>
+                    ) : (
+                      <div className="pp-auto-readonly-note">
+                        {tr(
+                          "当前还没有自定义小工具。可以先切换到「一句话新建」，点击「交给伙伴对话配置」让伙伴帮你写一个。",
+                          "No custom Micro-Tools yet. Switch to \"Quick Create\" and click \"Configure with Partner\" to have a Partner build one for you.",
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  {sourceKind === "webhook" && (
+                    <div className="pp-auto-readonly-note">
+                      {isEn ? (
+                        <>
+                          After saving, send JSON events to the local callback URL <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code>.
+                        </>
+                      ) : (
+                        <>
+                          保存后可向本地回调地址 <code>/api/webhooks/signal/{webhookSlug || "your-slug"}</code> 推送 JSON 事件。
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+
+              if (!multiActive) return primaryContent;
+
+              return (
+                <div className="pp-auto-trigger-list">
+                  <div className="pp-auto-trigger-card" data-role="primary">
+                    {primaryContent}
+                  </div>
+                  {extraTriggers.map((extra, idx) => {
+                    const extraEditor = automationSource(extra.sourceKind);
+                    const extraSourceLabel = sourceOptions.find((o) => o.value === extra.sourceKind)?.label
+                      ?? formatSignalSourceKindLabel(extra.sourceKind);
+                    const extraConnectorEp = endpoints.find((ep) => ep.id === extra.connectorEndpointId);
+                    const extraTool = enabledMicroTools.find((t) => t.id === extra.sourceToolId);
+                    const extraNeedsInterval = extra.sourceKind === "web_url"
+                      || extra.sourceKind === "micro_tool"
+                      || Boolean(extraEditor);
+                    const roleLabel = extra.role === "primary"
+                      ? tr("主触发", "Primary")
+                      : tr("兜底触发", "Fallback");
+
+                    return (
+                      <div key={extra.id} className="pp-auto-trigger-card" data-role={extra.role}>
+                        <div className="pp-auto-trigger-card-head">
+                          <CapsuleSelect
+                            aria-label={tr("第 {n} 路触发角色", "Trigger #{n} role", { n: idx + 2 })}
+                            className="pp-onboard-select pp-auto-trigger-role-select"
+                            variant="compact"
+                            selectedLabel={roleLabel}
+                            value={extra.role}
+                            onChange={(e) => updateExtraTrigger(extra.id, { role: e.target.value as SignalTriggerRole })}
+                          >
+                            <option value="fallback">{tr("兜底触发", "Fallback")}</option>
+                            <option value="primary">{tr("主触发", "Primary")}</option>
+                          </CapsuleSelect>
+                          <CapsuleSelect
+                            aria-label={tr("第 {n} 路触发源类型", "Trigger #{n} source type", { n: idx + 2 })}
+                            className="pp-onboard-select pp-auto-trigger-head-select"
+                            variant="compact"
+                            selectedLabel={extraSourceLabel}
+                            value={extra.sourceKind}
+                            onChange={(e) => updateExtraTrigger(extra.id, {
+                              sourceKind: e.target.value as SignalSourceKind,
+                              pluginSource: undefined,
+                            })}
+                          >
+                            {sourceOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </CapsuleSelect>
+                          <button
+                            type="button"
+                            className="pp-auto-predicate-remove"
+                            aria-label={tr("移除此触发源", "Remove trigger")}
+                            onClick={() => removeExtraTrigger(extra.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+
+                        {extraEditor && (
+                          <AutomationFields
+                            key={`${extra.id}:${extra.sourceKind}`}
+                            editor={extraEditor}
+                            source={extra.pluginSource}
+                            setSource={(nextSource) => updateExtraTrigger(extra.id, { pluginSource: nextSource })}
+                            endpoints={endpoints}
+                            setManualError={setManualError}
+                            suggestTitle={() => {}}
+                            addFilter={() => {}}
+                          />
+                        )}
+
+                        {extra.sourceKind === "connector_event" && (
+                          <div className="pp-auto-modal-grid">
+                            <CapsuleSelect
+                              aria-label={tr("补充外部渠道连接", "Extra channel connection")}
+                              className="pp-onboard-select"
+                              variant="compact"
+                              selectedLabel={extraConnectorEp
+                                ? `${extraConnectorEp.platform} · ${extraConnectorEp.label}`
+                                : tr("全部已连接渠道", "All connected channels")}
+                              value={extra.connectorEndpointId}
+                              onChange={(e) => updateExtraTrigger(extra.id, {
+                                connectorEndpointId: e.target.value,
+                                ...(e.target.value !== extra.connectorEndpointId ? { connectorChatId: "" } : {}),
+                              })}
+                            >
+                              <option value="">{tr("全部已连接渠道", "All connected channels")}</option>
+                              {endpoints.filter((ep) => ep.enabled).map((ep) => (
+                                <option key={ep.id} value={ep.id}>{ep.platform} · {ep.label}</option>
+                              ))}
+                            </CapsuleSelect>
+                            <input
+                              type="text"
+                              className="pp-onboard-input"
+                              value={extra.connectorChatId}
+                              placeholder={tr("群 / 会话 ID（留空监听全部）", "Group / chat ID (leave empty for all)")}
+                              onChange={(e) => updateExtraTrigger(extra.id, { connectorChatId: e.target.value })}
+                            />
+                          </div>
+                        )}
+
+                        {extra.sourceKind === "web_url" && (
+                          <div className="pp-auto-trigger-interval-row">
+                            <input
+                              type="url"
+                              className="pp-onboard-input"
+                              value={extra.webUrl}
+                              placeholder="https://example.com/status"
+                              onChange={(e) => updateExtraTrigger(extra.id, { webUrl: e.target.value })}
+                            />
+                            <div className="pp-auto-trigger-interval-wrap">
+                              <input
+                                type="number"
+                                min={60}
+                                max={86400}
+                                aria-label={tr("轮询间隔（秒）", "Poll interval (sec)")}
+                                className="pp-onboard-input"
+                                value={extra.pollIntervalSec}
+                                onChange={(e) => updateExtraTrigger(extra.id, { pollIntervalSec: Math.max(60, Number(e.target.value) || 300) })}
+                              />
+                              <span className="pp-auto-trigger-interval-unit">{tr("秒/次", "s")}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        {extra.sourceKind === "folder" && (
+                          <div className="pp-auto-trigger-input-row">
+                            <input
+                              type="text"
+                              aria-label={tr("补充本地文件夹路径", "Extra local folder path")}
+                              className="pp-onboard-input"
+                              value={extra.folderPath}
+                              placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
+                              disabled={pickingFolder}
+                              onChange={(e) => updateExtraTrigger(extra.id, { folderPath: e.target.value })}
+                            />
+                            {isTauri() && (
+                              <Button
+                                type="button"
+                                variant="glass"
+                                size="small"
+                                disabled={saving || pickingFolder || dryRunning}
+                                onClick={() => void pickExtraFolder(extra.id)}
+                              >
+                                {tr("选择文件夹", "Choose folder")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+
+                        {extra.sourceKind === "micro_tool" && (
+                          enabledMicroTools.length > 0 ? (
+                            <div className="pp-auto-trigger-interval-row">
+                              <CapsuleSelect
+                                aria-label={tr("补充小工具", "Extra Micro-Tool")}
+                                className="pp-onboard-select"
+                                variant="compact"
+                                selectedLabel={extraTool ? extraTool.title : tr("选择小工具", "Select Micro-Tool")}
+                                value={extra.sourceToolId}
+                                onChange={(e) => updateExtraTrigger(extra.id, { sourceToolId: e.target.value })}
+                              >
+                                <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
+                                {enabledMicroTools.map((t) => (
+                                  <option key={t.id} value={t.id}>{t.title}</option>
+                                ))}
+                              </CapsuleSelect>
+                              <div className="pp-auto-trigger-interval-wrap">
+                                <input
+                                  type="number"
+                                  min={30}
+                                  max={86400}
+                                  aria-label={tr("轮询间隔（秒）", "Poll interval (sec)")}
+                                  className="pp-onboard-input"
+                                  value={extra.pollIntervalSec}
+                                  onChange={(e) => updateExtraTrigger(extra.id, { pollIntervalSec: Math.max(30, Number(e.target.value) || 300) })}
+                                />
+                                <span className="pp-auto-trigger-interval-unit">{tr("秒/次", "s")}</span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="pp-auto-readonly-note">
+                              {tr("暂无可用自定义小工具。", "No custom Micro-Tools available yet.")}
+                            </div>
+                          )
+                        )}
+
+                        {extra.sourceKind === "webhook" && (
+                          <>
+                            <div className="pp-auto-modal-grid">
+                              <input
+                                type="text"
+                                className="pp-onboard-input"
+                                value={extra.webhookSlug}
+                                placeholder={tr("回调路径标识，如 hook-ops", "Callback slug, e.g. hook-ops")}
+                                onChange={(e) => updateExtraTrigger(extra.id, { webhookSlug: e.target.value })}
+                              />
+                              <input
+                                type="text"
+                                className="pp-onboard-input"
+                                value={extra.webhookSecret}
+                                placeholder={tr("验签密钥 X-Keyline-Secret（选填）", "X-Keyline-Secret (optional)")}
+                                onChange={(e) => updateExtraTrigger(extra.id, { webhookSecret: e.target.value })}
+                              />
+                            </div>
+                            <div className="pp-auto-readonly-note">
+                              {isEn ? (
+                                <>
+                                  Local callback URL: <code>/api/webhooks/signal/{extra.webhookSlug || "your-slug"}</code>
+                                </>
+                              ) : (
+                                <>
+                                  本地回调地址：<code>/api/webhooks/signal/{extra.webhookSlug || "your-slug"}</code>
+                                </>
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        {extraEditor && extraNeedsInterval && (
+                          <div className="pp-auto-trigger-interval-wrap">
+                            <span className="pp-auto-trigger-interval-unit">{tr("检查间隔", "Interval")}</span>
+                            <input
+                              type="number"
+                              min={30}
+                              max={86400}
+                              aria-label={tr("轮询间隔（秒）", "Poll interval (sec)")}
+                              className="pp-onboard-input"
+                              style={{ maxWidth: 100 }}
+                              value={extra.pollIntervalSec}
+                              onChange={(e) => updateExtraTrigger(extra.id, { pollIntervalSec: Math.max(30, Number(e.target.value) || 300) })}
+                            />
+                            <span className="pp-auto-trigger-interval-unit">{tr("秒", "sec")}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div className="pp-auto-trigger-dedup-hint">
+                    {tr(
+                      "多路触发共享筛选、去重与并发限流；相同实体（entityKey）自动跨源去重，兜底轮询只补漏不重复建任务。",
+                      "All triggers share the same filter, deduplication, and concurrency limits. Matching entities (entityKey) are deduplicated across sources so fallback polls only catch missed items.",
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {binding && sourceKind === "micro_tool" && (
               <div className="pp-onboard-field">
@@ -1736,7 +2264,18 @@ export function SignalFlowEditorModal({
               </div>
             )}
 
-            <div>
+            <div className="pp-auto-inline-actions">
+              {canConfigureMultiTriggers && extraTriggers.length < MAX_EXTRA_TRIGGERS && (
+                <button
+                  type="button"
+                  className="pp-auto-inline-link"
+                  onClick={handleAddExtraTrigger}
+                >
+                  {extraTriggers.length > 0
+                    ? tr("+ 再添加一路触发源", "+ Add another trigger")
+                    : tr("+ 添加兜底/补充触发源", "+ Add fallback / extra trigger")}
+                </button>
+              )}
               <button
                 type="button"
                 className="pp-auto-inline-link"
@@ -1859,7 +2398,7 @@ export function SignalFlowEditorModal({
                 </div>
 
                 <div className="pp-auto-modal-grid">
-                  {(canManualDryRun || (binding && sourceKind === "micro_tool")) && sourceKind !== "folder" && (
+                  {(primaryPullable || (binding && sourceKind === "micro_tool")) && sourceKind !== "folder" && (
                     <div className="pp-onboard-field">
                       <label className="pp-onboard-label" htmlFor="auto-adv-interval">{tr("检查间隔（秒）", "Check Interval (sec)")}</label>
                       <input
@@ -2031,7 +2570,7 @@ export function SignalFlowEditorModal({
                   </div>
                 )}
 
-                {(binding || (canManualDryRun && sourceKind !== "web_url")) && (
+                {(binding || (primaryPullable && sourceKind !== "web_url")) && (
                   <div className="pp-auto-flat-switch">
                     <div className="pp-auto-flat-switch-copy">
                       <span className="pp-auto-flat-switch-title">{tr("首次启用不追溯历史旧数据", "Skip existing history on first enable")}</span>

@@ -5,12 +5,12 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import type { CapabilityReceipt } from "./plugins/capability-types.ts";
-import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
 import { bundledSeedExisting, bundledPollInterval, pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
 import {
   boundText,
   MAX_TEXT_BYTES,
   errorMessage,
+  getSignalFlowTriggers,
   type ExternalSignal,
   type SignalEntityState,
   type SignalFieldPredicate,
@@ -21,6 +21,9 @@ import {
   type SignalFlowRuleInput,
   type SignalProjectRouteRule,
   type SignalPluginBinding,
+  type SignalSourceConfig,
+  type SignalTriggerBinding,
+  type SignalTriggerRuntimeState,
   type StagedActionInput,
   type StagedActionRecord,
   type StagedActionType,
@@ -29,9 +32,16 @@ import {
   normalizeEffectPolicy,
   normalizeGovernor,
   needsSignalBaseline,
+  needsTriggerBaseline,
   type SignalFlowStore,
 } from "./signal-flow-store.ts";
-import { extractWebWatcherContent } from "./web-watcher.ts";
+import {
+  fetchAndExtractWebContent,
+  normalizeMicroToolSignalBatch,
+  safeSignalTokenEqual,
+  SharedTriggerRuntime,
+  type ConnectorEventObservation,
+} from "./triggers/index.ts";
 
 class OversizedBatchRecord extends Error {}
 
@@ -483,6 +493,8 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
   onDecision?: (decision: SignalDecision) => void;
   pollPluginSource?: (flow:SignalFlowRule) => Promise<{resourceId:string;fingerprint:string}>;
   store: SignalFlowStore;
+  /** Shared Layer 1 TriggerRuntime for connector event bus, pooled fs.watch, webhook dispatch, and probe concurrency control. */
+  triggerRuntime?: SharedTriggerRuntime;
   runMicroTool: (params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -542,19 +554,52 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
   onStateChanged?: () => void;
 }
 
+const SIGNAL_FLOW_FILE_PREFIX = "signal-flow";
+const SIGNAL_FLOW_WEBHOOK_ROUTE = "signal_flow";
+
+function triggerScheduleKey(flowId: string, triggerId: string): string {
+  return `${flowId}::${triggerId}`;
+}
+
+function triggerProbeKey(flowId: string, triggerId: string): string {
+  return `signal-flow:${flowId}:${triggerId}`;
+}
+
 export class SignalFlowEngine {
   private readonly deps: SignalFlowEngineDeps;
+  private readonly triggerRuntime: SharedTriggerRuntime;
+  private readonly ownsTriggerRuntime: boolean;
   private readonly nextDueAt = new Map<string, number>();
-  private readonly inFlight = new Set<string>();
   private readonly flushing = new Set<string>();
   private readonly retryBatchAfter = new Map<string, number>();
   private readonly explicitKeys = new WeakSet<ExternalSignal>();
   private readonly etags = new Map<string, string>();
+  private unsubscribeConnectorBus?: () => void;
+  private unsubscribeWebhook?: () => void;
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
 
   constructor(deps: SignalFlowEngineDeps) {
     this.deps = deps;
+    this.ownsTriggerRuntime = !deps.triggerRuntime;
+    this.triggerRuntime = deps.triggerRuntime ?? new SharedTriggerRuntime();
+
+    if (deps.triggerRuntime) {
+      this.unsubscribeConnectorBus = deps.triggerRuntime.subscribeConnectorEvents(
+        "signal-flows",
+        (obs) => this.ingestConnectorEvent(obs).then(() => {}),
+        { deduplicate: false, propagateErrors: true },
+      );
+    }
+    this.unsubscribeWebhook = this.triggerRuntime.registerWebhookHandler(
+      SIGNAL_FLOW_WEBHOOK_ROUTE,
+      async (req) => {
+        const payloadObj = req.payload && typeof req.payload === "object" && !Array.isArray(req.payload)
+          ? (req.payload as Record<string, unknown>)
+          : {};
+        return this.ingestWebhook(req.slugOrToken, payloadObj, req.secretToken);
+      },
+    );
   }
 
   private hasStableKey(signal: ExternalSignal): boolean {
@@ -592,43 +637,112 @@ export class SignalFlowEngine {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.unsubscribeConnectorBus?.();
+    this.unsubscribeConnectorBus = undefined;
+    this.unsubscribeWebhook?.();
+    this.unsubscribeWebhook = undefined;
+    this.triggerRuntime.unsubscribeFilePrefix(SIGNAL_FLOW_FILE_PREFIX);
+    if (this.ownsTriggerRuntime) {
+      this.triggerRuntime.stop();
+    }
+  }
+
+  private resolveTriggerRuntimeState(flow: SignalFlowRule, trigger: SignalTriggerBinding): SignalTriggerRuntimeState {
+    const stored = flow.triggerStates?.[trigger.id] ?? this.deps.store.getTriggerState(flow.id, trigger.id);
+    if (stored) return stored;
+    const isPrimary = trigger.id === (getSignalFlowTriggers(flow)[0]?.id ?? "primary") || trigger.id === "primary";
+    if (isPrimary) {
+      return {
+        triggerId: trigger.id,
+        ...(flow.cursor ? { cursor: flow.cursor } : {}),
+        seeded: flow.seeded,
+        triggerCount: flow.triggerCount,
+        consecutiveErrors: flow.consecutiveErrors,
+        ...(flow.lastPolledAt != null ? { lastPolledAt: flow.lastPolledAt } : {}),
+        ...(flow.lastTriggeredAt != null ? { lastTriggeredAt: flow.lastTriggeredAt } : {}),
+        ...(flow.lastError ? { lastError: flow.lastError } : {}),
+      };
+    }
+    return {
+      triggerId: trigger.id,
+      seeded: false,
+      triggerCount: 0,
+      consecutiveErrors: 0,
+    };
   }
 
   sync(): void {
     if (this.closed) return;
     const enabled = this.deps.store.listFlows({ enabledOnly: true });
-    const activeIds = new Set(enabled.map((f) => f.id));
-    for (const id of [...this.nextDueAt.keys()]) {
-      if (!activeIds.has(id)) this.nextDueAt.delete(id);
-    }
+    const activeKeys = new Set<string>();
+    const desiredFolders: Array<{ id: string; targetPath: string; onChange: () => void; debounceMs?: number }> = [];
     const now = Date.now();
+
     for (const flow of enabled) {
-      const intervalSec = this.getPollIntervalSec(flow);
-      if (intervalSec === null) continue;
-      if (!this.nextDueAt.has(flow.id) || (flow.seeded && flow.lastPolledAt && !this.inFlight.has(flow.id)) ||
-          (!flow.seeded && !flow.consecutiveErrors && (usesProviderPoll(flow) || this.deps.store.hasPendingBaseline(flow.id)))) {
-        const due = !flow.seeded
-          ? now
-          : (flow.lastPolledAt ? flow.lastPolledAt + intervalSec * 1000 : now);
-        this.nextDueAt.set(flow.id, due);
+      const triggers = getSignalFlowTriggers(flow);
+      for (const trigger of triggers) {
+        if (trigger.source.kind === "folder" && trigger.source.folderPath.trim()) {
+          const flowId = flow.id;
+          const triggerId = trigger.id;
+          desiredFolders.push({
+            id: `${flowId}:${triggerId}`,
+            targetPath: trigger.source.folderPath.trim(),
+            debounceMs: 450,
+            onChange: () => {
+              if (this.closed) return;
+              const liveFlow = this.deps.store.getFlow(flowId);
+              if (!liveFlow?.enabled) return;
+              const liveTrigger = getSignalFlowTriggers(liveFlow).find((t) => t.id === triggerId);
+              if (!liveTrigger || liveTrigger.source.kind !== "folder") return;
+              void this.pollTriggerInternal(liveFlow, liveTrigger, false);
+            },
+          });
+        }
+
+        const intervalSec = this.getTriggerPollIntervalSec(flow, trigger);
+        if (intervalSec === null) continue;
+        const schedKey = triggerScheduleKey(flow.id, trigger.id);
+        activeKeys.add(schedKey);
+        const state = this.resolveTriggerRuntimeState(flow, trigger);
+        const probeKey = triggerProbeKey(flow.id, trigger.id);
+        if (
+          !this.nextDueAt.has(schedKey)
+          || (state.seeded && state.lastPolledAt && !this.triggerRuntime.isProbeInflight(probeKey))
+          || (!state.seeded && !state.consecutiveErrors && (
+            (trigger.id === getSignalFlowTriggers(flow)[0]?.id && usesProviderPoll(flow))
+            || this.deps.store.hasPendingBaseline(flow.id, trigger.id)
+          ))
+        ) {
+          const due = !state.seeded
+            ? now
+            : (state.lastPolledAt ? state.lastPolledAt + intervalSec * 1000 : now);
+          this.nextDueAt.set(schedKey, due);
+        }
       }
     }
+
+    for (const key of [...this.nextDueAt.keys()]) {
+      if (!activeKeys.has(key)) this.nextDueAt.delete(key);
+    }
+
+    this.triggerRuntime.syncFileSubscriptions(SIGNAL_FLOW_FILE_PREFIX, desiredFolders);
   }
 
-  private getPollIntervalSec(flow: SignalFlowRule): number | null {
-    switch (flow.source.kind) {
+  private getTriggerPollIntervalSec(flow: SignalFlowRule, trigger: SignalTriggerBinding): number | null {
+    const src = trigger.source;
+    switch (src.kind) {
       case "micro_tool":
-        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 180);
+        return Math.max(MIN_POLL_INTERVAL_SEC, src.pollIntervalSec ?? 180);
       case "web_url":
-        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 600);
+        return Math.max(MIN_POLL_INTERVAL_SEC, src.pollIntervalSec ?? 600);
       case "folder":
         return Math.max(MIN_POLL_INTERVAL_SEC, 45);
       case "connector_event":
-        return usesProviderPoll(flow) ? 120 : null;
+        return trigger.id === getSignalFlowTriggers(flow)[0]?.id && usesProviderPoll(flow) ? 120 : null;
       case "webhook":
         return null;
       default: {
-        const seconds = bundledPollInterval(flow.source);
+        const seconds = bundledPollInterval(src);
         return seconds === null ? null : Math.max(MIN_POLL_INTERVAL_SEC, seconds);
       }
     }
@@ -648,20 +762,26 @@ export class SignalFlowEngine {
       await this.flushBatchForFlow(flowId, now);
     }
 
-    // 2. Poll due pull-based flows
+    // 2. Poll due pull-based triggers across all enabled flows
     const enabled = this.deps.store.listFlows({ enabledOnly: true });
     for (const flow of enabled) {
       if (this.closed) break;
-      const intervalSec = this.getPollIntervalSec(flow);
-      if (intervalSec === null) continue;
-      if (flow.consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
-        // Exponential backoff after repeated errors (retry every 30 min)
-        const retryAt = (flow.lastPolledAt ?? 0) + 30 * 60_000;
-        if (now < retryAt) continue;
+      const triggers = getSignalFlowTriggers(flow);
+      for (const trigger of triggers) {
+        if (this.closed || !this.deps.store.isCurrent(flow)) break;
+        const intervalSec = this.getTriggerPollIntervalSec(flow, trigger);
+        if (intervalSec === null) continue;
+        const state = this.resolveTriggerRuntimeState(flow, trigger);
+        if (state.consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
+          // Per-trigger exponential backoff after repeated errors (retry every 30 min) without starving healthy sibling triggers
+          const retryAt = (state.lastPolledAt ?? 0) + 30 * 60_000;
+          if (now < retryAt) continue;
+        }
+        const due = this.nextDueAt.get(triggerScheduleKey(flow.id, trigger.id)) ?? 0;
+        if (now < due) continue;
+        if (!this.triggerRuntime.canStartProbe(triggerProbeKey(flow.id, trigger.id))) continue;
+        await this.pollTriggerInternal(flow, trigger, false);
       }
-      const due = this.nextDueAt.get(flow.id) ?? 0;
-      if (now < due) continue;
-      await this.pollFlowInternal(flow, false);
     }
   }
 
@@ -679,7 +799,46 @@ export class SignalFlowEngine {
     if (!flow) {
       return { ok: false, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false, error: "连线流规则不存在。" };
     }
-    return this.pollFlowInternal(flow, true);
+    const triggers = getSignalFlowTriggers(flow);
+    const pullable = triggers.filter((t) => this.getTriggerPollIntervalSec(flow, t) !== null);
+    if (pullable.length === 0) {
+      return this.pollTriggerInternal(flow, triggers[0]!, true);
+    }
+    let ok = true;
+    let fetched = 0;
+    let dispatched = 0;
+    let updatedLinked = 0;
+    let queued = 0;
+    let skipped = 0;
+    let seeded = false;
+    const errors: string[] = [];
+
+    for (const trigger of pullable) {
+      if (this.closed || !this.deps.store.isCurrent(flow)) {
+        return { ok: false, fetched, dispatched, updatedLinked, queued, skipped, seeded, error: "事件规则已变更，已停止本轮检查。" };
+      }
+      const res = await this.pollTriggerInternal(flow, trigger, true);
+      fetched += res.fetched;
+      dispatched += res.dispatched;
+      updatedLinked += res.updatedLinked;
+      queued += res.queued;
+      skipped += res.skipped;
+      if (res.seeded) seeded = true;
+      if (!res.ok) {
+        ok = false;
+        if (res.error) errors.push(res.error);
+      }
+    }
+    return {
+      ok,
+      fetched,
+      dispatched,
+      updatedLinked,
+      queued,
+      skipped,
+      seeded,
+      ...(errors.length > 0 ? { error: errors.join("；") } : {}),
+    };
   }
 
   // Poll and webhook can deliver adjacent revisions at the same time. Keep a
@@ -688,7 +847,9 @@ export class SignalFlowEngine {
   async ingestConnectorEvent(obs: ConnectorEventObservation): Promise<number> {
     // Capture the subscriptions at arrival. A feed event waiting behind an earlier
     // delivery must never be routed through a replacement subscription.
-    const flows = this.deps.store.listFlows({enabledOnly:true}).filter(f => f.source.kind === "connector_event");
+    const flows = this.deps.store
+      .listFlows({ enabledOnly: true })
+      .filter((f) => getSignalFlowTriggers(f).some((t) => t.source.kind === "connector_event"));
     if (this.closed || !flows.length) return 0;
     if (obs.sourceKind !== "feed") return this.routeConnectorEvent(obs, flows);
     const key = JSON.stringify([obs.endpointId, obs.resourceId || obs.externalChatId,
@@ -707,67 +868,29 @@ export class SignalFlowEngine {
     let deliveryFailed = false;
     for (const flow of flows) {
       if (!this.deps.store.isCurrent(flow) || obs.flowDelivery?.completed(flow.id)) continue;
-      if (flow.source.kind !== "connector_event" || usesProviderPoll(flow)) continue;
-      const src = flow.source;
-      const pluginFlow = isPluginTarget(flow.target);
-      if (pluginFlow && (obs.sourceKind !== "feed" || !obs.externalEventId || obs.isLocalManagedBot)) continue;
+      const triggers = getSignalFlowTriggers(flow);
+
       if (isPluginTarget(flow.target)) {
+        if (triggers.length !== 1 || flow.source.kind !== "connector_event" || usesProviderPoll(flow)) continue;
+        const src = flow.source;
+        if (obs.sourceKind !== "feed" || !obs.externalEventId || obs.isLocalManagedBot) continue;
         const { sourceId, filters } = flow.target.plugin;
         if (sourceId && sourceId !== obs.sourceId) continue;
         if (Object.entries(filters ?? {}).some(([key, expected]) => {
           const field = obs.filters?.[key];
           return Array.isArray(field) ? !field.includes(expected) : field !== expected;
         })) continue;
-      }
-      if (src.platform && src.platform !== obs.platform) continue;
-      if (src.endpointId && src.endpointId !== obs.endpointId) continue;
-      if (src.externalChatId && src.externalChatId !== obs.externalChatId) continue;
-      if (src.ignoreLocalBots !== false && obs.isLocalManagedBot) continue;
-      if (src.sourceKinds && src.sourceKinds.length > 0 && obs.sourceKind && !src.sourceKinds.includes(obs.sourceKind as never)) {
-        continue;
-      }
-      if (src.includeNonMention === false && !obs.mentionsBotSelf) continue;
+        if (src.platform && src.platform !== obs.platform) continue;
+        if (src.endpointId && src.endpointId !== obs.endpointId) continue;
+        if (src.externalChatId && src.externalChatId !== obs.externalChatId) continue;
+        if (src.ignoreLocalBots !== false && obs.isLocalManagedBot) continue;
+        if (src.sourceKinds && src.sourceKinds.length > 0 && obs.sourceKind && !src.sourceKinds.includes(obs.sourceKind as never)) {
+          continue;
+        }
+        if (src.includeNonMention === false && !obs.mentionsBotSelf) continue;
 
-      const entityKey = `${obs.platform}:${obs.externalChatId}:${obs.externalMessageId || obs.externalEventId}`;
-      const payload: Record<string, unknown> = {
-        platform: obs.platform,
-        endpointId: obs.endpointId,
-        externalChatId: obs.externalChatId,
-        externalMessageId: obs.externalMessageId ?? obs.externalEventId,
-        ...(pluginFlow ? { externalEventId: obs.externalEventId,
-          ...(obs.resourceId ? {resourceId:obs.resourceId} : {}) } : {}),
-        chatTitle: obs.chatTitle ?? "",
-        senderName: obs.senderName ?? "",
-        senderOpenId: obs.senderOpenId ?? "",
-        sourceKind: obs.sourceKind ?? "group",
-        mentionsBotSelf: Boolean(obs.mentionsBotSelf),
-        text: obs.text,
-        timestamp: obs.timestamp,
-      };
-      const signal: ExternalSignal = {
-        id: `sig:${randomUUID()}`,
-        sourceKind: "connector_event",
-        sourceId: flow.id,
-        entityKey,
-        fingerprint: computeSignalFingerprint({ text: obs.text, sender: obs.senderOpenId, chat: obs.externalChatId,
-          ...(pluginFlow ? { eventId: obs.externalEventId } : {}) }),
-        eventType: "created",
-        title: boundText(`${obs.chatTitle ? `[${obs.chatTitle}] ` : ""}${obs.senderName ? `${obs.senderName}: ` : ""}${obs.text}`, 96),
-        summary: boundText(obs.text, 500),
-        ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
-        payload,
-        originRef: {
-          platform: obs.platform,
-          endpointId: obs.endpointId,
-          externalChatId: obs.externalChatId,
-          ...(obs.externalMessageId ? { externalMessageId: obs.externalMessageId } : {}),
-          ...(obs.replyContext ? { replyContext: obs.replyContext } : {}),
-          ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
-        },
-        occurredAt: obs.timestamp || Date.now(),
-      };
-
-      if (pluginFlow) {
+        const primaryTrigger = triggers[0]!;
+        const signal = this.buildConnectorSignal(flow, primaryTrigger, obs, true);
         try {
           validatePluginFlow(flow);
           const res = await this.processSignals(flow, [signal], { seedOnly: false });
@@ -775,8 +898,10 @@ export class SignalFlowEngine {
           if (res.queued) deliveryFailed = true;
           else obs.flowDelivery?.complete(flow.id);
           dispatchedTotal += res.dispatched + res.updatedLinked;
-          this.deps.store.recordPollState(flow.id, {
-            polledAt: Date.now(), incrementTrigger: res.dispatched + res.updatedLinked, lastTriggeredAt: res.lastTriggeredAt,
+          this.deps.store.recordTriggerPollState(flow.id, primaryTrigger.id, {
+            polledAt: Date.now(),
+            incrementTrigger: res.dispatched + res.updatedLinked,
+            lastTriggeredAt: res.lastTriggeredAt,
             lastEventTitle: res.lastEventTitle,
           });
         } catch {
@@ -788,15 +913,96 @@ export class SignalFlowEngine {
           });
         }
         this.deps.onStateChanged?.();
-      } else {
-        const res = await this.processSignals(flow, [signal], { seedOnly: false });
-        if (!this.deps.store.isCurrent(flow)) continue;
-        obs.flowDelivery?.complete(flow.id);
-        dispatchedTotal += res.dispatched + res.updatedLinked;
+        continue;
+      }
+
+      const matchedTrigger = triggers.find((t) => {
+        if (t.source.kind !== "connector_event") return false;
+        const src = t.source;
+        if (src.platform && src.platform !== obs.platform) return false;
+        if (src.endpointId && src.endpointId !== obs.endpointId) return false;
+        if (src.externalChatId && src.externalChatId !== obs.externalChatId) return false;
+        if (src.ignoreLocalBots !== false && obs.isLocalManagedBot) return false;
+        if (src.sourceKinds && src.sourceKinds.length > 0 && obs.sourceKind && !src.sourceKinds.includes(obs.sourceKind as never)) {
+          return false;
+        }
+        if (src.includeNonMention === false && !obs.mentionsBotSelf) return false;
+        return true;
+      });
+      if (!matchedTrigger) continue;
+
+      const signal = this.buildConnectorSignal(flow, matchedTrigger, obs, false);
+      const res = await this.processSignals(flow, [signal], { seedOnly: false });
+      if (!this.deps.store.isCurrent(flow)) continue;
+      obs.flowDelivery?.complete(flow.id);
+      const changed = res.dispatched + res.updatedLinked;
+      dispatchedTotal += changed;
+      if (changed > 0) {
+        this.deps.store.recordTriggerPollState(flow.id, matchedTrigger.id, {
+          polledAt: Date.now(),
+          incrementTrigger: changed,
+          lastTriggeredAt: res.lastTriggeredAt,
+          lastEventTitle: res.lastEventTitle,
+        });
+        this.deps.onStateChanged?.();
       }
     }
     if (deliveryFailed && obs.flowDelivery) throw new Error("部分事件规则未完成，待重试。");
     return dispatchedTotal;
+  }
+
+  private buildConnectorSignal(
+    flow: SignalFlowRule,
+    trigger: SignalTriggerBinding,
+    obs: ConnectorEventObservation,
+    pluginFlow: boolean,
+  ): ExternalSignal {
+    const entityKey = `${obs.platform}:${obs.externalChatId}:${obs.externalMessageId || obs.externalEventId}`;
+    const payload: Record<string, unknown> = {
+      platform: obs.platform,
+      endpointId: obs.endpointId,
+      externalChatId: obs.externalChatId,
+      externalMessageId: obs.externalMessageId ?? obs.externalEventId,
+      ...(pluginFlow ? {
+        externalEventId: obs.externalEventId,
+        ...(obs.resourceId ? { resourceId: obs.resourceId } : {}),
+      } : {}),
+      chatTitle: obs.chatTitle ?? "",
+      senderName: obs.senderName ?? "",
+      senderOpenId: obs.senderOpenId ?? "",
+      sourceKind: obs.sourceKind ?? "group",
+      mentionsBotSelf: Boolean(obs.mentionsBotSelf),
+      text: obs.text,
+      timestamp: obs.timestamp,
+    };
+    return {
+      id: `sig:${randomUUID()}`,
+      sourceKind: "connector_event",
+      sourceId: flow.id,
+      triggerId: trigger.id,
+      triggerRole: trigger.role,
+      entityKey,
+      fingerprint: computeSignalFingerprint({
+        text: obs.text,
+        sender: obs.senderOpenId,
+        chat: obs.externalChatId,
+        ...(pluginFlow ? { eventId: obs.externalEventId } : {}),
+      }),
+      eventType: "created",
+      title: boundText(`${obs.chatTitle ? `[${obs.chatTitle}] ` : ""}${obs.senderName ? `${obs.senderName}: ` : ""}${obs.text}`, 96),
+      summary: boundText(obs.text, 500),
+      ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
+      payload,
+      originRef: {
+        platform: obs.platform,
+        endpointId: obs.endpointId,
+        externalChatId: obs.externalChatId,
+        ...(obs.externalMessageId ? { externalMessageId: obs.externalMessageId } : {}),
+        ...(obs.replyContext ? { replyContext: obs.replyContext } : {}),
+        ...(obs.sourceUrl ? { url: obs.sourceUrl } : {}),
+      },
+      occurredAt: obs.timestamp || Date.now(),
+    };
   }
 
   async ingestWebhook(
@@ -804,14 +1010,16 @@ export class SignalFlowEngine {
     payload: Record<string, unknown>,
     secretToken?: string,
   ): Promise<{ ok: boolean; flowId?: string; dispatched: number; queued: number; skipped: number; error?: string }> {
-    const flow = this.deps.store.findWebhookFlow(flowIdOrSlug);
-    if (!flow || flow.source.kind !== "webhook") {
+    const found = this.deps.store.findWebhookTrigger(flowIdOrSlug);
+    if (!found || found.trigger.source.kind !== "webhook") {
       return { ok: false, dispatched: 0, queued: 0, skipped: 0, error: "未找到匹配的 Webhook 连线流。" };
     }
+    const { flow, trigger } = found;
+    const webhookSource = found.trigger.source;
     if (!flow.enabled) {
       return { ok: false, flowId: flow.id, dispatched: 0, queued: 0, skipped: 0, error: "该 Webhook 连线流当前已停用。" };
     }
-    if (flow.source.secretToken && flow.source.secretToken !== secretToken) {
+    if (webhookSource.secretToken && (!secretToken || !safeSignalTokenEqual(secretToken, webhookSource.secretToken))) {
       return { ok: false, flowId: flow.id, dispatched: 0, queued: 0, skipped: 0, error: "Webhook 密钥校验失败。" };
     }
 
@@ -825,6 +1033,8 @@ export class SignalFlowEngine {
           id: `sig:${randomUUID()}`,
           sourceKind: "webhook",
           sourceId: flow.id,
+          triggerId: trigger.id,
+          triggerRole: trigger.role,
           entityKey,
           fingerprint: computeSignalFingerprint(item),
           eventType: "triggered",
@@ -840,10 +1050,19 @@ export class SignalFlowEngine {
       });
 
     const res = await this.processSignals(flow, signals, { seedOnly: false });
+    const changed = res.dispatched + res.updatedLinked;
+    if (changed > 0 && this.deps.store.isCurrent(flow)) {
+      this.deps.store.recordTriggerPollState(flow.id, trigger.id, {
+        polledAt: Date.now(),
+        incrementTrigger: changed,
+        lastTriggeredAt: res.lastTriggeredAt,
+        lastEventTitle: res.lastEventTitle,
+      });
+    }
     return {
       ok: true,
       flowId: flow.id,
-      dispatched: res.dispatched + res.updatedLinked,
+      dispatched: changed,
       queued: res.queued,
       skipped: res.skipped,
     };
@@ -868,6 +1087,15 @@ export class SignalFlowEngine {
       };
     }
     const existing = flowInput.id ? this.deps.store.getFlow(flowInput.id) : undefined;
+    const normalizedTriggers: SignalTriggerBinding[] = Array.isArray(flowInput.triggers) && flowInput.triggers.length > 0
+      ? flowInput.triggers.map((t, idx) => ({
+          id: t.id?.trim() || (idx === 0 ? "primary" : `dry_${idx}`),
+          role: t.role === "fallback" ? "fallback" : (idx === 0 ? "primary" : "fallback"),
+          ...(t.label?.trim() ? { label: t.label.trim() } : {}),
+          source: t.source,
+        }))
+      : [{ id: "primary", role: "primary", source: flowInput.source }];
+
     const pseudoFlow: SignalFlowRule = {
       id: existing?.id ?? flowInput.id ?? `dryrun:${randomUUID()}`,
       ...(flowInput.orgId ? { orgId: flowInput.orgId } : existing?.orgId ? { orgId: existing.orgId } : {}),
@@ -875,7 +1103,8 @@ export class SignalFlowEngine {
       title: flowInput.title || "试跑预览",
       ...(flowInput.description ? { description: flowInput.description } : {}),
       enabled: true,
-      source: flowInput.source,
+      source: normalizedTriggers[0]!.source,
+      ...(normalizedTriggers.length > 1 ? { triggers: normalizedTriggers } : {}),
       filter: flowInput.filter ?? {},
       governor: normalizeGovernor(flowInput.governor),
       target: flowInput.target,
@@ -890,47 +1119,95 @@ export class SignalFlowEngine {
 
     try {
       const imported = !!(pseudoFlow.filter.packBinding || existing?.filter.packBinding);
-      if (imported && pseudoFlow.source.kind === "micro_tool") {
-        throw new Error("为避免执行脚本，小工具轮询不支持只读预检。");
+      if (imported) {
+        if (normalizedTriggers.length > 1) {
+          throw new Error("导入套装规则仅支持单一事件来源。");
+        }
+        for (const trg of normalizedTriggers) {
+          if (trg.source.kind === "micro_tool") {
+            throw new Error("为避免执行脚本，小工具轮询不支持只读预检。");
+          }
+          if (!portableSourceKey(trg.source)) {
+            throw new Error(trg.source.kind === "web_url" ? "请填写完整的网页地址。" : "请先配置本机来源。");
+          }
+        }
       }
-      if (imported && !portableSourceKey(pseudoFlow.source)) {
-        throw new Error(pseudoFlow.source.kind === "web_url" ? "请填写完整的网页地址。" : "请先配置本机来源。");
-      }
-      const seedPreview = !pseudoFlow.seeded && ((imported && "seedExisting" in pseudoFlow.source && pseudoFlow.source.seedExisting)
-        || !!existing && (this.deps.store.hasPendingBaseline(existing.id) || needsSignalBaseline(existing, flowInput)));
-      const fetched = await this.fetchSignalsFromSource(pseudoFlow, true);
-      if (fetched.error) {
-        return {
-          ok: false,
-          error: fetched.error,
-          totalFetched: 0,
-          matchedCount: 0,
-          wouldDispatchCount: 0,
-          skippedCount: 0,
-          samples: [],
-        };
+
+      const existingTriggersById = new Map(existing ? getSignalFlowTriggers(existing).map((t) => [t.id, t]) : []);
+      const pullableTriggers = normalizedTriggers.filter((t) => this.getTriggerPollIntervalSec(pseudoFlow, t) !== null);
+      const targetsToFetch = pullableTriggers.length > 0 ? pullableTriggers : [normalizedTriggers[0]!];
+
+      const fetchedEntries: Array<{ signal: ExternalSignal; seedPreview: boolean }> = [];
+      let mergedSchemaHints: SignalFlowDryRunResult["schemaHints"];
+
+      for (const trigger of targetsToFetch) {
+        const prevTrg = existingTriggersById.get(trigger.id);
+        const prevState = existing ? this.resolveTriggerRuntimeState(existing, trigger) : undefined;
+        const trgSeeded = Boolean(
+          prevTrg
+          && prevState?.seeded
+          && !needsTriggerBaseline(prevTrg.source, existing?.filter, prevState.cursor, trigger.source, pseudoFlow.filter, pseudoFlow.target),
+        );
+        const seedPreview = !trgSeeded && (
+          (imported && "seedExisting" in trigger.source && trigger.source.seedExisting)
+          || Boolean(existing && (
+            this.deps.store.hasPendingBaseline(existing.id, trigger.id)
+            || (trigger.id === normalizedTriggers[0]!.id && needsSignalBaseline(existing, flowInput))
+            || (prevTrg && needsTriggerBaseline(prevTrg.source, existing.filter, prevState?.cursor, trigger.source, pseudoFlow.filter, pseudoFlow.target))
+          ))
+        );
+
+        const fetched = await this.fetchSignalsFromTrigger(pseudoFlow, trigger, prevState, true);
+        if (fetched.error) {
+          return {
+            ok: false,
+            error: fetched.error,
+            totalFetched: 0,
+            matchedCount: 0,
+            wouldDispatchCount: 0,
+            skippedCount: 0,
+            samples: [],
+          };
+        }
+        if (fetched.schemaHints && !mergedSchemaHints) {
+          mergedSchemaHints = fetched.schemaHints;
+        }
+        for (const signal of fetched.signals) {
+          fetchedEntries.push({ signal, seedPreview });
+        }
       }
 
       const samples: SignalFlowDryRunSample[] = [];
       let matchedCount = 0;
       let wouldDispatchCount = 0;
       let skippedCount = 0;
+      const seenInDryRun = new Map<string, string>();
 
-      for (const signal of fetched.signals) {
+      for (const { signal, seedPreview } of fetchedEntries) {
         const filterRes = evaluateSignalFilter(signal, pseudoFlow.filter);
         const existingState = existing
           ? this.deps.store.getEntityState(existing.id, signal.entityKey)
           : undefined;
-        const dedup = classifySignalDedup({
-          signal,
-          existing: existingState,
-          dedupMode: pseudoFlow.governor.dedupMode,
-          cooldownSec: pseudoFlow.governor.cooldownSec,
-        });
+        const alreadySeenFingerprint = seenInDryRun.get(signal.entityKey);
+        const dedup = alreadySeenFingerprint !== undefined
+          && pseudoFlow.governor.dedupMode !== "always"
+          && (pseudoFlow.governor.dedupMode === "once_per_entity" || alreadySeenFingerprint === signal.fingerprint)
+          ? { action: "skip_duplicate" as const, reason: "多路触发命中同一实体，已自动跨源去重" }
+          : classifySignalDedup({
+              signal,
+              existing: existingState,
+              dedupMode: pseudoFlow.governor.dedupMode,
+              cooldownSec: pseudoFlow.governor.cooldownSec,
+            });
 
         const matched = filterRes.matched;
         const wouldDispatch = !seedPreview && matched && (dedup.action === "new" || dedup.action === "update_linked");
-        if (matched) matchedCount += 1;
+        if (matched) {
+          matchedCount += 1;
+          if (!seenInDryRun.has(signal.entityKey)) {
+            seenInDryRun.set(signal.entityKey, signal.fingerprint);
+          }
+        }
         if (wouldDispatch) wouldDispatchCount += 1;
         else skippedCount += 1;
 
@@ -973,7 +1250,7 @@ export class SignalFlowEngine {
             dedupAction: seedPreview ? "skip_unchanged" : dedup.action,
             ...(!matched && filterRes.reason ? { skipReason: filterRes.reason } : {}),
             ...(matched && "reason" in dedup ? { skipReason: dedup.reason } : {}),
-            ...(matched && seedPreview ? {skipReason: "首次只记录已有数据"} : {}),
+            ...(matched && seedPreview ? { skipReason: "首次只记录已有数据" } : {}),
             resolvedTargetPreview,
             ...(resolvedProjectId ? { resolvedProjectId } : {}),
             ...(resolvedAgentId ? { resolvedAgentId } : {}),
@@ -984,12 +1261,12 @@ export class SignalFlowEngine {
 
       return {
         ok: true,
-        totalFetched: fetched.signals.length,
+        totalFetched: fetchedEntries.length,
         matchedCount,
         wouldDispatchCount,
         skippedCount,
         samples,
-        ...(fetched.schemaHints ? { schemaHints: fetched.schemaHints } : {}),
+        ...(mergedSchemaHints ? { schemaHints: mergedSchemaHints } : {}),
       };
     } catch (err) {
       return {
@@ -1004,8 +1281,9 @@ export class SignalFlowEngine {
     }
   }
 
-  private async pollFlowInternal(
+  private async pollTriggerInternal(
     flow: SignalFlowRule,
+    trigger: SignalTriggerBinding,
     forceFresh: boolean,
   ): Promise<{
     ok: boolean;
@@ -1024,26 +1302,78 @@ export class SignalFlowEngine {
     if (flow.filter.packBinding && (!flow.enabled || flow.filter.packBinding.pending)) {
       throw new Error("请先配置并开启事件规则。");
     }
-    if (this.inFlight.has(flow.id)) {
+    const probeKey = triggerProbeKey(flow.id, trigger.id);
+    if (this.triggerRuntime.isProbeInflight(probeKey)) {
       return { ok: true, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false };
     }
-    const intervalSec = this.getPollIntervalSec(flow);
+    const intervalSec = this.getTriggerPollIntervalSec(flow, trigger);
     if (intervalSec !== null) {
-      this.nextDueAt.set(flow.id, Date.now() + intervalSec * 1000);
+      this.nextDueAt.set(triggerScheduleKey(flow.id, trigger.id), Date.now() + intervalSec * 1000);
     }
-    this.inFlight.add(flow.id);
 
-    try {
-      const reseed = !flow.seeded && this.deps.store.hasPendingBaseline(flow.id);
-      const fetched = await this.fetchSignalsFromSource(flow, forceFresh || reseed);
-      if (superseded()) return cancelled();
-      const now = Date.now();
-      if (fetched.error) {
-        this.deps.store.recordPollState(flow.id, { polledAt: now, error: fetched.error });
+    const probeResult = await this.triggerRuntime.runProbe(probeKey, async () => {
+      try {
+        const triggerState = this.resolveTriggerRuntimeState(flow, trigger);
+        const reseed = !triggerState.seeded && this.deps.store.hasPendingBaseline(flow.id, trigger.id);
+        const fetched = await this.fetchSignalsFromTrigger(flow, trigger, triggerState, forceFresh || reseed);
+        if (superseded()) return cancelled();
+        const now = Date.now();
+        if (fetched.error) {
+          this.deps.store.recordTriggerPollState(flow.id, trigger.id, { polledAt: now, error: fetched.error });
+          this.deps.store.recordFlowRun({
+            flowId: flow.id,
+            outcome: "error",
+            summary: `数据源拉取失败：${fetched.error}`,
+          });
+          this.deps.onStateChanged?.();
+          return {
+            ok: false,
+            fetched: 0,
+            dispatched: 0,
+            updatedLinked: 0,
+            queued: 0,
+            skipped: 0,
+            seeded: false,
+            error: fetched.error,
+          };
+        }
+
+        const isPrimary = trigger.id === (getSignalFlowTriggers(flow)[0]?.id ?? "primary");
+        const wantsSeed = !triggerState.seeded && Boolean(
+          reseed || ("seedExisting" in trigger.source && trigger.source.seedExisting === true)
+          || (isPrimary && usesProviderPoll(flow)) || bundledSeedExisting(trigger.source),
+        );
+        const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
+        if (superseded()) return cancelled();
+
+        this.deps.store.recordTriggerPollState(flow.id, trigger.id, {
+          polledAt: now,
+          ...(fetched.nextCursor !== undefined && !(trigger.source.kind === "github_repo" && processed.queued) ? { cursor: fetched.nextCursor } : {}),
+          seeded: true,
+          error: null,
+          incrementTrigger: processed.dispatched + processed.updatedLinked,
+          ...(processed.lastTriggeredAt ? { lastTriggeredAt: processed.lastTriggeredAt } : {}),
+          ...(processed.lastEventTitle ? { lastEventTitle: processed.lastEventTitle } : {}),
+        });
+        this.deps.onStateChanged?.();
+
+        return {
+          ok: true,
+          fetched: fetched.signals.length,
+          dispatched: processed.dispatched,
+          updatedLinked: processed.updatedLinked,
+          queued: processed.queued,
+          skipped: processed.skipped,
+          seeded: wantsSeed,
+        };
+      } catch (err) {
+        if (superseded()) return cancelled();
+        const msg = errorMessage(err);
+        this.deps.store.recordTriggerPollState(flow.id, trigger.id, { polledAt: Date.now(), error: msg });
         this.deps.store.recordFlowRun({
           flowId: flow.id,
           outcome: "error",
-          summary: `数据源拉取失败：${fetched.error}`,
+          summary: `执行异常：${msg}`,
         });
         this.deps.onStateChanged?.();
         return {
@@ -1054,64 +1384,21 @@ export class SignalFlowEngine {
           queued: 0,
           skipped: 0,
           seeded: false,
-          error: fetched.error,
+          error: msg,
         };
       }
+    });
 
-      const wantsSeed = !flow.seeded && Boolean(
-        reseed || ("seedExisting" in flow.source && flow.source.seedExisting === true)
-        || usesProviderPoll(flow) || bundledSeedExisting(flow.source),
-      );
-      const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
-      if (superseded()) return cancelled();
-
-      this.deps.store.recordPollState(flow.id, {
-        polledAt: now,
-        ...(fetched.nextCursor !== undefined && !(flow.source.kind === "github_repo" && processed.queued) ? { cursor: fetched.nextCursor } : {}),
-        seeded: true,
-        error: null,
-        incrementTrigger: processed.dispatched + processed.updatedLinked,
-        ...(processed.lastTriggeredAt ? { lastTriggeredAt: processed.lastTriggeredAt } : {}),
-        ...(processed.lastEventTitle ? { lastEventTitle: processed.lastEventTitle } : {}),
-      });
-      this.deps.onStateChanged?.();
-
-      return {
-        ok: true,
-        fetched: fetched.signals.length,
-        dispatched: processed.dispatched,
-        updatedLinked: processed.updatedLinked,
-        queued: processed.queued,
-        skipped: processed.skipped,
-        seeded: wantsSeed,
-      };
-    } catch (err) {
-      if (superseded()) return cancelled();
-      const msg = errorMessage(err);
-      this.deps.store.recordPollState(flow.id, { polledAt: Date.now(), error: msg });
-      this.deps.store.recordFlowRun({
-        flowId: flow.id,
-        outcome: "error",
-        summary: `执行异常：${msg}`,
-      });
-      this.deps.onStateChanged?.();
-      return {
-        ok: false,
-        fetched: 0,
-        dispatched: 0,
-        updatedLinked: 0,
-        queued: 0,
-        skipped: 0,
-        seeded: false,
-        error: msg,
-      };
-    } finally {
-      this.inFlight.delete(flow.id);
+    if (!probeResult.started) {
+      return { ok: true, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false };
     }
+    return probeResult.value;
   }
 
-  private async fetchSignalsFromSource(
+  private async fetchSignalsFromTrigger(
     flow: SignalFlowRule,
+    trigger: SignalTriggerBinding,
+    triggerState: SignalTriggerRuntimeState | undefined,
     forceFresh: boolean,
   ): Promise<{
     signals: ExternalSignal[];
@@ -1119,10 +1406,11 @@ export class SignalFlowEngine {
     error?: string;
     schemaHints?: { fields?: string[]; title?: string; tableId?: string };
   }> {
-    const src = flow.source;
+    const src: SignalSourceConfig = trigger.source;
     const now = Date.now();
+    const isPrimary = trigger.id === (getSignalFlowTriggers(flow)[0]?.id ?? "primary");
 
-    if (usesProviderPoll(flow)) {
+    if (isPrimary && usesProviderPoll(flow)) {
       if (!flow.enabled || !this.deps.pollPluginSource) throw new Error("订阅未启用");
       const {binding, sourcePlatform:platform} = validatePluginFlow(flow);
       const {resourceId,fingerprint} = await this.deps.pollPluginSource(flow);
@@ -1131,49 +1419,50 @@ export class SignalFlowEngine {
       // An object may return to an earlier value. Each transition needs a distinct receipt.
       const externalEventId = computeSignalFingerprint([entityKey,flow.lastPolledAt,fingerprint]);
       return {signals:[{
-        id:"sig:"+randomUUID(),sourceKind:"connector_event",sourceId:flow.id,entityKey,fingerprint,
+        id:"sig:"+randomUUID(),sourceKind:"connector_event",sourceId:flow.id,
+        triggerId:trigger.id,triggerRole:trigger.role,
+        entityKey,fingerprint,
         eventType:"updated",title:flow.title,occurredAt:now,
         payload:{platform,endpointId,sourceKind:"feed",externalEventId,resourceId},
         originRef:{platform,endpointId,resourceId},
       }]};
     }
 
-    const extension = await pollBundledSource(flow, { forceFresh }) as { signals: ExternalSignal[]; nextCursor?: string } | undefined;
-    if (extension && Array.isArray(extension.signals)) return extension;
+    const triggerCursor = triggerState ? triggerState.cursor : (isPrimary ? flow.cursor : undefined);
+    const scopedFlow: SignalFlowRule = isPrimary && src === flow.source && triggerCursor === flow.cursor
+      ? flow
+      : { ...flow, source: src, ...(triggerCursor !== undefined ? { cursor: triggerCursor } : { cursor: undefined }) };
+
+    const extension = await pollBundledSource(scopedFlow, { forceFresh }) as { signals: ExternalSignal[]; nextCursor?: string; schemaHints?: { fields?: string[]; title?: string; tableId?: string } } | undefined;
+    if (extension && Array.isArray(extension.signals)) {
+      return {
+        ...extension,
+        signals: extension.signals.map((s) => ({
+          ...s,
+          sourceId: flow.id,
+          triggerId: s.triggerId ?? trigger.id,
+          triggerRole: s.triggerRole ?? trigger.role,
+        })),
+      };
+    }
 
     if (src.kind === "micro_tool") {
       const ran = await this.deps.runMicroTool({
         toolId: src.toolId,
         input: {
           ...(src.toolInput ?? {}),
-          cursor: flow.cursor ?? null,
+          cursor: triggerCursor ?? null,
           flowId: flow.id,
+          triggerId: trigger.id,
         },
         ...(flow.projectId ? { projectId: flow.projectId } : {}),
       });
-      const out = ran.output;
-      if (out === null || out === undefined || out === false) {
-        return { signals: [] };
-      }
-      let rawItems: unknown[] = [];
-      let nextCursor: string | null | undefined;
-      if (Array.isArray(out)) {
-        rawItems = out;
-      } else if (typeof out === "object") {
-        const rec = out as Record<string, unknown>;
-        if (rec.skip === true || rec.skipped === true || rec.changed === false) {
-          return { signals: [], ...(typeof rec.cursor === "string" ? { nextCursor: rec.cursor } : {}) };
-        }
-        if (typeof rec.cursor === "string") nextCursor = rec.cursor;
-        if (Array.isArray(rec.items)) rawItems = rec.items;
-        else if (Array.isArray(rec.signals)) rawItems = rec.signals;
-        else if (Array.isArray(rec.records)) rawItems = rec.records;
-        else rawItems = [rec];
-      } else if (typeof out === "string" && out.trim()) {
-        rawItems = [{ text: out.trim() }];
+      const batch = normalizeMicroToolSignalBatch(ran.output);
+      if (batch.skipped) {
+        return { signals: [], ...(batch.nextCursor !== undefined ? { nextCursor: batch.nextCursor } : {}) };
       }
 
-      const signals: ExternalSignal[] = rawItems.map((item, idx) => {
+      const signals: ExternalSignal[] = batch.items.map((item, idx) => {
         const obj = (item && typeof item === "object" && !Array.isArray(item))
           ? (item as Record<string, unknown>)
           : { value: item };
@@ -1189,6 +1478,8 @@ export class SignalFlowEngine {
           id: `sig:${randomUUID()}`,
           sourceKind: "micro_tool",
           sourceId: flow.id,
+          triggerId: trigger.id,
+          triggerRole: trigger.role,
           entityKey,
           fingerprint: fp,
           eventType: "triggered",
@@ -1202,28 +1493,36 @@ export class SignalFlowEngine {
         if (explicitRecordKey(obj.entityKey ?? obj.id ?? obj.key)) this.explicitKeys.add(signal);
         return signal;
       });
-      return { signals, nextCursor };
+      return { signals, ...(batch.nextCursor !== undefined ? { nextCursor: batch.nextCursor } : {}) };
     }
 
     if (src.kind === "web_url") {
-      const fetchFn = this.deps.fetcher ?? fetch;
-      const resp = await fetchFn(src.url, {
-        headers: { "user-agent": "Keyline-SignalFlow/1.0" },
-      });
-      if (!resp.ok) {
-        return { signals: [], error: `HTTP ${resp.status} ${resp.statusText}` };
-      }
-      const rawText = await resp.text();
-      const { extracted, hash } = extractWebWatcherContent(rawText, {
+      const customFetcher = this.deps.fetcher
+        ? async (targetUrl: string, init: RequestInit) => {
+            const resp = await this.deps.fetcher!(targetUrl, init);
+            const text = await resp.text();
+            return { ok: resp.ok, status: resp.status, statusText: resp.statusText, text };
+          }
+        : undefined;
+      const webRes = await fetchAndExtractWebContent({
+        url: src.url,
         extractMode: src.extractMode ?? "text",
         ...(src.selector ? { selector: src.selector } : {}),
+        userAgent: "Keyline-SignalFlow/1.0",
+        fetcher: customFetcher,
       });
+      if (!webRes.ok) {
+        return { signals: [], error: `HTTP ${webRes.status}${webRes.statusText ? ` ${webRes.statusText}` : ""}` };
+      }
+      const { extracted, hash } = webRes;
       return {
         signals: [
           {
             id: `sig:${randomUUID()}`,
             sourceKind: "web_url",
             sourceId: flow.id,
+            triggerId: trigger.id,
+            triggerRole: trigger.role,
             entityKey: `web:${src.url}`,
             fingerprint: hash || computeSignalFingerprint(extracted),
             eventType: "updated",
@@ -1279,6 +1578,8 @@ export class SignalFlowEngine {
               id: `sig:${randomUUID()}`,
               sourceKind: "folder",
               sourceId: flow.id,
+              triggerId: trigger.id,
+              triggerRole: trigger.role,
               entityKey: `fs:${full}`,
               fingerprint: computeSignalFingerprint({ size: st.size, mtimeMs: Math.floor(st.mtimeMs) }),
               eventType: "triggered",

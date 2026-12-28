@@ -6,15 +6,16 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
-import type {
-  AgentProfile,
-  FolderWatcher,
-  MatterSummary,
-  PlatformEndpoint,
-  SignalEntityState,
-  SignalFlowRule,
-  TaskProject,
-  TaskSchedule,
+import {
+  getSignalFlowTriggers,
+  type AgentProfile,
+  type FolderWatcher,
+  type MatterSummary,
+  type PlatformEndpoint,
+  type SignalEntityState,
+  type SignalFlowRule,
+  type TaskProject,
+  type TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { AutomationTaskHistoryControls } from "./useAutomationTaskHistory";
@@ -43,12 +44,16 @@ import {
   formatAutomationTriggerTime,
   formatRepositoryReplyModeLabel,
   formatRepositoryWatchEventsLabel,
+  formatSignalFlowSourcesSummary,
   formatSignalSourceKindLabel,
   formatSignalTargetKindLabel,
+  formatSignalTriggerDetailLine,
+  formatSignalTriggerRoleLabel,
   formatWatcherExtensionsLabel,
   formatWatcherFolderLabel,
   getMatterAutomationRuleKey,
   getMatterAutomationSource,
+  hasPullableSignalTrigger,
   isAutomationMatterNeedsAttention,
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
@@ -335,7 +340,7 @@ export function AutomationCenterView({
           ? tr("写操作弹窗审批", "Prompt approval for writes")
           : tr("自动执行写操作", "Auto-execute writes");
       const subParts = [
-        `${formatSignalSourceKindLabel(f.source.kind)} → ${formatSignalTargetKindLabel(f.target.kind)}`,
+        `${formatSignalFlowSourcesSummary(f)} → ${formatSignalTargetKindLabel(f.target.kind)}`,
         pending ? tr("待配置本机来源", "Bind local source") : modeLabel,
         tr("并发≤{n}", "Concurrency ≤{n}", { n: f.governor.maxConcurrentActive }),
         f.lastError
@@ -350,7 +355,7 @@ export function AutomationCenterView({
         subText: subParts.join(" · "),
         subTitle: f.lastError || f.description || f.title,
         linkedProject: f.projectId ? projectsById.get(f.projectId) : undefined,
-        ...(!pending && onPollSignalFlowNow && f.source.kind !== "connector_event" && f.source.kind !== "webhook"
+        ...(!pending && onPollSignalFlowNow && hasPullableSignalTrigger(f)
           ? {
               runAction: {
                 label: tr("立即检测", "Check Now"),
@@ -728,6 +733,11 @@ export function AutomationCenterView({
                     </h2>
                     <div className="pp-auto-focus-badges">
                       <span className="pp-auto-badge">{formatAutomationRuleKindLabel(focusedRule.kind)}</span>
+                      {focusedRule.kind === "signal_flow" && (focusedRule.flow.triggers?.length ?? 0) > 1 && (
+                        <span className="pp-auto-badge">
+                          {tr("{count} 路触发", "{count} triggers", { count: focusedRule.flow.triggers!.length })}
+                        </span>
+                      )}
                       {!focusedRule.enabled && (
                         <span className="pp-auto-badge pp-auto-badge-paused">{needsSetup ? tr("待配置", "Setup required") : tr("已暂停", "Paused")}</span>
                       )}
@@ -749,6 +759,27 @@ export function AutomationCenterView({
                   <div className="pp-auto-focus-sub" title={focusedSummary.subTitle ?? focusedFocusSubText}>
                     {focusedFocusSubText}
                   </div>
+                  {focusedRule.kind === "signal_flow" && (focusedRule.flow.triggers?.length ?? 0) > 1 && (
+                    <div className="pp-auto-trigger-strip" aria-label={tr("多路触发通道", "Trigger channels")}>
+                      {getSignalFlowTriggers(focusedRule.flow).map((trig) => {
+                        const trigState = focusedRule.flow.triggerStates?.[trig.id];
+                        const hasErr = Boolean(trigState?.lastError);
+                        return (
+                          <span
+                            key={trig.id}
+                            className="pp-auto-trigger-pill"
+                            data-role={trig.role}
+                            data-error={hasErr || undefined}
+                            title={trigState?.lastError || formatSignalTriggerDetailLine(trig)}
+                          >
+                            <span className="pp-auto-trigger-pill-role">{formatSignalTriggerRoleLabel(trig.role)}</span>
+                            <span className="pp-auto-trigger-pill-kind">{formatSignalSourceKindLabel(trig.source.kind)}</span>
+                            <span className="pp-auto-trigger-pill-detail">{formatSignalTriggerDetailLine(trig)}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1193,6 +1224,11 @@ export function AutomationCenterView({
                         <div className="pp-row-copy">
                           <span className="pp-row-title-line">
                             <span className="pp-row-title">{title}</span>
+                            {rule.kind === "signal_flow" && (rule.flow.triggers?.length ?? 0) > 1 && (
+                              <span className="pp-auto-badge">
+                                {tr("{count} 路触发", "{count} triggers", { count: rule.flow.triggers!.length })}
+                              </span>
+                            )}
                             {info.ghEndpointLabel && (
                               <span className="pp-auto-badge">{info.ghEndpointLabel}</span>
                             )}
