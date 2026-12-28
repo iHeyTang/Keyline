@@ -64,6 +64,7 @@ import {
   clampTaskRailToolsMaxHeight,
   computeBottomToolsPaneDragHeight,
   DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT,
+  MIN_TASK_RAIL_TOOLS_HEIGHT,
   readTaskRailToolsMaxHeight,
   writeTaskRailToolsMaxHeight,
 } from "./task-rail-split-model";
@@ -2361,45 +2362,6 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
           )}
-          footer={(externalChannelsCount ?? 0) > 0 && onOpenExternalMessages ? (
-            <button
-              type="button"
-              className="pp-task-rail-foot-btn pp-task-rail-ext-btn"
-              data-unread={externalHasUnread || undefined}
-              data-warn={(externalPendingApprovals ?? 0) > 0 || undefined}
-              aria-label={tr("外部消息 ({n})", "External Messages ({n})", { n: externalChannelsCount ?? 0 })}
-              onClick={onOpenExternalMessages}
-            >
-              <span className="pp-task-rail-foot-icon" aria-hidden="true">
-                <svg width="14.5" height="14.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M2.6 4.2A1.7 1.7 0 0 1 4.3 2.5h7.4a1.7 1.7 0 0 1 1.7 1.7v5.2a1.7 1.7 0 0 1-1.7 1.7H6.8l-2.9 2.4V11.1h-.2a1.7 1.7 0 0 1-1.1-1.6V4.2Z" />
-                </svg>
-              </span>
-              <span className="pp-task-rail-foot-label">{tr("外部消息", "External")}</span>
-              {(externalPendingApprovals ?? 0) > 0 ? (
-                <span className="pp-task-rail-automated-pill" data-tone="warn">
-                  {tr("{count} 待批", "{count} pending", { count: externalPendingApprovals ?? 0 })}
-                </span>
-              ) : externalHasRunning ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="running"
-                  aria-label={tr("运行中", "Running")}
-                />
-              ) : externalHasUnread ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="unread"
-                  aria-label={tr("有未读外部消息", "Unread external messages")}
-                />
-              ) : (
-                <span className="pp-rail-section-count">{externalChannelsCount}</span>
-              )}
-              <svg className="pp-task-rail-foot-chevron" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
-              </svg>
-            </button>
-          ) : undefined}
         >
           <div
             ref={railSplitBodyRef}
@@ -2625,7 +2587,38 @@ export const TasksView = memo(function TasksView({
                       : tr("自动化", "Automations")}
                   >
                     <div className="pp-task-rail-tools-head">
-                      <span className="pp-task-rail-tools-label">
+                      <button
+                        type="button"
+                        className="pp-task-rail-tools-label"
+                        data-collapsed={(hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12) || undefined}
+                        title={hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12
+                          ? tr("点击展开并查看自动化动态", "Click to expand and view automation activity")
+                          : railAutomations.length > 0 || automatedSummary.total > 0
+                            ? tr("查看全部自动化动态与规则", "View all automation activity and rules")
+                            : selectedProject && projectPlaybooks.length > 0
+                              ? tr("查看快捷指令", "View Quick Actions")
+                              : tr("添加快捷指令或自动化", "Add quick action or automation")}
+                        onClick={() => {
+                          if (hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12) {
+                            const expandedHeight = clampTaskRailToolsMaxHeight(
+                              DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT,
+                              Math.round(railSplitBodyRef.current?.getBoundingClientRect().height ?? 0),
+                            );
+                            setToolsMaxHeight(expandedHeight);
+                            writeTaskRailToolsMaxHeight(expandedHeight);
+                          }
+                          if (railAutomations.length > 0 || automatedSummary.total > 0) {
+                            openRailAutomations(undefined, "tasks");
+                          } else if (selectedProject && projectPlaybooks.length > 0) {
+                            setInPlaceWikiProjectId(null);
+                            if (wikiActive) setWikiActive(false);
+                            if (automationsActive) setAutomationsActive(false);
+                            setShortcutsActive(true);
+                          } else {
+                            setProjectCapMenuOpen((prev) => !prev);
+                          }
+                        }}
+                      >
                         <span className="pp-task-rail-group-title">
                           {selectedProject
                             ? tr("指令与自动化", "Quick Actions & Automations")
@@ -2646,7 +2639,7 @@ export const TasksView = memo(function TasksView({
                         ) : totalCapabilityCount > 0 ? (
                           <span className="pp-rail-section-count">{totalCapabilityCount}</span>
                         ) : null}
-                      </span>
+                      </button>
 
                       <Menu
                         open={projectCapMenuOpen}

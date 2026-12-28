@@ -295,7 +295,8 @@ test("external messages reader flattens channels without partner trees and uses 
 
   const workspaceSource = readFileSync(join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
   assert.match(workspaceSource, /className="pp-ext-rail-item"/);
-  assert.match(workspaceSource, /className="pp-ext-rail-back-btn"/);
+  assert.match(workspaceSource, /className="pp-ext-rail-heading"/);
+  assert.match(workspaceSource, /data-tour-target="external"/);
   assert.match(workspaceSource, /<ExternalMessagesReaderBar/);
   assert.doesNotMatch(workspaceSource, /pp-partner-ext-toggle|pp-partner-ext-list|pp-ext-switcher|pp-ext-channel-banner/);
 
