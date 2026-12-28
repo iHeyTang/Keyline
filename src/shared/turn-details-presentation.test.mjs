@@ -367,8 +367,16 @@ test("buildTurnDetails surfaces sessionMode labels for resumed, clean, and fresh
 
   const pickerSrc = readFileSync(join(__dirname, "../panels/ComposerRuntimePicker.tsx"), "utf8");
   const detailsSrc = readFileSync(join(__dirname, "../panels/TurnDetailsButton.tsx"), "utf8");
+  const subagentSrc = readFileSync(join(__dirname, "../panels/CrossEngineSubagentCard.tsx"), "utf8");
+  const xraySrc = readFileSync(join(__dirname, "../panels/MatterXrayView.tsx"), "utf8");
   assert.match(pickerSrc, /engineSessions/);
   assert.match(pickerSrc, /onContextModeChange/);
   assert.match(pickerSrc, /onAutoReturnChange/);
+  assert.match(pickerSrc, /切换主大脑/);
+  assert.match(pickerSrc, /派单并交回/);
   assert.match(detailsSrc, /details\.sessionLabel/);
+  assert.match(subagentSrc, /export \{ isDelegatedCrossEngineTurn \}/);
+  assert.match(subagentSrc, /export const CrossEngineSubagentCard/);
+  assert.match(xraySrc, /CrossEngineSubagentCard/);
+  assert.match(xraySrc, /isDelegatedCrossEngineTurn/);
 });

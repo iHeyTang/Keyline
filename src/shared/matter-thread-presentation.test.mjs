@@ -6,6 +6,7 @@ import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
+  isDelegatedCrossEngineTurn,
   isQuietInTurnSystemTimelineItem,
   isSyntheticBossInstructionItem,
   resolveRootInterimBody,
@@ -1404,4 +1405,98 @@ test("cross-engine handoff and return mails render pure engine notices with cont
   assert.equal(legacySelfPres.kind, "system_notice");
   assert.ok(!legacySelfPres.label.includes("幕僚长"), "self-handoff without provider metadata must not display partner name");
   assert.ok(legacySelfPres.label.includes("干净上下文"));
+
+  // When the woken delegated subtask & auto-return subtask are present in the stream,
+  // both split notices hide so the outbound turn renders cleanly as an inline sub-agent card
+  // and the primary engine's reply resumes the main conversation without duplicate horizontal dividers.
+  const wokenDelegatedSubtask = {
+    id: "subtask-done:sub-astra-1",
+    kind: "subtask_event",
+    at: 2_001,
+    taskId: "sub-astra-1",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "检查缓存实现",
+    body: "发现第 42 行竞态问题",
+    metadata: {
+      taskKind: "subtask",
+      status: "completed",
+      contextMode: "clean",
+      relayToProviderId: "rt:astra",
+      returnToProviderId: "rt:antigravity",
+    },
+  };
+  const wokenReturnSubtask = {
+    id: "subtask-done:sub-agy-return-1",
+    kind: "subtask_event",
+    at: 3_001,
+    taskId: "sub-agy-return-1",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "回传结果",
+    body: "已修复第 42 行竞态并通过单测。",
+    metadata: {
+      taskKind: "subtask",
+      status: "completed",
+      relayIntent: "report_back",
+      autoReturn: true,
+      relayToProviderId: "rt:antigravity",
+    },
+  };
+  const permanentHandoffMail = {
+    id: "mail:handoff-permanent",
+    kind: "mail",
+    at: 5_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "转交主大脑",
+    body: "后续由 Astra 持续推进",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "collaborate",
+      contextMode: "continue",
+      relayFromProviderId: "rt:antigravity",
+      relayToProviderId: "rt:astra",
+      wokenTaskId: "sub-astra-perm",
+    },
+  };
+  const wokenPermanentSubtask = {
+    id: "subtask-done:sub-astra-perm",
+    kind: "subtask_event",
+    at: 5_001,
+    taskId: "sub-astra-perm",
+    fromAgentId: "agent:lead",
+    subKind: "completed",
+    title: "持续推进",
+    body: "我来继续推进。",
+    metadata: { taskKind: "subtask", status: "completed", relayToProviderId: "rt:astra" },
+  };
+  const inThreadCtx = {
+    ...ctx,
+    timeline: [
+      dispatchMail,
+      wokenDelegatedSubtask,
+      returnMail,
+      wokenReturnSubtask,
+      permanentHandoffMail,
+      wokenPermanentSubtask,
+    ],
+  };
+  assert.equal(classifyMatterTimelineItem(dispatchMail, inThreadCtx).kind, "hidden");
+  assert.equal(classifyMatterTimelineItem(returnMail, inThreadCtx).kind, "hidden");
+  assert.equal(isDelegatedCrossEngineTurn(wokenDelegatedSubtask), true);
+  assert.equal(isDelegatedCrossEngineTurn(wokenReturnSubtask), false);
+  assert.equal(isDelegatedCrossEngineTurn(wokenPermanentSubtask), false);
+  assert.equal(isDelegatedCrossEngineTurn({
+    kind: "followup",
+    metadata: { returnToProviderId: "rt:antigravity", contextMode: "clean" },
+  }), true);
+  assert.equal(isDelegatedCrossEngineTurn({
+    kind: "followup",
+    metadata: { contextMode: "continue" },
+  }), false);
+  const permPres = classifyMatterTimelineItem(permanentHandoffMail, inThreadCtx);
+  assert.equal(permPres.kind, "system_notice");
+  assert.equal(permPres.icon, "switch");
 });

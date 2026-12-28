@@ -68,6 +68,7 @@ import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
+  isDelegatedCrossEngineTurn,
   resolveRootInterimBody,
   type MatterTimelinePresentation,
   type MatterTimelinePresentationContext,
@@ -1149,13 +1150,58 @@ export function MobileMatterThread({
               && Boolean(item.taskId)
               && !hasSubsequent
               && interactionState === "needs_review";
-            const followupProvId = followupRun?.runtimeProviderId ?? sender?.runtimeProviderId ?? owner?.runtimeProviderId;
+            const followupProvId = followupRun?.runtimeProviderId
+              ?? (typeof item.metadata?.relayToProviderId === "string" ? item.metadata.relayToProviderId : undefined)
+              ?? sender?.runtimeProviderId
+              ?? owner?.runtimeProviderId;
             const followupProv = (store.providers ?? []).find((p) => p.id === followupProvId);
             const followupRuntimeBadge = (() => {
               const provName = followupProv?.name;
               const modelShort = followupRun?.runtimeModel ? formatCompactModelLabel(followupRun.runtimeModel) : "";
               return [provName, modelShort].filter(Boolean).join(" · ");
             })();
+            if (isDelegatedCrossEngineTurn(item)) {
+              const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+              const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
+              const isClean = item.metadata?.contextMode === "clean" || followupRun?.sessionMode === "clean";
+              const statusNote = isFollowupActive
+                ? tr("执行中…", "Running…")
+                : isFollowupIncompleteTerminal
+                  ? tr("执行受阻", "Blocked")
+                  : retProv?.name
+                    ? tr("已交回 {name}", "Returned to {name}", { name: retProv.name })
+                    : tr("已完成", "Done");
+              return (
+                <details
+                  key={entry.id}
+                  className="m-sys-notice"
+                  data-tone={isFollowupActive ? "accent" : isFollowupIncompleteTerminal ? "warn" : "ready"}
+                  open={isFollowupActive || isFollowupIncompleteTerminal}
+                >
+                  <summary className="m-sys-notice-trigger">
+                    <span className="m-sys-notice-label">
+                      {[followupRuntimeBadge || tr("跨引擎子任务", "Sub-task"), isClean ? tr("干净上下文", "Clean context") : "", statusNote].filter(Boolean).join(" · ")}
+                    </span>
+                    <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+                  </summary>
+                  <div style={{ padding: "8px 12px 10px" }}>
+                    <MobileExecutionTrace {...executionTrace(followupRun, entry.runSegment, entry.id)}>
+                      {({ trigger, detail }) => (<>{trigger}{detail}</>)}
+                    </MobileExecutionTrace>
+                    {followupBody ? (
+                      <MobileMarkdown
+                        text={item.body}
+                        streaming={isFollowupActive}
+                        superseded={hasSubsequent}
+                        onOpenLink={onOpenLink}
+                      />
+                    ) : null}
+                    {renderArtifactChips(attachedArts)}
+                    {renderInlineDocs(entryDocs)}
+                  </div>
+                </details>
+              );
+            }
             return (
               <MobileAssistantMessage
                 key={entry.id}
@@ -1325,13 +1371,59 @@ export function MobileMatterThread({
           if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
-          const turnProvId = isSubtaskOrReviewTurn ? (linkedRun?.runtimeProviderId ?? fromAgent?.runtimeProviderId) : undefined;
+          const turnProvId = isSubtaskOrReviewTurn
+            ? (linkedRun?.runtimeProviderId
+              ?? (typeof item.metadata?.relayToProviderId === "string" ? item.metadata.relayToProviderId : undefined)
+              ?? fromAgent?.runtimeProviderId)
+            : undefined;
           const turnProv = turnProvId ? (store.providers ?? []).find((p) => p.id === turnProvId) : undefined;
           const turnRuntimeBadge = isSubtaskOrReviewTurn ? (() => {
             const provName = turnProv?.name;
             const modelShort = linkedRun?.runtimeModel ? formatCompactModelLabel(linkedRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })() : "";
+          if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(item)) {
+            const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+            const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
+            const isClean = item.metadata?.contextMode === "clean" || linkedRun?.sessionMode === "clean";
+            const statusNote = isTurnActive
+              ? tr("执行中…", "Running…")
+              : isTurnIncompleteTerminal
+                ? tr("执行受阻", "Blocked")
+                : retProv?.name
+                  ? tr("已交回 {name}", "Returned to {name}", { name: retProv.name })
+                  : tr("已完成", "Done");
+            return (
+              <details
+                key={entry.id}
+                className="m-sys-notice"
+                data-tone={isTurnActive ? "accent" : isTurnIncompleteTerminal ? "warn" : "ready"}
+                open={isTurnActive || isTurnIncompleteTerminal}
+              >
+                <summary className="m-sys-notice-trigger">
+                  <span className="m-sys-notice-label">
+                    {[turnRuntimeBadge || tr("跨引擎子任务", "Sub-task"), isClean ? tr("干净上下文", "Clean context") : "", statusNote].filter(Boolean).join(" · ")}
+                  </span>
+                  <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+                </summary>
+                <div style={{ padding: "8px 12px 10px" }}>
+                  <MobileExecutionTrace {...executionTrace(linkedRun, entry.runSegment, entry.id)}>
+                    {({ trigger, detail }) => (<>{trigger}{detail}</>)}
+                  </MobileExecutionTrace>
+                  {bodyText ? (
+                    <MobileMarkdown
+                      text={bodyText}
+                      streaming={isTurnActive}
+                      superseded={hasSubsequentConversationAfter(entries, entryIndex)}
+                      onOpenLink={onOpenLink}
+                    />
+                  ) : null}
+                  {renderArtifactChips(attachedArts)}
+                  {renderInlineDocs(entryDocs)}
+                </div>
+              </details>
+            );
+          }
           return (
             <MobileAssistantMessage
               key={entry.id}
