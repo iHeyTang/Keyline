@@ -436,7 +436,6 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
 
 export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
   watches,
-  partnerName,
   workstationOnline = true,
   onCheckWatchNow,
   onTriggerWatchNow,
@@ -455,6 +454,8 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
     [watches],
   );
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [openTechnical, setOpenTechnical] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyCheck, setBusyCheck] = useState<Record<string, boolean>>({});
   const [busyTrigger, setBusyTrigger] = useState<Record<string, boolean>>({});
@@ -518,14 +519,83 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
     }
   }, [busyCancel, onCancelWatch]);
 
+  const handleCopySignal = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(key);
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === key ? null : curr));
+      }, 1_500);
+    } catch { /* ignore clipboard errors */ }
+  }, []);
+
   if (activeWatches.length === 0) return null;
 
-  const summary = buildWakeupWatchDockSummary(activeWatches, partnerName);
+  const summary = buildWakeupWatchDockSummary(activeWatches);
   const nextLabel = summary.soonestNextCheckAt
     ? formatWakeupNextCheckLabel(summary.soonestNextCheckAt, nowMs)
     : tr("已等待 {duration}", "Waited {duration}", {
         duration: formatWakeupDurationBrief(nowMs - summary.oldestCreatedAt),
       });
+
+  const renderMobileTechnicalDetails = (
+    w: ActiveWakeupWatchSummary,
+    displayTriggers: ReturnType<typeof resolveWakeupWatchTriggers>,
+  ) => {
+    const hasDetails = Boolean(
+      w.wakePrompt?.trim()
+      || displayTriggers.some((t) => t.configSummary || t.signalUrl || t.branchHint || t.lastOutputPreview),
+    );
+    if (!hasDetails) return null;
+    const opened = Boolean(openTechnical[w.watchId]);
+
+    return (
+      <div className="m-wakeup-tech-wrap">
+        <button
+          type="button"
+          className="m-wakeup-tech-toggle"
+          aria-expanded={opened}
+          onClick={() => setOpenTechnical((prev) => ({ ...prev, [w.watchId]: !prev[w.watchId] }))}
+        >
+          <span>{opened ? "▾" : "▸"}</span>
+          <span>
+            {opened
+              ? tr("收起续跑指令与规则配置", "Hide instructions & config")
+              : tr("查看续跑指令与规则配置", "Instructions & rule config")}
+          </span>
+        </button>
+
+        {opened && (
+          <div className="m-wakeup-tech-panel">
+            <div className="m-wakeup-tech-section">
+              <div className="m-live-dock-item-meta">
+                {w.wakePrompt?.trim() ? tr("命中后续跑指令", "Wake instructions") : tr("等待单编号", "Wait ID")} · {w.watchId}
+              </div>
+              {w.wakePrompt?.trim() && (
+                <div className="m-live-dock-status-line">{w.wakePrompt}</div>
+              )}
+            </div>
+            {displayTriggers.map((t) => {
+              const kindLabel = formatWakeupKindShortLabel(t.kind);
+              const triggerTitle = t.label?.trim() || kindLabel;
+              const techHeading = triggerTitle !== kindLabel ? `${triggerTitle} · ${kindLabel}` : triggerTitle;
+              const showConfig = Boolean(t.configSummary && (!t.signalUrl || !t.configSummary.includes(t.signalUrl)));
+              if (!showConfig && !t.signalUrl && !t.branchHint && !t.lastOutputPreview) return null;
+              return (
+                <div key={`mtech:${t.triggerId}`} className="m-wakeup-tech-section">
+                  <div className="m-live-dock-item-meta">{techHeading}</div>
+                  {showConfig && <code className="m-live-dock-code">{t.configSummary}</code>}
+                  {t.signalUrl && <code className="m-live-dock-code">POST {t.signalUrl}</code>}
+                  {t.branchHint && <div className="m-live-dock-status-line">{t.branchHint}</div>}
+                  {t.lastOutputPreview && <pre className="m-live-dock-log">{t.lastOutputPreview}</pre>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -583,32 +653,26 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                 <div key={w.watchId} className="m-live-dock-item">
                   <div className="m-live-dock-item-head">
                     <strong className="m-live-dock-item-title">{w.label}</strong>
-                    <span className="m-pill is-purple">{kindLabel}</span>
+                    <span className="m-wakeup-trigger-kind">{kindLabel}</span>
                   </div>
-
-                  {only.configSummary && (
-                    <code className="m-live-dock-code">{only.configSummary}</code>
-                  )}
 
                   <div className="m-live-dock-item-meta">
                     {[
                       only.checkCount > 0
                         ? tr("已检 {count} 次", "Checked {count}x", { count: only.checkCount })
-                        : tr("实时值守", "Live watch"),
+                        : (only.kind === "timer" && itemNext ? "" : tr("实时值守", "Live")),
                       itemNext,
                       ttlRemain,
-                      itemAgo ? tr("最近 {ago}", "Last {ago}", { ago: itemAgo }) : "",
                     ].filter(Boolean).join(" · ")}
                   </div>
 
                   <div className="m-live-dock-status-line">
                     {statusText}
+                    {itemAgo ? ` · ${itemAgo}` : ""}
                     {only.lastError ? ` · ${only.lastError}` : ""}
                   </div>
 
-                  {only.lastOutputPreview && (
-                    <pre className="m-live-dock-log">{only.lastOutputPreview}</pre>
-                  )}
+                  {renderMobileTechnicalDetails(w, displayTriggers)}
 
                   <div className="m-queue-dock-actions is-sheet">
                     {canCheck && (
@@ -618,7 +682,16 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                         disabled={!workstationOnline || Boolean(busyCheck[checkKey])}
                         onClick={() => { void handleCheckNow(w.watchId, w.triggers?.length ? only.triggerId : undefined); }}
                       >
-                        {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check now")}
+                        {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
+                      </button>
+                    )}
+                    {only.signalUrl && (
+                      <button
+                        type="button"
+                        className="m-dock-chip-btn is-sheet"
+                        onClick={() => { void handleCopySignal(w.watchId, only.signalUrl!); }}
+                      >
+                        {copiedId === w.watchId ? tr("已复制", "Copied") : tr("复制回调", "Copy URL")}
                       </button>
                     )}
                     {onTriggerWatchNow && (
@@ -650,73 +723,72 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
               <div key={w.watchId} className="m-live-dock-item">
                 <div className="m-live-dock-item-head">
                   <strong className="m-live-dock-item-title">{w.label}</strong>
-                  <span className="m-pill is-purple">
-                    {tr("{count} 路触发", "{count} triggers", { count: displayTriggers.length })}
-                  </span>
+                  {activeWatches.length > 1 && (
+                    <span className="m-wakeup-trigger-kind">
+                      {tr("{count} 路触发", "{count} triggers", { count: displayTriggers.length })}
+                    </span>
+                  )}
                 </div>
 
                 <div className="m-live-dock-item-meta">
                   {[formatWakeupConvergenceLabel(w.convergenceMode), ttlRemain].filter(Boolean).join(" · ")}
                 </div>
 
-                {w.wakePrompt && (
-                  <div className="m-live-dock-status-line m-wakeup-plan-preview">
-                    {tr("命中后唤醒{partner}：{prompt}", "Auto-wakes {partner}: {prompt}", {
-                      partner: partnerName?.trim() || tr("伙伴", "Partner"),
-                      prompt: w.wakePrompt,
-                    })}
-                  </div>
-                )}
-
                 <div className="m-wakeup-trigger-list">
                   {displayTriggers.map((t) => {
                     const kindLabel = formatWakeupKindShortLabel(t.kind);
-                    const roleLabel = t.status === "satisfied"
-                      ? tr("已满足", "Ready")
-                      : formatWakeupTriggerRoleLabel(t.role);
+                    const isSatisfied = t.status === "satisfied";
+                    const showRoleBadge = isSatisfied || t.role !== "primary";
+                    const roleLabel = isSatisfied ? tr("已满足", "Ready") : formatWakeupTriggerRoleLabel(t.role);
                     const checkKey = `${w.watchId}:${t.triggerId}`;
                     const itemNext = t.status === "active" ? formatWakeupNextCheckLabel(t.nextCheckAt, nowMs) : "";
+                    const itemAgo = formatWakeupAgoLabel(t.lastCheckedAt, nowMs);
                     const canCheck = t.status === "active" && supportsWakeupManualCheck(t.kind) && Boolean(onCheckWatchNow);
+                    const canCopy = t.status === "active" && Boolean(t.signalUrl);
                     const canDisable = t.status === "active" && activeTriggerCount > 1 && Boolean(onCancelWatch);
-                    const statusText = lastManualNote[checkKey] || t.lastSummary || tr("等待触发中…", "Waiting for trigger…");
+                    const statusText = lastManualNote[checkKey]
+                      || t.lastSummary
+                      || (isSatisfied ? tr("前置条件已满足", "Ready") : tr("等待触发中…", "Waiting…"));
+                    const waitLabel = (w.label ?? "").trim();
+                    const displayLabel = t.label?.trim() && t.label.trim() !== waitLabel
+                      ? t.label.trim()
+                      : kindLabel;
+                    const subMeta = [
+                      displayLabel !== kindLabel ? kindLabel : "",
+                      t.status === "cancelled"
+                        ? tr("已停用", "Disabled")
+                        : t.status === "failed"
+                          ? tr("异常暂停", "Failed")
+                          : t.status === "satisfied"
+                            ? (t.checkCount > 0 ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount }) : "")
+                            : t.checkCount > 0
+                              ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount })
+                              : (t.kind === "timer" && itemNext ? "" : tr("实时值守", "Live")),
+                      itemNext,
+                    ].filter(Boolean).join(" · ");
 
                     return (
                       <div key={t.triggerId} className="m-wakeup-trigger-row">
-                        <div className="m-live-dock-item-head">
-                          <div className="m-wakeup-trigger-badges">
-                            <span className="m-wakeup-role-badge" data-role={t.role} data-status={t.status}>
-                              {roleLabel}
-                            </span>
-                            <span className="m-pill is-purple">{kindLabel}</span>
+                        <div className="m-wakeup-trigger-top">
+                          <div className="m-wakeup-trigger-title-row">
+                            <span className="m-wakeup-trigger-dot" data-status={t.status} data-role={t.role} aria-hidden="true" />
+                            <span className="m-wakeup-trigger-title">{displayLabel}</span>
+                            {showRoleBadge && (
+                              <span className="m-wakeup-role-badge" data-role={t.role} data-status={t.status}>
+                                {roleLabel}
+                              </span>
+                            )}
                           </div>
-                          <span className="m-live-dock-item-meta">
-                            {[
-                              t.checkCount > 0
-                                ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount })
-                                : tr("实时值守", "Live"),
-                              itemNext,
-                            ].filter(Boolean).join(" · ")}
-                          </span>
+                          <div className="m-wakeup-trigger-submeta">{subMeta}</div>
                         </div>
 
-                        {t.label && t.label.trim() !== w.label.trim() && (
-                          <div className="m-wakeup-trigger-title">{t.label}</div>
-                        )}
-
-                        {t.configSummary && (
-                          <code className="m-live-dock-code">{t.configSummary}</code>
-                        )}
-
-                        <div className="m-live-dock-status-line">
+                        <div className="m-live-dock-status-line m-wakeup-trigger-status">
                           {statusText}
+                          {itemAgo ? ` · ${itemAgo}` : ""}
                           {t.lastError ? ` · ${t.lastError}` : ""}
                         </div>
 
-                        {t.lastOutputPreview && (
-                          <pre className="m-live-dock-log">{t.lastOutputPreview}</pre>
-                        )}
-
-                        {(canCheck || canDisable) && (
+                        {(canCheck || canCopy || canDisable) && (
                           <div className="m-queue-dock-actions is-sheet">
                             {canCheck && (
                               <button
@@ -725,7 +797,16 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                                 disabled={!workstationOnline || Boolean(busyCheck[checkKey])}
                                 onClick={() => { void handleCheckNow(w.watchId, t.triggerId); }}
                               >
-                                {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check now")}
+                                {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
+                              </button>
+                            )}
+                            {canCopy && (
+                              <button
+                                type="button"
+                                className="m-dock-chip-btn is-sheet"
+                                onClick={() => { void handleCopySignal(t.triggerId, t.signalUrl!); }}
+                              >
+                                {copiedId === t.triggerId ? tr("已复制", "Copied") : tr("复制回调", "Copy URL")}
                               </button>
                             )}
                             {canDisable && (
@@ -735,7 +816,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                                 disabled={!workstationOnline || Boolean(busyCancel[checkKey])}
                                 onClick={() => { void handleCancel(w.watchId, t.triggerId); }}
                               >
-                                {busyCancel[checkKey] ? tr("停用中…", "Disabling…") : tr("停用通道", "Disable")}
+                                {busyCancel[checkKey] ? tr("停用中…", "Disabling…") : tr("停用", "Disable")}
                               </button>
                             )}
                           </div>
@@ -744,6 +825,8 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                     );
                   })}
                 </div>
+
+                {renderMobileTechnicalDetails(w, displayTriggers)}
 
                 <div className="m-queue-dock-actions is-sheet">
                   {onTriggerWatchNow && (

@@ -19,18 +19,17 @@ export interface ActiveWakeupWatchDockProps {
   className?: string;
   partnerName?: string;
   defaultExpanded?: boolean;
+  defaultShowTechnical?: boolean;
   onCancelWatch: (watchId: string, triggerId?: string) => Promise<void> | void;
   onCheckWatchNow?: (watchId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWatchNow?: (watchId: string) => Promise<void> | void;
 }
 
-const PLAN_COLLAPSE_THRESHOLD = 180;
-
 export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
   watches,
   className,
-  partnerName,
   defaultExpanded = false,
+  defaultShowTechnical = false,
   onCancelWatch,
   onCheckWatchNow,
   onTriggerWatchNow,
@@ -38,7 +37,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
   const { tr } = useI18n();
   const activeWatches = watches.filter((w) => w.status === "active");
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [expandedPlans, setExpandedPlans] = useState<Record<string, boolean>>({});
+  const [openTechnical, setOpenTechnical] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyCancel, setBusyCancel] = useState<Record<string, boolean>>({});
   const [busyCheck, setBusyCheck] = useState<Record<string, boolean>>({});
@@ -117,11 +116,14 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
 
   if (activeWatches.length === 0) return null;
 
-  const summary = buildWakeupWatchDockSummary(activeWatches, partnerName);
+  const summary = buildWakeupWatchDockSummary(activeWatches);
   const singleWatch = activeWatches.length === 1 ? activeWatches[0] : undefined;
   const singleWatchTriggers = singleWatch ? resolveWakeupWatchTriggers(singleWatch) : [];
+  const singleVisibleTriggers = singleWatchTriggers.filter((t) => t.status === "active" || t.status === "satisfied" || t.status === "failed");
+  const singleDisplayTriggers = singleVisibleTriggers.length > 0 ? singleVisibleTriggers : singleWatchTriggers;
+  const singleIsMultiTrigger = Boolean(singleWatch && (singleDisplayTriggers.length > 1 || singleWatch.convergenceMode === "all"));
   const singleActiveTriggers = singleWatchTriggers.filter((t) => t.status === "active");
-  const singleCheckableTrigger = singleWatch && singleActiveTriggers.length === 1
+  const singleCheckableTrigger = singleWatch && !singleIsMultiTrigger && singleActiveTriggers.length === 1
     && supportsWakeupManualCheck(singleActiveTriggers[0]!.kind)
     ? singleActiveTriggers[0]
     : undefined;
@@ -135,15 +137,27 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
         duration: formatWakeupDurationBrief(nowMs - summary.oldestCreatedAt),
       });
 
+  const isTechOpen = (watchId: string): boolean => (
+    openTechnical[watchId] !== undefined ? openTechnical[watchId]! : defaultShowTechnical
+  );
+
+  const toggleTech = (watchId: string) => {
+    setOpenTechnical((prev) => {
+      const current = prev[watchId] !== undefined ? prev[watchId]! : defaultShowTechnical;
+      return { ...prev, [watchId]: !current };
+    });
+  };
+
   const renderTriggerRow = (
     w: ActiveWakeupWatchSummary,
     t: ActiveWakeupTriggerSummary,
     activeTriggerCount: number,
   ) => {
     const kindLabel = formatWakeupKindShortLabel(t.kind);
-    const roleLabel = formatWakeupTriggerRoleLabel(t.role);
     const isActive = t.status === "active";
     const isSatisfied = t.status === "satisfied";
+    const showRoleBadge = isSatisfied || t.role !== "primary";
+    const roleLabel = isSatisfied ? tr("已满足", "Ready") : formatWakeupTriggerRoleLabel(t.role);
     const checkKey = `${w.watchId}:${t.triggerId}`;
     const itemNext = isActive ? formatWakeupNextCheckLabel(t.nextCheckAt, nowMs) : "";
     const itemAgo = formatWakeupAgoLabel(t.lastCheckedAt, nowMs);
@@ -152,9 +166,25 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
     const statusText = lastManualNote[checkKey]
       || t.lastSummary
       || (isSatisfied
-        ? tr("该前置条件已满足", "Condition satisfied")
+        ? tr("前置条件已满足", "Condition satisfied")
         : tr("等待触发中…", "Waiting for trigger…"));
-    const showDistinctLabel = Boolean(t.label && t.label.trim() && t.label.trim() !== w.label.trim());
+    const waitLabel = (w.label ?? "").trim();
+    const displayLabel = t.label?.trim() && t.label.trim() !== waitLabel
+      ? t.label.trim()
+      : kindLabel;
+    const showKindSuffix = displayLabel !== kindLabel;
+    const statText = [
+      t.status === "cancelled"
+        ? tr("已停用", "Disabled")
+        : t.status === "failed"
+          ? tr("异常暂停", "Failed")
+          : t.status === "satisfied"
+            ? (t.checkCount > 0 ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount }) : "")
+            : t.checkCount > 0
+              ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount })
+              : (t.kind === "timer" && itemNext ? "" : tr("实时值守", "Live")),
+      itemNext,
+    ].filter(Boolean).join(" · ");
 
     return (
       <div
@@ -165,27 +195,17 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
       >
         <div className="pp-wakeup-trigger-head">
           <div className="pp-wakeup-trigger-title-wrap">
-            <span className="pp-wakeup-role-chip" data-role={t.role} data-status={t.status}>
-              {isSatisfied ? tr("已满足", "Ready") : roleLabel}
-            </span>
-            <span className="pp-async-cmd-wake-chip pp-wakeup-watch-chip">{kindLabel}</span>
-            {showDistinctLabel && (
-              <span className="pp-wakeup-trigger-label" title={t.label}>{t.label}</span>
+            <span className="pp-wakeup-trigger-dot" data-status={t.status} data-role={t.role} aria-hidden="true" />
+            <span className="pp-wakeup-trigger-label" title={displayLabel}>{displayLabel}</span>
+            {showKindSuffix && <span className="pp-wakeup-trigger-kind">{kindLabel}</span>}
+            {showRoleBadge && (
+              <span className="pp-wakeup-role-chip" data-role={t.role} data-status={t.status}>
+                {roleLabel}
+              </span>
             )}
           </div>
           <div className="pp-async-cmd-item-meta">
-            <span className="pp-mono">
-              {[
-                t.status === "cancelled"
-                  ? tr("已停用", "Disabled")
-                  : t.status === "failed"
-                    ? tr("异常暂停", "Failed")
-                    : t.checkCount > 0
-                      ? tr("已检 {count} 次", "Checked {count}x", { count: t.checkCount })
-                      : tr("实时值守", "Live watch"),
-                itemNext,
-              ].filter(Boolean).join(" · ")}
-            </span>
+            <span className="pp-mono pp-wakeup-trigger-stat">{statText}</span>
             {canCheck && (
               <button
                 type="button"
@@ -193,7 +213,16 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                 disabled={Boolean(busyCheck[checkKey])}
                 onClick={() => { void handleCheckNow(w.watchId, t.triggerId); }}
               >
-                {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check Now")}
+                {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
+              </button>
+            )}
+            {t.signalUrl && isActive && (
+              <button
+                type="button"
+                className="pp-async-cmd-btn"
+                onClick={() => { void handleCopySignal(t.triggerId, t.signalUrl!); }}
+              >
+                {copiedId === t.triggerId ? tr("已复制", "Copied") : tr("复制回调", "Copy URL")}
               </button>
             )}
             {canDisableTrigger && (
@@ -210,42 +239,109 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
           </div>
         </div>
 
-        <div className="pp-async-cmd-meta-row">
-          <code className="pp-async-cmd-command" title={t.configSummary}>{t.configSummary}</code>
-        </div>
-
-        {t.signalUrl && (
-          <div className="pp-async-cmd-log-head">
-            <span className="pp-async-cmd-log-meta">
-              {tr("本地回调地址：", "Local callback URL: ")}<code className="pp-async-cmd-id">{t.signalUrl}</code>
-            </span>
-            <button
-              type="button"
-              className="pp-async-cmd-link-btn"
-              onClick={() => { void handleCopySignal(t.triggerId, t.signalUrl!); }}
-            >
-              {copiedId === t.triggerId ? tr("已复制回调地址", "Callback URL copied") : tr("复制回调地址", "Copy callback URL")}
-            </button>
-          </div>
-        )}
-
-        {t.branchHint && (
-          <div className="pp-wakeup-trigger-hint">
-            {tr("通道说明：{hint}", "Channel note: {hint}", { hint: t.branchHint })}
-          </div>
-        )}
-
-        <div className="pp-async-cmd-log-head">
-          <span className="pp-async-cmd-log-meta">
-            {itemAgo
-              ? tr("最近状态（{ago}）：{status}", "Latest status ({ago}): {status}", { ago: itemAgo, status: statusText })
-              : tr("最近状态：{status}", "Latest status: {status}", { status: statusText })}
-            {t.lastError ? tr(" · 最近错误：{error}", " · Last error: {error}", { error: t.lastError }) : ""}
+        <div className="pp-wakeup-trigger-status">
+          <span>
+            {statusText}
+            {itemAgo ? ` · ${itemAgo}` : ""}
           </span>
+          {t.lastError && (
+            <span className="pp-wakeup-trigger-error"> · {t.lastError}</span>
+          )}
         </div>
+      </div>
+    );
+  };
 
-        {t.lastOutputPreview && (
-          <pre className="pp-async-cmd-log-tail">{t.lastOutputPreview}</pre>
+  const renderTechnicalDetails = (
+    w: ActiveWakeupWatchSummary,
+    displayTriggers: readonly ActiveWakeupTriggerSummary[],
+  ) => {
+    const opened = isTechOpen(w.watchId);
+    const hasDetails = Boolean(
+      w.wakePrompt?.trim()
+      || displayTriggers.some((t) => t.configSummary || t.signalUrl || t.branchHint || t.lastOutputPreview),
+    );
+    if (!hasDetails) return null;
+
+    return (
+      <div className="pp-wakeup-tech-wrap">
+        <button
+          type="button"
+          className="pp-wakeup-tech-toggle"
+          aria-expanded={opened}
+          onClick={() => toggleTech(w.watchId)}
+        >
+          <svg
+            className="pp-async-cmd-chev"
+            data-open={opened || undefined}
+            width="10"
+            height="10"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m4.5 3 3 3-3 3" />
+          </svg>
+          <span>
+            {opened
+              ? tr("收起续跑指令与规则配置", "Hide instructions & config")
+              : tr("查看续跑指令与规则配置", "Instructions & rule config")}
+          </span>
+        </button>
+
+        {opened && (
+          <div className="pp-wakeup-tech-panel">
+            <div className="pp-wakeup-tech-section">
+              <div className="pp-wakeup-tech-heading">
+                <span>{w.wakePrompt?.trim() ? tr("命中后续跑指令", "Wake instructions") : tr("等待单编号", "Wait ID")}</span>
+                <code className="pp-async-cmd-id">{w.watchId}</code>
+              </div>
+              {w.wakePrompt?.trim() && (
+                <div className="pp-wakeup-tech-prompt">{w.wakePrompt}</div>
+              )}
+            </div>
+
+            {displayTriggers.map((t) => {
+              const kindLabel = formatWakeupKindShortLabel(t.kind);
+              const triggerTitle = t.label?.trim() || kindLabel;
+              const showTechKind = triggerTitle !== kindLabel;
+              const showConfig = Boolean(t.configSummary && (!t.signalUrl || !t.configSummary.includes(t.signalUrl)));
+              if (!showConfig && !t.signalUrl && !t.branchHint && !t.lastOutputPreview) return null;
+              return (
+                <div key={`tech:${t.triggerId}`} className="pp-wakeup-tech-section">
+                  <div className="pp-wakeup-tech-heading">
+                    <span>{triggerTitle}</span>
+                    {showTechKind && <span className="pp-wakeup-trigger-kind">{kindLabel}</span>}
+                  </div>
+                  {showConfig && (
+                    <code className="pp-async-cmd-command" title={t.configSummary}>{t.configSummary}</code>
+                  )}
+                  {t.signalUrl && (
+                    <div className="pp-async-cmd-log-head">
+                      <code className="pp-async-cmd-id">POST {t.signalUrl}</code>
+                      <button
+                        type="button"
+                        className="pp-async-cmd-link-btn"
+                        onClick={() => { void handleCopySignal(`tech:${t.triggerId}`, t.signalUrl!); }}
+                      >
+                        {copiedId === `tech:${t.triggerId}` ? tr("已复制", "Copied") : tr("复制地址", "Copy URL")}
+                      </button>
+                    </div>
+                  )}
+                  {t.branchHint && (
+                    <div className="pp-wakeup-trigger-hint">{t.branchHint}</div>
+                  )}
+                  {t.lastOutputPreview && (
+                    <pre className="pp-async-cmd-log-tail">{t.lastOutputPreview}</pre>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     );
@@ -265,18 +361,15 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
           className="pp-async-cmd-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}
-          title={singleWatch
-            ? tr("{label}（{config}）", "{label} ({config})", {
-                label: singleWatch.label,
-                config: singleWatch.configSummary,
-              })
-            : summary.headline}
+          title={singleWatch ? singleWatch.label : summary.headline}
         >
           <span className="pp-async-cmd-dot pp-wakeup-watch-dot" aria-hidden="true" />
           <span className="pp-async-cmd-headline">{summary.headline}</span>
-          <span className="pp-async-cmd-wake-chip pp-wakeup-watch-chip">
-            {summary.modeChip}
-          </span>
+          {summary.modeChip && (
+            <span className="pp-async-cmd-wake-chip pp-wakeup-watch-chip">
+              {summary.modeChip}
+            </span>
+          )}
           <span className="pp-async-cmd-elapsed pp-mono">{nextLabel}</span>
         </button>
 
@@ -293,7 +386,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                 );
               }}
             >
-              {busyCheck[singleBarCheckKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check Now")}
+              {busyCheck[singleBarCheckKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
             </button>
           )}
           <button
@@ -341,45 +434,43 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
             const displayTriggers = visibleTriggers.length > 0 ? visibleTriggers : triggers;
             const activeTriggerCount = triggers.filter((t) => t.status === "active").length;
             const isMultiTrigger = displayTriggers.length > 1 || w.convergenceMode === "all";
+            const showWatchTitle = activeWatches.length > 1;
 
             const ttlRemain = w.expiresAt && w.expiresAt > nowMs
               ? tr("最长还等 {duration}", "Up to {duration} left", {
                   duration: formatWakeupDurationBrief(w.expiresAt - nowMs),
                 })
               : "";
-            const planText = w.wakePrompt ?? "";
-            const isLongPlan = planText.length > PLAN_COLLAPSE_THRESHOLD;
-            const planOpen = Boolean(expandedPlans[w.watchId]);
 
             // Compact single-trigger layout
             if (!isMultiTrigger) {
               const only = displayTriggers[0]!;
-              const kindLabel = formatWakeupKindShortLabel(only.kind);
               const itemNext = formatWakeupNextCheckLabel(only.nextCheckAt, nowMs);
               const itemAgo = formatWakeupAgoLabel(only.lastCheckedAt, nowMs);
               const checkKey = w.triggers?.length ? `${w.watchId}:${only.triggerId}` : w.watchId;
               const canCheck = supportsWakeupManualCheck(only.kind) && Boolean(onCheckWatchNow);
-              const statusText = lastManualNote[checkKey] || lastManualNote[w.watchId] || only.lastSummary || w.lastSummary || tr("等待触发中…", "Waiting for trigger…");
+              const statusText = lastManualNote[checkKey]
+                || lastManualNote[w.watchId]
+                || only.lastSummary
+                || w.lastSummary
+                || tr("等待触发中…", "Waiting for trigger…");
+              const singleMeta = [
+                only.checkCount > 0
+                  ? tr("已检 {count} 次", "Checked {count}x", { count: only.checkCount })
+                  : (only.kind === "timer" && itemNext ? "" : tr("实时值守", "Live")),
+                itemNext,
+                ttlRemain,
+              ].filter(Boolean).join(" · ");
 
               return (
-                <div key={w.watchId} className="pp-async-cmd-item">
-                  <div className="pp-async-cmd-item-head">
-                    <div className="pp-async-cmd-item-title-wrap">
-                      <strong className="pp-async-cmd-item-label">{w.label}</strong>
-                      <span className="pp-async-cmd-wake-chip pp-wakeup-watch-chip">{kindLabel}</span>
-                      <code className="pp-async-cmd-id">{w.watchId}</code>
+                <div key={w.watchId} className="pp-async-cmd-item pp-wakeup-wait-compact">
+                  <div className="pp-wakeup-wait-meta-bar">
+                    <div className="pp-wakeup-wait-meta-left">
+                      {showWatchTitle && <strong className="pp-async-cmd-item-label">{w.label}</strong>}
+                      <span className="pp-mono pp-wakeup-meta-text">{singleMeta}</span>
                     </div>
                     <div className="pp-async-cmd-item-meta">
-                      <span className="pp-mono">
-                        {[
-                          only.checkCount > 0
-                            ? tr("已检 {count} 次", "Checked {count}x", { count: only.checkCount })
-                            : tr("实时值守", "Live watch"),
-                          itemNext,
-                          ttlRemain,
-                        ].filter(Boolean).join(" · ")}
-                      </span>
-                      {canCheck && (
+                      {canCheck && showWatchTitle && (
                         <button
                           type="button"
                           className="pp-async-cmd-btn"
@@ -388,7 +479,16 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                             void handleCheckNow(w.watchId, w.triggers?.length ? only.triggerId : undefined);
                           }}
                         >
-                          {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check Now")}
+                          {busyCheck[checkKey] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
+                        </button>
+                      )}
+                      {only.signalUrl && (
+                        <button
+                          type="button"
+                          className="pp-async-cmd-btn"
+                          onClick={() => { void handleCopySignal(w.watchId, only.signalUrl!); }}
+                        >
+                          {copiedId === w.watchId ? tr("已复制", "Copied") : tr("复制回调", "Copy URL")}
                         </button>
                       )}
                       {onTriggerWatchNow && (
@@ -401,7 +501,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                           {busyTrigger[w.watchId] ? tr("唤醒中…", "Waking…") : tr("立即唤醒", "Wake Now")}
                         </button>
                       )}
-                      {activeWatches.length > 1 && (
+                      {showWatchTitle && (
                         <button
                           type="button"
                           className="pp-async-cmd-btn"
@@ -415,79 +515,33 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                     </div>
                   </div>
 
-                  <div className="pp-async-cmd-meta-row">
-                    <code className="pp-async-cmd-command" title={only.configSummary}>{only.configSummary}</code>
-                  </div>
-
-                  {only.signalUrl && (
-                    <div className="pp-async-cmd-log-head">
-                      <span className="pp-async-cmd-log-meta">
-                        {tr("本地回调地址：", "Local callback URL: ")}<code className="pp-async-cmd-id">{only.signalUrl}</code>
-                      </span>
-                      <button
-                        type="button"
-                        className="pp-async-cmd-link-btn"
-                        onClick={() => { void handleCopySignal(w.watchId, only.signalUrl!); }}
-                      >
-                        {copiedId === w.watchId ? tr("已复制回调地址", "Callback URL copied") : tr("复制回调地址", "Copy callback URL")}
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="pp-wakeup-plan-wrap">
-                    <div className={`pp-async-cmd-item-plan${isLongPlan && !planOpen ? " is-clamped" : ""}`}>
-                      {tr(
-                        "命中后将自动唤醒 {partner}：{prompt}",
-                        "Will automatically wake {partner} when matched: {prompt}",
-                        {
-                          partner: partnerName?.trim() || tr("伙伴", "Partner"),
-                          prompt: w.wakePrompt,
-                        },
-                      )}
-                    </div>
-                    {isLongPlan && (
-                      <button
-                        type="button"
-                        className="pp-async-cmd-link-btn pp-wakeup-plan-toggle"
-                        onClick={() => setExpandedPlans((prev) => ({ ...prev, [w.watchId]: !prev[w.watchId] }))}
-                      >
-                        {planOpen ? tr("收起指令", "Show less") : tr("展开完整指令", "Show full instructions")}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="pp-async-cmd-log-head">
-                    <span className="pp-async-cmd-log-meta">
-                      {itemAgo
-                        ? tr("最近状态（{ago}）：{status}", "Latest status ({ago}): {status}", { ago: itemAgo, status: statusText })
-                        : tr("最近状态：{status}", "Latest status: {status}", { status: statusText })}
-                      {only.lastError ? tr(" · 最近错误：{error}", " · Last error: {error}", { error: only.lastError }) : ""}
+                  <div className="pp-wakeup-trigger-status is-single">
+                    <span>
+                      {statusText}
+                      {itemAgo ? ` · ${itemAgo}` : ""}
                     </span>
+                    {only.lastError && <span className="pp-wakeup-trigger-error"> · {only.lastError}</span>}
                   </div>
 
-                  {only.lastOutputPreview && (
-                    <pre className="pp-async-cmd-log-tail">{only.lastOutputPreview}</pre>
-                  )}
+                  {renderTechnicalDetails(w, displayTriggers)}
                 </div>
               );
             }
 
-            // Unified multi-trigger Wait Card: 1 Goal + 1 Shared Wake Plan + N Trigger Channels
+            // Unified multi-trigger Wait Card: clean meta bar + 2-line trigger rows + collapsible technical details
+            const multiMeta = [
+              formatWakeupConvergenceLabel(w.convergenceMode),
+              ttlRemain,
+            ].filter(Boolean).join(" · ");
+
             return (
-              <div key={w.watchId} className="pp-async-cmd-item pp-wakeup-wait-group">
-                <div className="pp-async-cmd-item-head">
-                  <div className="pp-async-cmd-item-title-wrap">
-                    <strong className="pp-async-cmd-item-label">{w.label}</strong>
-                    <span className="pp-wakeup-convergence-chip">
-                      {tr("{count} 路触发 · {mode}", "{count} triggers · {mode}", {
-                        count: displayTriggers.length,
-                        mode: formatWakeupConvergenceLabel(w.convergenceMode),
-                      })}
-                    </span>
-                    <code className="pp-async-cmd-id">{w.watchId}</code>
+              <div key={w.watchId} className="pp-async-cmd-item pp-wakeup-wait-compact">
+                <div className="pp-wakeup-wait-meta-bar">
+                  <div className="pp-wakeup-wait-meta-left">
+                    {showWatchTitle && <strong className="pp-async-cmd-item-label">{w.label}</strong>}
+                    <span className="pp-wakeup-meta-text">{multiMeta}</span>
                   </div>
                   <div className="pp-async-cmd-item-meta">
-                    {ttlRemain && <span className="pp-mono">{ttlRemain}</span>}
                     {onTriggerWatchNow && (
                       <button
                         type="button"
@@ -498,7 +552,7 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                         {busyTrigger[w.watchId] ? tr("唤醒中…", "Waking…") : tr("立即唤醒", "Wake Now")}
                       </button>
                     )}
-                    {activeWatches.length > 1 && (
+                    {showWatchTitle && (
                       <button
                         type="button"
                         className="pp-async-cmd-btn"
@@ -506,37 +560,17 @@ export const ActiveWakeupWatchDock = memo(function ActiveWakeupWatchDock({
                         disabled={Boolean(busyCancel[w.watchId])}
                         onClick={() => { void handleCancel(w.watchId); }}
                       >
-                        {busyCancel[w.watchId] ? tr("取消中…", "Canceling…") : tr("取消等待", "Cancel Wait")}
+                        {busyCancel[w.watchId] ? tr("取消中…", "Canceling…") : tr("取消等待", "Cancel")}
                       </button>
                     )}
                   </div>
                 </div>
 
-                <div className="pp-wakeup-plan-wrap">
-                  <div className={`pp-async-cmd-item-plan${isLongPlan && !planOpen ? " is-clamped" : ""}`}>
-                    {tr(
-                      "命中后将自动唤醒 {partner}：{prompt}",
-                      "Will automatically wake {partner} when matched: {prompt}",
-                      {
-                        partner: partnerName?.trim() || tr("伙伴", "Partner"),
-                        prompt: w.wakePrompt,
-                      },
-                    )}
-                  </div>
-                  {isLongPlan && (
-                    <button
-                      type="button"
-                      className="pp-async-cmd-link-btn pp-wakeup-plan-toggle"
-                      onClick={() => setExpandedPlans((prev) => ({ ...prev, [w.watchId]: !prev[w.watchId] }))}
-                    >
-                      {planOpen ? tr("收起指令", "Show less") : tr("展开完整指令", "Show full instructions")}
-                    </button>
-                  )}
-                </div>
-
                 <div className="pp-wakeup-trigger-list" role="list" aria-label={tr("触发通道列表", "Trigger channels")}>
                   {displayTriggers.map((t) => renderTriggerRow(w, t, activeTriggerCount))}
                 </div>
+
+                {renderTechnicalDetails(w, displayTriggers)}
               </div>
             );
           })}
