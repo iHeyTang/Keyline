@@ -1040,3 +1040,127 @@ test("v36 upgrade adds execution_plan_json to background_tasks without disturbin
     unregisterUpgradedCleanup();
   }
 });
+
+test("v37 upgrade merges legacy grouped async_wakeup_watches into single wakeup_waits with triggers and preserves signal tokens", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v37-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const now = 1_700_000_000_000;
+
+  before.db.exec(`
+    DROP TABLE IF EXISTS wakeup_triggers;
+    DROP TABLE IF EXISTS wakeup_waits;
+    CREATE TABLE IF NOT EXISTS async_wakeup_watches (
+      id TEXT PRIMARY KEY,
+      group_id TEXT,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      label TEXT NOT NULL,
+      reason TEXT,
+      channel_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      target_agent_id TEXT NOT NULL,
+      task_id TEXT,
+      root_task_id TEXT,
+      created_by_run_id TEXT,
+      config_json TEXT NOT NULL,
+      wake_prompt TEXT NOT NULL,
+      interval_sec INTEGER,
+      max_triggers INTEGER NOT NULL DEFAULT 1,
+      trigger_count INTEGER NOT NULL DEFAULT 0,
+      check_count INTEGER NOT NULL DEFAULT 0,
+      consecutive_errors INTEGER NOT NULL DEFAULT 0,
+      max_consecutive_errors INTEGER NOT NULL DEFAULT 5,
+      baseline_hash TEXT,
+      last_output_preview TEXT,
+      last_summary TEXT,
+      last_error TEXT,
+      last_checked_at INTEGER,
+      next_check_at INTEGER,
+      last_triggered_at INTEGER,
+      expires_at INTEGER,
+      on_timeout TEXT NOT NULL DEFAULT 'wake',
+      cancel_group_on_trigger INTEGER NOT NULL DEFAULT 1,
+      signal_token TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+  `);
+
+  const insertLegacy = before.db.prepare(`INSERT INTO async_wakeup_watches (
+    id, group_id, kind, status, label, channel_id, agent_id, target_agent_id,
+    task_id, root_task_id, config_json, wake_prompt, interval_sec, max_triggers,
+    check_count, expires_at, on_timeout, cancel_group_on_trigger, signal_token, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+
+  // Grouped active pair where progress row (cancel_group_on_trigger=0) was created BEFORE terminal row (cancel_group_on_trigger=1)
+  insertLegacy.run(
+    "aw_mr780_feishu", "mr-780", "connector_event", "active",
+    "监听知擎 A2A 群 @砚仔 回复", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ platform: "feishu", textPattern: "780" }),
+    "收到进展回复时先同步给用户", null, 8, 0, now + 7_200_000, "wake", 0, null, now - 5_000, now + 1_000,
+  );
+  insertLegacy.run(
+    "aw_mr780_poll", "mr-780", "command_poll", "active",
+    "监听 uxarts-agents MR !780 合入 master", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ command: "echo opened", matchMode: "regex_match", matchPattern: "merged" }),
+    "核实 MR !780 合并并清理工作树", 60, 1, 6, now + 3_600_000, "wake", 1, null, now, now + 10_000,
+  );
+  // Standalone webhook watch with live token
+  insertLegacy.run(
+    "aw_ci_hook", null, "webhook_signal", "active",
+    "等待 CI 回调", "channel:general", "agent:sec", "agent:sec",
+    "matter-ci", "matter-ci", JSON.stringify({ signalToken: "tok_live_secret_123" }),
+    "处理 CI 回调", null, 1, 0, now + 3_600_000, "wake", 1, "tok_live_secret_123", now + 2_000, now + 2_000,
+  );
+  // Historical completed watch
+  insertLegacy.run(
+    "aw_old_done", "mr-780", "timer", "triggered",
+    "旧定时任务", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ wakeAt: now - 5_000 }),
+    "旧提示", null, 1, 1, null, "wake", 1, null, now - 60_000, now - 5_000,
+  );
+
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 36;
+    UPDATE schema_meta SET value = '36' WHERE key = 'schema_version';
+    PRAGMA user_version = 36;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 37).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const mrWaits = upgraded.asyncWakeups.listWaits({ onlyActive: true, rootTaskId: "matter-780" });
+    assert.equal(mrWaits.length, 1);
+    assert.equal(mrWaits[0].id, "aw_mr780_poll", "must pick terminal cancel_group_on_trigger=1 row as primary anchor even if created later");
+    assert.equal(mrWaits[0].expiresAt, now + 7_200_000);
+    assert.equal(mrWaits[0].maxProgressWakeups, 8, "must preserve legacy progress row max_triggers");
+    const mrTriggers = upgraded.asyncWakeups.listTriggersForWait(mrWaits[0].id);
+    assert.equal(mrTriggers.length, 2);
+    const pollTrig = mrTriggers.find((tr) => tr.legacyWatchId === "aw_mr780_poll");
+    const feishuTrig = mrTriggers.find((tr) => tr.legacyWatchId === "aw_mr780_feishu");
+    assert.equal(pollTrig?.role, "primary");
+    assert.equal(pollTrig?.checkCount, 6);
+    assert.equal(feishuTrig?.role, "progress");
+    assert.equal(feishuTrig?.maxTriggers, 8);
+    assert.ok(feishuTrig?.branchHint?.includes("收到进展回复"));
+
+    const hookTrig = upgraded.asyncWakeups.findActiveTriggerBySignalToken("tok_live_secret_123");
+    assert.ok(hookTrig);
+    assert.equal(hookTrig.legacyWatchId, "aw_ci_hook");
+
+    const oldWait = upgraded.asyncWakeups.getWait("aw_old_done");
+    assert.equal(oldWait?.status, "triggered");
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

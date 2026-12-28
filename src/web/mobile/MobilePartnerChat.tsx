@@ -907,9 +907,9 @@ export function MobilePartnerChat({
             watches={directWakeupWatches}
             partnerName={agent?.name ?? target.title}
             workstationOnline={store.workstationOnline}
-            onCheckWatchNow={async (watchId) => {
+            onCheckWatchNow={async (watchId, triggerId) => {
               try {
-                const res = await store.checkWakeupWatchNow(watchId);
+                const res = await store.checkWakeupWatchNow(watchId, triggerId);
                 await loadSnapshot(true);
                 return res;
               } catch (err) {
@@ -931,9 +931,9 @@ export function MobilePartnerChat({
                 );
               }
             }}
-            onCancelWatch={async (watchId) => {
+            onCancelWatch={async (watchId, triggerId) => {
               try {
-                await store.cancelWakeupWatch(watchId);
+                await store.cancelWakeupWatch(watchId, triggerId);
                 await loadSnapshot(true);
               } catch (err) {
                 store.showToast(

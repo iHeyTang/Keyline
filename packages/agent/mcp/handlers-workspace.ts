@@ -9,7 +9,8 @@ import { defaultSensitivePaths, normalizeOsSandboxSettings, OS_SANDBOX_SETTING_K
 import { inspectWorkspaceCommand } from "../workspace-inspection.ts";
 import { cleanupWorkspaceTemporaryFile, createWorkspaceTemporaryFile } from "../workspace-temporary-files.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
-import { isWakeupWatchKind } from "../async-wakeup-manager.ts";
+import { isWakeupWatchKind, type CreateWakeupTriggerInput } from "../async-wakeup-manager.ts";
+import { expandHomePath } from "../triggers/adapters.ts";
 import { isSideChatChannelRef } from "../task-side-chat.ts";
 import {
   inferDecisionQuestionKind,
@@ -2125,95 +2126,193 @@ export async function handleWorkspaceMcpTool(
         if (!manager) {
           throw new Error("当前运行时未启用长周期异步唤醒服务。");
         }
-        const rawKind = typeof args.kind === "string" ? args.kind.trim() : "";
-        if (!isWakeupWatchKind(rawKind)) {
-          throw new Error(`不支持的异步唤醒方式（kind）：${rawKind || "(空)"}。可选：command_poll / http_poll / tool_poll / connector_event / file_event / webhook_signal / timer / matter_event。`);
-        }
+
+        const isWatchInGrantScope = (watch: { rootTaskId?: string; taskId?: string; channelId: string }): boolean => {
+          const scopeRootId = grant.rootTaskId ?? grant.taskId;
+          if (scopeRootId) {
+            return watch.rootTaskId === scopeRootId || watch.taskId === scopeRootId;
+          }
+          return !watch.rootTaskId && !watch.taskId && watch.channelId === grant.channelId;
+        };
+
+        const waitId = typeof args.waitId === "string" && args.waitId.trim() ? args.waitId.trim() : undefined;
         const label = typeof args.label === "string" ? args.label.trim() : "";
         const wakePrompt = typeof args.wakePrompt === "string" ? args.wakePrompt.trim() : "";
-        if (!label) throw new Error("请提供简短清晰的监听名称（label）。");
-        if (!wakePrompt) throw new Error("请提供触发唤醒后的续跑指令（wakePrompt）。");
+        if (!waitId) {
+          if (!label) throw new Error("请提供简短清晰的监听名称（label）。");
+          if (!wakePrompt) throw new Error("请提供触发唤醒后的续跑指令（wakePrompt）。");
+        } else {
+          const existing = manager.getSummary(waitId);
+          if (!existing) throw new Error(`找不到异步唤醒等待单：${waitId}`);
+          if (!isWatchInGrantScope(existing)) {
+            throw new Error("无权向其他会话或任务的异步唤醒等待单追加触发器。");
+          }
+        }
 
+        const sideChatParentTask = !grant.taskId && isSideChatChannelRef({ id: grant.channelId })
+          ? (() => {
+              const ch = ws.findChannel(grant.channelId);
+              return ch?.parentTaskId ? ctx.store.background.findTask(ch.parentTaskId) : undefined;
+            })()
+          : undefined;
         const liveWatchSafety = grant.taskId
           ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
             ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
-          : undefined;
+          : sideChatParentTask?.executionSafetyMode;
         const safetyMode = grant.agent.executionSafetyMode === "readonly"
           ? "readonly"
           : (liveWatchSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve");
         const isReadOnlyAgent = safetyMode === "readonly";
 
-        // Enforce safety policy consistent with async_command_start:
-        // - readonly agents may use passive observers (http_poll GET/HEAD, connector_event, file_event, webhook_signal, timer, matter_event)
-        //   but cannot schedule shell commands or POST mutations.
-        // - non-readonly command_poll auto-allows read-only probes and gates destructive / external-send commands with Keyline approval.
-        if (rawKind === "command_poll") {
-          if (grant.piHostMode && grant.piHostMode !== "local") {
-            throw new Error("外部消息或自动触发任务不能注册命令轮询。");
-          }
-          if (isReadOnlyAgent) {
-            throw new Error("当前伙伴处于只读安全模式（readonly），禁止创建 command_poll 命令行轮询；请改用 http_poll（GET）、connector_event、file_event、webhook_signal 或 timer。");
-          }
-          const command = typeof args.command === "string" ? args.command.trim() : "";
-          if (!command) throw new Error("command_poll 必须提供探测命令（command）。");
-          const rawCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : "";
-          const resolvedCwd = rawCwd ? (isAbsolute(rawCwd) ? rawCwd : resolve(grant.cwd, rawCwd)) : grant.cwd;
-          const isExternalSend = isExternalSendShellCommand(command);
-          const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command, { cwd: resolvedCwd });
-          if (isDestructive || isExternalSend) {
-            const actionKind = isExternalSend ? "external_send" : "destructive_command";
-            const inspection = inspectRuntimePermissionRequest({
-              actionKind,
-              engineLabel: "定时轮询探测",
-              rawTitle: label,
-              command,
-              toolName: "wakeup_watch_create",
-              cwd: resolvedCwd,
-            });
-            const verdict = await ctx.callbacks.requestApproval({
-              channelId: grant.channelId,
-              taskId: grant.taskId,
-              runId: grant.runId,
-              agentId: grant.agentId,
-              actionKind,
-              title: isExternalSend
-                ? `允许挂载含对外发送的定时探测：${label}`
-                : `允许挂载高风险定时探测命令：${label}`,
-              summary: inspection.instantSummary,
-              options: buildInspectedPermissionOptions(inspection, actionKind, {
-                allowSession: Boolean(inspection.grantRule?.canSession),
-                allowProject: Boolean(inspection.grantRule?.canProject),
-              }),
-              detail: {
-                source: "runtime_permission",
-                requestType: "command_execution",
-                toolName: "wakeup_watch_create",
-                command: boundText(command, 1_600),
-                cwd: resolvedCwd,
-                label,
-                ...buildInspectionDetailFields(inspection),
-              },
-            });
-            if (verdict !== "approved") {
-              throw new Error("用户拒绝了该定时探测命令的挂载请求。");
-            }
-          }
-        } else if (rawKind === "http_poll") {
-          const method = typeof args.method === "string" ? args.method.trim().toUpperCase() : "GET";
-          if (isReadOnlyAgent && method === "POST") {
-            throw new Error("当前伙伴处于只读安全模式（readonly），http_poll 仅允许使用 GET 或 HEAD 请求。");
-          }
+        const rawTriggerSpecs: Array<Record<string, unknown>> = Array.isArray(args.triggers) && args.triggers.length > 0
+          ? args.triggers.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+          : [args];
+
+        if (rawTriggerSpecs.length === 0) {
+          throw new Error("请提供有效的 triggers 触发源数组或单触发 kind 参数。");
         }
 
-        let resolvedToolId: string | undefined;
-        if (rawKind === "tool_poll") {
-          const rawTool = typeof args.toolId === "string" ? args.toolId.trim() : "";
-          if (!rawTool) throw new Error("tool_poll 必须提供小工具标识（toolId）。");
-          const tool = ws.findTool(rawTool);
-          if (!tool) throw new Error(`未找到小工具「${rawTool}」，请先核对标识或改用其他监听方式。`);
-          resolvedToolId = tool.id;
+        const builtTriggers: CreateWakeupTriggerInput[] = [];
+        for (const spec of rawTriggerSpecs) {
+          const rawKind = typeof spec.kind === "string" ? spec.kind.trim() : "";
+          if (!isWakeupWatchKind(rawKind)) {
+            throw new Error(`不支持的异步唤醒方式（kind）：${rawKind || "(空)"}。可选：command_poll / http_poll / tool_poll / connector_event / file_event / webhook_signal / timer / matter_event。`);
+          }
+          const trigLabel = typeof spec.label === "string" && spec.label.trim()
+            ? spec.label.trim()
+            : label;
+
+          let canonicalCommandCwd: string | undefined;
+          // Enforce safety policy consistent with async_command_start for every trigger channel
+          if (rawKind === "command_poll") {
+            if (grant.piHostMode && grant.piHostMode !== "local") {
+              throw new Error("外部消息或自动触发任务不能注册命令轮询。");
+            }
+            if (isReadOnlyAgent) {
+              throw new Error("当前伙伴处于只读安全模式（readonly），禁止创建 command_poll 命令行轮询；请改用 http_poll（GET）、connector_event、file_event、webhook_signal 或 timer。");
+            }
+            const command = typeof spec.command === "string" ? spec.command.trim() : "";
+            if (!command) throw new Error("command_poll 必须提供探测命令（command）。");
+            const rawCwd = typeof spec.cwd === "string" && spec.cwd.trim() ? spec.cwd.trim() : "";
+            const resolvedCwd = rawCwd ? expandHomePath(rawCwd, grant.cwd) : grant.cwd;
+            canonicalCommandCwd = resolvedCwd;
+            const isExternalSend = isExternalSendShellCommand(command);
+            const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command, { cwd: resolvedCwd });
+            if (isDestructive || isExternalSend) {
+              const actionKind = isExternalSend ? "external_send" : "destructive_command";
+              const inspection = inspectRuntimePermissionRequest({
+                actionKind,
+                engineLabel: "定时轮询探测",
+                rawTitle: trigLabel || "命令轮询",
+                command,
+                toolName: "wakeup_watch_create",
+                cwd: resolvedCwd,
+              });
+              const verdict = await ctx.callbacks.requestApproval({
+                channelId: grant.channelId,
+                taskId: grant.taskId,
+                runId: grant.runId,
+                agentId: grant.agentId,
+                actionKind,
+                title: isExternalSend
+                  ? `允许挂载含对外发送的定时探测：${trigLabel || "命令轮询"}`
+                  : `允许挂载高风险定时探测命令：${trigLabel || "命令轮询"}`,
+                summary: inspection.instantSummary,
+                options: buildInspectedPermissionOptions(inspection, actionKind, {
+                  allowSession: Boolean(inspection.grantRule?.canSession),
+                  allowProject: Boolean(inspection.grantRule?.canProject),
+                }),
+                detail: {
+                  source: "runtime_permission",
+                  requestType: "command_execution",
+                  toolName: "wakeup_watch_create",
+                  command: boundText(command, 1_600),
+                  cwd: resolvedCwd,
+                  label: trigLabel || "命令轮询",
+                  ...buildInspectionDetailFields(inspection),
+                },
+              });
+              if (verdict !== "approved") {
+                throw new Error("用户拒绝了该定时探测命令的挂载请求。");
+              }
+            }
+          } else if (rawKind === "http_poll") {
+            const method = typeof spec.method === "string" ? spec.method.trim().toUpperCase() : "GET";
+            if (isReadOnlyAgent && method === "POST") {
+              throw new Error("当前伙伴处于只读安全模式（readonly），http_poll 仅允许使用 GET 或 HEAD 请求。");
+            }
+          }
+
+          let resolvedToolId: string | undefined;
+          if (rawKind === "tool_poll") {
+            const rawTool = typeof spec.toolId === "string" ? spec.toolId.trim() : "";
+            if (!rawTool) throw new Error("tool_poll 必须提供小工具标识（toolId）。");
+            const tool = ws.findTool(rawTool);
+            if (!tool) throw new Error(`未找到小工具「${rawTool}」，请先核对标识或改用其他监听方式。`);
+            resolvedToolId = tool.id;
+          }
+
+          const rawHeaders = spec.headers && typeof spec.headers === "object" && !Array.isArray(spec.headers)
+            ? Object.fromEntries(
+              Object.entries(spec.headers as Record<string, unknown>)
+                .filter(([k, v]) => k.trim().length > 0 && typeof v === "string")
+                .map(([k, v]) => [k.trim(), String(v)]),
+            )
+            : undefined;
+          const rawToolInput = spec.toolInput && typeof spec.toolInput === "object" && !Array.isArray(spec.toolInput)
+            ? (spec.toolInput as Record<string, unknown>)
+            : undefined;
+
+          builtTriggers.push({
+            kind: rawKind,
+            ...(spec.role === "primary" || spec.role === "fallback" || spec.role === "progress" || spec.role === "prerequisite"
+              ? { role: spec.role as "primary" | "fallback" | "progress" | "prerequisite" }
+              : {}),
+            ...(trigLabel ? { label: trigLabel } : {}),
+            ...(typeof spec.branchHint === "string" && spec.branchHint.trim() ? { branchHint: spec.branchHint.trim() } : {}),
+            ...(typeof spec.intervalSec === "number" ? { intervalSec: spec.intervalSec } : {}),
+            ...(typeof spec.maxTriggers === "number" ? { maxTriggers: spec.maxTriggers } : {}),
+            ...(typeof spec.maxConsecutiveErrors === "number" ? { maxConsecutiveErrors: spec.maxConsecutiveErrors } : {}),
+            ...(typeof spec.baselineText === "string" ? { baselineText: spec.baselineText } : {}),
+            defaultCwd: grant.cwd,
+            config: {
+              ...(typeof spec.command === "string" ? { command: spec.command } : {}),
+              ...(canonicalCommandCwd ? { cwd: canonicalCommandCwd } : (typeof spec.cwd === "string" ? { cwd: spec.cwd } : {})),
+              ...(typeof spec.probeTimeoutSec === "number" ? { probeTimeoutSec: spec.probeTimeoutSec } : {}),
+              ...(typeof spec.url === "string" ? { url: spec.url } : {}),
+              ...(spec.method === "GET" || spec.method === "POST" || spec.method === "HEAD" ? { method: spec.method as "GET" | "POST" | "HEAD" } : {}),
+              ...(rawHeaders && Object.keys(rawHeaders).length > 0 ? { headers: rawHeaders } : {}),
+              ...(typeof spec.body === "string" ? { body: spec.body } : {}),
+              ...(typeof spec.selector === "string" ? { selector: spec.selector } : {}),
+              ...(spec.extractMode === "text" || spec.extractMode === "html" || spec.extractMode === "links" || spec.extractMode === "json"
+                ? { extractMode: spec.extractMode as "text" | "html" | "links" | "json" }
+                : {}),
+              ...(resolvedToolId ? { toolId: resolvedToolId } : {}),
+              ...(rawToolInput ? { toolInput: rawToolInput } : {}),
+              ...(typeof spec.matchMode === "string" ? { matchMode: spec.matchMode as never } : {}),
+              ...(typeof spec.matchPattern === "string" ? { matchPattern: spec.matchPattern } : {}),
+              ...(typeof spec.matchFlags === "string" ? { matchFlags: spec.matchFlags } : {}),
+              ...(typeof spec.platform === "string" ? { platform: spec.platform } : {}),
+              ...(typeof spec.endpointId === "string" ? { endpointId: spec.endpointId } : {}),
+              ...(typeof spec.externalChatId === "string" ? { externalChatId: spec.externalChatId } : {}),
+              ...(typeof spec.chatTitleContains === "string" ? { chatTitleContains: spec.chatTitleContains } : {}),
+              ...(typeof spec.senderMatch === "string" ? { senderMatch: spec.senderMatch } : {}),
+              ...(typeof spec.textPattern === "string" ? { textPattern: spec.textPattern } : {}),
+              ...(typeof spec.includeLocalBots === "boolean" ? { includeLocalBots: spec.includeLocalBots } : {}),
+              ...(typeof spec.targetPath === "string" ? { targetPath: spec.targetPath } : {}),
+              ...(spec.fileEventMode === "exists" || spec.fileEventMode === "modified" || spec.fileEventMode === "new_file"
+                ? { fileEventMode: spec.fileEventMode as "exists" | "modified" | "new_file" }
+                : {}),
+              ...(Array.isArray(spec.extensions) ? { extensions: spec.extensions.map(String) } : {}),
+              ...(typeof spec.globPattern === "string" ? { globPattern: spec.globPattern } : {}),
+              ...(typeof spec.delaySec === "number" ? { delaySec: spec.delaySec } : {}),
+              ...(typeof spec.wakeAt === "number" ? { wakeAt: spec.wakeAt } : {}),
+              ...(Array.isArray(spec.waitForMatterIds) ? { waitForMatterIds: spec.waitForMatterIds.map(String) } : {}),
+              ...(spec.waitMode === "any" || spec.waitMode === "all" ? { waitMode: spec.waitMode as "any" | "all" } : {}),
+            },
+          });
         }
 
         const targetAgentId = ws.resolveAgent(
@@ -2221,25 +2320,20 @@ export async function handleWorkspaceMcpTool(
           grant.agent.orgId,
         ).id;
 
-        const rawHeaders = args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
-          ? Object.fromEntries(
-            Object.entries(args.headers as Record<string, unknown>)
-              .filter(([k, v]) => k.trim().length > 0 && typeof v === "string")
-              .map(([k, v]) => [k.trim(), String(v)]),
-          )
-          : undefined;
-        const rawToolInput = args.toolInput && typeof args.toolInput === "object" && !Array.isArray(args.toolInput)
-          ? (args.toolInput as Record<string, unknown>)
-          : undefined;
-
         const rootId = grant.rootTaskId ?? grant.taskId;
         const watch = manager.create({
-          kind: rawKind,
+          ...(waitId ? { waitId } : {}),
+          triggers: builtTriggers,
           label,
           wakePrompt,
           ...(typeof args.reason === "string" && args.reason.trim() ? { reason: args.reason.trim() } : {}),
           ...(typeof args.groupId === "string" && args.groupId.trim() ? { groupId: args.groupId.trim() } : {}),
           ...(typeof args.cancelGroupOnTrigger === "boolean" ? { cancelGroupOnTrigger: args.cancelGroupOnTrigger } : {}),
+          ...(args.convergenceMode === "any" || args.convergenceMode === "all" || args.convergenceMode === "recurring"
+            ? { convergenceMode: args.convergenceMode }
+            : {}),
+          ...(typeof args.maxWakeups === "number" ? { maxWakeups: args.maxWakeups } : {}),
+          ...(typeof args.maxProgressWakeups === "number" ? { maxProgressWakeups: args.maxProgressWakeups } : {}),
           channelId: grant.channelId,
           agentId: grant.agentId,
           targetAgentId,
@@ -2252,53 +2346,18 @@ export async function handleWorkspaceMcpTool(
           ...(args.onTimeout === "expire" || args.onTimeout === "wake" ? { onTimeout: args.onTimeout } : {}),
           ...(typeof args.maxTriggers === "number" ? { maxTriggers: args.maxTriggers } : {}),
           ...(typeof args.maxConsecutiveErrors === "number" ? { maxConsecutiveErrors: args.maxConsecutiveErrors } : {}),
-          ...(typeof args.baselineText === "string" ? { baselineText: args.baselineText } : {}),
           defaultCwd: grant.cwd,
-          config: {
-            ...(typeof args.command === "string" ? { command: args.command } : {}),
-            ...(typeof args.cwd === "string" ? { cwd: args.cwd } : {}),
-            ...(typeof args.probeTimeoutSec === "number" ? { probeTimeoutSec: args.probeTimeoutSec } : {}),
-            ...(typeof args.url === "string" ? { url: args.url } : {}),
-            ...(args.method === "GET" || args.method === "POST" || args.method === "HEAD" ? { method: args.method } : {}),
-            ...(rawHeaders && Object.keys(rawHeaders).length > 0 ? { headers: rawHeaders } : {}),
-            ...(typeof args.body === "string" ? { body: args.body } : {}),
-            ...(typeof args.selector === "string" ? { selector: args.selector } : {}),
-            ...(args.extractMode === "text" || args.extractMode === "html" || args.extractMode === "links" || args.extractMode === "json"
-              ? { extractMode: args.extractMode }
-              : {}),
-            ...(resolvedToolId ? { toolId: resolvedToolId } : {}),
-            ...(rawToolInput ? { toolInput: rawToolInput } : {}),
-            ...(typeof args.matchMode === "string" ? { matchMode: args.matchMode as never } : {}),
-            ...(typeof args.matchPattern === "string" ? { matchPattern: args.matchPattern } : {}),
-            ...(typeof args.matchFlags === "string" ? { matchFlags: args.matchFlags } : {}),
-            ...(typeof args.platform === "string" ? { platform: args.platform } : {}),
-            ...(typeof args.endpointId === "string" ? { endpointId: args.endpointId } : {}),
-            ...(typeof args.externalChatId === "string" ? { externalChatId: args.externalChatId } : {}),
-            ...(typeof args.chatTitleContains === "string" ? { chatTitleContains: args.chatTitleContains } : {}),
-            ...(typeof args.senderMatch === "string" ? { senderMatch: args.senderMatch } : {}),
-            ...(typeof args.textPattern === "string" ? { textPattern: args.textPattern } : {}),
-            ...(typeof args.includeLocalBots === "boolean" ? { includeLocalBots: args.includeLocalBots } : {}),
-            ...(typeof args.targetPath === "string" ? { targetPath: args.targetPath } : {}),
-            ...(args.fileEventMode === "exists" || args.fileEventMode === "modified" || args.fileEventMode === "new_file"
-              ? { fileEventMode: args.fileEventMode }
-              : {}),
-            ...(Array.isArray(args.extensions) ? { extensions: args.extensions.map(String) } : {}),
-            ...(typeof args.globPattern === "string" ? { globPattern: args.globPattern } : {}),
-            ...(typeof args.delaySec === "number" ? { delaySec: args.delaySec } : {}),
-            ...(typeof args.wakeAt === "number" ? { wakeAt: args.wakeAt } : {}),
-            ...(Array.isArray(args.waitForMatterIds) ? { waitForMatterIds: args.waitForMatterIds.map(String) } : {}),
-            ...(args.waitMode === "any" || args.waitMode === "all" ? { waitMode: args.waitMode } : {}),
-          },
         });
         ctx.callbacks.onWakeupWatchChanged?.(grant.channelId, rootId);
+        const hasWebhook = watch.kind === "webhook_signal" || Boolean(watch.triggers?.some((t) => t.kind === "webhook_signal"));
         return {
           ok: true,
           watch,
           ...(watch.signalUrl ? { signalUrl: watch.signalUrl } : {}),
-          ...(watch.kind === "webhook_signal"
+          ...(hasWebhook
             ? { cliHint: `keyline wake ${watch.watchId} --payload '{"ok":true}'` }
             : {}),
-          instruction: "长周期异步唤醒监听已由 Keyline 宿主持久化托管（0-Token 值守，跨重启生效）。请向用户简明同步当前状态与已挂起的监测/唤醒条件，并立即结束本轮等待唤醒（切勿循环空等，也不要发让用户手动搁置的 waitMatter 卡片）。",
+          instruction: "长周期异步唤醒等待已由 Keyline 宿主持久化托管（0-Token 值守，跨重启生效）。请向用户简明同步当前状态与已挂起的监测/唤醒条件，并立即结束本轮等待唤醒（切勿循环空等，也不要发让用户手动搁置的 waitMatter 卡片）。",
         };
       }
 
@@ -2313,7 +2372,7 @@ export async function handleWorkspaceMcpTool(
         const scopeRootId = grant.rootTaskId ?? grant.taskId;
         const watches = manager.listSummaries({
           onlyActive: args.includeInactive !== true,
-          ...(scopeRootId ? { rootTaskId: scopeRootId } : { channelId: grant.channelId }),
+          ...(scopeRootId ? { rootTaskId: scopeRootId } : { channelId: grant.channelId, excludeMatters: true }),
         });
         return {
           watches,
@@ -2347,19 +2406,38 @@ export async function handleWorkspaceMcpTool(
           return { groupId, cancelledCount: count };
         }
 
-        const watchId = typeof args.watchId === "string" && args.watchId.trim() ? args.watchId.trim() : "";
-        if (!watchId) {
-          throw new Error("请提供 watchId、groupId 或设置 cancelAll: true。");
+        const triggerId = typeof args.triggerId === "string" && args.triggerId.trim() ? args.triggerId.trim() : "";
+        const explicitWaitId = (typeof args.watchId === "string" && args.watchId.trim() ? args.watchId.trim() : "")
+          || (typeof args.waitId === "string" && args.waitId.trim() ? args.waitId.trim() : "");
+        const rawTargetId = explicitWaitId || triggerId;
+        if (!rawTargetId) {
+          throw new Error("请提供 watchId/waitId、triggerId、groupId 或设置 cancelAll: true。");
         }
-        const existing = manager.getSummary(watchId);
-        if (!existing) throw new Error(`找不到异步唤醒监听：${watchId}`);
-        const sameScope = scopeRootId
-          ? (existing.rootTaskId === scopeRootId || existing.taskId === scopeRootId || existing.channelId === grant.channelId)
-          : existing.channelId === grant.channelId;
-        if (!sameScope) {
+        const isInScope = (watch: { rootTaskId?: string; taskId?: string; channelId: string }): boolean => {
+          if (scopeRootId) {
+            return watch.rootTaskId === scopeRootId || watch.taskId === scopeRootId;
+          }
+          return !watch.rootTaskId && !watch.taskId && watch.channelId === grant.channelId;
+        };
+        const existing = manager.getSummary(rawTargetId);
+        if (!existing) throw new Error(`找不到异步唤醒监听：${rawTargetId}`);
+        if (!isInScope(existing)) {
           throw new Error("无权取消其他会话或任务的异步唤醒监听。");
         }
-        const cancelled = manager.cancel(watchId, reason);
+        if (triggerId) {
+          const triggerOwner = manager.getSummary(triggerId);
+          if (!triggerOwner || !isInScope(triggerOwner)) {
+            throw new Error("无权取消其他会话或任务的异步唤醒监听。");
+          }
+          if (explicitWaitId && triggerOwner.watchId !== existing.watchId) {
+            throw new Error("指定的触发通道不属于该异步唤醒等待单。");
+          }
+        }
+        const cancelled = manager.cancel(
+          rawTargetId,
+          reason,
+          triggerId ? { triggerId } : undefined,
+        );
         ctx.callbacks.onWakeupWatchChanged?.(grant.channelId, scopeRootId);
         return { cancelled: Boolean(cancelled), watch: cancelled ?? null };
       }

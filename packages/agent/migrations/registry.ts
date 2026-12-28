@@ -608,4 +608,330 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 37,
+    name: "0037_unified_wakeup_waits_and_triggers",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS wakeup_waits (
+          id TEXT PRIMARY KEY,
+          group_id TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          label TEXT NOT NULL,
+          reason TEXT,
+          channel_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          target_agent_id TEXT NOT NULL,
+          task_id TEXT,
+          root_task_id TEXT,
+          created_by_run_id TEXT,
+          wake_prompt TEXT NOT NULL,
+          convergence_mode TEXT NOT NULL DEFAULT 'any',
+          max_wakeups INTEGER NOT NULL DEFAULT 1,
+          wakeup_count INTEGER NOT NULL DEFAULT 0,
+          max_progress_wakeups INTEGER NOT NULL DEFAULT 5,
+          progress_wakeup_count INTEGER NOT NULL DEFAULT 0,
+          last_summary TEXT,
+          last_error TEXT,
+          last_triggered_at INTEGER,
+          expires_at INTEGER,
+          on_timeout TEXT NOT NULL DEFAULT 'wake',
+          cancel_group_on_trigger INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS wakeup_waits_status_expires_idx
+          ON wakeup_waits(status, expires_at);
+        CREATE INDEX IF NOT EXISTS wakeup_waits_root_idx
+          ON wakeup_waits(root_task_id, status);
+        CREATE INDEX IF NOT EXISTS wakeup_waits_channel_idx
+          ON wakeup_waits(channel_id, status);
+        CREATE INDEX IF NOT EXISTS wakeup_waits_group_idx
+          ON wakeup_waits(group_id, status);
+
+        CREATE TABLE IF NOT EXISTS wakeup_triggers (
+          id TEXT PRIMARY KEY,
+          wait_id TEXT NOT NULL REFERENCES wakeup_waits(id) ON DELETE CASCADE,
+          legacy_watch_id TEXT,
+          role TEXT NOT NULL DEFAULT 'primary',
+          label TEXT NOT NULL,
+          branch_hint TEXT,
+          kind TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          config_json TEXT NOT NULL,
+          interval_sec INTEGER,
+          max_triggers INTEGER NOT NULL DEFAULT 1,
+          trigger_count INTEGER NOT NULL DEFAULT 0,
+          check_count INTEGER NOT NULL DEFAULT 0,
+          consecutive_errors INTEGER NOT NULL DEFAULT 0,
+          max_consecutive_errors INTEGER NOT NULL DEFAULT 5,
+          baseline_hash TEXT,
+          last_output_preview TEXT,
+          last_summary TEXT,
+          last_error TEXT,
+          last_checked_at INTEGER,
+          next_check_at INTEGER,
+          last_triggered_at INTEGER,
+          signal_token TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS wakeup_triggers_wait_idx
+          ON wakeup_triggers(wait_id, created_at);
+        CREATE INDEX IF NOT EXISTS wakeup_triggers_status_next_idx
+          ON wakeup_triggers(status, next_check_at);
+        CREATE INDEX IF NOT EXISTS wakeup_triggers_kind_status_idx
+          ON wakeup_triggers(kind, status);
+        CREATE INDEX IF NOT EXISTS wakeup_triggers_token_idx
+          ON wakeup_triggers(signal_token);
+        CREATE INDEX IF NOT EXISTS wakeup_triggers_legacy_idx
+          ON wakeup_triggers(legacy_watch_id);
+      `);
+
+      if (!hasTable("async_wakeup_watches")) return;
+
+      type LegacyWatchRow = {
+        id: string;
+        group_id: string | null;
+        kind: string;
+        status: string;
+        label: string;
+        reason: string | null;
+        channel_id: string;
+        agent_id: string;
+        target_agent_id: string;
+        task_id: string | null;
+        root_task_id: string | null;
+        created_by_run_id: string | null;
+        config_json: string;
+        wake_prompt: string;
+        interval_sec: number | null;
+        max_triggers: number;
+        trigger_count: number;
+        check_count: number;
+        consecutive_errors: number;
+        max_consecutive_errors: number;
+        baseline_hash: string | null;
+        last_output_preview: string | null;
+        last_summary: string | null;
+        last_error: string | null;
+        last_checked_at: number | null;
+        next_check_at: number | null;
+        last_triggered_at: number | null;
+        expires_at: number | null;
+        on_timeout: string;
+        cancel_group_on_trigger: number;
+        signal_token: string | null;
+        created_at: number;
+        updated_at: number;
+      };
+
+      const legacyRows = db.prepare(
+        "SELECT * FROM async_wakeup_watches ORDER BY created_at ASC, id ASC",
+      ).all() as unknown as LegacyWatchRow[];
+      if (legacyRows.length === 0) return;
+
+      const insertWait = db.prepare(`INSERT OR IGNORE INTO wakeup_waits (
+        id, group_id, status, label, reason, channel_id, agent_id, target_agent_id,
+        task_id, root_task_id, created_by_run_id, wake_prompt,
+        convergence_mode, max_wakeups, wakeup_count, max_progress_wakeups, progress_wakeup_count,
+        last_summary, last_error, last_triggered_at, expires_at,
+        on_timeout, cancel_group_on_trigger, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+
+      const insertTrigger = db.prepare(`INSERT OR IGNORE INTO wakeup_triggers (
+        id, wait_id, legacy_watch_id, role, label, branch_hint, kind, status, config_json,
+        interval_sec, max_triggers, trigger_count, check_count, consecutive_errors, max_consecutive_errors,
+        baseline_hash, last_output_preview, last_summary, last_error,
+        last_checked_at, next_check_at, last_triggered_at, signal_token, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+
+      const makeTriggerId = (legacyId: string) => (
+        legacyId.startsWith("aw_") ? `trg_${legacyId.slice(3)}` : `trg_${legacyId}`
+      );
+
+      // Group active legacy rows that share the same (scope, group_id) into a single WakeupWait
+      const groupedActive = new Map<string, LegacyWatchRow[]>();
+      const standaloneRows: LegacyWatchRow[] = [];
+
+      for (const row of legacyRows) {
+        const cleanGroup = row.group_id?.trim() ?? "";
+        if (row.status === "active" && cleanGroup) {
+          const scopeKey = `${row.root_task_id ?? ""}\u0000${row.channel_id}\u0000${cleanGroup}`;
+          const list = groupedActive.get(scopeKey) ?? [];
+          list.push(row);
+          groupedActive.set(scopeKey, list);
+        } else {
+          standaloneRows.push(row);
+        }
+      }
+
+      for (const rows of groupedActive.values()) {
+        // Prefer a terminal row (cancel_group_on_trigger !== 0) as the wait's primary anchor
+        const primary = rows.find((r) => r.cancel_group_on_trigger !== 0) ?? rows[0]!;
+        const expiresValues = rows
+          .map((r) => r.expires_at)
+          .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+        const unifiedExpiresAt = expiresValues.length > 0 ? Math.max(...expiresValues) : null;
+        const createdAt = Math.min(...rows.map((r) => r.created_at));
+        const updatedAt = Math.max(...rows.map((r) => r.updated_at));
+        const triggeredTimes = rows
+          .map((r) => r.last_triggered_at)
+          .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+        const lastTriggeredAt = triggeredTimes.length > 0 ? Math.max(...triggeredTimes) : null;
+        const terminalRows = rows.filter((r) => r.cancel_group_on_trigger !== 0);
+        const progressRows = rows.filter((r) => r.cancel_group_on_trigger === 0);
+        const maxWakeups = Math.max(
+          1,
+          ...(terminalRows.length > 0 ? terminalRows : rows).map((r) => Number(r.max_triggers) || 1),
+        );
+        const wakeupCount = (terminalRows.length > 0 ? terminalRows : rows).reduce(
+          (sum, r) => sum + Math.max(0, Number(r.trigger_count) || 0),
+          0,
+        );
+        const progressWakeupCount = terminalRows.length > 0
+          ? progressRows.reduce((sum, r) => sum + Math.max(0, Number(r.trigger_count) || 0), 0)
+          : 0;
+        const maxProgressWakeups = Math.min(
+          20,
+          Math.max(
+            5,
+            progressWakeupCount,
+            ...progressRows.map((r) => Math.max(1, Number(r.max_triggers) || 1)),
+          ),
+        );
+        const convergenceMode = rows.length === 1 && maxWakeups > 1 ? "recurring" : "any";
+
+        insertWait.run(
+          primary.id,
+          primary.group_id,
+          "active",
+          primary.label,
+          primary.reason,
+          primary.channel_id,
+          primary.agent_id,
+          primary.target_agent_id,
+          primary.task_id,
+          primary.root_task_id,
+          primary.created_by_run_id,
+          primary.wake_prompt,
+          convergenceMode,
+          maxWakeups,
+          wakeupCount,
+          maxProgressWakeups,
+          progressWakeupCount,
+          primary.last_summary,
+          primary.last_error,
+          lastTriggeredAt,
+          unifiedExpiresAt,
+          primary.on_timeout === "expire" ? "expire" : "wake",
+          terminalRows.length > 0 ? 1 : 0,
+          createdAt,
+          updatedAt,
+        );
+
+        let assignedPrimary = false;
+        for (const row of rows) {
+          const isProgress = terminalRows.length > 0 && row.cancel_group_on_trigger === 0;
+          const role = isProgress
+            ? "progress"
+            : (!assignedPrimary ? (assignedPrimary = true, "primary") : "fallback");
+          const branchHint = row.id !== primary.id && row.wake_prompt.trim() !== primary.wake_prompt.trim()
+            ? row.wake_prompt.trim().slice(0, 600)
+            : null;
+          insertTrigger.run(
+            makeTriggerId(row.id),
+            primary.id,
+            row.id,
+            role,
+            row.label,
+            branchHint,
+            row.kind,
+            row.status,
+            row.config_json,
+            row.interval_sec,
+            Math.max(1, Number(row.max_triggers) || 1),
+            row.trigger_count,
+            row.check_count,
+            row.consecutive_errors,
+            row.max_consecutive_errors,
+            row.baseline_hash,
+            row.last_output_preview,
+            row.last_summary,
+            row.last_error,
+            row.last_checked_at,
+            row.next_check_at,
+            row.last_triggered_at,
+            row.signal_token,
+            row.created_at,
+            row.updated_at,
+          );
+        }
+      }
+
+      for (const row of standaloneRows) {
+        const maxWakeups = Math.max(1, Number(row.max_triggers) || 1);
+        const convergenceMode = maxWakeups > 1 ? "recurring" : "any";
+        insertWait.run(
+          row.id,
+          row.group_id,
+          row.status,
+          row.label,
+          row.reason,
+          row.channel_id,
+          row.agent_id,
+          row.target_agent_id,
+          row.task_id,
+          row.root_task_id,
+          row.created_by_run_id,
+          row.wake_prompt,
+          convergenceMode,
+          maxWakeups,
+          row.trigger_count,
+          5,
+          0,
+          row.last_summary,
+          row.last_error,
+          row.last_triggered_at,
+          row.expires_at,
+          row.on_timeout === "expire" ? "expire" : "wake",
+          row.cancel_group_on_trigger ? 1 : 0,
+          row.created_at,
+          row.updated_at,
+        );
+        insertTrigger.run(
+          makeTriggerId(row.id),
+          row.id,
+          row.id,
+          "primary",
+          row.label,
+          null,
+          row.kind,
+          row.status,
+          row.config_json,
+          row.interval_sec,
+          maxWakeups,
+          row.trigger_count,
+          row.check_count,
+          row.consecutive_errors,
+          row.max_consecutive_errors,
+          row.baseline_hash,
+          row.last_output_preview,
+          row.last_summary,
+          row.last_error,
+          row.last_checked_at,
+          row.next_check_at,
+          row.last_triggered_at,
+          row.signal_token,
+          row.created_at,
+          row.updated_at,
+        );
+      }
+    },
+  },
 ];

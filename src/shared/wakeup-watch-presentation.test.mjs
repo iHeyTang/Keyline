@@ -112,6 +112,50 @@ test("Wakeup dock summary and thread presentation format cleanly", () => {
   assert.match(multi.headline, /等待唤醒中（2 项）/);
   assert.equal(multi.modeChip, "命令轮询 + 外部消息订阅");
 
+  // Single unified wait with 2 triggers shows 1 clear goal headline + combined modeChip
+  const unifiedWait = makeWatch({
+    label: "等待 uxarts-agents MR !780 合入 master",
+    convergenceMode: "any",
+    triggers: [
+      {
+        triggerId: "trg_poll_1",
+        role: "primary",
+        kind: "command_poll",
+        status: "active",
+        label: "GitLab MR !780 状态",
+        maxTriggers: 1,
+        triggerCount: 0,
+        checkCount: 6,
+        consecutiveErrors: 0,
+        maxConsecutiveErrors: 5,
+        nextCheckAt: now + 29_000,
+        configSummary: "每 1 分钟 · glab api projects/15281/merge_requests/780",
+        createdAt: now - 360_000,
+        updatedAt: now - 30_000,
+      },
+      {
+        triggerId: "trg_feishu_2",
+        role: "progress",
+        kind: "connector_event",
+        status: "active",
+        label: "知擎 A2A 群 @砚仔 回复",
+        maxTriggers: 5,
+        triggerCount: 0,
+        checkCount: 0,
+        consecutiveErrors: 0,
+        maxConsecutiveErrors: 5,
+        configSummary: "feishu · 发送人匹配「砚仔」",
+        createdAt: now - 360_000,
+        updatedAt: now - 360_000,
+      },
+    ],
+  });
+  const unifiedSummary = buildWakeupWatchDockSummary([unifiedWait], "幕僚长");
+  assert.equal(unifiedSummary.headline, "等待唤醒中 · 等待 uxarts-agents MR !780 合入 master");
+  assert.equal(unifiedSummary.modeChip, "命令轮询 + 外部消息订阅");
+  assert.equal(unifiedSummary.triggerCount, 2);
+  assert.equal(unifiedSummary.soonestNextCheckAt, now + 29_000);
+
   assert.equal(formatWakeupKindShortLabel("connector_event"), "外部消息订阅");
   assert.equal(supportsWakeupManualCheck("command_poll"), true);
   assert.equal(supportsWakeupManualCheck("connector_event"), false);

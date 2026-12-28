@@ -3023,9 +3023,9 @@ export function MobileMatterDetail({
                 watches={activeWakeupWatches}
                 partnerName={owner?.name}
                 workstationOnline={store.workstationOnline}
-                onCheckWatchNow={async (watchId) => {
+                onCheckWatchNow={async (watchId, triggerId) => {
                   try {
-                    const res = await store.checkWakeupWatchNow(watchId);
+                    const res = await store.checkWakeupWatchNow(watchId, triggerId);
                     await loadXray(true);
                     return res;
                   } catch (err) {
@@ -3047,9 +3047,9 @@ export function MobileMatterDetail({
                     );
                   }
                 }}
-                onCancelWatch={async (watchId) => {
+                onCancelWatch={async (watchId, triggerId) => {
                   try {
-                    await store.cancelWakeupWatch(watchId);
+                    await store.cancelWakeupWatch(watchId, triggerId);
                     await loadXray(true);
                   } catch (err) {
                     store.showToast(

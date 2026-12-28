@@ -750,9 +750,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const checkWakeupWatchNow = useCallback(async (watchId: string): Promise<WakeupWatchCheckNowResponse | null> => {
+  const checkWakeupWatchNow = useCallback(async (watchId: string, triggerId?: string): Promise<WakeupWatchCheckNowResponse | null> => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", {
       watchId,
+      ...(triggerId ? { triggerId } : {}),
     });
     void refreshWorkspace({ silent: true });
     return res;
@@ -764,9 +765,15 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const cancelWakeupWatch = useCallback(async (watchId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", { watchId });
-    showToast(tr("已取消异步监听", "Async watch cancelled"), "info");
+  const cancelWakeupWatch = useCallback(async (watchId: string, triggerId?: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", {
+      watchId,
+      ...(triggerId ? { triggerId } : {}),
+    });
+    showToast(
+      triggerId ? tr("已停用该触发通道", "Trigger channel disabled") : tr("已取消异步监听", "Async watch cancelled"),
+      "info",
+    );
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 

@@ -113,8 +113,8 @@ export interface UseTaskSideChatExtensionOptions {
   ) => Promise<ApprovalResolveOutcome | void> | void;
   onCancelAsyncCommand?: (jobId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
-  onCancelWakeupWatch?: (watchId: string) => Promise<void> | void;
-  onCheckWakeupWatchNow?: (watchId: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onCancelWakeupWatch?: (watchId: string, triggerId?: string) => Promise<void> | void;
+  onCheckWakeupWatchNow?: (watchId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWakeupWatchNow?: (watchId: string) => Promise<void> | void;
   onBindSideChatTab?: (tabId: string, channelId: string | null, title?: string) => void;
   onReferenceToMainTask: (text: string) => void;
@@ -1468,20 +1468,23 @@ function TaskSideChatTabPane({
           <ActiveWakeupWatchDock
             watches={activeWakeupWatches}
             partnerName={selectedAgent?.name}
-            onCancelWatch={async (watchId) => {
+            onCancelWatch={async (watchId, triggerId) => {
               if (onCancelWakeupWatch) {
-                await onCancelWakeupWatch(watchId);
+                await onCancelWakeupWatch(watchId, triggerId);
               } else {
-                await invoke("agent_workspace_rpc", { method: "wakeup_watch_cancel", args: { watchId } });
+                await invoke("agent_workspace_rpc", {
+                  method: "wakeup_watch_cancel",
+                  args: { watchId, ...(triggerId ? { triggerId } : {}) },
+                });
               }
               if (boundChannelId) await loadSnapshot(boundChannelId, true);
             }}
-            onCheckWatchNow={async (watchId) => {
+            onCheckWatchNow={async (watchId, triggerId) => {
               const res = onCheckWakeupWatchNow
-                ? await onCheckWakeupWatchNow(watchId)
+                ? await onCheckWakeupWatchNow(watchId, triggerId)
                 : await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
                     method: "wakeup_watch_check_now",
-                    args: { watchId },
+                    args: { watchId, ...(triggerId ? { triggerId } : {}) },
                   });
               if (boundChannelId) await loadSnapshot(boundChannelId, true);
               return res;

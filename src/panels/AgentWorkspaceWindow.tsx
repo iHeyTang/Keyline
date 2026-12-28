@@ -4752,9 +4752,9 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
-  const handleCancelWakeupWatch = useCallback(async (watchId: string, rootTaskId?: string) => {
+  const handleCancelWakeupWatch = useCallback(async (watchId: string, rootTaskId?: string, triggerId?: string) => {
     try {
-      await workspaceRpc("wakeup_watch_cancel", { watchId });
+      await workspaceRpc("wakeup_watch_cancel", { watchId, ...(triggerId ? { triggerId } : {}) });
       await loadBundle();
       if (rootTaskId) {
         await loadMatterXray(rootTaskId);
@@ -4764,9 +4764,12 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, loadMatterXray]);
 
-  const handleCheckWakeupWatchNow = useCallback(async (watchId: string, rootTaskId?: string) => {
+  const handleCheckWakeupWatchNow = useCallback(async (watchId: string, rootTaskId?: string, triggerId?: string) => {
     try {
-      const res = await workspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", { watchId });
+      const res = await workspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", {
+        watchId,
+        ...(triggerId ? { triggerId } : {}),
+      });
       await loadBundle();
       if (rootTaskId) {
         await loadMatterXray(rootTaskId);
@@ -10292,8 +10295,8 @@ export function AgentWorkspaceWindow({
                   <ActiveWakeupWatchDock
                     watches={currentChannelDirectWakeupWatches}
                     partnerName={primaryAgent?.name}
-                    onCancelWatch={(watchId) => handleCancelWakeupWatch(watchId)}
-                    onCheckWatchNow={(watchId) => handleCheckWakeupWatchNow(watchId)}
+                    onCancelWatch={(watchId, triggerId) => handleCancelWakeupWatch(watchId, undefined, triggerId)}
+                    onCheckWatchNow={(watchId, triggerId) => handleCheckWakeupWatchNow(watchId, undefined, triggerId)}
                     onTriggerWatchNow={(watchId) => handleTriggerWakeupWatchNow(watchId)}
                   />
                 </div>
