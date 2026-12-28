@@ -19,6 +19,8 @@ const { outputFiles } = await build({
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
       'export { default as McpServersSettings } from "./McpServersSettings";',
       'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
+      'export { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";',
+      'export { AppearanceSettings } from "./AppearanceSettings";',
       'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
       'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
       'export { SettingsRail } from "./SettingsRail";',
@@ -34,7 +36,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
-const { McpServersSettings, SecurityAuditSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -356,4 +358,57 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(expandedRail, /扩展能力|Extensions/);
   assert.match(expandedRail, /权限与安全|Permissions &amp; Security/);
   assert.match(expandedRail, /数据与浏览器|Data &amp; Browser/);
+});
+
+test("web shell security settings default to approvals and render desktop-only permission notice without blank state", () => {
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { documentElement: { dataset: { webShell: "true" } } };
+    const defaultWebSec = renderToStaticMarkup(createElement(SecurityAuditSettings));
+    assert.match(defaultWebSec, /data-settings-target="approvals"[^>]*aria-selected="true"/);
+    assert.doesNotMatch(defaultWebSec, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+
+    const explicitWebPerm = renderToStaticMarkup(createElement(SecurityAuditSettings, {
+      destination: { target: "permissions" },
+    }));
+    assert.match(explicitWebPerm, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+    assert.match(explicitWebPerm, /仅桌面客户端需配置系统权限|System permissions apply to the desktop app/);
+
+    const directPerm = renderToStaticMarkup(createElement(SystemPermissionsPreferences));
+    assert.match(directPerm, /仅桌面客户端需配置系统权限|System permissions apply to the desktop app/);
+    assert.doesNotMatch(directPerm, /正在检测系统权限状态|Checking system permissions/);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+});
+
+test("progressive disclosure collapses empty custom themes and runtime assistant model until targeted, and guards switch and refresh controls", () => {
+  const collapsedThemes = renderToStaticMarkup(createElement(AppearanceSettings));
+  assert.match(collapsedThemes, /data-settings-target="custom-theme"[\s\S]*aria-expanded="false"/);
+  assert.doesNotMatch(collapsedThemes, />导入 JSON<|>Import JSON</);
+
+  const expandedThemes = renderToStaticMarkup(createElement(AppearanceSettings, {
+    destination: { target: "custom-theme" },
+  }));
+  assert.match(expandedThemes, /data-settings-target="custom-theme"[\s\S]*aria-expanded="true"/);
+  assert.match(expandedThemes, />导入 JSON<|>Import JSON</);
+  assert.match(expandedThemes, />新建主题<|>New Theme</);
+
+  const runtimeSrc = readFileSync(new URL("./AgentRuntimeSettings.tsx", import.meta.url), "utf8");
+  assert.match(runtimeSrc, /const \[assistantOpen, setAssistantOpen\] = useState\(\(\) => destination\?\.target === "assistant-model"\);/);
+  assert.match(runtimeSrc, /if \(destination\?\.target === "assistant-model"\) \{\s*setAssistantOpen\(true\);\s*\}\s*\}, \[destination\]\);/);
+  assert.match(runtimeSrc, /autoGenerateTitle:\s*e\.target\.checked/);
+  assert.match(runtimeSrc, /autoCurateOverview:\s*e\.target\.checked/);
+  assert.match(runtimeSrc, /autoCurateProjectWiki:\s*e\.target\.checked/);
+
+  const securitySrc = readFileSync(new URL("./SecurityAuditSettings.tsx", import.meta.url), "utf8");
+  assert.match(securitySrc, /if \(activeTab === "permissions"\) return;\s*void loadAll\(\);/);
+  const permSrc = readFileSync(new URL("./SystemPermissionsPreferences.tsx", import.meta.url), "utf8");
+  assert.match(permSrc, /perm-summary-card[\s\S]*onClick=\{\(\) => refresh\(false\)\}/);
+
+  const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  assert.match(workspaceSrc, /const resolvedSettingsLocation = useMemo\(\(\) => resolveSettingsLocation\(settingsLocation\), \[settingsLocation\]\);/);
+  assert.match(workspaceSrc, /const settingsPage = resolvedSettingsLocation\.page;/);
+  assert.match(workspaceSrc, /sectionRequestSeq=\{resolvedSectionSeq\}/);
 });

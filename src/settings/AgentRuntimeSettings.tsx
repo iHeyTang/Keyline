@@ -347,7 +347,7 @@ export default function AgentRuntimeSettings({
     if (destination?.target === "assistant-model") {
       setAssistantOpen(true);
     }
-  }, [destination?.target]);
+  }, [destination]);
 
   // Overflow popover menu key: `installed:<id>` | `catalog:<id>`
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
@@ -3105,8 +3105,8 @@ export default function AgentRuntimeSettings({
                   aria-label={tr("自动生成任务标题", "Auto-generate task titles")}
                   checked={systemAssistant.settings.autoGenerateTitle}
                   disabled={systemAssistantSaving}
-                  onChange={(checked) => {
-                    void saveSystemAssistantPatch({ autoGenerateTitle: checked });
+                  onChange={(e) => {
+                    void saveSystemAssistantPatch({ autoGenerateTitle: e.target.checked });
                   }}
                 />
               </SettingsRow>
@@ -3122,8 +3122,8 @@ export default function AgentRuntimeSettings({
                   aria-label={tr("自动整理任务概览", "Auto-curate task overview")}
                   checked={systemAssistant.settings.autoCurateOverview}
                   disabled={systemAssistantSaving}
-                  onChange={(checked) => {
-                    void saveSystemAssistantPatch({ autoCurateOverview: checked });
+                  onChange={(e) => {
+                    void saveSystemAssistantPatch({ autoCurateOverview: e.target.checked });
                   }}
                 />
               </SettingsRow>
@@ -3139,8 +3139,8 @@ export default function AgentRuntimeSettings({
                   aria-label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
                   checked={systemAssistant.settings.autoCurateProjectWiki}
                   disabled={systemAssistantSaving}
-                  onChange={(checked) => {
-                    void saveSystemAssistantPatch({ autoCurateProjectWiki: checked });
+                  onChange={(e) => {
+                    void saveSystemAssistantPatch({ autoCurateProjectWiki: e.target.checked });
                   }}
                 />
               </SettingsRow>

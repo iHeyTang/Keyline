@@ -372,12 +372,33 @@ export interface SearchResult {
   section: string;
 }
 
+const SUBTAB_TARGET_KEYS = new Set([
+  "general:appearance",
+  "account:profile",
+  "account:benefits",
+  "account:usage",
+  "desktop:shortcuts",
+  "desktop:context",
+  "desktop:dynamic-island",
+  "desktop:desktop-pet",
+  "desktop:notifications",
+  "extensions:skills",
+  "extensions:plugins",
+  "security:permissions",
+  "security:approvals",
+  "security:sandbox",
+  "security:audit",
+  "data:backup",
+  "data:browser",
+]);
+
 export function searchSettings(
   query: string,
   locale: ResolvedLocale,
   extra: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {},
 ): SearchResult[] {
-  const words = query.trim().toLowerCase().split(/\s+/);
+  const normalized = query.trim().toLowerCase();
+  const words = normalized.split(/\s+/).filter(Boolean);
   if (!words[0]) return [];
   const matches = (text: string) => words.every(word => text.toLowerCase().includes(word));
   const mergedExtra: Partial<Record<CanonicalSettingsPageId, SettingsEntry[]>> = {};
@@ -386,25 +407,47 @@ export function searchSettings(
     const canonicalPage = resolveSettingsLocation({ page: rawPage }).page;
     (mergedExtra[canonicalPage] ??= []).push(...entries);
   }
-  const results: SearchResult[] = [];
+  const exactPages: SearchResult[] = [];
+  const exactTargets: SearchResult[] = [];
+  const subtabTargets: SearchResult[] = [];
+  const directTargets: SearchResult[] = [];
+  const contextualTargets: SearchResult[] = [];
+  const fallbackPages: SearchResult[] = [];
+
   for (const [, zh, en, , items] of groups) {
     for (const [page, name, title, , , aliases] of items) {
       const label = locale === "zh-CN" ? name : title;
       const section = locale === "zh-CN" ? zh : en;
-      if (matches([zh, en, name, title].join(" "))) {
-        results.push({ page, label, section });
-        continue;
+      const exactPageMatch = normalized === name.toLowerCase() || normalized === title.toLowerCase();
+      if (exactPageMatch) {
+        exactPages.push({ page, label, section });
       }
-      const before = results.length;
+      const pageTitleMatches = matches([zh, en, name, title].join(" "));
+      let targetHitCount = 0;
       for (const [target, cn, english, extraTerms] of [...targets[page] ?? [], ...mergedExtra[page] ?? []]) {
-        if (matches([name, title, cn, english, extraTerms].join(" "))) {
-          results.push({ page, target, label: locale === "zh-CN" ? cn : english, section: label });
+        if (matches([cn, english, extraTerms].filter(Boolean).join(" "))) {
+          const hit: SearchResult = { page, target, label: locale === "zh-CN" ? cn : english, section: label };
+          if (normalized === cn.toLowerCase() || normalized === english.toLowerCase()) {
+            exactTargets.push(hit);
+          } else if (SUBTAB_TARGET_KEYS.has(`${page}:${target}`)) {
+            subtabTargets.push(hit);
+          } else {
+            directTargets.push(hit);
+          }
+          targetHitCount += 1;
+        } else if (!pageTitleMatches && matches([name, title, cn, english, extraTerms].filter(Boolean).join(" "))) {
+          contextualTargets.push({ page, target, label: locale === "zh-CN" ? cn : english, section: label });
+          targetHitCount += 1;
         }
       }
-      if (before === results.length && aliases && matches([name, title, aliases].join(" "))) {
-        results.push({ page, label, section });
+      if (!exactPageMatch) {
+        if (pageTitleMatches) {
+          fallbackPages.push({ page, label, section });
+        } else if (targetHitCount === 0 && aliases && matches([name, title, aliases].join(" "))) {
+          fallbackPages.push({ page, label, section });
+        }
       }
     }
   }
-  return results;
+  return [...exactPages, ...exactTargets, ...subtabTargets, ...directTargets, ...contextualTargets, ...fallbackPages];
 }

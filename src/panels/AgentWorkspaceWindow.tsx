@@ -135,7 +135,7 @@ import {
   SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
-import type { SettingsLocation } from "../settings/settings-navigation";
+import { resolveSettingsLocation, type SettingsLocation } from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload, type PartnerSettingSectionId } from "./PartnerSettingsView";
 import { MatterXrayView, type MatterCompanionToolRequest } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
@@ -497,10 +497,13 @@ export function AgentWorkspaceWindow({
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
-  const settingsPage = settingsLocation.page;
+  const [settingsNavSeq, setSettingsNavSeq] = useState(0);
+  const resolvedSettingsLocation = useMemo(() => resolveSettingsLocation(settingsLocation), [settingsLocation]);
+  const settingsPage = resolvedSettingsLocation.page;
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
+    setSettingsNavSeq((seq) => seq + 1);
     setSettingsResource(null);
   }, []);
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
@@ -8987,13 +8990,16 @@ export function AgentWorkspaceWindow({
               const targetPartner = (partnerConfigMode?.mode === "edit"
                 ? activeAgents.find((a) => a.id === partnerConfigMode.agentId)
                 : undefined) ?? chiefAgent ?? activeAgents[0];
-              const targetSectionFromLocation = settingsLocation.page === "partner" && settingsLocation.target
-                && (["appearance", "instructions", "memory", "general", "prompt", "workspace"] as readonly string[]).includes(settingsLocation.target)
-                ? (settingsLocation.target as PartnerSettingSectionId)
+              const targetSectionFromLocation = resolvedSettingsLocation.page === "partner" && resolvedSettingsLocation.target
+                && (["appearance", "instructions", "memory", "general", "prompt", "workspace"] as readonly string[]).includes(resolvedSettingsLocation.target)
+                ? (resolvedSettingsLocation.target as PartnerSettingSectionId)
                 : undefined;
               const resolvedInitialSection = partnerConfigMode?.mode === "edit"
                 ? (partnerConfigMode.initialSection ?? targetSectionFromLocation)
                 : targetSectionFromLocation;
+              const resolvedSectionSeq = partnerConfigMode?.mode === "edit"
+                ? partnerConfigMode.sectionRequestSeq
+                : (targetSectionFromLocation ? settingsNavSeq : undefined);
               return (
                 <PartnerSettingsView
                   key={partnerConfigMode?.mode === "create" ? "settings:create" : `settings:edit:${targetPartner?.id ?? "none"}`}
@@ -9007,7 +9013,7 @@ export function AgentWorkspaceWindow({
                   probingCli={probing}
                   targetAgentId={targetPartner?.id}
                   initialSection={resolvedInitialSection}
-                  sectionRequestSeq={partnerConfigMode?.mode === "edit" ? partnerConfigMode.sectionRequestSeq : undefined}
+                  sectionRequestSeq={resolvedSectionSeq}
                   focusTarget={partnerConfigMode?.mode === "edit" ? partnerConfigMode.focusTarget : undefined}
                   initialMemoryFilter={partnerConfigMode?.mode === "edit" ? partnerConfigMode.initialMemoryFilter : undefined}
                   startInCreateMode={partnerConfigMode?.mode === "create" || activeAgents.length === 0}

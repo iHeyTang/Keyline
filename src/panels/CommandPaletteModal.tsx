@@ -400,9 +400,9 @@ export function CommandPaletteModal({
       {
         id: "cmd:services",
         group: quickCommandsGroup,
-        title: tr("打开权益与用量", "Open Benefits & Usage"),
-        subtitle: tr("查看 AI 额度、个人云服务和共享资源", "View your AI allowance, personal cloud and shared resources"),
-        keywords: ["云服务", "增值服务", "套餐", "中转", "额度", "cloud", "services", "plans", "quota"],
+        title: tr("打开余额与权益", "Open Balance & Benefits"),
+        subtitle: tr("查看账户余额、个人云服务和共享资源", "View your account balance, personal cloud and shared resources"),
+        keywords: ["余额", "权益与用量", "余额与权益", "云服务", "增值服务", "套餐", "中转", "额度", "balance", "cloud", "services", "plans", "quota"],
         onSelect: () => onNavigate("settings", "services"),
       },
       {
@@ -416,9 +416,9 @@ export function CommandPaletteModal({
       {
         id: "cmd:runtimes",
         group: quickCommandsGroup,
-        title: tr("管理执行引擎（CLI / ACP）", "Manage Runtimes (CLI / ACP)"),
+        title: tr("管理 AI 与模型（CLI / ACP）", "Manage AI & Models (CLI / ACP)"),
         subtitle: tr("安装、登录或检测 Codex、Claude Code、Gemini CLI 等外部引擎", "Install, sign in to, or detect Codex, Claude Code, Gemini CLI, and other external runtimes"),
-        keywords: ["runtime", "runtimes", "cli", "acp", "codex", "claude", "engine", "执行引擎", "引擎"],
+        keywords: ["runtime", "runtimes", "ai", "model", "models", "cli", "acp", "codex", "claude", "engine", "AI 与模型", "执行引擎", "引擎", "模型"],
         onSelect: () => onNavigate("settings", "runtimes"),
       },
       {
