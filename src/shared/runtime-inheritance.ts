@@ -196,7 +196,6 @@ export interface RuntimePickerHoverSummary {
   isOverridden: boolean;
   rows: RuntimePickerHoverRow[];
   hint?: string;
-  plainText: string;
 }
 
 export function buildRuntimeHoverSummary(params: {
@@ -280,18 +279,11 @@ export function buildRuntimeHoverSummary(params: {
     ? undefined
     : (isEn ? "Click to switch runtime & model" : "点击切换引擎与模型");
 
-  const plainParts = [
-    engineLabel,
-    ...rows.map((row) => (row.secondary ? `${row.label}: ${row.value} (${row.secondary})` : `${row.label}: ${row.value}`)),
-    sourceLabel,
-  ].filter(Boolean);
-
   return {
     engineLabel,
     sourceLabel,
     isOverridden: params.isOverridden,
     rows,
     ...(hint ? { hint } : {}),
-    plainText: plainParts.join(" · "),
   };
 }

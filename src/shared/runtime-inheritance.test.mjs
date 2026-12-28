@@ -287,6 +287,9 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(railCss, /\.pp-composer-leading-group\s*\{[^}]*flex:\s*1 1 0/);
   assert.match(pickerSrc, /resolveRuntimeTriggerLabel\(/);
   assert.match(pickerSrc, /buildRuntimeHoverSummary\(/);
+  assert.match(pickerSrc, /useRuntimeModelCatalog\(\s*\(open \|\| catalogRequested\)/);
+  assert.match(pickerSrc, /onPointerEnter=\{\(\) => setCatalogRequested\(true\)\}/);
+  assert.match(pickerSrc, /onFocus=\{\(\) => setCatalogRequested\(true\)\}/);
   assert.match(pickerSrc, /<Tooltip\b[\s\S]*className="pp-runtime-tooltip-anchor"/);
   assert.doesNotMatch(pickerSrc, /className="pp-runtime-trigger"[\s\S]{0,300}\btitle=/);
   assert.match(tooltipCss, /\.pp-runtime-picker\[data-open="true"\]\s*>\s*\.keyline-tooltip-anchor\.pp-runtime-tooltip-anchor\s*>\s*\.keyline-tooltip/);

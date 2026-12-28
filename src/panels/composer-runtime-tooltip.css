@@ -54,7 +54,7 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--pp-surface-subtle, color-mix(in srgb, currentColor 7%, transparent));
+  background: var(--keyline-state-hover, color-mix(in srgb, currentColor 7%, transparent));
   color: var(--keyline-text-secondary);
   font-size: 10.5px;
   font-weight: 500;

@@ -157,6 +157,7 @@ export function ComposerRuntimePicker({
   const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const resolvedScopeLabel = scopeLabel ?? tr("当前任务", "this task");
   const [open, setOpen] = useState(false);
+  const [catalogRequested, setCatalogRequested] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [recentSelections, setRecentSelections] = useState<RecentRuntimeSelection[]>(() => loadRecentRuntimeSelections());
   const rootRef = useRef<HTMLDivElement>(null);
@@ -191,7 +192,13 @@ export function ComposerRuntimePicker({
     ?? visibleGroups[0]?.primary
     ?? externalProviders[0];
 
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(open ? activeProvider : undefined);
+  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(
+    (open || catalogRequested) ? activeProvider : undefined,
+  );
+
+  useEffect(() => {
+    if (open) setCatalogRequested(true);
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -283,7 +290,10 @@ export function ComposerRuntimePicker({
     ? formatReasoningEffortLabel(effectiveEffort, shortLocale)
     : "";
   const providerDefaultEffort = supportsEffort
-    ? clampReasoningEffortForModel(readProviderReasoningEffort(activeProvider), activeEffortSpec.supported)
+    ? clampReasoningEffortForModel(
+        readProviderReasoningEffort(activeProvider) ?? activeEffortSpec.defaultEffort,
+        activeEffortSpec.supported,
+      )
     : undefined;
   const providerDefaultEffortShort = providerDefaultEffort
     ? formatReasoningEffortLabel(providerDefaultEffort, shortLocale)
@@ -441,6 +451,7 @@ export function ComposerRuntimePicker({
       className="pp-runtime-picker"
       data-variant={variant}
       data-open={open || undefined}
+      onPointerEnter={() => setCatalogRequested(true)}
       ref={rootRef}
     >
       <Tooltip
@@ -458,6 +469,7 @@ export function ComposerRuntimePicker({
             disabled={disabled}
             aria-haspopup="dialog"
             aria-expanded={open}
+            onFocus={() => setCatalogRequested(true)}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setOpen((prev) => !prev)}
           >
