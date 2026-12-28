@@ -195,7 +195,7 @@ test("desktop reuses the verified catalog, keeps agent grants separate, and inva
   const manifest={slug,name:"Workbench",version:"1.0",contributes:parseCapabilities({accounts:[{...declaration,id,title:"Workbench OAuth"}]},[])};
   const registry={capabilityManifests:()=>[{manifest,generation:1,platforms:new Map()}]};
   const host=new CapabilityHost({registry,connectors:{store:{listEndpoints:()=>[],listChannelLinksByChannelIds:()=>[]}},
-    store:{dataDir,workspace:{getAgent:()=>({id:scope.agentId})}},mcp,browser:{getStatus:()=>({tabs:[]})}});
+    store:{dataDir,workspace:{getAgent:()=>({id:scope.agentId}),resolveAgent:()=>({id:scope.agentId})}},mcp,browser:{getStatus:()=>({tabs:[]})}});
   t.after(()=>{host.close();rmSync(dataDir,{recursive:true,force:true});});
   const auth=args=>host.handle("plugin_capability_auth",{slug,account:id,...args});
   const plugin=async()=> (await host.handle("plugin_capability_list",{})).plugins.find(p=>p.slug===slug);

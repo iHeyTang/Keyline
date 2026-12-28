@@ -281,6 +281,11 @@ export function ProjectEditorModal({
     };
   }, [colorPickerOpen]);
 
+  const primaryPartner = useMemo(
+    () => agents.find((a) => !a.archived) ?? agents[0] ?? null,
+    [agents],
+  );
+
   if (!open) return null;
 
   const applyCwdChange = (nextPath: string, opts?: { fromPicker?: boolean }) => {
@@ -433,11 +438,6 @@ export function ProjectEditorModal({
       prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [...prev, channelId],
     );
   };
-
-  const primaryPartner = useMemo(
-    () => agents.find((a) => !a.archived) ?? agents[0] ?? null,
-    [agents],
-  );
 
   const renderSpaceRuntimeField = () => (
     externalProviders.length > 0 ? (

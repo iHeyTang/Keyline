@@ -73,7 +73,7 @@ test("generic hidden preview strips extra parameters and keeps review data off a
     calls.push(op);
     return {data:{state}};
   }};
-  const store={dataDir,workspace:{getAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
+  const store={dataDir,workspace:{getAgent:()=>({id:scope.agentId}),resolveAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
   const host=new CapabilityHost({registry,connectors,store,mcp:{close(){}},browser:{getStatus:()=>({tabs:[]})}});
   t.after(()=>host.close());
   const input={ticket:"A",text:"new"};
@@ -171,7 +171,7 @@ test("desktop view binds to the calling conversation, identity, install and acti
     listEndpoints:p=>p==="ext:"+target.slug?["one","two"].map(id=>({id,label:"Service",enabled:true})):[],
     listChannelLinksByChannelIds:()=>[],
   },invokeCapability:async (_ep,_p,op)=>{calls.push(op.actionId);return {data:{state:"open"}};}};
-  const store={dataDir,workspace:{getAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
+  const store={dataDir,workspace:{getAgent:()=>({id:scope.agentId}),resolveAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
   const host=new CapabilityHost({registry,connectors,store,mcp:{close(){}},browser:{getStatus:()=>({tabs:[]})}});
   t.after(()=>host.close());
   const view={slug:target.slug,id:"board"};

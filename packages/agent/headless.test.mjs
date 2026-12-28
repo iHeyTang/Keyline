@@ -381,18 +381,20 @@ test("Standalone headless process boots without Tauri, serves CLI RPC + encrypte
   const tsFlags = major < 24 ? ["--experimental-transform-types"] : [];
 
   const spawnHeadless = (extraEnv = {}) => {
+    const childEnv = {
+      ...process.env,
+      KEYLINE_DISABLE_RUNTIME_BROKER: "1",
+      KEYLINE_DISABLE_AUTO_SYNC: "1",
+      KEYLINE_SECRET_KEY: masterKey,
+      KEYLINE_CLOUD_SERVER_URL: mockCloud.url,
+      ...extraEnv,
+    };
+    delete childEnv.KEYLINE_DISABLE_CLI_BRIDGE;
     const child = spawn(
       process.execPath,
       [...tsFlags, entryPath, "--headless", "--data-dir", dir, "--device-name", "Cloud Worker 01", "--remote-admin"],
       {
-        env: {
-          ...process.env,
-          KEYLINE_DISABLE_RUNTIME_BROKER: "1",
-          KEYLINE_DISABLE_AUTO_SYNC: "1",
-          KEYLINE_SECRET_KEY: masterKey,
-          KEYLINE_CLOUD_SERVER_URL: mockCloud.url,
-          ...extraEnv,
-        },
+        env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

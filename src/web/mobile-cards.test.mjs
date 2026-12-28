@@ -523,8 +523,9 @@ test("mobile matter thread classifies synthetic wakeups, hides internal followup
   assert.doesNotMatch(html, /等待上线/);
   assert.match(html, /正在处理中…/);
 
-  // 3. Subtask / review reply renders as assistant message with full body and reviewer name
-  assert.match(html, /superun 代码审查/);
+  // 3. Subtask / review reply renders as assistant message with avatar, title, and full body (partner name omitted from header)
+  assert.match(html, /class="m-avatar-engine-wrap"/);
+  assert.match(html, /代码复核结论/);
   assert.match(html, /已核对 6 项 P0 修复，未发现回归风险。/);
 
   // 4. Folded in-run approval is not duplicated in thread, and duplicate report.md collapses to 1 chip

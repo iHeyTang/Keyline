@@ -1,1 +1,1 @@
-export const KEYLINE_APP_VERSION = "0.4.5";
+export const KEYLINE_APP_VERSION = "0.5.0";

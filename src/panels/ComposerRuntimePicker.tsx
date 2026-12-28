@@ -197,6 +197,18 @@ export function ComposerRuntimePicker({
     };
   }, [open]);
 
+  const providerById = useMemo(
+    () => new Map(externalProviders.map((p) => [p.id, p])),
+    [externalProviders],
+  );
+  const validRecentSelections = useMemo(
+    () => recentSelections
+      .map((item) => ({ item, provider: providerById.get(item.providerId) }))
+      .filter((entry): entry is { item: RecentRuntimeSelection; provider: RuntimeProviderRecord } => Boolean(entry.provider))
+      .slice(0, MAX_RECENT_RUNTIMES),
+    [recentSelections, providerById],
+  );
+
   if (externalProviders.length === 0) return null;
 
   const activeChoice = runtimeModelChoice(activeProvider, catalog, resolved.effectiveModel);
@@ -332,18 +344,6 @@ export function ComposerRuntimePicker({
     }
     setOpen(false);
   };
-
-  const providerById = useMemo(
-    () => new Map(externalProviders.map((p) => [p.id, p])),
-    [externalProviders],
-  );
-  const validRecentSelections = useMemo(
-    () => recentSelections
-      .map((item) => ({ item, provider: providerById.get(item.providerId) }))
-      .filter((entry): entry is { item: RecentRuntimeSelection; provider: RuntimeProviderRecord } => Boolean(entry.provider))
-      .slice(0, MAX_RECENT_RUNTIMES),
-    [recentSelections, providerById],
-  );
 
   const builtin = isKeylineRuntime(activeProvider);
   const exactModelMatch = Boolean(
