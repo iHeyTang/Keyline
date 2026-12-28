@@ -5984,7 +5984,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                     partner={owner ?? null}
                     scopeLabel={tr("当前任务", "Current task")}
                     disabled={instructing}
-                    engineSessions={xray?.engineSessions}
                     onChange={onSelectRuntime}
                     onResetToDefault={onResetRuntime}
                     onOpenRuntimeSettings={onOpenRuntimeSettings}

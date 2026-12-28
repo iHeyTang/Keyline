@@ -1316,6 +1316,7 @@ test("silent_continuity_advance folds superseded intermediate followup into a si
 test("cross-engine handoff and return mails render pure engine notices with context mode and cache status instead of partner name", () => {
   const providersById = new Map([
     ["rt:antigravity", { id: "rt:antigravity", name: "Antigravity CLI", preset: "agy", kind: "cli_process" }],
+    ["rt:codex", { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process" }],
     ["rt:astra", { id: "rt:astra", name: "Astra", kind: "cli_process" }],
   ]);
   const singlePartnerAgents = new Map([
@@ -1389,22 +1390,41 @@ test("cross-engine handoff and return mails render pure engine notices with cont
   assert.equal(dispatchPres.kind, "system_notice");
   assert.equal(dispatchPres.icon, "switch");
   assert.ok(!dispatchPres.label.includes("幕僚长"), "must never render partner name in cross-engine notice");
-  assert.ok(dispatchPres.label.includes("Antigravity"));
-  assert.ok(dispatchPres.label.includes("Astra"));
-  assert.ok(dispatchPres.label.includes("干净上下文"));
-  assert.ok(dispatchPres.label.includes("自动切回"));
+  assert.equal(dispatchPres.label, "Antigravity → Astra");
+  assert.ok(!dispatchPres.label.includes("会话保留") && !dispatchPres.label.includes("干净上下文"));
 
   const returnPres = classifyMatterTimelineItem(returnMail, ctx);
   assert.equal(returnPres.kind, "system_notice");
-  assert.equal(returnPres.tone, "ready");
   assert.ok(!returnPres.label.includes("幕僚长"));
-  assert.ok(returnPres.label.includes("Astra → Antigravity"));
-  assert.ok(returnPres.label.includes("已续接原会话"));
+  assert.equal(returnPres.label, "已切回 Antigravity");
+  assert.ok(!returnPres.label.includes("续接原会话"));
+
+  const sameEngineModelMail = {
+    id: "mail:same-engine-model",
+    kind: "mail",
+    at: 3_500,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "同引擎换模型",
+    body: "检查逻辑",
+    metadata: {
+      matterRelay: true,
+      relayFromProviderId: "rt:codex",
+      relayToProviderId: "rt:codex",
+      relayToModel: "gpt-6.3-astra",
+      wokenTaskId: "sub-same-1",
+    },
+  };
+  const sameEnginePres = classifyMatterTimelineItem(sameEngineModelMail, { ...ctx, timeline: [sameEngineModelMail] });
+  assert.equal(sameEnginePres.kind, "system_notice");
+  assert.equal(sameEnginePres.label, "已交由 Codex · gpt-6.3-astra 处理");
+  assert.ok(!sameEnginePres.label.includes("Codex → Codex"));
 
   const legacySelfPres = classifyMatterTimelineItem(legacySelfReviewMail, ctx);
   assert.equal(legacySelfPres.kind, "system_notice");
   assert.ok(!legacySelfPres.label.includes("幕僚长"), "self-handoff without provider metadata must not display partner name");
-  assert.ok(legacySelfPres.label.includes("干净上下文"));
+  assert.equal(legacySelfPres.label, "已转交处理");
 
   // When the woken delegated subtask & auto-return subtask are present in the stream,
   // both split notices hide so the outbound turn renders cleanly as an inline sub-agent card
