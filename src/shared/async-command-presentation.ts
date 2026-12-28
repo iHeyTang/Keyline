@@ -59,7 +59,7 @@ export function formatAsyncByteSize(bytes: number): string {
 
 export function buildAsyncCommandDockSummary(
   commands: readonly ActiveAsyncCommandSummary[],
-  partnerName?: string,
+  _partnerName?: string,
 ): {
   headline: string;
   wakeBadge: string;
@@ -71,14 +71,13 @@ export function buildAsyncCommandDockSummary(
     (min, c) => (c.startedAt < min ? c.startedAt : min),
     commands[0]?.startedAt ?? Date.now(),
   );
-  const targetLabel = partnerName?.trim() ? partnerName.trim() : tr("伙伴", "Partner");
 
   if (commands.length === 1) {
     const only = commands[0]!;
     return {
       headline: tr("后台执行中 · {label}", "Running in background · {label}", { label: only.label }),
       wakeBadge: only.wakeOnComplete
-        ? tr("完成后自动唤醒{target}", "Auto-wake {target} when done", { target: targetLabel })
+        ? tr("完成后自动唤醒", "Auto-wake when done")
         : tr("不自动唤醒", "No auto-wake"),
       wakeCount,
       oldestStartedAt,
@@ -92,7 +91,7 @@ export function buildAsyncCommandDockSummary(
       first: firstLabel,
     }),
     wakeBadge: wakeCount > 0
-      ? tr("完成后自动唤醒{target}", "Auto-wake {target} when done", { target: targetLabel })
+      ? tr("完成后自动唤醒", "Auto-wake when done")
       : tr("不自动唤醒", "No auto-wake"),
     wakeCount,
     oldestStartedAt,
