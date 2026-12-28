@@ -1927,12 +1927,12 @@ export function OrgEditModal({
         description={(
           isEn ? (
             <>
-              This action cannot be undone. All Partners, chats, tasks, internal records, and the managed workspace folder below{" "}
+              This action cannot be undone. The Partner config, Spaces, chats, tasks, internal records, and the managed workspace folder below{" "}
               <span className="pp-org-danger-em">will be permanently deleted</span>.
             </>
           ) : (
             <>
-              此操作不可撤销。该工作区的全部伙伴、对话、任务、内部存储记录以及下方托管工作空间目录
+              此操作不可撤销。该工作区的伙伴配置、空间、对话、任务、内部存储记录以及下方托管工作空间目录
               <span className="pp-org-danger-em">将一并永久删除</span>
               。
             </>

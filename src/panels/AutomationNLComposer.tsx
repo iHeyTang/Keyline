@@ -342,9 +342,6 @@ export function AutomationNLComposer({
               {draft.usedAi && (
                 <span className="pp-nl-auto-source-tag">{t("智能解析", "AI Parsed")}</span>
               )}
-              {draft.kind === "schedule" && draft.schedule?.workflowMode === "team_pipeline" && (
-                <span className="pp-nl-auto-source-tag">{t("多伙伴协同", "Multi-Partner")}</span>
-              )}
             </div>
           </div>
 
@@ -359,15 +356,14 @@ export function AutomationNLComposer({
               </span>
             </div>
 
-            <div className="pp-nl-auto-cell">
-              <span className="pp-nl-auto-cell-label">{t("负责伙伴", "Partner")}</span>
-              <span className="pp-nl-auto-cell-value">
-                <span>{draft.targetAgentName || t("自动指派", "Auto-assign")}</span>
-                {draft.projectName && (
+            {draft.projectName && (
+              <div className="pp-nl-auto-cell">
+                <span className="pp-nl-auto-cell-label">{t("所属空间", "Space")}</span>
+                <span className="pp-nl-auto-cell-value">
                   <span className="pp-nl-auto-inline-tag">{draft.projectName}</span>
-                )}
-              </span>
-            </div>
+                </span>
+              </div>
+            )}
 
             {showAction && <div className="pp-nl-auto-cell">
               <span className="pp-nl-auto-cell-label">{t("执行动作", "Action")}</span>

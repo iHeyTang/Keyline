@@ -546,7 +546,7 @@ export function SignalFlowEditorModal({
         ...task,
         kind: targetKind === "create_matter" ? "create_matter" : "wake_or_create_matter",
         projectId: projectId || undefined,
-        ownerAgentId: ownerAgentId || undefined,
+        ownerAgentId: (ownerAgentId || activeAgents[0]?.id) || undefined,
         promptTemplate: promptTemplate.trim() || undefined,
       };
       if (target.kind === "create_matter" && "wakeInstructionTemplate" in target) delete target.wakeInstructionTemplate;
@@ -839,12 +839,12 @@ export function SignalFlowEditorModal({
       }
       if (localProcessing || delivery.inspection?.policy) {
         if (localProcessing && (!selectedAgent || !selectedProject || !selectedEndpoint)) {
-          throw new Error(tr("请选择有效的账号、本机项目和负责伙伴。", "Select an active account, local project and partner."));
+          throw new Error(tr("请选择有效的账号和本机空间。", "Select an active account and local Space."));
         }
         const policy = localProcessing ? issuePolicy(delivery.draft, maintenanceScope) : null;
         if (policy?.maintenance) {
           if (selectedAgent?.runtimeProviderId !== KEYLINE_RUNTIME_ID) {
-            throw new Error(tr("请选择使用内置 AI 的负责伙伴。", "Select a partner using built-in AI."));
+            throw new Error(tr("常驻维护需要使用 Keyline 内置 AI，请在「设置 → 我的伙伴」切换引擎。", "Continuous maintenance requires built-in Keyline AI. Switch engines in Settings → My Partner."));
           }
           input = { ...input, source: prepareIssueMaintenanceSource(input.source, maintenanceScope) };
         }
@@ -906,7 +906,7 @@ export function SignalFlowEditorModal({
   );
 
   const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? formatSignalSourceKindLabel(sourceKind);
-  const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
+  const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId) ?? activeAgents[0];
   const selectedProject = activeProjects.find((p) => p.id === projectId);
   const fieldProps: AutomationFieldsProps = {
     source: pluginSource, setSource: source => { setInspectedFields([]); setPluginSource(source); }, endpoints, setManualError,
@@ -924,7 +924,6 @@ export function SignalFlowEditorModal({
     ?? (targetKind === "execute_action" ? tr("直接执行/暂存外部动作", "Execute / Stage External Action") : targetModeOptions[0]!.label);
 
   const advancedCount = [
-    Boolean(ownerAgentId),
     Boolean(projectId),
     Boolean(textPattern.trim() || excludePattern.trim()),
     pollIntervalSec !== 180 || maxConcurrentActive !== 2 || dailyDispatchLimit !== 30 || dedupMode !== "on_change_update_linked",
@@ -1141,43 +1140,23 @@ export function SignalFlowEditorModal({
     </Modal>;
   }
 
-  const noAgent = localProcessing ? tr("请选择伙伴", "Select partner") : tr("自动指派", "Auto-assign");
-  const noProject = localProcessing ? tr("请选择项目", "Select project") : tr("不归属项目", "No project");
+  const noProject = localProcessing ? tr("请选择空间", "Select Space") : tr("不归属空间", "No Space");
   const assignmentFields = (
-    <div className="pp-auto-modal-grid">
-      <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="auto-adv-agent">{tr("负责伙伴", "Assigned Partner")}</label>
-        <CapsuleSelect
-          id="auto-adv-agent"
-          className="pp-onboard-select"
-          variant="compact"
-          selectedLabel={selectedAgent ? selectedAgent.name : noAgent}
-          value={ownerAgentId}
-          onChange={(e) => setOwnerAgentId(e.target.value)}
-        >
-          <option value="">{noAgent}</option>
-          {activeAgents.map((a) => (
-            <option key={a.id} value={a.id}>{a.name}</option>
-          ))}
-        </CapsuleSelect>
-      </div>
-
-      <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属项目", "Project")}</label>
-        <CapsuleSelect
-          id="auto-adv-project"
-          className="pp-onboard-select"
-          variant="compact"
-          selectedLabel={selectedProject ? selectedProject.name : noProject}
-          value={projectId}
-          onChange={(e) => setProjectId(e.target.value)}
-        >
-          <option value="">{noProject}</option>
-          {activeProjects.map((p) => (
-            <option key={p.id} value={p.id}>{p.name}</option>
-          ))}
-        </CapsuleSelect>
-      </div>
+    <div className="pp-onboard-field">
+      <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属空间", "Space")}</label>
+      <CapsuleSelect
+        id="auto-adv-project"
+        className="pp-onboard-select"
+        variant="compact"
+        selectedLabel={selectedProject ? selectedProject.name : noProject}
+        value={projectId}
+        onChange={(e) => setProjectId(e.target.value)}
+      >
+        <option value="">{noProject}</option>
+        {activeProjects.map((p) => (
+          <option key={p.id} value={p.id}>{p.name}</option>
+        ))}
+      </CapsuleSelect>
     </div>
   );
 
@@ -1631,8 +1610,7 @@ export function SignalFlowEditorModal({
                 {sourceKind === "micro_tool"
                   ? tr("请核对本机小工具和参数。预检会运行脚本，此处只保存配置。", "Review the local tool and inputs. Preview would execute code, so only setup is available.")
                   : tr("先只读预检，不建任务、不回写。保存后仍需手动开启。", "Preview without creating tasks or writing back. Enable manually after saving.")}
-                {binding.needsProject && !selectedProject && tr(" 请在更多设置中选择项目。", " Choose a project under More Settings.")}
-                {binding.needsAgent && !selectedAgent && tr(" 请在更多设置中选择伙伴。", " Choose a partner under More Settings.")}
+                {binding.needsProject && !selectedProject && tr(" 请在更多设置中选择空间。", " Choose a Space under More Settings.")}
               </div>
             )}
             {binding && !manualError && preview}

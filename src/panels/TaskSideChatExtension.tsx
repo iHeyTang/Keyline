@@ -966,50 +966,10 @@ function TaskSideChatTabPane({
         <div className="pp-sidechat-bar-left" onClick={(e) => e.stopPropagation()}>
           {selectedAgent && (
             <div className="pp-sidechat-popover-anchor">
-              <button
-                type="button"
-                className="pp-sidechat-partner-btn"
-                aria-expanded={partnerMenuOpen}
-                onClick={() => {
-                  setHistoryMenuOpen(false);
-                  setPartnerMenuOpen((v) => !v);
-                }}
-              >
+              <span className="pp-sidechat-partner-btn" aria-label={selectedAgent.name}>
                 <PartnerAvatar agent={selectedAgent} size="xs" animated={false} />
                 <span className="pp-sidechat-partner-name">{selectedAgent.name}</span>
-                <ChevronDownMiniGlyph />
-              </button>
-              {partnerMenuOpen && (
-                <div className="pp-sidechat-popover" role="menu" aria-label={tr("切换侧边聊天伙伴", "Switch side chat partner")}>
-                  <div className="pp-sidechat-popover-head">{tr("选择对话伙伴", "Choose partner")}</div>
-                  <div className="pp-sidechat-popover-list">
-                    {activeAgents.map((agent) => {
-                      const isCurrent = agent.id === selectedAgent.id;
-                      const isOwner = agent.id === ownerAgentId;
-                      return (
-                        <button
-                          key={agent.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isCurrent}
-                          className="pp-sidechat-popover-item"
-                          data-active={isCurrent || undefined}
-                          onClick={() => { void handleSelectPartner(agent); }}
-                        >
-                          <PartnerAvatar agent={agent} size="xs" animated={false} />
-                          <span className="pp-sidechat-popover-copy">
-                            <strong>{agent.name}</strong>
-                            <small>{agent.description || tr("伙伴", "Partner")}</small>
-                          </span>
-                          {isOwner && (
-                            <span className="pp-sidechat-owner-tag">{tr("主任务", "Owner")}</span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              </span>
             </div>
           )}
 

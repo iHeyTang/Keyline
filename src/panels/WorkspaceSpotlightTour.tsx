@@ -51,11 +51,11 @@ export function WorkspaceSpotlightTour({
     {
       id: "partners",
       targetSelector: '[data-tour-target="partners"]',
-      tag: tr("核心 1 / 4 · 伙伴", "Core 1 / 4 · Partners"),
-      title: tr("各司其职的专属 AI 伙伴", "Dedicated AI Partners"),
+      tag: tr("核心 1 / 4 · 我的伙伴", "Core 1 / 4 · My Partner"),
+      title: tr("随时响应的专属 AI 伙伴", "Your Dedicated AI Partner"),
       body: tr(
-        "平时有事直接找伙伴聊。除了第一位默认搭档，你还可以按岗位新建多位伙伴，各自配置不同的执行引擎、技能与飞书/微信渠道。",
-        "Chat directly with your Partners anytime. Add more specialists by role—each with their own runtime, skills, and external messaging channels.",
+        "平时有事直接发任务或对话，你的专属伙伴会记住长期偏好与上下文，并在「设置 → 我的伙伴」里随时调整形象、指令、技能与外部消息通道。",
+        "Dispatch tasks or chat anytime. Your dedicated Partner remembers your preferences and context—customize appearance, persona, skills, and channels in Settings → My Partner.",
       ),
     },
     {
@@ -64,18 +64,18 @@ export function WorkspaceSpotlightTour({
       tag: tr("核心 2 / 4 · 任务", "Core 2 / 4 · Tasks"),
       title: tr("复杂事项交给后台追踪交付", "Tracked Background Tasks"),
       body: tr(
-        "需要多步执行、产出文件、多位伙伴协作，或涉及关键步骤等你审批的复杂事项，放到「任务」里推进，过程和结果一目了然。",
-        "Move multi-step work, deliverables, multi-partner collaboration, and approval gates into Tasks so progress stays traceable.",
+        "需要多步执行、产出文件、跨引擎复核，或涉及关键步骤等你审批的复杂事项，放到「任务」里推进，过程和结果一目了然。",
+        "Move multi-step work, deliverables, cross-engine verification, and approval gates into Tasks so progress stays traceable.",
       ),
     },
     {
       id: "projects",
       targetSelector: '[data-tour-target="projects"]',
-      tag: tr("核心 3 / 4 · 项目", "Core 3 / 4 · Projects"),
-      title: tr("记住长期上下文的独立空间", "Long-Lived Project Spaces"),
+      tag: tr("核心 3 / 4 · 空间", "Core 3 / 4 · Spaces"),
+      title: tr("记住长期上下文的独立空间", "Long-Lived Spaces"),
       body: tr(
-        "围绕长期事情建一个项目，绑定本地目录并沉淀资料库 Wiki 与规范。归属同一项目的伙伴和任务会自动共享这些背景，不用每次重复交代。",
-        "Create a Project for ongoing work with its own folder, AGENTS.md, and Wiki—Partners and tasks inside share that context automatically.",
+        "围绕长期业务或例行工作建一个空间，绑定本地目录或只读关联其他空间与外部消息，沉淀资料库 Wiki 与规范，任务会自动共享背景，不用每次重复交代。",
+        "Create a Space for ongoing work with its own folder, Wiki, and read-only links to peer Spaces or External Channels—tasks inside share that context automatically.",
       ),
     },
     {

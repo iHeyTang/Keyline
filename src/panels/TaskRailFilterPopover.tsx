@@ -297,43 +297,8 @@ export function TaskRailFilterPopover({
               </div>
             )}
 
-            {activeAgents.length > 0 && (
-              <div className="pp-task-filter-section" data-divided={hasAnyProjects || undefined}>
-                <div className="pp-task-filter-section-label">{tr("伙伴", "Partners")}</div>
-                <button
-                  type="button"
-                  className="pp-task-filter-item"
-                  role="menuitemradio"
-                  aria-checked={agentFilter === "all"}
-                  data-active={agentFilter === "all" || undefined}
-                  onClick={() => onAgentFilterChange("all")}
-                >
-                  <span className="pp-task-filter-label">{tr("全部伙伴", "All Partners")}</span>
-                  {agentFilter === "all" && <CheckMark />}
-                </button>
-                {activeAgents.map((ag) => {
-                  const isSelected = agentFilter === ag.id;
-                  return (
-                    <button
-                      key={ag.id}
-                      type="button"
-                      className="pp-task-filter-item"
-                      role="menuitemradio"
-                      aria-checked={isSelected}
-                      data-active={isSelected || undefined}
-                      onClick={() => onAgentFilterChange(toggleTaskRailFilterValue(agentFilter, ag.id))}
-                    >
-                      <PartnerAvatar agent={ag} size="xs" />
-                      <span className="pp-task-filter-label" title={ag.name}>{ag.name}</span>
-                      {isSelected && <CheckMark />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
             {onSourceFilterChange && (
-              <div className="pp-task-filter-section" data-divided={(hasAnyProjects || activeAgents.length > 0) || undefined}>
+              <div className="pp-task-filter-section" data-divided={hasAnyProjects || undefined}>
                 <div className="pp-task-filter-section-label">{tr("来源", "Source")}</div>
                 {([
                   { value: "all", label: tr("全部来源", "All Sources") },

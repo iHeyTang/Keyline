@@ -762,7 +762,16 @@ export class BackgroundStore {
     if (!resolvedRootTaskId && taskKind === "matter") {
       resolvedRootTaskId = id;
     }
-    const effectiveAssignee = assigneeAgentId ?? defaultAssignee;
+    let effectiveAssignee = assigneeAgentId ?? null;
+    if (!effectiveAssignee && defaultAssignee !== null) {
+      const orgPrimary = resolvedOrgId
+        ? (this.db.prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1").get(resolvedOrgId) as { id: string } | undefined)?.id
+        : undefined;
+      const anyPrimary = !resolvedOrgId
+        ? (this.db.prepare("SELECT id FROM agents WHERE archived = 0 ORDER BY (id = ?) DESC, created_at ASC LIMIT 1").get(DEFAULT_AGENT_ID) as { id: string } | undefined)?.id
+        : undefined;
+      effectiveAssignee = orgPrimary ?? anyPrimary ?? defaultAssignee;
+    }
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
     const defaultDisposition: MatterDisposition = (
       matterPhase === "completed" || matterPhase === "stopped" || matterPhase === "needs_boss" || matterPhase === "interrupted"

@@ -1045,10 +1045,6 @@ export function AutomationCenterView({
                     <Button variant="glass" size="small" onClick={onClearSearch}>
                       {tr("清空搜索", "Clear Search")}
                     </Button>
-                  ) : activeFilterAgent ? (
-                    <Button variant="glass" size="small" onClick={onClearAgentFilter}>
-                      {tr("查看全部伙伴", "View All Partners")}
-                    </Button>
                   ) : null}
                 </div>
               </div>
@@ -1171,13 +1167,6 @@ export function AutomationCenterView({
                 <span>{tr("没有找到包含「{query}」的自动化规则。", 'No automation rules matching "{query}".', { query: normalizedQuery })}</span>
                 <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearSearch}>
                   {tr("清空搜索", "Clear Search")}
-                </button>
-              </>
-            ) : activeFilterAgent ? (
-              <>
-                <span>{tr("「{name}」暂无自动化规则。", 'No automation rules for "{name}" yet.', { name: activeFilterAgent.name })}</span>
-                <button type="button" className="pp-text-link pp-empty-note-action" onClick={onClearAgentFilter}>
-                  {tr("查看全部伙伴", "View All Partners")}
                 </button>
               </>
             ) : null}

@@ -143,8 +143,7 @@ import { useTaskProjectDrag } from "./useTaskProjectDrag";
 import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-model";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { isKeylineRuntime, providerDisplayLabel } from "./runtime-provider-picker";
-import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
-import { shouldStartPartnerCreation, newestPartnerTask } from "./partner-creation-navigation";
+import { newestPartnerTask } from "./partner-creation-navigation";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
@@ -2452,20 +2451,10 @@ export function AgentWorkspaceWindow({
         ? singleTurnRuntimeOverride.providerId
         : undefined;
     try {
-      const creatingPartner = shouldStartPartnerCreation(payload);
       const [attachments, message] = await Promise.all([
         encodeDraftAttachments(payload.attachments),
-        prepare && !creatingPartner ? prepare(text) : text,
+        prepare ? prepare(text) : text,
       ]);
-      if (creatingPartner) {
-        const created = await workspaceRpc<MatterSummary>("matter_create", {
-          text, orgId: activeOrgId, channelId: targetChannelId, replyFormat: "partner_creation",
-          requestId: payload.requestId || crypto.randomUUID(),
-          ...(primaryAgent?.id ? { ownerAgentId: primaryAgent.id } : {}),
-        });
-        await focusCreatedMatterRef.current(created);
-        return true;
-      }
       await invoke("agent_send", {
         request: {
           requestId: payload.requestId || crypto.randomUUID(),
@@ -5957,8 +5946,6 @@ export function AgentWorkspaceWindow({
       const defaultChiefId = chiefAgent?.id ?? secretaryAgent?.id;
       const effectiveOwnerAgentId = hasLeadingMention ? undefined : defaultChiefId;
       const created = await workspaceRpc<MatterSummary>("matter_create", {
-        ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
-          ? { replyFormat: "partner_creation" } : {}),
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         ...(matterProjectId ? { projectId: matterProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
@@ -7544,9 +7531,6 @@ export function AgentWorkspaceWindow({
     schedIssues.unshift({ target: "sched-text", message: tr("填写执行内容或选择小工具", "Enter instructions or choose a tool") });
   }
   if (schedModel && !scheduleTimeValid()) schedIssues.unshift({ target: !schedTiming.timeOfDay ? "sched-time" : "sched-date", message: scheduleTimeHint });
-  if (schedText.trim() && !selectedSchedAgent && (schedAgentId || editingSchedule?.setupRequired?.includes("agent"))) {
-    schedIssues.push({ target: "sched-agent", message: tr("请选择负责伙伴", "Choose a Partner") });
-  }
   if (schedProjectId && (!selectedSchedProject || selectedSchedProject.archived)) {
     schedIssues.push({ target: "sched-project", message: tr("原项目不可用，请重新选择", "Reselect the unavailable project") });
   }
@@ -10091,7 +10075,7 @@ export function AgentWorkspaceWindow({
               returnOrgId={activeOrgId ?? undefined}
               currentAgentId={primaryAgent?.id}
               browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
-              mentionAgents={activeAgents}
+              mentionAgents={[]}
               mentionPartnerMap={agentsById}
               slashCommands={SUGGESTED_SLASH_COMMANDS}
               playbooks={agentPlaybooks}
@@ -10446,7 +10430,7 @@ export function AgentWorkspaceWindow({
             composer={taskComposerRef}
             draftStore={taskDraftStore}
             workbenchContext={newTaskContext.menu}
-            mentionAgents={activeAgents}
+            mentionAgents={[]}
             mentionPartnerMap={agentsById}
             slashCommands={taskSlashCommands}
             availableSkills={taskComposerSkills}
@@ -10459,7 +10443,7 @@ export function AgentWorkspaceWindow({
             label={taskModalIntent === "micro_tool" ? tr("小工具需求", "Micro-Tool Spec") : tr("任务内容", "Task Details")}
             placeholder={taskModalIntent === "micro_tool"
               ? tr("描述你想做的本地小工具（可附样例文件或截图），伙伴会开发、测试并直接放进「工具」…", "Describe the local Micro-Tool you want (attach samples or screenshots). Your Partner will build, test, and add it directly to Tools…")
-              : tr("直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用伙伴、文件与技能…", "Describe the task, background, or deliverables. Type / or @ to reference partners, files, and skills…")}
+              : tr("直接写下要推进的事、背景或交付要求，输入 / 或 @ 引用空间、文件与技能…", "Describe the task, background, or deliverables. Type / or @ to reference Spaces, files, and skills…")}
             pending={submittingTask}
             available={Boolean(bundle && activeAgents.length > 0 && !submittingTask)}
             showStop={false}
@@ -10790,44 +10774,25 @@ export function AgentWorkspaceWindow({
 
                 {schedShowMore && (
                   <div className="pp-project-advanced-body">
-                    <div className={activeProjects.length > 0 || selectedSchedProject ? "pp-auto-modal-grid" : undefined}>
+                    {(activeProjects.length > 0 || schedProjectId) && (
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="sched-agent">{tr("负责伙伴", "Assigned Partner")}</label>
+                        <label className="pp-onboard-label" htmlFor="sched-project">{tr("所属空间", "Space")}</label>
                         <CapsuleSelect
-                          id="sched-agent"
+                          id="sched-project"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedSchedAgent?.name ?? tr("请选择伙伴", "Select a Partner")}
-                          value={schedAgentId}
-                          onChange={(e) => setSchedAgentId(e.target.value)}
+                          selectedLabel={selectedSchedProject?.name ?? (schedProjectId ? tr("空间不可用", "Space unavailable") : tr("不归属空间", "No Space"))}
+                          value={schedProjectId}
+                          onChange={(e) => setSchedProjectId(e.target.value)}
                         >
-                          {!selectedSchedAgent && <option value={schedAgentId} disabled>{tr("请选择伙伴", "Select a Partner")}</option>}
-                          {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
-                            <option key={a.id} value={a.id}>{a.name}</option>
+                          <option value="">{tr("不归属空间", "No Space")}</option>
+                          {schedProjectId && !selectedSchedProject && <option disabled value={schedProjectId}>{tr("空间不可用", "Space unavailable")}</option>}
+                          {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
+                            <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                           ))}
                         </CapsuleSelect>
                       </div>
-
-                      {(activeProjects.length > 0 || schedProjectId) && (
-                        <div className="pp-onboard-field">
-                          <label className="pp-onboard-label" htmlFor="sched-project">{tr("所属项目", "Project")}</label>
-                          <CapsuleSelect
-                            id="sched-project"
-                            className="pp-onboard-select"
-                            variant="compact"
-                            selectedLabel={selectedSchedProject?.name ?? (schedProjectId ? tr("项目不可用", "Project unavailable") : tr("不归属项目", "No project"))}
-                            value={schedProjectId}
-                            onChange={(e) => setSchedProjectId(e.target.value)}
-                          >
-                            <option value="">{tr("不归属项目", "No project")}</option>
-                            {schedProjectId && !selectedSchedProject && <option disabled value={schedProjectId}>{tr("项目不可用", "Project unavailable")}</option>}
-                            {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
-                              <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
-                            ))}
-                          </CapsuleSelect>
-                        </div>
-                      )}
-                    </div>
+                    )}
 
                     {!schedDestinations.length && !schedNotifyBindingId && editingSchedule?.setupRequired?.includes("notification") && (
                       <small className="pp-sched-state">{tr("当前没有可用的推送连接，结果将仅保留在工作台。", "No push connection is available. Results stay in your workspace.")}</small>
@@ -11096,21 +11061,6 @@ export function AgentWorkspaceWindow({
                           placeholder={tr("留空按文件夹自动命名", "Leave blank to name after folder")}
                           onChange={(e) => setWatchTitle(e.target.value)}
                         />
-                      </div>
-                      <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="watch-agent">{tr("负责伙伴", "Assigned Partner")}</label>
-                        <CapsuleSelect
-                          id="watch-agent"
-                          className="pp-onboard-select"
-                          variant="compact"
-                          selectedLabel={selectedWatchAgent ? selectedWatchAgent.name : tr("自动指派", "Auto-assign")}
-                          value={watchAgentId}
-                          onChange={(e) => setWatchAgentId(e.target.value)}
-                        >
-                          {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
-                            <option key={a.id} value={a.id}>{a.name}</option>
-                          ))}
-                        </CapsuleSelect>
                       </div>
                     </div>
 
@@ -11441,23 +11391,6 @@ export function AgentWorkspaceWindow({
         />
       )}
 
-      <QuickCreatePartnerModal
-        open={modal === "create-partner"}
-        onClose={() => setModal(null)}
-        onOpenDetailedConfig={() => {
-          if (!needsFirstAgent) openPartnerCreateConfig();
-        }}
-        onStart={async (brief, requestId) => {
-          // Onboarding has no agent yet. All workspaces with an assignee dispatch ordinary tasks.
-          const created = needsFirstAgent
-            ? await workspaceRpc<MatterSummary>("partner_creation_start", { brief, orgId: activeOrgId, requestId })
-            : await workspaceRpc<MatterSummary>("matter_create", {
-              text: brief, orgId: activeOrgId, requestId, replyFormat: "partner_creation",
-            });
-          void focusCreatedMatter(created);
-        }}
-      />
-
       <QuickStartGuideModal
         open={guideModalTab !== null}
         activeTab={guideModalTab ?? "concepts"}
@@ -11704,7 +11637,7 @@ export function AgentWorkspaceWindow({
           }}
         >
           <div className="pp-confirm-modal-body">
-            <p>{pendingToolMerge.historySource ? tr("保留原来的文字和附件，追加本次选中的内容。请在发送前核对。","Keep the original draft and append the selected content. Review before sending.") : tr("将保留原来的文字和附件，追加工具结果，并沿用本次选择的伙伴和项目。请在派发前核对全部内容。", "Keep existing text and attachments, append this result and use the partner and project selected in the tool. Review everything before dispatch.")}</p>
+            <p>{pendingToolMerge.historySource ? tr("保留原来的文字和附件，追加本次选中的内容。请在发送前核对。","Keep the original draft and append the selected content. Review before sending.") : tr("将保留原来的文字和附件，追加工具结果，并沿用本次选择的空间。请在派发前核对全部内容。", "Keep existing text and attachments, append this result and use the Space selected in the tool. Review everything before dispatch.")}</p>
           </div>
         </ConfirmModal>
       )}

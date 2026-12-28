@@ -2673,7 +2673,7 @@ export function MobileMatterDetail({
                             {sub.title}
                           </span>
                           <span className="m-cell-sub">
-                            {subAgent?.name ?? tr("协作伙伴", "Collaborator")}
+                            {subAgent?.name ?? tr("伙伴", "Partner")}
                             {sub.error ? ` · ${sub.error}` : ""}
                           </span>
                         </div>

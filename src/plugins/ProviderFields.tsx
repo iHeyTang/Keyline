@@ -132,7 +132,7 @@ export function accountFields(entry:ProviderEntry,spec:ProviderEndpoint) {
     const {tr:t}=useI18n();
     const count=countOf(item);
     return <>
-      {spec.shareBridge && <span className="pp-conn-live-stat">· {t("全部伙伴可用（桥接工具）","Available to all Partners (Bridge Tool)")}</span>}
+      {spec.shareBridge && <span className="pp-conn-live-stat">· {t("我的伙伴可用（桥接工具）","Available to your Partner (Bridge Tool)")}</span>}
       {spec.stats && count>0 && <span className="pp-conn-live-stat">· {message(spec.stats,t,{count})}</span>}
     </>;
   }

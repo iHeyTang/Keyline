@@ -800,10 +800,10 @@ export async function handleWorkspaceMcpTool(
           throw new Error("请提供定时任务的执行内容（text）、绑定小工具（toolId）或快捷指令（playbookId）。");
         }
 
-        const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
-          ? args.targetAgentId.trim()
-          : grant.agentId;
-        ws.getAgent(targetAgentId);
+        const targetAgentId = ws.resolveAgent(
+          typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? args.targetAgentId.trim() : grant.agentId,
+          grant.agent.orgId,
+        ).id;
 
         const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
         const projectId = typeof args.projectId === "string" && args.projectId.trim()
@@ -915,10 +915,10 @@ export async function handleWorkspaceMcpTool(
               .map((v) => v.trim().toLowerCase())
               .slice(0, 24)
           : [];
-        const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
-          ? args.targetAgentId.trim()
-          : grant.agentId;
-        ws.getAgent(targetAgentId);
+        const targetAgentId = ws.resolveAgent(
+          typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? args.targetAgentId.trim() : grant.agentId,
+          grant.agent.orgId,
+        ).id;
         const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
         const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
         if (projectId && !ws.findProject(projectId)) {
@@ -1022,9 +1022,8 @@ export async function handleWorkspaceMcpTool(
           if (matchedTool) extensionId = matchedTool.id;
         }
         const agentId = typeof args.agentId === "string" && args.agentId.trim()
-          ? args.agentId.trim()
-          : (kind === "agent_prompt" ? grant.agentId : undefined);
-        if (agentId) ws.getAgent(agentId);
+          ? ws.resolveAgent(args.agentId.trim(), grant.agent.orgId).id
+          : (kind === "agent_prompt" ? ws.resolveAgent(grant.agentId, grant.agent.orgId).id : undefined);
 
         const defaultMode = args.defaultMode === "chat" || args.defaultMode === "task"
           ? args.defaultMode as QuickActionRunMode
@@ -1115,9 +1114,8 @@ export async function handleWorkspaceMcpTool(
           ? resolveGrantPath(grant, args.wikiDir)
           : undefined;
         const defaultAgentId = typeof args.defaultAgentId === "string" && args.defaultAgentId.trim()
-          ? args.defaultAgentId.trim()
+          ? ws.findResolvedAgent(args.defaultAgentId.trim(), grant.agent.orgId)?.id
           : undefined;
-        if (defaultAgentId) ws.getAgent(defaultAgentId);
         const contextUrls = Array.isArray(args.contextUrls)
           ? args.contextUrls.filter((v): v is string => typeof v === "string")
           : undefined;
@@ -2218,10 +2216,10 @@ export async function handleWorkspaceMcpTool(
           resolvedToolId = tool.id;
         }
 
-        const targetAgentId = typeof args.targetAgentId === "string" && args.targetAgentId.trim()
-          ? args.targetAgentId.trim()
-          : grant.agentId;
-        ws.getAgent(targetAgentId);
+        const targetAgentId = ws.resolveAgent(
+          typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? args.targetAgentId.trim() : grant.agentId,
+          grant.agent.orgId,
+        ).id;
 
         const rawHeaders = args.headers && typeof args.headers === "object" && !Array.isArray(args.headers)
           ? Object.fromEntries(

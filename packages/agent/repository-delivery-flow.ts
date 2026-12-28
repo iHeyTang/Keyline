@@ -292,7 +292,7 @@ export class RepositoryDeliveryFlow {
         !flow.effectPolicy.stagedActionTemplates?.length,
       "请固定项目、负责伙伴与单条任务，保留其他写操作审批。",
     );
-    const agent = this.store.workspace.findAgent(target.ownerAgentId);
+    const agent = this.store.workspace.findResolvedAgent(target.ownerAgentId, orgId);
     const project = this.store.workspace.findProject(projectId);
     check(
       agent &&

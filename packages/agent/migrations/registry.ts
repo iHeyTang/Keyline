@@ -5,6 +5,7 @@ import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
 import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migration.ts";
+import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
 
@@ -541,6 +542,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     mode: "fk_off_rebuild",
     up({ db, now }) {
       migrateToSinglePartnerAndSpaces(db, now);
+    },
+  },
+  {
+    version: 33,
+    name: "0033_repair_dangling_partner_refs",
+    mode: "fk_off_rebuild",
+    up({ db, now }) {
+      repairDanglingPartnerRefs(db, now);
     },
   },
 ];

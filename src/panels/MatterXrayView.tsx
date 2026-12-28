@@ -3720,29 +3720,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {tr("重试", "Retry")}
                       </Button>
                     )}
-                    {sub.status !== "running" && activePartnerChoices.length > 1 && (() => {
-                      const currentAssignee = activePartnerChoices.find((ag) => ag.id === sub.assigneeAgentId);
-                      return (
-                        <CapsuleSelect
-                          variant="compact"
-                          aria-label={tr("改派伙伴", "Reassign partner")}
-                          disabled={subtaskActionBusy === sub.id}
-                          selectedLabel={currentAssignee
-                            ? tr("改派：{name}", "Reassign: {name}", { name: currentAssignee.name })
-                            : tr("改派伙伴", "Reassign partner")}
-                          value={sub.assigneeAgentId ?? ""}
-                          onChange={(e) => {
-                            if (e.target.value && e.target.value !== sub.assigneeAgentId) {
-                              void handleReassignSubtask(sub.id, e.target.value);
-                            }
-                          }}
-                        >
-                          {activePartnerChoices.map((ag) => (
-                            <option key={ag.id} value={ag.id}>{ag.name}</option>
-                          ))}
-                        </CapsuleSelect>
-                      );
-                    })()}
                     {sub.status !== "running" && (
                       <Button
                         variant="text"
@@ -5505,7 +5482,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               />
             </div>
           ) : undefined}
-          mentionAgents={activeMentionAgents}
+          mentionAgents={[]}
           mentionPartnerMap={agentsById}
           slashCommands={matterSlashCommands}
           playbooks={playbooks}
@@ -5901,12 +5878,6 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             })()}
           </span>
-          <MatterGroupMembersButton
-            roster={groupRoster}
-            disabled={instructing}
-            onMentionPartner={(partner) => handleSummonPartner(partner)}
-            onStopTask={(taskId) => { void handleStopTask(taskId); }}
-          />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
               {formatDurationMs(rootRunSummary.durationMs)}
@@ -6224,22 +6195,12 @@ export const MatterXrayView = memo(function MatterXrayView({
         badge={(() => {
           const hasAnyInlineBadge = Boolean(
             headerLayout.showStatusPill
-            || (headerLayout.showMembers && groupRoster.members.length > 0)
             || (headerLayout.showLedgerChip && ledgerStats.headerChipLabel),
           );
           if (!hasAnyInlineBadge) return undefined;
           return (
             <>
               {headerLayout.showStatusPill && statusPill}
-              {headerLayout.showMembers && (
-                <MatterGroupMembersButton
-                  roster={groupRoster}
-                  compact={headerLayout.compactMembers}
-                  disabled={instructing}
-                  onMentionPartner={(partner) => handleSummonPartner(partner)}
-                  onStopTask={(taskId) => { void handleStopTask(taskId); }}
-                />
-              )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
                 const chipTargetSection = ledgerStats.headerChipSection;
                 const chipTooltip = workingLedger?.scopeDrift

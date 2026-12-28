@@ -80,7 +80,7 @@ export function FirstChatStarters({
       kind: "partner" as const,
       tag: tr("伙伴 · 直接对话", "Partner · Chat"),
       title: tr("先整理一段会议记录", "Organize sample meeting notes"),
-      desc: tr("当前伙伴立刻帮你梳理；以后可按岗位添更多伙伴", "Start right here; add specialist Partners anytime"),
+      desc: tr("你的专属伙伴立刻帮你梳理，记住偏好并持续沉淀上下文", "Your dedicated Partner organizes this right away and remembers your context"),
       onClick: () => onPrefill(meetingPrompt),
     },
     {

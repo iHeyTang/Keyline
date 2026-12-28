@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { migrateToSinglePartnerAndSpaces } from "./migrations/single-partner-spaces-migration.ts";
+import { repairDanglingPartnerRefs } from "./migrations/repair-dangling-partner-refs.ts";
+import { TeamOrchestrator } from "./orchestrator.ts";
 import { LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/types.ts";
 import {
   checkCrossSpaceWriteGuard,
@@ -21,7 +23,7 @@ test("fresh v32 database enforces single active partner per org and supports pee
   const dir = makeTempDir();
   const store = new AgentStore(dir);
   try {
-    assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 32);
+    assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 33);
     const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({ name: "本机工作区" });
     assert.ok(org);
 
@@ -490,4 +492,90 @@ test("peer Space <-> External Channel linking, @mentions, trustScope boundaries,
     allSpaces,
   });
   assert.equal(allowedOwn.allowed, true);
+});
+
+test("v33 migration and runtime resolution heal dangling partner references on historical conversations", () => {
+  const dir = makeTempDir();
+  const dbPath = join(dir, "agent.sqlite");
+  let store = new AgentStore(dir);
+  try {
+    const org = store.workspace.upsertOrganization({ name: "研发工作区", activate: true });
+    const primary = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "唯一主伙伴",
+      description: "当前工作区唯一伙伴",
+    });
+    const ch = store.workspace.createChannel({
+      orgId: org.id,
+      kind: "direct",
+      title: "历史对话",
+      primaryAgentId: primary.id,
+    });
+    const matter = store.createBackgroundTask({
+      orgId: org.id,
+      requestId: "legacy-matter:1",
+      title: "历史任务对话",
+      text: "帮我继续推进这个历史任务",
+      channelId: ch.id,
+      assigneeAgentId: primary.id,
+    });
+    store.close();
+
+    // Simulate a v32 DB where historical conversations still reference a deleted/retired partner ID
+    // (or removed agent:general / system:partner-creation) and rewind user_version to 32.
+    const rawDb = new DatabaseSync(dbPath);
+    try {
+      rawDb.exec("PRAGMA foreign_keys = OFF;");
+      rawDb.prepare("DELETE FROM agents WHERE id = 'agent:general'").run();
+      rawDb.prepare("UPDATE background_tasks SET assignee_agent_id = 'agent:deleted-specialist' WHERE id = ?").run(matter.id);
+      rawDb.prepare("UPDATE channels SET primary_agent_id = 'agent:deleted-specialist' WHERE id = ?").run(ch.id);
+      rawDb.prepare("DELETE FROM schema_migrations WHERE version = 33").run();
+      rawDb.exec("PRAGMA user_version = 32;");
+    } finally {
+      rawDb.close();
+    }
+
+    // Reopening AgentStore runs v33 repair migration and passes FK checks
+    store = new AgentStore(dir);
+    assert.equal(store.workspace.getChannel(ch.id).primaryAgentId, primary.id);
+    assert.equal(store.background.task(matter.id).assigneeAgentId, primary.id);
+
+    // Even if a stale ID slips in at runtime (e.g. cloud sync/cached UI), runtime resolution heals gracefully
+    // instead of throwing "找不到这个伙伴。"
+    assert.equal(store.workspace.resolveAgent("agent:nonexistent-legacy", org.id).id, primary.id);
+    assert.equal(store.workspace.resolveAgent("agent:general", org.id).id, primary.id);
+
+    // Verify follow-up instruction & mail on historical matter with stale assignee works cleanly
+    const rawDb2 = store.db;
+    rawDb2.exec("PRAGMA foreign_keys = OFF;");
+    rawDb2.prepare("UPDATE background_tasks SET assignee_agent_id = 'system:partner-creation' WHERE id = ?").run(matter.id);
+    rawDb2.exec("PRAGMA foreign_keys = ON;");
+
+    const summary = store.getMatterXray(matter.id).matter;
+    assert.equal(summary.ownerAgentId, primary.id);
+
+    const orch = new TeamOrchestrator(store, {
+      onStateChange: () => {},
+      scheduleTick: () => {},
+    });
+    const xray = orch.instructMatter(matter.id, "继续补充第二步", [], { deferTick: true });
+    assert.equal(xray.matter.ownerAgentId, primary.id);
+
+    // Creating a new channel / side chat with a stale primaryAgentId resolves to the org's active partner
+    const sideChat = store.workspace.createChannel({
+      orgId: org.id,
+      parentTaskId: matter.id,
+      kind: "direct",
+      title: "历史任务侧栏对话",
+      primaryAgentId: "agent:deleted-specialist",
+    });
+    assert.equal(sideChat.primaryAgentId, primary.id);
+
+    // Direct repairDanglingPartnerRefs is idempotent
+    repairDanglingPartnerRefs(store.db, Date.now());
+    assert.equal(store.workspace.getChannel(ch.id).primaryAgentId, primary.id);
+  } finally {
+    try { store.close(); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

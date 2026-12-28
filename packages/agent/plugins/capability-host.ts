@@ -891,22 +891,21 @@ export class CapabilityHost {
         return snapshot;
       }
       case "plugin_capability_dismiss_reminders": {
-        const slug = id(args.slug), agentId = id(args.agentId);
-        this.deps.store.workspace.getAgent(agentId);
+        const slug = id(args.slug);
+        const agentId = this.deps.store.workspace.resolveAgent(id(args.agentId)).id;
         this.runtime.dismissPendingActions(slug,agentId);
         return {ok:true};
       }
       case "plugin_capability_skill": {
-        const slug = id(args.slug), agentId = id(args.agentId), skillId = id(args.skillId);
-        this.deps.store.workspace.getAgent(agentId);
+        const slug = id(args.slug), skillId = id(args.skillId);
+        const agentId = this.deps.store.workspace.resolveAgent(id(args.agentId)).id;
         check(typeof args.enabled === "boolean" && this.sources(slug).some(s=>s.id===skillId),"技能不存在或插件已停用");
         const result = this.runtime.setSkillEnabled(slug,skillId,agentId,args.enabled);
         this.mounts.refresh(agentId);
         return result;
       }
       case "plugin_capability_grant": {
-        const agentId = id(args.agentId);
-        this.deps.store.workspace.getAgent(agentId);
+        const agentId = this.deps.store.workspace.resolveAgent(id(args.agentId)).id;
         const result = this.runtime.grant({
           slug:id(args.slug),endpointId:id(args.endpointId),actionId:id(args.actionId),agentId,
           projectId:text(args.projectId),resourceId:text(args.resourceId),
@@ -1043,19 +1042,20 @@ export class CapabilityHost {
 
   async invokeCli(args:CapabilityInput) {
     const s = scope(args);
-    const agent = this.deps.store.workspace.getAgent(id(s.agentId));
     const channel = this.deps.store.workspace.getChannel(id(s.channelId));
-    check(channel.primaryAgentId === agent.id && this.safeScope(s),"请使用已绑定的本机伙伴会话");
+    const agent = this.deps.store.workspace.resolveAgent(id(s.agentId), channel.orgId);
+    const effectiveScope = agent.id === s.agentId ? s : { ...s, agentId: agent.id };
+    check((channel.primaryAgentId === agent.id || !this.deps.store.workspace.findAgent(channel.primaryAgentId ?? "")) && this.safeScope(effectiveScope),"请使用已绑定的本机伙伴会话");
     if (typeof args.endpointId==="string" && args.endpointId.startsWith("mcp:")) {
-      await this.prepareAgent(s,agent.executionSafetyMode==="readonly");
+      await this.prepareAgent(effectiveScope,agent.executionSafetyMode==="readonly");
     }
-    const tool = this.listTools(s).find(t => t.target.slug === args.slug && t.target.actionId === args.actionId &&
+    const tool = this.listTools(effectiveScope).find(t => t.target.slug === args.slug && t.target.actionId === args.actionId &&
       t.target.endpointId === args.endpointId);
     check(tool && isRecord(args.input) && (agent.executionSafetyMode !== "readonly" || tool.tool.riskLevel === "read"),"CLI 请求未授权");
     if (tool.target.actionId===remoteResultId) {
-      return this.runtime.remoteResult(id(args.input.id),s,tool.target.slug,tool.target.endpointId);
+      return this.runtime.remoteResult(id(args.input.id),effectiveScope,tool.target.slug,tool.target.endpointId);
     }
-    return this.runtime.invoke(tool.target,args.input,id(args.requestId),s,"cli");
+    return this.runtime.invoke(tool.target,args.input,id(args.requestId),effectiveScope,"cli");
   }
 
   invalidateEndpoint(endpointId:string) {

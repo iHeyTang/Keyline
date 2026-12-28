@@ -1724,8 +1724,8 @@ export class AgentStore {
         const backgroundTask = backgroundTaskId ? this.background.task(backgroundTaskId) : undefined;
         const channelId = request.channelId ?? backgroundTask?.channelId ?? topic?.channelId ?? DEFAULT_CHANNEL_ID;
         const channel = this.workspace.getChannel(channelId);
-        const agentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
-        const agent = this.workspace.getAgent(agentId);
+        const preferredAgentId = request.agentId ?? backgroundTask?.assigneeAgentId ?? channel.primaryAgentId;
+        const agent = this.workspace.resolveAgent(preferredAgentId, channel.orgId ?? backgroundTask?.orgId);
         const provider = this.workspace.findProvider(agent.runtimeProviderId);
         const mentions = Array.isArray(request.mentions)
           ? [...new Set(request.mentions.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim()))]
@@ -2560,9 +2560,12 @@ export class AgentStore {
     batch?: ReturnType<AgentStore["prefetchMatterSummaryBatch"]>,
   ): MatterSummary {
     const enriched = this.withTaskResults(task, preview, omitAttempts);
-    const ownerAgentId = enriched.assigneeAgentId
-      ?? (this.background.taskRequestId(enriched.id)?.startsWith("saved-work:")
-        ? "" : this.workspace.findPrimaryPartner(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
+    const isSavedWork = this.background.taskRequestId(enriched.id)?.startsWith("saved-work:");
+    const resolvedOwner = enriched.assigneeAgentId
+      ? this.workspace.findResolvedAgent(enriched.assigneeAgentId, enriched.orgId)
+      : (isSavedWork ? undefined : this.workspace.findPrimaryPartner(enriched.orgId));
+    const ownerAgentId = resolvedOwner?.id
+      ?? (isSavedWork ? "" : (enriched.assigneeAgentId ?? this.workspace.findPrimaryPartner()?.id ?? DEFAULT_AGENT_ID));
     const pendingDecisionCount = batch
       ? (batch.pendingDecisionCounts.get(task.id) ?? 0)
       : Number((this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
