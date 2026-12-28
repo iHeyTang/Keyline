@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { formatCompactModelLabel, resolveRuntimeInheritance } from "./runtime-inheritance.ts";
+import { selectActiveParallelSubtasks } from "./matter-review-learning.ts";
 
 const PROVIDERS = [
   {
@@ -174,4 +175,44 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(railCss, /\.pp-runtime-trigger\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-runtime-trigger-label\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-composer-leading-group\s*\{[^}]*flex:\s*1 1 0/);
+
+  // QuietParallelSquadCard: no retired squad copy, deduplicated engine icons, centered composer width
+  const cardsSrc = readFileSync(new URL("../panels/MatterReviewAndLearningCards.tsx", import.meta.url), "utf8");
+  const v2Css = readFileSync(new URL("../panels/styles/unified-workstation-v2.css", import.meta.url), "utf8");
+  assert.doesNotMatch(cardsSrc, /专精小队|专精经验/);
+  assert.match(cardsSrc, /后台并行推进中/);
+  assert.match(cardsSrc, /kl-quiet-squad-engine-chip/);
+  assert.match(v2Css, /\.pp-task-thread-composer \.kl-quiet-squad-card/);
+  assert.match(xraySrc, /selectActiveParallelSubtasks/);
+});
+
+test("selectActiveParallelSubtasks hides pinned dock when all subtasks finish and isolates only the active wave", () => {
+  const now = 1_700_000_000_000;
+  const oldCompleted = Array.from({ length: 17 }, (_, i) => ({
+    id: `old-${i}`,
+    status: "completed",
+    parentTaskId: "root",
+    createdAt: now - 600_000 + i * 1_000,
+    finishedAt: now - 500_000 + i * 1_000,
+  }));
+
+  // 1. All 17 historical subtasks finished -> dock MUST disappear completely
+  assert.deepEqual(selectActiveParallelSubtasks(oldCompleted, "root"), []);
+
+  // 2. Only 1 single active subtask (e.g., single handoff) alongside 17 old completed -> do NOT fold into parallel dock
+  const singleActive = [
+    ...oldCompleted,
+    { id: "hop-1", status: "running", parentTaskId: "root", createdAt: now, finishedAt: null },
+  ];
+  assert.deepEqual(selectActiveParallelSubtasks(singleActive, "root"), []);
+
+  // 3. Active parallel wave (2 running + 1 just completed in same wave) alongside 17 old completed -> ONLY the 3 live-wave items
+  const liveWave = [
+    ...oldCompleted,
+    { id: "w-1", status: "completed", parentTaskId: "root", createdAt: now, finishedAt: now + 5_000 },
+    { id: "w-2", status: "running", parentTaskId: "root", createdAt: now + 100, finishedAt: null },
+    { id: "w-3", status: "queued", parentTaskId: "root", createdAt: now + 200, finishedAt: null },
+  ];
+  const selected = selectActiveParallelSubtasks(liveWave, "root");
+  assert.deepEqual(selected.map((s) => s.id), ["w-1", "w-2", "w-3"]);
 });

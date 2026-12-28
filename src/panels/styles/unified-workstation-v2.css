@@ -354,13 +354,32 @@
   color: var(--keyline-text-secondary, #686a70);
 }
 
-/* Quiet Parallel Squad Card */
+/* Active Background Parallel Progress Dock */
 .kl-quiet-squad-card {
   margin: 8px 0 12px;
   border-radius: 12px;
   border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 9%));
   background: var(--pp-surface-subtle, #f7f7f8);
   overflow: hidden;
+  box-sizing: border-box;
+}
+
+.pp-task-thread-composer .kl-quiet-squad-card,
+.pp-task-thread-composer .kl-learning-receipts {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  box-sizing: border-box;
+}
+
+.pp-xray-embedded .pp-task-thread-composer .kl-quiet-squad-card,
+.pp-xray-embedded .pp-task-thread-composer .kl-learning-receipts {
+  max-width: 100%;
+}
+
+.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .kl-quiet-squad-card,
+.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .kl-learning-receipts {
+  max-width: 820px;
 }
 
 .kl-quiet-squad-card[data-running] {
@@ -388,12 +407,39 @@
 .kl-quiet-squad-avatars {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .kl-quiet-squad-avatar-chip {
   display: inline-flex;
-  margin-right: -4px;
   border-radius: 999px;
+}
+
+.kl-quiet-squad-engine-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 8%));
+  background: var(--pp-paper-bg, #fff);
+  flex: none;
+}
+
+.kl-quiet-squad-engine-chip[data-busy] {
+  border-color: color-mix(in srgb, var(--keyline-accent, #007aff) 42%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #007aff) 10%, transparent);
+}
+
+.kl-quiet-squad-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 
 .kl-quiet-squad-copy {
