@@ -199,6 +199,78 @@ test("project status and tooltip follow view receipts independently of other pro
   assert.equal(closed.get("a").tone, "busy");
 });
 
+test("collapsed automation runs never leak into Space sidebar dots or desktop Tasks nav badge", () => {
+  const manualRunning = makeMatter("manual-running", {
+    task: { projectId: "superun" },
+    matterPhase: "running",
+    disposition: "in_progress",
+  });
+  const autoAwaitingApproval = makeMatter("auto-approval", {
+    task: {
+      projectId: "superun",
+      scheduleId: "sched-1",
+      automationSource: { kind: "schedule", ruleId: "sched-1" },
+    },
+    matterPhase: "running",
+    pendingDecisionCount: 1,
+  });
+  const autoNeedsBoss = makeMatter("auto-needs-boss", {
+    task: {
+      projectId: "superun",
+      automationSource: { kind: "signal_flow", ruleId: "flow-1" },
+    },
+    matterPhase: "needs_boss",
+  });
+  const inboxForAuto = {
+    id: "in-auto-1",
+    kind: "decision",
+    status: "pending",
+    title: "自动化待审批",
+    summary: "",
+    rootTaskId: "auto-approval",
+    createdAt: 1000,
+  };
+  const standaloneExternal = {
+    id: "in-ext-1",
+    kind: "decision",
+    status: "pending",
+    title: "外部私聊审批",
+    summary: "",
+    createdAt: 1000,
+  };
+
+  // Space dot only reflects manual/visible tasks in superun (busy blue, NOT ghost yellow warn)
+  const activity = computeProjectNavActivityMap([manualRunning, autoAwaitingApproval, autoNeedsBoss]);
+  assert.equal(activity.get("superun")?.tone, "busy");
+  assert.equal(formatProjectNavStatusSummary(activity.get("superun")), "1 项推进中");
+
+  // Once user explicitly intervenes in an automation run, it promotes into the Space and lights up the dot
+  const promotedActivity = computeProjectNavActivityMap([
+    manualRunning,
+    { ...autoAwaitingApproval, userIntervened: true },
+  ]);
+  assert.equal(promotedActivity.get("superun")?.tone, "warn");
+
+  // Desktop Tasks nav badge excludes collapsed automation runs and their approval inbox items,
+  // while keeping standalone external inbox items and user-intervened runs.
+  const desktopBadge = computeTasksNavBadgeSummary(
+    [manualRunning, autoAwaitingApproval, autoNeedsBoss],
+    [inboxForAuto, standaloneExternal],
+    { excludeCollapsedAutomations: true },
+  );
+  assert.equal(desktopBadge.total, 1);
+  assert.equal(desktopBadge.decisionCount, 1);
+  assert.equal(desktopBadge.externalPendingCount, 1);
+
+  const promotedBadge = computeTasksNavBadgeSummary(
+    [manualRunning, { ...autoAwaitingApproval, userIntervened: true }, autoNeedsBoss],
+    [inboxForAuto, standaloneExternal],
+    { excludeCollapsedAutomations: true },
+  );
+  assert.equal(promotedBadge.total, 2);
+  assert.equal(promotedBadge.decisionCount, 2);
+});
+
 test("sidebar project items use dot slot for live task status instead of project color and numeric badges", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");

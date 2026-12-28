@@ -361,9 +361,10 @@ export function selectExternalPendingInboxItems(
   inboxItems: readonly InboxItem[],
   matters: readonly MatterSummary[],
 ): InboxItem[] {
-  const myTurnMatterIds = new Set(
+  const excludedMatterIds = new Set(
     matters
       .filter((m) => {
+        if (isCollapsedAutomationMatter(m)) return true;
         const s = resolveMatterInteractionState(m);
         return s === "awaiting_approval" || s === "needs_review";
       })
@@ -371,19 +372,22 @@ export function selectExternalPendingInboxItems(
   );
   return inboxItems.filter((item) => {
     if (!isActionableUrgentInboxItem(item)) return false;
-    if (item.rootTaskId && myTurnMatterIds.has(item.rootTaskId)) return false;
+    if (item.rootTaskId && excludedMatterIds.has(item.rootTaskId)) return false;
     return true;
   });
 }
 
 /**
  * Total badge count on the primary "任务" navigation item:
- * counts ALL matters awaiting approval or review (both unseen and viewed-pending)
+ * counts matters awaiting approval or review (both unseen and viewed-pending)
  * plus any standalone non-matter pending approvals/plan reviews.
+ * When `excludeCollapsedAutomations` is true (desktop sidebar where "自动化" is a peer primary nav),
+ * routine automation runs owned by Automations are excluded to prevent double-counting.
  */
 export function computeTasksNavBadgeSummary(
   matters: readonly MatterSummary[],
   inboxItems: readonly InboxItem[],
+  options?: { excludeCollapsedAutomations?: boolean },
 ): {
   total: number;
   decisionCount: number;
@@ -394,7 +398,10 @@ export function computeTasksNavBadgeSummary(
   externalPendingCount: number;
   hasUrgent: boolean;
 } {
-  const { awaitingApproval, unseen, viewedPending } = partitionMyTurnMatters(matters);
+  const badgeMatters = options?.excludeCollapsedAutomations
+    ? matters.filter((m) => !isCollapsedAutomationMatter(m))
+    : matters;
+  const { awaitingApproval, unseen, viewedPending } = partitionMyTurnMatters(badgeMatters);
   const externalPending = selectExternalPendingInboxItems(inboxItems, matters);
   const hasUrgent = externalPending.length > 0
     || awaitingApproval.length > 0
@@ -481,6 +488,9 @@ export function computeProjectNavActivityMap(
 ): Map<string, ProjectNavActivitySummary> {
   const result = new Map<string, ProjectNavActivitySummary>();
   for (const matter of partitionTaskRailMatters(matters).activeOrdered) {
+    // Collapsed automation runs live exclusively in the peer top-level Automations workspace,
+    // so they must not light up Space sidebar dots unless explicitly promoted by user intervention.
+    if (isCollapsedAutomationMatter(matter)) continue;
     const projectId = matter.task.projectId;
     if (!projectId) continue;
     const { iconKind, statusTone } = resolveMatterSidebarStatus(matter);
