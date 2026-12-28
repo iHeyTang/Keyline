@@ -13,6 +13,7 @@ export function ruleRevision(flow: SignalFlowRule) {
     flow.orgId,
     flow.projectId,
     flow.source,
+    flow.triggers ?? null,
     flow.filter,
     flow.target,
     flow.governor,

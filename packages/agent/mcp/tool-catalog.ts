@@ -2358,7 +2358,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "signal_flow_upsert",
-        description: "Create or update a composable Signal Flow rule (`source` + `filter` + `governor` + `target` + `effectPolicy`). Prefer running `signal_flow_dry_run` first to verify matched real records.",
+        description: "Create or update a composable Signal Flow rule (`source` + optional multi-source `triggers[]` + `filter` + `governor` + `target` + `effectPolicy`). Multi-source triggers share entity-level deduplication so real-time sources can pair with fallback polling. Prefer running `signal_flow_dry_run` first to verify matched real records.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2368,12 +2368,26 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             projectId: { type: "string" },
             enabled: { type: "boolean" },
             source: { type: "object" },
+            triggers: {
+              type: "array",
+              description: "Optional list of up to 6 trigger bindings ({ id?, role?: 'primary'|'fallback', label?, source }) sharing one filter/governor/target and cross-source entity deduplication.",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  role: { type: "string", enum: ["primary", "fallback"] },
+                  label: { type: "string" },
+                  source: { type: "object" },
+                },
+                required: ["source"],
+              },
+            },
             filter: { type: "object" },
             governor: { type: "object" },
             target: { type: "object" },
             effectPolicy: { type: "object" },
           },
-          required: ["title", "source", "target"],
+          required: ["title", "target"],
           additionalProperties: false,
         },
       },

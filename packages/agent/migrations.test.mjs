@@ -1273,3 +1273,75 @@ test("migration v38 normalizes legacy planning/triaged matters to running and re
     unregisterUpgradedCleanup();
   }
 });
+
+test("v39 upgrade adds triggers_json to signal_flow_rules, creates signal_trigger_states, and backfills primary cursor/state", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v39-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const now = 1_700_000_100_000;
+
+  const flow = before.signalFlows.upsertFlow({
+    title: "老版本单源连线流",
+    source: { kind: "micro_tool", toolId: "tool:poll-issues", pollIntervalSec: 120 },
+    target: { kind: "create_matter", promptTemplate: "处理问题" },
+  }, now);
+  before.signalFlows.recordPollState(flow.id, {
+    polledAt: now + 10_000,
+    cursor: "cursor-v38-42",
+    seeded: true,
+    incrementTrigger: 3,
+    lastTriggeredAt: now + 9_000,
+    lastEventTitle: "Issue #42",
+  });
+
+  // Roll DB schema back to v38 (drop triggers_json column and signal_trigger_states table)
+  before.db.exec(`
+    DROP TABLE IF EXISTS signal_trigger_states;
+    ALTER TABLE signal_flow_rules DROP COLUMN triggers_json;
+    DELETE FROM schema_migrations WHERE version > 38;
+    UPDATE schema_meta SET value = '38' WHERE key = 'schema_version';
+    PRAGMA user_version = 38;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 39).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const restored = upgraded.signalFlows.getFlow(flow.id);
+    assert.ok(restored);
+    assert.equal(restored.title, "老版本单源连线流");
+    assert.equal(restored.cursor, "cursor-v38-42");
+    assert.equal(restored.seeded, true);
+    assert.equal(restored.triggerCount, 3);
+    assert.equal(restored.triggers, undefined, "legacy single-source rule keeps triggers omitted");
+
+    const backfilledState = upgraded.signalFlows.getTriggerState(flow.id, "primary");
+    assert.ok(backfilledState);
+    assert.equal(backfilledState.cursor, "cursor-v38-42");
+    assert.equal(backfilledState.seeded, true);
+    assert.equal(backfilledState.triggerCount, 3);
+
+    // Adding a fallback trigger after upgrade preserves primary cursor & attaches triggers[]
+    const multi = upgraded.signalFlows.upsertFlow({
+      ...restored,
+      triggers: [
+        { id: "primary", role: "primary", source: restored.source },
+        { id: "fallback_hook", role: "fallback", source: { kind: "webhook", pathSlug: "issues-live" } },
+      ],
+    }, now + 20_000);
+    assert.equal(multi.triggers?.length, 2);
+    assert.equal(multi.cursor, "cursor-v38-42");
+    assert.equal(upgraded.signalFlows.getTriggerState(flow.id, "primary")?.cursor, "cursor-v38-42");
+    assert.equal(upgraded.signalFlows.findWebhookFlow("issues-live")?.id, flow.id);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

@@ -7,11 +7,11 @@ import { inspectAutomationPush } from "./connectors/automation-push.ts";
 import { opaque } from "./proactive-policy.ts";
 import { scrubDiagnosticText } from "./diagnostics-updater.ts";
 import { assertId, assertText } from "./workspace-store-mappers.ts";
-import { DEFAULT_CHANNEL_ID, MAX_TEXT_BYTES, type SignalFlowRule, type SignalFieldPredicate, type SignalEntityState } from "./protocol.ts";
+import { DEFAULT_CHANNEL_ID, MAX_TEXT_BYTES, getSignalFlowTriggers, type SignalFlowRule, type SignalFieldPredicate, type SignalEntityState } from "./protocol.ts";
 import { parseTriggerIntent, type TriggerPatch, type TriggerIntent } from "./trigger-intent.ts";
 import { digest, fileObject, ignoredFiles, setIgnoredFile, sourceKey, triggerConfigKey, triggerDecisions,
   triggerKey, type TriggerRule } from "./trigger-evidence.ts";
-import { needsSignalBaseline } from "./signal-flow-store.ts";
+import { needsAnyTriggerBaseline } from "./signal-flow-store.ts";
 import { previewWatcherFiles } from "./folder-watcher.ts";
 
 type Args=Record<string,unknown>;
@@ -61,7 +61,7 @@ function authority(r:TriggerRule) {
   if (!isFlow(r)) return opaque(r.channelId,r.playbookId,r.toolId,r.toolGateMode??"always",r.notifyConnectorBindingId,r.notifyExternalChatId);
   const t=r.target;
   const source=r.source.kind==="folder" ? {kind:"folder"} : r.source;
-  return digest({source,target:isMatter(t)?{...t,promptTemplate:undefined,ownerAgentId:undefined}:t,
+  return digest({source,...(r.triggers ? {triggers:r.triggers} : {}),target:isMatter(t)?{...t,promptTemplate:undefined,ownerAgentId:undefined}:t,
     effect:r.effectPolicy,tool:r.filter.filterToolId,binding:r.filter.packBinding});
 }
 function toolStamp(store:AgentStore,id:string|undefined) {
@@ -339,13 +339,14 @@ function review(store:AgentStore,ctx:Context,args:Args):TriggerPreview {
       }
       if (rule.playbookId && !store.workspace.findQuickActionByActionId(rule.playbookId)) throw new Error("关联的快捷指令已不可用。");
     }
-    const tools=isFlow(rule)?[rule.filter.filterToolId,rule.source.kind==="micro_tool" && rule.source.toolId,
+    const tools=isFlow(rule)?[rule.filter.filterToolId,
+      ...getSignalFlowTriggers(rule).map(trg=>trg.source.kind==="micro_tool" && trg.source.toolId),
       rule.target.kind==="run_micro_tool" && rule.target.toolId]:[f.toolId];
     if (tools.some(id=>id && !store.workspace.findTool(id)?.enabled)) throw new Error("关联的小工具已不可用，请检查原规则。");
   }
   const next=candidate(rule,f);
   if (!isFlow(rule) && !isFlow(next)) checkWatcherToolRange(store,ctx.account,rule,next);
-  const newBaseline=isFlow(rule) && isFlow(next)?needsSignalBaseline(rule,next):
+  const newBaseline=isFlow(rule) && isFlow(next)?needsAnyTriggerBaseline(rule,next):
     f.folderPath!==detail.fields.folderPath || digest(f.extensions)!==digest(detail.fields.extensions) ||
     f.recursive!==detail.fields.recursive || f.globPattern!==detail.fields.globPattern;
   const fieldChange=digest(f.fieldPredicates)!==digest(detail.fields.fieldPredicates);

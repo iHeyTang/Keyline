@@ -958,4 +958,52 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 39,
+    name: "0039_signal_flow_multi_triggers",
+    mode: "transactional",
+    up({ db }) {
+      const hasRulesTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_flow_rules'").get(),
+      );
+      if (hasRulesTable) {
+        const cols = db.prepare("PRAGMA table_info(signal_flow_rules)").all() as Array<{ name: string }>;
+        if (!cols.some((c) => c.name === "triggers_json")) {
+          db.exec("ALTER TABLE signal_flow_rules ADD COLUMN triggers_json TEXT;");
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS signal_trigger_states (
+          flow_id TEXT NOT NULL,
+          trigger_id TEXT NOT NULL,
+          source_identity TEXT,
+          cursor TEXT,
+          seeded INTEGER NOT NULL DEFAULT 0,
+          trigger_count INTEGER NOT NULL DEFAULT 0,
+          consecutive_errors INTEGER NOT NULL DEFAULT 0,
+          last_polled_at INTEGER,
+          last_triggered_at INTEGER,
+          last_error TEXT,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (flow_id, trigger_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_signal_trigger_states_flow
+          ON signal_trigger_states(flow_id, updated_at DESC);
+      `);
+
+      if (hasRulesTable) {
+        db.exec(`
+          INSERT OR IGNORE INTO signal_trigger_states (
+            flow_id, trigger_id, source_identity, cursor, seeded,
+            trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
+          )
+          SELECT
+            id, 'primary', NULL, cursor, seeded,
+            trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
+          FROM signal_flow_rules;
+        `);
+      }
+    },
+  },
 ];

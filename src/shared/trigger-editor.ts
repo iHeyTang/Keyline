@@ -1,5 +1,10 @@
-import type {
-  SignalFlowRule, SignalFlowRuleInput, SignalSourceConfig, SignalTargetConfig,
+import {
+  getSignalFlowTriggers,
+  type SignalFlowRule,
+  type SignalFlowRuleInput,
+  type SignalSourceConfig,
+  type SignalTargetConfig,
+  type SignalTriggerBindingInput,
 } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
 
@@ -99,28 +104,89 @@ function sourceIdentity(src: SignalSourceConfig) {
   }
 }
 
+function mergeSecondarySource(old: SignalSourceConfig, draft: SignalSourceConfig): SignalSourceConfig {
+  if (old.kind !== draft.kind) return draft;
+  if (old.kind === "connector_event" && draft.kind === old.kind) {
+    const sameAccount = (old.endpointId ?? "") === (draft.endpointId ?? "");
+    return {
+      ...old,
+      ...(sameAccount ? {} : { endpointId: draft.endpointId, platform: draft.platform }),
+      externalChatId: editedText(old.externalChatId, draft.externalChatId),
+      includeNonMention: (old.includeNonMention !== false) === draft.includeNonMention ? old.includeNonMention : draft.includeNonMention,
+    };
+  }
+  if (old.kind === "folder" && draft.kind === old.kind) {
+    return {
+      ...old,
+      folderPath: sameText(old.folderPath, draft.folderPath) ? old.folderPath : draft.folderPath,
+      ...(draft.seedExisting !== undefined ? { seedExisting: draft.seedExisting } : {}),
+    };
+  }
+  if (old.kind === "web_url" && draft.kind === old.kind) {
+    return {
+      ...old,
+      url: sameText(old.url, draft.url) ? old.url : draft.url,
+      ...(draft.pollIntervalSec !== undefined ? { pollIntervalSec: draft.pollIntervalSec } : {}),
+      ...(draft.seedExisting !== undefined ? { seedExisting: draft.seedExisting } : {}),
+    };
+  }
+  if (old.kind === "micro_tool" && draft.kind === old.kind) {
+    if (old.toolId !== draft.toolId) return draft;
+    return {
+      ...old,
+      ...(draft.pollIntervalSec !== undefined ? { pollIntervalSec: draft.pollIntervalSec } : {}),
+      ...(draft.seedExisting !== undefined ? { seedExisting: draft.seedExisting } : {}),
+    };
+  }
+  if (old.kind === "webhook" && draft.kind === old.kind) {
+    return draft;
+  }
+  return { ...old, ...draft } as SignalSourceConfig;
+}
+
 // The editor intentionally covers fewer fields than the engine. Omitted visible
 // fields mean "cleared", while hidden settings must survive unrelated edits.
 export function mergeTriggerEdit(base: SignalFlowRule, draft: SignalFlowRuleInput, controls: EditorOptions): SignalFlowRuleInput {
   const source = mergeSource(base, draft.source, controls);
+  const existingExtrasById = new Map((base.triggers ?? []).slice(1).map((t) => [t.id, t]));
+  const mergedTriggers: SignalTriggerBindingInput[] | undefined = Array.isArray(draft.triggers) && draft.triggers.length > 1
+    ? draft.triggers.map((item, idx) => {
+        if (idx === 0) {
+          return {
+            ...item,
+            source,
+          };
+        }
+        const prev = item.id ? existingExtrasById.get(item.id) : undefined;
+        return {
+          ...item,
+          source: prev ? mergeSecondarySource(prev.source, item.source) : item.source,
+        };
+      })
+    : undefined;
   const projectChanged = (draft.projectId || "") !== triggerProject(base);
   let target = mergeTarget(base,draft,projectChanged);
-  const moved = JSON.stringify(sourceIdentity(base.source)) !== JSON.stringify(sourceIdentity(source));
+  const baseSourceKeys = new Set(getSignalFlowTriggers(base).map((t) => JSON.stringify(sourceIdentity(t.source))));
+  const nextSourceKeys = mergedTriggers
+    ? mergedTriggers.map((t) => JSON.stringify(sourceIdentity(t.source)))
+    : [JSON.stringify(sourceIdentity(source))];
+  const moved = !nextSourceKeys.some((k) => baseSourceKeys.has(k));
+  const addedNewSource = nextSourceKeys.some((k) => !baseSourceKeys.has(k));
   const old = base.filter, next = draft.filter ?? {};
   const policy = draft.effectPolicy ?? base.effectPolicy;
   const oldPolicy = base.effectPolicy;
   const targetChanged = base.target.kind !== target.kind
     || (target.kind === "run_micro_tool" && base.target.kind === target.kind && target.toolId !== base.target.toolId);
   const pending = !!old.packBinding?.pending;
-  // Keep old permissions out of unrelated sources. Never silently drop a hidden
-  // filter/tool, which could make a new source run unfiltered.
-  if (moved && !pending && (old.filterToolId || target.kind === "execute_action"
+  // Keep old permissions out of unrelated or newly added sources. Never silently
+  // attach hidden filters/tools or elevated write grants to a brand-new source.
+  if ((moved || addedNewSource) && !pending && (old.filterToolId || target.kind === "execute_action"
     || (isMatter(target) && (target.projectRouteRules?.length || target.skillIds?.length || target.playbookId))
     || (target.kind === "run_micro_tool" && target.inputTemplate) || policy.stagedActionTemplates?.length)) {
     throw new Error(tr("当前规则带有专用处理设置。请为新来源单独建一条规则，原规则会保留。",
       "This rule uses source-specific settings. Create a separate rule for the new source."));
   }
-  const rebind = (moved || targetChanged) && !pending;
+  const rebind = (moved || addedNewSource || targetChanged) && !pending;
   if (rebind && isKnowledge(target) && policy.defaultWriteMode === "stage_for_review") {
     target = {...target,stageForReview:true};
   }
@@ -131,7 +197,9 @@ export function mergeTriggerEdit(base: SignalFlowRule, draft: SignalFlowRuleInpu
   return {
     ...draft, id:base.id, enabled:base.enabled, description:base.description,
     projectId:projectChanged ? draft.projectId || null : base.projectId,
-    source, target,
+    source,
+    ...(mergedTriggers ? { triggers: mergedTriggers } : { triggers: undefined }),
+    target,
     filter:{
       ...old, ...next,
       fieldPredicates:next.fieldPredicates ?? (!old.fieldPredicates?.length ? old.fieldPredicates : undefined),

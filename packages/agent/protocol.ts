@@ -3167,10 +3167,48 @@ export type SignalSourceKind =
   | "folder"
   | "webhook";
 
+export type SignalTriggerRole = "primary" | "fallback";
+
+export interface SignalTriggerBindingInput {
+  id?: string;
+  role?: SignalTriggerRole;
+  label?: string;
+  source: SignalSourceConfig;
+}
+
+export interface SignalTriggerBinding {
+  id: string;
+  role: SignalTriggerRole;
+  label?: string;
+  source: SignalSourceConfig;
+}
+
+export interface SignalTriggerRuntimeState {
+  triggerId: string;
+  cursor?: string;
+  seeded: boolean;
+  triggerCount: number;
+  consecutiveErrors: number;
+  lastPolledAt?: number;
+  lastTriggeredAt?: number;
+  lastError?: string;
+}
+
+export function getSignalFlowTriggers(
+  flow: Pick<SignalFlowRule, "source" | "triggers">,
+): SignalTriggerBinding[] {
+  if (Array.isArray(flow.triggers) && flow.triggers.length > 0) {
+    return flow.triggers;
+  }
+  return [{ id: "primary", role: "primary", source: flow.source }];
+}
+
 export interface ExternalSignal {
   id: string;
   sourceKind: SignalSourceKind;
   sourceId: string;
+  triggerId?: string;
+  triggerRole?: SignalTriggerRole;
   entityKey: string;
   fingerprint: string;
   eventType: "created" | "updated" | "triggered";
@@ -3401,6 +3439,8 @@ export interface SignalFlowRuleInput {
   description?: string;
   enabled?: boolean;
   source: SignalSourceConfig;
+  /** Optional multi-trigger bindings (primary + fallback/supplementary sources). When present, triggers[0].source mirrors `source`. */
+  triggers?: SignalTriggerBindingInput[];
   filter?: SignalFilterConfig;
   governor?: SignalGovernorConfig;
   target: SignalTargetConfig;
@@ -3417,6 +3457,10 @@ export interface SignalFlowRule {
   description?: string;
   enabled: boolean;
   source: SignalSourceConfig;
+  /** Populated when the rule binds multiple trigger sources (length > 1). Legacy single-source rules omit this and fall back to `source`. */
+  triggers?: SignalTriggerBinding[];
+  /** Per-trigger runtime state hydrated from `signal_trigger_states` for multi-trigger rules. */
+  triggerStates?: Record<string, SignalTriggerRuntimeState>;
   filter: SignalFilterConfig;
   governor: Required<Pick<SignalGovernorConfig, "dedupMode" | "maxConcurrentActive" | "maxDispatchPerRun" | "dailyDispatchLimit" | "cooldownSec" | "batchWindowSec">>;
   target: SignalTargetConfig;

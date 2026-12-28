@@ -315,3 +315,44 @@ test("independent event sources for a single resource create one read-only task 
   assert.equal(rows.length,1);
   assert.equal(rows[0].reference.version,"2");
 });
+
+test("plugin action flows strictly forbid multi-trigger bindings both on save and at runtime dispatch", async t => {
+  const { store, runtime, calls, engine, save } = fixture(t);
+  const { id } = save(args);
+  const flow = store.getFlow(id);
+  runtime.grant({ ...target, resourceId: "page" }, true);
+
+  // Reject multi-trigger, empty triggers, mismatched source, or fallback role in validatePluginFlow / upsertPluginActionFlow
+  assert.throws(() => store.upsertPluginActionFlow({
+    ...flow,
+    triggers: [
+      { id: "primary", role: "primary", source: flow.source },
+      { id: "fallback", role: "fallback", source: { kind: "webhook", pathSlug: "bypass" } },
+    ],
+  }), /单一受信任业务事件源|多触发源/);
+  assert.throws(() => store.upsertPluginActionFlow({
+    ...flow,
+    triggers: [],
+  }), /单一受信任业务事件源|多触发源/);
+  assert.throws(() => store.upsertPluginActionFlow({
+    ...flow,
+    triggers: [{ id: "primary", role: "fallback", source: flow.source }],
+  }), /单一受信任业务事件源|多触发源/);
+  assert.throws(() => store.upsertPluginActionFlow({
+    ...flow,
+    triggers: [{ id: "primary", role: "primary", source: { kind: "webhook", pathSlug: "spoof" } }],
+  }), /单一受信任业务事件源|多触发源/);
+
+  // Even if triggers_json were tampered directly in SQLite, runtime dispatch fails closed
+  store.db.prepare("UPDATE signal_flow_rules SET triggers_json = ? WHERE id = ?").run(
+    JSON.stringify([
+      { id: "primary", role: "primary", source: flow.source },
+      { id: "injected", role: "fallback", source: { kind: "webhook", pathSlug: "evil" } },
+    ]),
+    id,
+  );
+  assert.equal(await engine.ingestConnectorEvent(event), 0);
+  assert.equal(calls.length, 0);
+  assert.equal((await engine.ingestWebhook("evil", { id: "page" })).ok, false);
+  assert.equal(calls.length, 0);
+});
