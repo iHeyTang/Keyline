@@ -178,7 +178,8 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.doesNotMatch(mobileDetailSrc, /MobileIndependentVerifySheet/);
   assert.match(mobileDetailSrc, /MobileReviewVerdictBox/);
 
-  // ComposerRuntimePicker descender clipping and narrow single-row footer invariants
+  // ComposerRuntimePicker descender clipping, split left-right engine list, and narrow single-row footer invariants
+  const pickerSrc = readFileSync(new URL("../panels/ComposerRuntimePicker.tsx", import.meta.url), "utf8");
   const agentCss = readFileSync(new URL("../panels/agent.css", import.meta.url), "utf8");
   const railCss = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
   assert.match(agentCss, /\.agent-composer-footer\s*\{[^}]*flex-wrap:\s*nowrap/);
@@ -186,6 +187,15 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(railCss, /\.pp-runtime-trigger\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-runtime-trigger-label\s*\{[^}]*line-height:\s*1\.35/);
   assert.match(railCss, /\.pp-composer-leading-group\s*\{[^}]*flex:\s*1 1 0/);
+  assert.match(pickerSrc, /className="pp-runtime-popover-body"/);
+  assert.match(pickerSrc, /className="pp-runtime-engine-pane"/);
+  assert.match(pickerSrc, /className="pp-runtime-engine-list"/);
+  assert.match(pickerSrc, /className="pp-runtime-engine-item"/);
+  assert.match(pickerSrc, /className="pp-runtime-model-pane"/);
+  assert.doesNotMatch(pickerSrc, /pp-runtime-engine-grid|pp-runtime-engine-pill/);
+  assert.match(railCss, /\.pp-runtime-popover-body\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:/s);
+  assert.match(railCss, /\.pp-runtime-engine-list\s*\{[^}]*flex-direction:\s*column/s);
+  assert.match(railCss, /\.pp-runtime-picker\[data-variant="field"\]\s+\.pp-runtime-popover\s*\{[^}]*right:\s*0/s);
 
   // QuietParallelSquadCard: no retired squad copy, deduplicated engine icons, centered composer width
   const cardsSrc = readFileSync(new URL("../panels/MatterReviewAndLearningCards.tsx", import.meta.url), "utf8");
