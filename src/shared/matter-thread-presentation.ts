@@ -93,6 +93,19 @@ function extractApprovalIdFromDecisionItem(ev: MatterTimelineItem): string {
   return ev.id.startsWith("decision:") ? ev.id.slice("decision:".length) : ev.id;
 }
 
+export function isDelegatedCrossEngineTurn(item: {
+  kind: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  if (item.kind !== "followup" && item.kind !== "subtask_event") return false;
+  const meta = item.metadata;
+  if (!meta) return false;
+  const returnToProviderId = typeof meta.returnToProviderId === "string" && meta.returnToProviderId.trim()
+    ? meta.returnToProviderId.trim()
+    : undefined;
+  return Boolean(returnToProviderId) && meta.autoReturn !== true;
+}
+
 /**
  * True when a timeline event is an in-turn runtime mechanic or deduplicated/hidden record
  * that should NEVER slice an active run's `RunExecutionTrace` into separate `run_segment` blocks.
@@ -1010,6 +1023,16 @@ export function classifyMatterTimelineItem(
       const fromEngine = resolveEngineLabel(fromProvId);
       const toEngine = resolveEngineLabel(toProvId, toModel);
       const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || (ev.fromAgentId && ev.fromAgentId === ev.toAgentId));
+      const hasWokenSubtaskInThread = Boolean(
+        wokenTaskId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenTaskId),
+      );
+      if (isCrossEngine && hasWokenSubtaskInThread) {
+        // Outbound delegated sub-agent turns render as an inline collapsible sub-agent card,
+        // and auto-return report_back turns resume the main brain seamlessly — hide both split notices.
+        if ((returnToProvId && !isReturn) || (isReturn && ev.metadata?.autoReturn === true)) {
+          return { kind: "hidden" };
+        }
+      }
 
       let label: string;
       let icon: SystemNoticeIcon = "info";
@@ -1127,6 +1150,13 @@ export function classifyMatterTimelineItem(
       const fromEngine = resolveEngineLabel(fromProvId);
       const toEngine = resolveEngineLabel(toProvId, toModel);
       const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || !from || !to || ev.fromAgentId === ev.toAgentId);
+      const wokenReviewId = asTrimmedString(ev.metadata?.wokenTaskId) ?? asTrimmedString(ev.metadata?.reviewTaskId);
+      const hasWokenReviewInThread = Boolean(
+        wokenReviewId && timeline.some((other) => other.kind === "subtask_event" && other.taskId === wokenReviewId),
+      );
+      if (isCrossEngine && returnToProvId && hasWokenReviewInThread) {
+        return { kind: "hidden" };
+      }
 
       let label: string;
       let icon: SystemNoticeIcon = "info";

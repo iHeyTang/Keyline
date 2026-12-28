@@ -194,6 +194,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
 import { EngineSwitchDivider, TurnAvatarWithEngine, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
+import { CrossEngineSubagentCard, isDelegatedCrossEngineTurn } from "./CrossEngineSubagentCard";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
@@ -3439,6 +3440,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       let returnToProvider: RuntimeProviderRecord | undefined;
       let runSessionMode: MatterRunSummary["sessionMode"];
       let taskIdForDedupe: string | undefined;
+      let isDelegatedSubagent = false;
       if (entry.kind === "root_report" || entry.kind === "root_interim" || entry.kind === "root_terminal") {
         currentProvider = rootTurnProvider;
         currentModel = rootRunSummary?.runtimeModel;
@@ -3447,33 +3449,41 @@ export const MatterXrayView = memo(function MatterXrayView({
         const item = entry.item;
         const pres = matterTurns.presentations.get(item.id);
         if (pres?.kind === "followup") {
-          const fRun = item.taskId ? xray?.runsByTask?.[item.taskId] : undefined;
-          const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
-          const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
-            ? item.metadata.relayToProviderId
-            : undefined;
-          currentProvider = resolveTurnProvider(fRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent ?? owner, ownerProvider);
-          currentModel = fRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
-          runSessionMode = fRun?.sessionMode;
-          turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
-          const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
-          returnToProvider = retId ? providersById.get(retId) : undefined;
+          if (isDelegatedCrossEngineTurn(item)) {
+            isDelegatedSubagent = true;
+          } else {
+            const fRun = item.taskId ? xray?.runsByTask?.[item.taskId] : undefined;
+            const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
+            const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
+              ? item.metadata.relayToProviderId
+              : undefined;
+            currentProvider = resolveTurnProvider(fRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent ?? owner, ownerProvider);
+            currentModel = fRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
+            runSessionMode = fRun?.sessionMode;
+            turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
+            const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+            returnToProvider = retId ? providersById.get(retId) : undefined;
+          }
         } else if (pres?.kind === "agent_message" && item.kind === "subtask_event") {
-          const lRun = item.taskId && item.taskId !== matter.task.id ? xray?.runsByTask?.[item.taskId] : undefined;
-          const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
-          const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
-            ? item.metadata.relayToProviderId
-            : undefined;
-          currentProvider = resolveTurnProvider(lRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent);
-          currentModel = lRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
-          runSessionMode = lRun?.sessionMode;
-          turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
-          const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
-          returnToProvider = retId ? providersById.get(retId) : undefined;
-          taskIdForDedupe = item.taskId;
+          if (isDelegatedCrossEngineTurn(item)) {
+            isDelegatedSubagent = true;
+          } else {
+            const lRun = item.taskId && item.taskId !== matter.task.id ? xray?.runsByTask?.[item.taskId] : undefined;
+            const fAgent = item.fromAgentId ? agentsById.get(item.fromAgentId) : owner;
+            const explicitProvId = typeof item.metadata?.relayToProviderId === "string"
+              ? item.metadata.relayToProviderId
+              : undefined;
+            currentProvider = resolveTurnProvider(lRun?.runtimeProviderId ?? explicitProvId, providersById, fAgent);
+            currentModel = lRun?.runtimeModel ?? (typeof item.metadata?.relayToModel === "string" ? item.metadata.relayToModel : undefined);
+            runSessionMode = lRun?.sessionMode;
+            turnContextMode = (item.metadata?.contextMode === "clean" || runSessionMode === "clean") ? "clean" : "continue";
+            const retId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
+            returnToProvider = retId ? providersById.get(retId) : undefined;
+            taskIdForDedupe = item.taskId;
+          }
         }
       }
-      if (!currentProvider) continue;
+      if (isDelegatedSubagent || !currentProvider) continue;
       const suppressedByRelayNotice = Boolean(taskIdForDedupe && relayNoticedTaskIds.has(taskIdForDedupe));
       if (!suppressedByRelayNotice) {
         if (lastProvider && lastProvider.id !== currentProvider.id) {
@@ -4768,11 +4778,67 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
               const isInterveningFollowupAgent = Boolean(followupAgent && owner && followupAgent.id !== owner.id);
               const followupTurnProvider = resolveTurnProvider(
-                followupRunSummary?.runtimeProviderId,
+                followupRunSummary?.runtimeProviderId ?? (typeof ev.metadata?.relayToProviderId === "string" ? ev.metadata.relayToProviderId : undefined),
                 providersById,
                 followupAgent ?? owner,
                 ownerProvider,
               );
+              if (isDelegatedCrossEngineTurn(ev)) {
+                const returnProvId = typeof ev.metadata?.returnToProviderId === "string" ? ev.metadata.returnToProviderId : undefined;
+                const returnProv = returnProvId ? providersById.get(returnProvId) : undefined;
+                const showFollowupRecovery = (isFollowupInterrupted || isFollowupFailed)
+                  && Boolean(ev.taskId)
+                  && !hasSubsequentConversation
+                  && interactionState === "needs_review";
+                const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+                return wrapShareSelectable(
+                  <CrossEngineSubagentCard
+                    key={ev.id}
+                    taskId={ev.taskId}
+                    entryId={entry.id}
+                    provider={followupTurnProvider}
+                    modelId={followupRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
+                    returnToProvider={returnProv}
+                    contextMode={ev.metadata?.contextMode === "clean" || followupRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
+                    status={followupStatus as BackgroundTask["status"]}
+                    title={ev.title}
+                    bodyText={followupBody}
+                    rawCopyText={stripProactiveHints(ev.body)}
+                    errorText={followupError}
+                    startedAt={followupRunSummary?.startedAt ?? ev.at}
+                    finishedAt={followupRunSummary?.finishedAt ?? followupDisplayAt}
+                    matterRun={followupRunSummary}
+                    run={followupRun}
+                    matterTaskId={matterId}
+                    cliLogs={followupLogs}
+                    approvals={followupEntryApprovals}
+                    artifacts={followupArtifacts}
+                    inlineDocs={renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                    wikiReceipts={renderInlineTurnWikiReceipts(entry.id)}
+                    agent={followupAgent}
+                    availableRetryProviders={availableRetryProviders}
+                    ownerProviderId={ownerProvider?.id}
+                    showRecoveryCard={showFollowupRecovery}
+                    hasSubsequentConversation={hasSubsequentConversation}
+                    isSidebarArtifactActive={isSidebarArtifactActive}
+                    copied={copiedId === ev.id}
+                    stopping={Boolean(ev.taskId && stoppingTaskId === ev.taskId)}
+                    canStop={Boolean(hasParallelActiveTurns && ev.taskId)}
+                    canRetry={Boolean(isFollowupStopped && ev.taskId && !hasSubsequentConversation && interactionState === "needs_review")}
+                    highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId)}
+                    onCopy={followupBody ? () => { void handleCopyText(ev.id, stripProactiveHints(ev.body)); } : undefined}
+                    onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
+                    onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
+                    onRetryWithProvider={onRetryWithRuntime
+                      ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                      : undefined}
+                    onLoadLogs={onLoadLogs}
+                    onOpenLink={onOpenLink}
+                    onPreviewArtifact={openArtifactPreview}
+                    onPreviewToolImage={setPreviewToolImage}
+                  />,
+                );
+              }
               const followupSwitch = engineSwitchByEntryId.get(entry.id);
               const followupHeader = (
                 <>
@@ -5063,7 +5129,67 @@ export const MatterXrayView = memo(function MatterXrayView({
               && (isSubtaskOrReviewTurn || Boolean(ev.body)),
             );
             const isStoppingThisTurn = Boolean(ev.taskId && stoppingTaskId === ev.taskId);
-            const actorTurnProvider = resolveTurnProvider(linkedRunSummary?.runtimeProviderId, providersById, fromAgent);
+            const actorTurnProvider = resolveTurnProvider(
+              linkedRunSummary?.runtimeProviderId ?? (typeof ev.metadata?.relayToProviderId === "string" ? ev.metadata.relayToProviderId : undefined),
+              providersById,
+              fromAgent,
+            );
+            if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(ev)) {
+              const returnProvId = typeof ev.metadata?.returnToProviderId === "string" ? ev.metadata.returnToProviderId : undefined;
+              const returnProv = returnProvId ? providersById.get(returnProvId) : undefined;
+              const availableRetryProviders = runtimeProviders.filter((p) => p.available);
+              const showTurnRecovery = (isTurnInterrupted || isTurnFailed)
+                && Boolean(ev.taskId)
+                && !hasSubsequentConversationAfter(threadModel.entries, entryIndex)
+                && interactionState === "needs_review";
+              return wrapShareSelectable(
+                <CrossEngineSubagentCard
+                  key={ev.id}
+                  taskId={ev.taskId}
+                  entryId={entry.id}
+                  provider={actorTurnProvider}
+                  modelId={linkedRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
+                  returnToProvider={returnProv}
+                  contextMode={ev.metadata?.contextMode === "clean" || linkedRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
+                  status={(turnStatus ?? "completed") as BackgroundTask["status"]}
+                  title={normalizedItemTitle}
+                  bodyText={bodyText}
+                  rawCopyText={stripProactiveHints(bodyText)}
+                  errorText={turnError}
+                  startedAt={linkedRunSummary?.startedAt ?? ev.at}
+                  finishedAt={linkedRunSummary?.finishedAt ?? turnDisplayAt}
+                  matterRun={linkedRunSummary}
+                  run={showTrace ? linkedRun : undefined}
+                  matterTaskId={matterId}
+                  cliLogs={linkedLogs}
+                  approvals={linkedApprovals}
+                  artifacts={linkedArtifacts}
+                  inlineDocs={renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  wikiReceipts={renderInlineTurnWikiReceipts(entry.id)}
+                  agent={fromAgent}
+                  availableRetryProviders={availableRetryProviders}
+                  ownerProviderId={ownerProvider?.id}
+                  showRecoveryCard={showTurnRecovery}
+                  hasSubsequentConversation={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                  isSidebarArtifactActive={isSidebarArtifactActive}
+                  copied={copiedId === ev.id}
+                  stopping={isStoppingThisTurn}
+                  canStop={Boolean(isTurnActive && ev.taskId)}
+                  canRetry={Boolean(isTurnStopped && ev.taskId)}
+                  highlighted={Boolean(ev.taskId && highlightedTurnTaskId === ev.taskId)}
+                  onCopy={bodyText ? () => { void handleCopyText(ev.id, stripProactiveHints(bodyText)); } : undefined}
+                  onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
+                  onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
+                  onRetryWithProvider={onRetryWithRuntime
+                    ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                    : undefined}
+                  onLoadLogs={onLoadLogs}
+                  onOpenLink={onOpenLink}
+                  onPreviewArtifact={openArtifactPreview}
+                  onPreviewToolImage={setPreviewToolImage}
+                />,
+              );
+            }
             const actorSwitch = engineSwitchByEntryId.get(entry.id);
             const actorHeader = (
               <>
@@ -5649,8 +5775,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             const returnName = compactProvName(returnTargetProvider);
             const summaryText = oneShotAutoReturn?.runtimeProviderId && returnName
               ? (nextTurnContextMode === "clean"
-                ? tr("本轮：{to} · 干净上下文 · 完成后自动切回 {from}（原会话保留中）", "Next turn: {to} · Clean context · Auto-returns to {from} (session preserved)", { to: targetLabel, from: returnName })
-                : tr("本轮：{to} · 完成后自动切回 {from}（原会话保留中）", "Next turn: {to} · Auto-returns to {from} (session preserved)", { to: targetLabel, from: returnName }))
+                ? tr("子任务派单：{to} · 干净上下文 · 完成后自动交回 {from}（主线会话保留中）", "Sub-task: {to} · Clean context · Auto-returns to {from} (main session preserved)", { to: targetLabel, from: returnName })
+                : tr("子任务派单：{to} · 完成后自动交回 {from}（主线会话保留中）", "Sub-task: {to} · Auto-returns to {from} (main session preserved)", { to: targetLabel, from: returnName }))
               : tr("本轮：干净上下文（不带此前讨论，原会话与缓存不受影响）", "Next turn: Clean context (no prior chat; existing sessions & caches stay intact)");
             return (
               <div className="pp-composer-turn-mode-strip" role="status">
@@ -5872,6 +5998,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       if (enabled) {
                         const targetId = effectivePickerRuntime.effectiveProviderId;
                         if (!targetId || !returnTargetProvider) return;
+                        setNextTurnContextMode("clean");
                         setOneShotAutoReturn({
                           runtimeProviderId: targetId,
                           runtimeModel: effectivePickerRuntime.effectiveModel || null,
@@ -5891,6 +6018,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       } else if (oneShotAutoReturn) {
                         const promoted = oneShotAutoReturn;
                         setOneShotAutoReturn(null);
+                        setNextTurnContextMode("continue");
                         onSelectRuntime(promoted);
                       }
                     }}

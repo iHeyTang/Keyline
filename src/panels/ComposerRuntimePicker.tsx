@@ -713,11 +713,55 @@ export function ComposerRuntimePicker({
 
           {showTurnModeControls && (
             <div className="pp-runtime-popover-section pp-runtime-turn-options">
+              {canToggleAutoReturn && onAutoReturnChange && (
+                <div className="pp-runtime-turn-group">
+                  <div className="pp-runtime-section-head">
+                    <span className="pp-runtime-section-label">{tr("切换方式", "Switch mode")}</span>
+                    {autoReturn && (
+                      <span className="pp-runtime-turn-once-tag">{tr("子任务 · 仅本轮", "Sub-task · next turn")}</span>
+                    )}
+                  </div>
+                  <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择切换方式", "Choose switch mode")}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!autoReturn}
+                      className="pp-runtime-effort-pill"
+                      data-selected={!autoReturn || undefined}
+                      onClick={() => onAutoReturnChange(false)}
+                    >
+                      {tr("切换主大脑", "Switch main brain")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={autoReturn}
+                      className="pp-runtime-effort-pill"
+                      data-selected={autoReturn || undefined}
+                      onClick={() => onAutoReturnChange(true)}
+                    >
+                      {tr("派单并交回 {from}", "Delegate & return to {from}", { from: returnTargetName })}
+                    </button>
+                  </div>
+                  <span className="pp-runtime-turn-hint">
+                    {autoReturn
+                      ? tr("以子任务收在对话流内，{to} 开新上下文完成后自动交回 {from} 续接原会话", "Runs as an inline sub-task on {to} and returns results to {from}'s preserved session", {
+                          to: engineLabel,
+                          from: returnTargetName,
+                        })
+                      : tr("改由 {to} 作为主大脑继续对话，原 {from} 会话与缓存仍保留", "Continue chatting with {to} as the main brain; {from}'s session & cache stay preserved", {
+                          to: engineLabel,
+                          from: returnTargetName,
+                        })}
+                  </span>
+                </div>
+              )}
+
               {onContextModeChange && (
                 <div className="pp-runtime-turn-group">
                   <div className="pp-runtime-section-head">
                     <span className="pp-runtime-section-label">{tr("本轮上下文", "Next-turn context")}</span>
-                    {contextMode === "clean" && (
+                    {contextMode === "clean" && !autoReturn && (
                       <span className="pp-runtime-turn-once-tag">{tr("仅本轮", "Next turn only")}</span>
                     )}
                   </div>
@@ -743,47 +787,9 @@ export function ComposerRuntimePicker({
                       {tr("干净上下文", "Clean context")}
                     </button>
                   </div>
-                  {contextMode === "clean" && (
+                  {contextMode === "clean" && !autoReturn && (
                     <span className="pp-runtime-turn-hint">
                       {tr("不带此前讨论，跑在独立临时会话，不污染各引擎主会话与缓存", "Runs in an isolated fresh session without prior chat; existing sessions stay intact")}
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {canToggleAutoReturn && onAutoReturnChange && (
-                <div className="pp-runtime-turn-group">
-                  <div className="pp-runtime-section-head">
-                    <span className="pp-runtime-section-label">{tr("本轮完成后", "After this turn")}</span>
-                  </div>
-                  <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择本轮完成后是否切回原引擎", "Choose whether to return to primary engine after this turn")}>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={!autoReturn}
-                      className="pp-runtime-effort-pill"
-                      data-selected={!autoReturn || undefined}
-                      onClick={() => onAutoReturnChange(false)}
-                    >
-                      {tr("持续使用 {to}", "Stay on {to}", { to: engineLabel })}
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={autoReturn}
-                      className="pp-runtime-effort-pill"
-                      data-selected={autoReturn || undefined}
-                      onClick={() => onAutoReturnChange(true)}
-                    >
-                      {tr("自动切回 {from}", "Return to {from}", { from: returnTargetName })}
-                    </button>
-                  </div>
-                  {autoReturn && (
-                    <span className="pp-runtime-turn-hint">
-                      {tr("仅本轮由 {to} 执行，完成后自动将结论交回 {from} 续接原会话", "Only this turn runs on {to}, then results automatically return to {from}'s preserved session", {
-                        to: engineLabel,
-                        from: returnTargetName,
-                      })}
                     </span>
                   )}
                 </div>
