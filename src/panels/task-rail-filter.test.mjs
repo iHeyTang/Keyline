@@ -210,9 +210,10 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
   // Top task rail stays dedicated to manual/promoted tasks while automations live exclusively
-  // in the top-level Automations workspace view.
+  // in the peer top-level Automations workspace view (zero embedded automation machinery in TasksView).
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
-  assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered,\s*\{\s*collapsedRuleKeys:\s*bottomRailRuleKeys\s*\}\)/);
+  assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered\)/);
+  assert.doesNotMatch(viewsSrc, /AutomationCenterView|showAutomations|automationsActive|filteredSchedules|filteredWatchers/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-automated-group/);
   assert.doesNotMatch(viewsSrc, /railAutomations\.map\(\(rule\) =>/);
   assert.match(viewsSrc, /primaryActiveMatters\.map\(renderSidebarMatterItem\)/);
@@ -228,9 +229,23 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   const autoWorkspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationsWorkspaceView.tsx"), "utf8");
   assert.match(autoWorkspaceSrc, /computeAutomationRuleActivityMap\(/);
   assert.match(autoWorkspaceSrc, /activity \? <MatterStatusGlyph kind=\{activity\.iconKind\} \/> : <RuleKindGlyph kind=\{rule\.kind\} \/>/);
+  // Peer-level Automations rail renders rules flat without partitioning under Spaces
+  assert.doesNotMatch(autoWorkspaceSrc, /partitionAutomationRulesForSidebar|全局规则|collapsedProjectIds/);
 
   const autoCenterSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationCenterView.tsx"), "utf8");
   assert.match(autoCenterSrc, /pp-task-rail-automated-clear-btn/);
+  assert.doesNotMatch(autoCenterSrc, /effectiveProjectFilter|selectedProject/);
+
+  // Automation editors use peer "关联空间" (Linked Space) copy rather than legacy ownership wording
+  const repoWatcherSrc = fs.readFileSync(path.join(repoRoot, "src/plugins/RepositoryWatcher.tsx"), "utf8");
+  const signalFlowSrc = fs.readFileSync(path.join(repoRoot, "src/panels/SignalFlowEditorModal.tsx"), "utf8");
+  const nlComposerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationNLComposer.tsx"), "utf8");
+  assert.match(workspaceSrc, /htmlFor="sched-project"[\s\S]*?关联空间/);
+  assert.match(workspaceSrc, /htmlFor="watch-project"[\s\S]*?关联空间/);
+  assert.doesNotMatch(workspaceSrc, /htmlFor="watch-project"[\s\S]*?所属项目|不归属项目/);
+  assert.match(repoWatcherSrc, /htmlFor="repo-watch-project"[\s\S]*?关联空间/);
+  assert.match(signalFlowSrc, /htmlFor="auto-adv-project"[\s\S]*?关联空间/);
+  assert.match(nlComposerSrc, /关联空间/);
 
   const popoverSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskRailFilterPopover.tsx"), "utf8");
   assert.match(popoverSrc, /onSourceFilterChange/);

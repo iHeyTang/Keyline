@@ -358,7 +358,7 @@ export function AutomationNLComposer({
 
             {draft.projectName && (
               <div className="pp-nl-auto-cell">
-                <span className="pp-nl-auto-cell-label">{t("所属空间", "Space")}</span>
+                <span className="pp-nl-auto-cell-label">{t("关联空间", "Linked Space")}</span>
                 <span className="pp-nl-auto-cell-value">
                   <span className="pp-nl-auto-inline-tag">{draft.projectName}</span>
                 </span>

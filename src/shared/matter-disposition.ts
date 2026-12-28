@@ -8,14 +8,6 @@ import type {
 import { tr } from "./i18n.ts";
 import { MATTER_PHASE_META } from "./matter-phase-meta.ts";
 
-export type TasksWorkbenchView =
-  | "my_turn"
-  | "in_progress"
-  | "waiting"
-  | "automations"
-  | "closed"
-  | "all";
-
 export type { MatterInteractionState };
 
 export interface MatterInteractionContext {

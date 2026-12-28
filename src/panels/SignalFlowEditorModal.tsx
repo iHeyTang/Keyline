@@ -875,8 +875,8 @@ export function SignalFlowEditorModal({
         }
         if (localProcessing && !selectedProject?.defaultCwd) {
           throw new Error(policy?.maintenance
-            ? tr("请先在项目设置中配置本机默认目录。", "Set a local default folder in project settings first.")
-            : tr("请先在项目设置中将默认目录绑定到本机 Git 仓库。", "Point the default project folder to your local Git repository first."));
+            ? tr("请先在空间设置中配置本机默认目录。", "Set a local default folder in Space settings first.")
+            : tr("请先在空间设置中将默认目录绑定到本机 Git 仓库。", "Point the Space's default folder to your local Git repository first."));
         }
         setAcknowledged(false);
         setReview({
@@ -1165,15 +1165,15 @@ export function SignalFlowEditorModal({
     </Modal>;
   }
 
-  const externalProviders = useMemo(
-    () => providers.filter(isExternalRuntimeProvider),
-    [providers],
-  );
-  const noProject = localProcessing ? tr("请选择空间", "Select Space") : tr("不归属空间", "No Space");
+  const externalProviders = providers.filter(isExternalRuntimeProvider);
+  const noProject = localProcessing ? tr("请选择空间", "Select Space") : tr("不关联空间", "None");
   const assignmentFields = (
     <>
       <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属空间", "Space")}</label>
+        <label className="pp-onboard-label" htmlFor="auto-adv-project">
+          {tr("关联空间", "Linked Space")}
+          {!localProcessing && <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>}
+        </label>
         <CapsuleSelect
           id="auto-adv-project"
           className="pp-onboard-select"
@@ -1193,7 +1193,7 @@ export function SignalFlowEditorModal({
           <div className="pp-space-runtime-header">
             <label className="pp-onboard-label">
               {tr("执行引擎与基模", "Runtime & Model")}
-              <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
+              <span className="pp-onboard-optional">{tr("选填 · 留空跟随关联空间或全局主力", "Optional · Follows linked Space or global default")}</span>
             </label>
           </div>
           <RuntimeSelectionPicker

@@ -5643,6 +5643,21 @@ export class AgentStore {
       deleteByIds("task_schedules", "id", scheduleIds);
       this.db.prepare("DELETE FROM folder_watchers WHERE org_id = ?").run(cleanId);
       this.db.prepare("DELETE FROM github_watchers WHERE org_id = ?").run(cleanId);
+      const hasTable = (table: string): boolean => Boolean(
+        this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (hasTable("signal_flow_rules")) {
+        const flowIds = toIdList(this.db.prepare("SELECT id FROM signal_flow_rules WHERE org_id = ?").all(cleanId));
+        if (flowIds.length > 0) {
+          if (hasTable("signal_flow_runs")) deleteByIds("signal_flow_runs", "flow_id", flowIds);
+          if (hasTable("signal_flow_pending_batches")) deleteByIds("signal_flow_pending_batches", "flow_id", flowIds);
+          if (hasTable("signal_entity_states")) deleteByIds("signal_entity_states", "flow_id", flowIds);
+          deleteByIds("signal_flow_rules", "id", flowIds);
+        }
+      }
+      if (hasTable("web_watchers")) {
+        this.db.prepare("DELETE FROM web_watchers WHERE org_id = ?").run(cleanId);
+      }
       this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 
       // 6. Channels, sessions, quick actions refs, agents, organization

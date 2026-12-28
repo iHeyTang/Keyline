@@ -1744,6 +1744,7 @@ export class WorkspaceStore {
     unlinkedTasks: number;
     unlinkedSchedules: number;
     unlinkedWatchers: number;
+    unlinkedSignalFlows: number;
     unlinkedTools: number;
     unlinkedQuickActions: number;
   } {
@@ -1755,30 +1756,109 @@ export class WorkspaceStore {
         unlinkedTasks: 0,
         unlinkedSchedules: 0,
         unlinkedWatchers: 0,
+        unlinkedSignalFlows: 0,
         unlinkedTools: 0,
         unlinkedQuickActions: 0,
       };
     }
+    const now = Date.now();
+    const hasTable = (table: string): boolean => Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+    );
     const unlinkedTasks = Number(this.db.prepare("UPDATE background_tasks SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedSchedules = Number(this.db.prepare("UPDATE task_schedules SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes)
       + Number(this.db.prepare("UPDATE github_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedQuickActions = Number(this.db.prepare("UPDATE quick_actions SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+
+    // Unlink deleted space from peer Signal Flow rules (both rule-level project_id and target_json.projectId)
+    let unlinkedSignalFlows = 0;
+    if (hasTable("signal_flow_rules")) {
+      const touchedFlowIds = new Set<string>();
+      const ruleRows = this.db.prepare(
+        "SELECT id, project_id, target_json FROM signal_flow_rules",
+      ).all() as Array<{ id: string; project_id: string | null; target_json: string }>;
+      const updateFlow = this.db.prepare(
+        "UPDATE signal_flow_rules SET project_id = ?, target_json = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const row of ruleRows) {
+        let changed = false;
+        let nextProjectId = row.project_id;
+        if (nextProjectId === cleanId) {
+          nextProjectId = null;
+          changed = true;
+        }
+        let nextTargetJson = row.target_json;
+        const parsedTarget = parseJson<Record<string, unknown> | null>(row.target_json, null);
+        if (parsedTarget && typeof parsedTarget === "object" && !Array.isArray(parsedTarget) && parsedTarget.projectId === cleanId) {
+          const rest = { ...parsedTarget };
+          delete rest.projectId;
+          nextTargetJson = JSON.stringify(rest);
+          changed = true;
+        }
+        if (changed) {
+          updateFlow.run(nextProjectId, nextTargetJson, now, row.id);
+          touchedFlowIds.add(row.id);
+        }
+      }
+      unlinkedSignalFlows = touchedFlowIds.size;
+    }
+
     // Scrub deleted space ID from sibling spaces' linked_project_ids_json
     const siblingLinks = this.db.prepare("SELECT id, linked_project_ids_json FROM task_projects WHERE id != ?").all(cleanId) as Array<{
       id: string;
       linked_project_ids_json: string;
     }>;
     const updateSibling = this.db.prepare("UPDATE task_projects SET linked_project_ids_json = ?, updated_at = ? WHERE id = ?");
-    const now = Date.now();
     for (const sib of siblingLinks) {
       const ids = parseJson<string[]>(sib.linked_project_ids_json, []);
       if (ids.includes(cleanId)) {
         updateSibling.run(JSON.stringify(ids.filter((pid) => pid !== cleanId)), now, sib.id);
       }
     }
+
+    // Scrub deleted space ID from peer external channels and connector bindings
+    if (hasTable("external_channel_links")) {
+      const extLinks = this.db.prepare("SELECT id, linked_project_ids_json FROM external_channel_links").all() as Array<{
+        id: string;
+        linked_project_ids_json: string;
+      }>;
+      const updateExt = this.db.prepare("UPDATE external_channel_links SET linked_project_ids_json = ?, updated_at = ? WHERE id = ?");
+      for (const row of extLinks) {
+        const ids = parseJson<string[]>(row.linked_project_ids_json, []);
+        if (ids.includes(cleanId)) {
+          updateExt.run(JSON.stringify(ids.filter((pid) => pid !== cleanId)), now, row.id);
+        }
+      }
+    }
+    if (hasTable("partner_bindings")) {
+      const bindings = this.db.prepare("SELECT id, scope_json FROM partner_bindings").all() as Array<{
+        id: string;
+        scope_json: string;
+      }>;
+      const updateBinding = this.db.prepare("UPDATE partner_bindings SET scope_json = ?, updated_at = ? WHERE id = ?");
+      for (const row of bindings) {
+        const scope = parseJson<Record<string, unknown>>(row.scope_json, {});
+        if (Array.isArray(scope.linkedProjectIds) && scope.linkedProjectIds.includes(cleanId)) {
+          const nextIds = (scope.linkedProjectIds as unknown[]).filter((pid) => pid !== cleanId);
+          const nextScope = { ...scope };
+          if (nextIds.length > 0) nextScope.linkedProjectIds = nextIds;
+          else delete nextScope.linkedProjectIds;
+          updateBinding.run(JSON.stringify(nextScope), now, row.id);
+        }
+      }
+    }
+
     this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
-    return { deleted: true, unlinkedTasks, unlinkedSchedules, unlinkedWatchers, unlinkedTools: 0, unlinkedQuickActions };
+    return {
+      deleted: true,
+      unlinkedTasks,
+      unlinkedSchedules,
+      unlinkedWatchers,
+      unlinkedSignalFlows,
+      unlinkedTools: 0,
+      unlinkedQuickActions,
+    };
   }
 
   // --- Runtime Providers ---

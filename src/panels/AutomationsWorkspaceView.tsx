@@ -38,15 +38,12 @@ import {
   getUnifiedAutomationRuleProjectId,
   getUnifiedAutomationRuleTitle,
   mergeAutomationTriggeredMatters,
-  partitionAutomationRulesForSidebar,
   resolveInitialAutomationStageView,
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
   type UnifiedAutomationRule,
 } from "./automation-view-model";
 import { DeskHeader } from "./DeskHeader";
-import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
-import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 import {
   DeskListSidebar,
   DeskListSidebarToggle,
@@ -95,17 +92,11 @@ export interface AutomationsWorkspaceViewProps {
       onBack?: () => void;
     },
   ) => ReactNode;
-  wikiRevealRequest?: ProjectWikiRevealRequest | null;
-  onConsumeWikiRevealRequest?: () => void;
-  onOpenLink?: (url: string) => void;
-  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
-  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
-  onProjectsChanged?: () => void;
   onDiscover?: () => void;
   onSetupSource?: (page: "plugins" | "connectors") => void;
   onOpenRuntimeSettings?: () => void;
   onShareSchedule?: (schedule: TaskSchedule) => void;
-  onCreateSchedule: (projectId?: string) => void;
+  onCreateSchedule: () => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
   onRunScheduleNow?: (
     scheduleId: string,
@@ -113,12 +104,10 @@ export interface AutomationsWorkspaceViewProps {
   ) => Promise<BackgroundTask | void> | void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
   onDeleteSchedule: (scheduleId: string) => void;
-  onCreateWatcher?: (projectId?: string) => void;
   onEditWatcher?: (watcher: FolderWatcher) => void;
   onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteWatcher?: (watcherId: string) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
-  onCreateRepositoryWatcher?: (projectId?: string) => void;
   onEditRepositoryWatcher?: (watcher: RepositoryWatcher) => void;
   onToggleRepositoryWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteRepositoryWatcher?: (watcherId: string) => void;
@@ -187,12 +176,6 @@ export function AutomationsWorkspaceView({
   onOpenMatterXray,
   onCompleteMatters,
   renderMatterDetail,
-  wikiRevealRequest,
-  onConsumeWikiRevealRequest,
-  onOpenLink,
-  onBootstrapProject,
-  onCreateTaskFromWiki,
-  onProjectsChanged,
   onDiscover,
   onSetupSource,
   onOpenRuntimeSettings,
@@ -202,12 +185,10 @@ export function AutomationsWorkspaceView({
   onRunScheduleNow,
   onToggleSchedule,
   onDeleteSchedule,
-  onCreateWatcher,
   onEditWatcher,
   onToggleWatcher,
   onDeleteWatcher,
   onScanWatcherNow,
-  onCreateRepositoryWatcher,
   onEditRepositoryWatcher,
   onToggleRepositoryWatcher,
   onDeleteRepositoryWatcher,
@@ -229,9 +210,7 @@ export function AutomationsWorkspaceView({
   ));
   const [selectedRuleKey, setSelectedRuleKey] = useState<string | null>(() => launchRequest?.ruleKey ?? null);
   const [detailMatterId, setDetailMatterId] = useState<string | null>(null);
-  const [wikiProjectId, setWikiProjectId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [fetchNonce, setFetchNonce] = useState(0);
 
   const rail = useDeskListSidebar({
@@ -270,7 +249,6 @@ export function AutomationsWorkspaceView({
       setViewMode(resolveInitialAutomationStageView(totalRuleCount));
     }
     setDetailMatterId(null);
-    setWikiProjectId(null);
     onSelectMatter?.(null);
     onConsumeLaunchRequest?.();
   }, [launchRequest, signalFlows, totalRuleCount, onSelectMatter, onConsumeLaunchRequest]);
@@ -295,10 +273,6 @@ export function AutomationsWorkspaceView({
   const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const projectNamesById = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const validProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
-  const archivedProjectIds = useMemo(
-    () => new Set(projects.filter((p) => p.archived).map((p) => p.id)),
-    [projects],
-  );
   const connectorsByBindingId = useMemo(
     () => new Map(connectors.map((c) => [c.binding.id, c])),
     [connectors],
@@ -326,25 +300,12 @@ export function AutomationsWorkspaceView({
     }),
     [allUnifiedRules, searchQuery, projectsById, agentNamesById],
   );
-  const sidebarPartition = useMemo(
-    () => partitionAutomationRulesForSidebar({
-      rules: filteredRules,
-      projects,
-      includeArchivedDisabled: Boolean(normalizedQuery),
-    }),
-    [filteredRules, projects, normalizedQuery],
-  );
 
   const focusedRule = useMemo(
     () => (selectedRuleKey ? allUnifiedRules.find((r) => r.id === selectedRuleKey) ?? null : null),
     [selectedRuleKey, allUnifiedRules],
   );
   const focusedRuleTitle = focusedRule ? getUnifiedAutomationRuleTitle(focusedRule) : null;
-  const focusedRuleProject = useMemo(() => {
-    if (!focusedRule) return undefined;
-    const pid = getUnifiedAutomationRuleProjectId(focusedRule);
-    return pid ? projectsById.get(pid) : undefined;
-  }, [focusedRule, projectsById]);
 
   useEffect(() => {
     if (selectedRuleKey && !focusedRule) {
@@ -460,7 +421,6 @@ export function AutomationsWorkspaceView({
   }, [selectedMatterId, detailMatterId]);
 
   const openMatterDetail = useCallback((matterId: string) => {
-    setWikiProjectId(null);
     if (renderMatterDetail && onSelectMatter) {
       setDetailMatterId(matterId);
       onSelectMatter(matterId);
@@ -470,22 +430,9 @@ export function AutomationsWorkspaceView({
   }, [renderMatterDetail, onSelectMatter, onOpenMatterXray]);
 
   const closeMatterDetail = useCallback(() => {
-    setWikiProjectId(null);
     setDetailMatterId(null);
     onSelectMatter?.(null);
   }, [onSelectMatter]);
-
-  const activeWikiProject = wikiProjectId ? projectsById.get(wikiProjectId) : undefined;
-
-  const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
-    setWikiProjectId((curr) => (curr === targetProject.id ? null : targetProject.id));
-  }, []);
-
-  useEffect(() => {
-    if (wikiRevealRequest?.projectId && projectsById.has(wikiRevealRequest.projectId)) {
-      setWikiProjectId(wikiRevealRequest.projectId);
-    }
-  }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId, projectsById]);
 
   const runScheduleInWorkspace = useCallback(async (
     scheduleId: string,
@@ -559,45 +506,29 @@ export function AutomationsWorkspaceView({
     const allowedIds = new Set(
       filteredRules.filter((r) => r.kind === "signal_flow").map((r) => r.flow.id),
     );
-    return signalFlows.filter((f) => {
-      if (!allowedIds.has(f.id)) return false;
-      if (!normalizedQuery && f.projectId && archivedProjectIds.has(f.projectId) && !f.enabled) return false;
-      return true;
-    });
-  }, [signalFlows, filteredRules, normalizedQuery, archivedProjectIds]);
+    return signalFlows.filter((f) => allowedIds.has(f.id));
+  }, [signalFlows, filteredRules]);
 
   const stageSchedules = useMemo(() => {
     const allowedIds = new Set(
       filteredRules.filter((r) => r.kind === "schedule").map((r) => r.schedule.id),
     );
-    return schedules.filter((s) => {
-      if (!allowedIds.has(s.id)) return false;
-      if (!normalizedQuery && s.projectId && archivedProjectIds.has(s.projectId) && !s.enabled) return false;
-      return true;
-    });
-  }, [schedules, filteredRules, normalizedQuery, archivedProjectIds]);
+    return schedules.filter((s) => allowedIds.has(s.id));
+  }, [schedules, filteredRules]);
 
   const stageWatchers = useMemo(() => {
     const allowedIds = new Set(
       filteredRules.filter((r) => r.kind === "watcher").map((r) => r.watcher.id),
     );
-    return watchers.filter((w) => {
-      if (!allowedIds.has(w.id)) return false;
-      if (!normalizedQuery && w.projectId && archivedProjectIds.has(w.projectId) && !w.enabled) return false;
-      return true;
-    });
-  }, [watchers, filteredRules, normalizedQuery, archivedProjectIds]);
+    return watchers.filter((w) => allowedIds.has(w.id));
+  }, [watchers, filteredRules]);
 
   const stageRepositoryWatchers = useMemo(() => {
     const allowedIds = new Set(
       filteredRules.filter((r) => r.kind === "github_watcher").map((r) => r.repositoryWatcher.id),
     );
-    return repositoryWatchers.filter((gw) => {
-      if (!allowedIds.has(gw.id)) return false;
-      if (!normalizedQuery && gw.projectId && archivedProjectIds.has(gw.projectId) && !gw.enabled) return false;
-      return true;
-    });
-  }, [repositoryWatchers, filteredRules, normalizedQuery, archivedProjectIds]);
+    return repositoryWatchers.filter((gw) => allowedIds.has(gw.id));
+  }, [repositoryWatchers, filteredRules]);
 
   const openUnifiedCreateModal = useCallback(() => {
     setEditingFlow(null);
@@ -629,6 +560,16 @@ export function AutomationsWorkspaceView({
     const count = taskCountsByRule.get(rule.id) ?? 0;
     const activity = ruleActivityMap.get(rule.id);
     const activityDetail = formatProjectNavStatusSummary(activity);
+    const linkedProjectId = getUnifiedAutomationRuleProjectId(rule);
+    const linkedProjectName = linkedProjectId ? projectsById.get(linkedProjectId)?.name : undefined;
+    const tooltipMeta = [
+      activityDetail,
+      subtitle,
+      linkedProjectName ? tr("关联空间：{name}", "Linked Space: {name}", { name: linkedProjectName }) : "",
+      !activityDetail && count > 0
+        ? tr("{count} 条记录", count === 1 ? "{count} run" : "{count} runs", { count })
+        : "",
+    ].filter(Boolean).join(" · ");
 
     return (
       <DeskRailItem
@@ -639,11 +580,7 @@ export function AutomationsWorkspaceView({
         active={isActive}
         muted={!rule.enabled && !activity}
         ariaCurrent={isActive ? "page" : undefined}
-        title={activityDetail
-          ? tr("{title}（{detail} · {subtitle}）", "{title} ({detail} · {subtitle})", { title, detail: activityDetail, subtitle })
-          : count > 0
-            ? tr("{title}（{subtitle} · {count} 条记录）", count === 1 ? "{title} ({subtitle} · {count} run)" : "{title} ({subtitle} · {count} runs)", { title, subtitle, count })
-            : tr("{title}（{subtitle}）", "{title} ({subtitle})", { title, subtitle })}
+        title={tooltipMeta ? `${title}（${tooltipMeta}）` : title}
         onClick={() => {
           setSelectedRuleKey(rule.id);
           setViewMode("tasks");
@@ -674,46 +611,18 @@ export function AutomationsWorkspaceView({
     );
   };
 
-  const hasVisibleSidebarRules = sidebarPartition.globalRules.length > 0 || sidebarPartition.projectGroups.length > 0;
+  const hasVisibleSidebarRules = filteredRules.length > 0;
   const allTasksOverviewActive = viewMode === "tasks" && !selectedRuleKey;
 
   return (
     <div className="pp-view-shell">
-      {activeWikiProject && (
-        <DeskHeader
-          leading={sidebarToggle}
-          title={tr("{name} · 资料库", "{name} · Wiki", { name: activeWikiProject.name })}
-          badge={(
-            <span className="pp-phase-pill">
-              <span className="pp-project-dot-xs" style={{ background: activeWikiProject.color }} aria-hidden="true" />
-              <span>AGENTS.md & Wiki</span>
-            </span>
-          )}
-          actions={(
-            <ProjectWikiHeaderButton
-              project={activeWikiProject}
-              active
-              onToggle={() => setWikiProjectId(null)}
-            />
-          )}
-        />
-      )}
-
-      {!activeWikiProject && !detailMatterId && (
+      {!detailMatterId && (
         <DeskHeader
           leading={sidebarToggle}
           title={
             viewMode === "config"
               ? tr("自动化配置", "Automation Settings")
               : focusedRuleTitle ?? tr("自动化", "Automations")
-          }
-          badge={
-            viewMode === "tasks" && focusedRuleTitle && focusedRuleProject ? (
-              <span className="pp-phase-pill">
-                <span className="pp-project-dot-xs" style={{ background: focusedRuleProject.color }} aria-hidden="true" />
-                <span>{focusedRuleProject.name}</span>
-              </span>
-            ) : undefined
           }
           actions={(
             <div className="pp-header-action-group">
@@ -743,13 +652,6 @@ export function AutomationsWorkspaceView({
                 <Button variant="text" size="small" onClick={onDiscover}>{tr("去广场发现", "Discover")}</Button>
               )}
               <Button variant="glass" onClick={openUnifiedCreateModal}>{tr("+ 新建", "+ New")}</Button>
-              {focusedRuleProject && (
-                <ProjectWikiHeaderButton
-                  project={focusedRuleProject}
-                  active={false}
-                  onToggle={() => toggleProjectWiki(focusedRuleProject)}
-                />
-              )}
             </div>
           )}
         />
@@ -851,61 +753,15 @@ export function AutomationsWorkspaceView({
           </div>
 
           {hasVisibleSidebarRules ? (
-            <>
-              {sidebarPartition.globalRules.length > 0 && (
-                <div className="pp-rail-group" data-separated="true">
-                  <DeskRailSectionHeader
-                    title={tr("全局规则", "Global Rules")}
-                    count={sidebarPartition.globalRules.length}
-                  />
-                  <div className="pp-rail-list">
-                    {sidebarPartition.globalRules.map(renderRailRuleRow)}
-                  </div>
-                </div>
-              )}
-
-              {sidebarPartition.projectGroups.map(({ project, rules }, idx) => {
-                const isSearching = Boolean(normalizedQuery);
-                const expanded = isSearching || !collapsedProjectIds.includes(project.id);
-                const hasActiveChild = viewMode === "tasks"
-                  && rules.some((r) => r.id === selectedRuleKey);
-                const separated = idx === 0 && sidebarPartition.globalRules.length === 0;
-                return (
-                  <div
-                    key={project.id}
-                    className="pp-rail-group"
-                    data-separated={separated || undefined}
-                  >
-                    <DeskRailSectionHeader
-                      title={project.name}
-                      count={rules.length}
-                      collapsible
-                      expanded={expanded}
-                      hasActiveChild={hasActiveChild}
-                      leading={(
-                        <span
-                          className="pp-project-dot-xs"
-                          style={{ background: project.color }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      onToggle={() => {
-                        setCollapsedProjectIds((prev) => (
-                          prev.includes(project.id)
-                            ? prev.filter((id) => id !== project.id)
-                            : [...prev, project.id]
-                        ));
-                      }}
-                    />
-                    {expanded && (
-                      <div className="pp-rail-list">
-                        {rules.map(renderRailRuleRow)}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </>
+            <div className="pp-rail-group" data-separated="true">
+              <DeskRailSectionHeader
+                title={tr("自动化规则", "Automation Rules")}
+                count={filteredRules.length}
+              />
+              <div className="pp-rail-list">
+                {filteredRules.map(renderRailRuleRow)}
+              </div>
+            </div>
           ) : normalizedQuery ? (
             <div className="pp-task-rail-empty">
               <span>{tr("没有匹配的规则", "No matching rules")}</span>
@@ -936,23 +792,11 @@ export function AutomationsWorkspaceView({
 
         <section
           className="pp-tasks-md-stage"
-          aria-label={activeWikiProject
-            ? tr("项目资料库", "Project Wiki")
-            : detailMatterId
-              ? tr("自动化任务详情", "Automation task details")
-              : (viewMode === "config" ? tr("自动化配置", "Automation settings") : tr("自动化运行任务", "Automated task runs"))}
+          aria-label={detailMatterId
+            ? tr("自动化任务详情", "Automation task details")
+            : (viewMode === "config" ? tr("自动化配置", "Automation settings") : tr("自动化运行任务", "Automated task runs"))}
         >
-          {activeWikiProject ? (
-            <ProjectWikiView
-              project={activeWikiProject}
-              revealRequest={wikiRevealRequest}
-              onConsumeRevealRequest={onConsumeWikiRevealRequest}
-              onOpenLink={onOpenLink ?? (() => {})}
-              onBootstrapProject={onBootstrapProject}
-              onCreateTaskFromDoc={onCreateTaskFromWiki}
-              onProjectsChanged={onProjectsChanged}
-            />
-          ) : detailMatterId && renderMatterDetail ? (() => {
+          {detailMatterId && renderMatterDetail ? (() => {
             const backLabel = focusedRuleTitle ?? tr("自动化", "Automations");
             const detailIndex = triggeredMatters.findIndex((m) => m.task.id === detailMatterId);
             const prevMatter = detailIndex > 0 ? triggeredMatters[detailIndex - 1] : undefined;
@@ -1029,7 +873,6 @@ export function AutomationsWorkspaceView({
                 setSelectedRuleKey(ruleKey);
                 closeMatterDetail();
               }}
-              hideRuleFilterBar
               triggeredMatters={triggeredMatters}
               allScopedAutomationMatters={allScopedAutomationMatters}
               taskHistory={focusedRule ? ruleHistory.controls : scopeHistory.controls}
@@ -1042,11 +885,9 @@ export function AutomationsWorkspaceView({
               mattersById={automationMattersById}
               connectorsByBindingId={connectorsByBindingId}
               endpointsById={endpointsById}
-              effectiveProjectFilter="all"
               activeChannelId={activeChannelId}
               searchQuery={searchQuery}
               onClearSearch={() => setSearchQuery("")}
-              onClearAgentFilter={() => {}}
               onToggleSchedule={onToggleSchedule}
               onShareSchedule={onShareSchedule}
               onDeleteSchedule={onDeleteSchedule}
@@ -1118,7 +959,7 @@ export function AutomationsWorkspaceView({
         onFineTuneExternalDraft={(draft) => {
           onFineTuneAutomationDraft?.(draft);
         }}
-        onSwitchToSchedule={() => onCreateSchedule(undefined)}
+        onSwitchToSchedule={() => onCreateSchedule()}
         onOpenMatter={(matterId) => onOpenMatterXray(matterId)}
       />}
     </div>

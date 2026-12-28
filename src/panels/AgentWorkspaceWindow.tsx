@@ -83,7 +83,6 @@ import {
   formatProjectNavStatusSummary,
   isActionableUrgentInboxItem,
   resolveMatterInteractionState,
-  type TasksWorkbenchView,
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
@@ -522,7 +521,6 @@ export function AgentWorkspaceWindow({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
-  const [taskWorkbenchView, setTaskWorkbenchView] = useState<TasksWorkbenchView>("my_turn");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
   const [companionToolRequest, setCompanionToolRequest] = useState<MatterCompanionToolRequest | null>(null);
@@ -2888,10 +2886,8 @@ export function AgentWorkspaceWindow({
         if (target.section === "inbox") {
           setXrayMatterId(null);
           setSelectedTaskId(null);
-          setTaskWorkbenchView("my_turn");
           setTasksRailRevealSeq((n) => n + 1);
         } else if (nextSection === "tasks") {
-          setTaskWorkbenchView("my_turn");
           setTasksRailRevealSeq((n) => n + 1);
         } else if (nextSection === "automations") {
           setXrayMatterId(null);
@@ -3490,7 +3486,6 @@ export function AgentWorkspaceWindow({
       setTaskAgentFilter(nextFilters.agentFilter);
     }
     setPartnerConfigMode(null);
-    setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
     setFocusedApprovalId(null);
@@ -3520,7 +3515,6 @@ export function AgentWorkspaceWindow({
       if (taskAgentFilter !== "all") setTaskAgentFilter("all");
     }
     setPartnerConfigMode(null);
-    setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
     setFocusedApprovalId(null);
@@ -3585,7 +3579,6 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setSelectedTaskId(rootTaskId);
     setXrayMatterId(rootTaskId);
-    setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
@@ -4173,7 +4166,6 @@ export function AgentWorkspaceWindow({
       if (internal.kind === "inbox") {
         setXrayMatterId(null);
         setSelectedTaskId(null);
-        setTaskWorkbenchView("my_turn");
         setTasksRailRevealSeq((n) => n + 1);
         setSection("tasks");
         return;
@@ -4270,15 +4262,13 @@ export function AgentWorkspaceWindow({
             return;
           }
         }
-        if (sectionRef.current === "tasks" || sectionRef.current === "automations") {
+        if (sectionRef.current === "tasks") {
           setWikiRevealRequest({
             projectId: internal.projectId,
             relativePath: internal.relativePath,
             nonce: Date.now(),
           });
-          if (sectionRef.current === "tasks") {
-            setProjectWikiActive(true);
-          }
+          setProjectWikiActive(true);
           return;
         }
         openProjectNavRef.current(internal.projectId, {
@@ -5195,7 +5185,6 @@ export function AgentWorkspaceWindow({
       await loadBundle();
       setTaskProjectFilter(project.id);
       setTaskAgentFilter("all");
-      setTaskWorkbenchView("my_turn");
       setProjectWikiActive(false);
       setProjectShortcutsActive(false);
       if (created?.task?.id) {
@@ -5243,7 +5232,6 @@ export function AgentWorkspaceWindow({
             await loadBundle();
             setTaskProjectFilter(saved.id);
             setTaskAgentFilter("all");
-            setTaskWorkbenchView("my_turn");
             setProjectWikiActive(false);
             setProjectShortcutsActive(false);
             if (created?.task?.id) {
@@ -5269,7 +5257,6 @@ export function AgentWorkspaceWindow({
         await loadBundle();
         setTaskProjectFilter(saved.id);
         setTaskAgentFilter("all");
-        setTaskWorkbenchView("my_turn");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
         if (assignedExistingMatter && assignMatterId) {
@@ -5626,13 +5613,7 @@ export function AgentWorkspaceWindow({
     setSchedTitle("");
     setSchedText(initialText);
     setSchedTiming(defaultScheduleDraftTiming());
-    const inheritedProjectId = explicitProjectId !== undefined
-      ? explicitProjectId
-      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
-        && activeProjects.some((p) => p.id === taskProjectFilter))
-        ? taskProjectFilter
-        : "";
-    setSchedProjectId(inheritedProjectId);
+    setSchedProjectId(explicitProjectId ?? "");
     setSchedRuntimeProviderId("");
     setSchedRuntimeModel("");
     setSchedReasoningEffort("");
@@ -5654,10 +5635,7 @@ export function AgentWorkspaceWindow({
       ? explicitProjectId
       : (playbook.projectId && activeProjects.some((p) => p.id === playbook.projectId))
         ? playbook.projectId
-        : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
-          && activeProjects.some((p) => p.id === taskProjectFilter))
-          ? taskProjectFilter
-          : "";
+        : "";
     openNewScheduleModal(secretaryAgent?.id ?? activeAgents[0]?.id, playbook.promptTemplate, inheritedProjectId);
     setSchedPlaybookId(playbook.id);
     setSchedTitle(playbook.title);
@@ -5740,34 +5718,6 @@ export function AgentWorkspaceWindow({
     }
     setToolScheduleDraft({ orgId: bundle.activeOrgId, revision: rule?.updatedAt });
     setSchedToolDraft(initialToolDraft(tool, JSON.stringify(input)));
-  };
-
-  const openNewWatcherModal = (explicitProjectId?: string) => {
-    setEditingWatcherId(null);
-    setWatchTitle("");
-    setWatchFolderPath("");
-    setWatchExtensionsText("");
-    setWatchRecursive(false);
-    setWatchGlobPattern("");
-    setWatchPrompt("");
-    setWatchPlaybookId("");
-    setWatchToolId("");
-    setWatchToolGateMode("always");
-    const inheritedProjectId = explicitProjectId !== undefined
-      ? explicitProjectId
-      : (section === "tasks" && taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"
-        && activeProjects.some((p) => p.id === taskProjectFilter))
-        ? taskProjectFilter
-        : "";
-    setWatchProjectId(inheritedProjectId);
-    setWatchRuntimeProviderId("");
-    setWatchRuntimeModel("");
-    setWatchReasoningEffort("");
-    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
-    setWatchNotifyBindingId("");
-    setWatchNotifyChatId("");
-    setWatchShowMore(false);
-    setModal("watcher");
   };
 
   const openEditWatcherModal = (watcher: FolderWatcher) => {
@@ -7075,7 +7025,6 @@ export function AgentWorkspaceWindow({
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
-    setTaskWorkbenchView("my_turn");
     setProjectWikiActive(Boolean(opts?.openWiki));
     setProjectShortcutsActive(Boolean(opts?.openShortcuts));
     if (opts?.wikiPath) {
@@ -7394,7 +7343,6 @@ export function AgentWorkspaceWindow({
   const openTasksNav = useCallback(() => {
     setTasksRailRevealSeq((n) => n + 1);
     setTaskProjectFilter("all");
-    setTaskWorkbenchView("my_turn");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
     if (section !== "tasks") {
@@ -7606,7 +7554,6 @@ export function AgentWorkspaceWindow({
   const openPartnerTasks = useCallback((agentId: string) => {
     setTaskAgentFilter(agentId);
     setTaskProjectFilter("all");
-    setTaskWorkbenchView("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
     setXrayMatterId(null);
@@ -8846,7 +8793,6 @@ export function AgentWorkspaceWindow({
               setFirstChatId(agentId ? direct?.id : undefined);
               setChannelId(direct?.id ?? "");
               setSection("tasks");
-              setTaskWorkbenchView("my_turn");
               setXrayMatterId(null);
               setSelectedTaskId(null);
               const resolvedAgentId = agentId ?? next.secretaryAgentId ?? next.agents.find((a) => !a.archived)?.id;
@@ -8859,10 +8805,8 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && (
           <TasksView
-            orgId={activeOrgId}
             matters={matters}
             providersById={providersById}
-            recentBackgroundTasks={bundle.allTasks ?? []}
             projects={projects}
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
@@ -8870,12 +8814,6 @@ export function AgentWorkspaceWindow({
             sideChatChannels={bundle?.sideChatChannels ?? []}
             externalChannelLinks={bundle?.externalChannelLinks ?? []}
             inboxItems={inboxItems}
-            schedules={bundle?.schedules ?? []}
-            watchers={bundle?.watchers ?? []}
-            repositoryWatchers={bundle?.githubWatchers ?? []}
-            signalFlows={bundle?.signalFlows ?? []}
-            connectors={bundle?.connectors ?? []}
-            endpoints={bundle?.endpoints ?? []}
             approvals={pendingApprovals}
             selectedMatterId={xrayMatterId ?? selectedTaskId}
             selectedMatterDetail={xrayByMatter[xrayMatterId ?? selectedTaskId ?? ""]?.matter}
@@ -8900,8 +8838,6 @@ export function AgentWorkspaceWindow({
               setXrayMatterId(matterId);
               void loadMatterXray(matterId);
             }}
-            showAutomations={taskWorkbenchView === "automations"}
-            onShowAutomationsChange={(show) => setTaskWorkbenchView(show ? "automations" : "my_turn")}
             showWiki={projectWikiActive}
             onShowWikiChange={(show) => setProjectWikiActive(show)}
             showShortcuts={projectShortcutsActive}
@@ -8970,55 +8906,6 @@ export function AgentWorkspaceWindow({
               resolveApproval(id, status, chosenOptionId, note, extra)
             }
             onCreateTask={(assigneeId, projectId) => openNewTaskModal(assigneeId, undefined, projectId)}
-            onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
-            onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
-            onRunScheduleNow={(scheduleId, opts) => handleRunScheduleNow(scheduleId, opts)}
-            onToggleSchedule={(scheduleId, enabled) => {
-              void workspaceRpc("schedule_set_enabled", { scheduleId, enabled })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onDeleteSchedule={(scheduleId) => {
-              void workspaceRpc("schedule_delete", { scheduleId })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onCreateWatcher={(projectId) => openNewWatcherModal(projectId)}
-            onEditWatcher={(watcher) => openEditWatcherModal(watcher)}
-            onToggleWatcher={(watcherId, enabled) => {
-              void workspaceRpc("watcher_set_enabled", { watcherId, enabled })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onDeleteWatcher={(watcherId) => {
-              void workspaceRpc("watcher_delete", { watcherId })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
-            {...watcherActions}
-            onEditSignalFlow={(flow) => openAutomationsNav({ editFlowId: flow.id })}
-            onToggleSignalFlow={(flowId, enabled) => {
-              const flow = bundle?.signalFlows?.find((f) => f.id === flowId);
-              if (enabled && (flow?.filter.packBinding?.pending
-                || (flow?.target.kind === "execute_action" && flow.target.actionType === "plugin_action"))) {
-                openAutomationsNav({ editFlowId: flowId });
-                return;
-              }
-              void workspaceRpc("signal_flow_set_enabled", { flowId, enabled })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onDeleteSignalFlow={(flowId) => {
-              void workspaceRpc("signal_flow_delete", { flowId })
-                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
-            }}
-            onPollSignalFlowNow={async (flowId) => {
-              try {
-                await workspaceRpc("signal_flow_poll_now", { flowId });
-                await loadBundle();
-              } catch (failure) {
-                setError(errorText(failure));
-              }
-            }}
-            activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
-            onAutomationApplied={async () => { await loadBundle(); }}
-            onFineTuneAutomationDraft={openFineTuneAutomationDraft}
             externalChannelsCount={allExternalChannels.length}
             externalPendingApprovals={externalPendingApprovalsCount}
             externalHasUnread={hasExternalUnread}
@@ -9228,13 +9115,7 @@ export function AgentWorkspaceWindow({
             onOpenMatterXray={openMatterXray}
             onCompleteMatters={handleCompleteMatters}
             renderMatterDetail={renderMatterDetailView}
-            wikiRevealRequest={wikiRevealRequest}
-            onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
-            onOpenLink={openExternalLink}
-            onBootstrapProject={handleBootstrapProject}
-            onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
-            onProjectsChanged={() => { void loadBundle(); }}
-            onCreateSchedule={(projectId) => openNewScheduleModal(undefined, "", projectId)}
+            onCreateSchedule={() => openNewScheduleModal()}
             onEditSchedule={(schedule) => openEditScheduleModal(schedule)}
             onRunScheduleNow={(scheduleId, opts) => handleRunScheduleNow(scheduleId, opts)}
             onToggleSchedule={(scheduleId, enabled) => {
@@ -9245,7 +9126,6 @@ export function AgentWorkspaceWindow({
               void workspaceRpc("schedule_delete", { scheduleId })
                 .then(() => loadBundle()).catch((f) => setError(errorText(f)));
             }}
-            onCreateWatcher={(projectId) => openNewWatcherModal(projectId)}
             onEditWatcher={(watcher) => openEditWatcherModal(watcher)}
             onToggleWatcher={(watcherId, enabled) => {
               void workspaceRpc("watcher_set_enabled", { watcherId, enabled })
@@ -10806,7 +10686,7 @@ export function AgentWorkspaceWindow({
               )}
               {editingSchedule && priorScheduleBindings(editingSchedule, bundle?.schedules ?? []).map(({ prior, projectId, input, variables }) => {
                 const toolInput = schedToolId === editingSchedule.toolId && input;
-                const settings = [projectId && activeProjects.some(p => p.id === projectId) && tr("项目", "project"),
+                const settings = [projectId && activeProjects.some(p => p.id === projectId) && tr("关联空间", "linked space"),
                   toolInput && tr("工具输入", "tool input"), Object.keys(variables).length > 0 && tr("变量", "variables")].filter(Boolean);
                 return <div key={prior.id} className="pp-onboard-field">
                   <span className="pp-onboard-label">
@@ -10985,16 +10865,19 @@ export function AgentWorkspaceWindow({
                   <div className="pp-project-advanced-body">
                     {(activeProjects.length > 0 || schedProjectId) && (
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="sched-project">{tr("所属空间", "Space")}</label>
+                        <label className="pp-onboard-label" htmlFor="sched-project">
+                          {tr("关联空间", "Linked Space")}
+                          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+                        </label>
                         <CapsuleSelect
                           id="sched-project"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedSchedProject?.name ?? (schedProjectId ? tr("空间不可用", "Space unavailable") : tr("不归属空间", "No Space"))}
+                          selectedLabel={selectedSchedProject?.name ?? (schedProjectId ? tr("空间不可用", "Space unavailable") : tr("不关联空间", "None"))}
                           value={schedProjectId}
                           onChange={(e) => setSchedProjectId(e.target.value)}
                         >
-                          <option value="">{tr("不归属空间", "No Space")}</option>
+                          <option value="">{tr("不关联空间", "None")}</option>
                           {schedProjectId && !selectedSchedProject && <option disabled value={schedProjectId}>{tr("空间不可用", "Space unavailable")}</option>}
                           {projects.filter((p) => !p.archived || p.id === selectedSchedProject?.id).map((p) => (
                             <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
@@ -11008,7 +10891,7 @@ export function AgentWorkspaceWindow({
                         <div className="pp-space-runtime-header">
                           <label className="pp-onboard-label">
                             {tr("执行引擎与基模", "Runtime & Model")}
-                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
+                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随关联空间或全局主力", "Optional · Follows linked Space or global default")}</span>
                           </label>
                         </div>
                         <RuntimeSelectionPicker
@@ -11314,16 +11197,19 @@ export function AgentWorkspaceWindow({
 
                     {(activeProjects.length > 0 || selectedWatchProject) && (
                       <div className="pp-onboard-field">
-                        <label className="pp-onboard-label" htmlFor="watch-project">{tr("所属项目", "Project")}</label>
+                        <label className="pp-onboard-label" htmlFor="watch-project">
+                          {tr("关联空间", "Linked Space")}
+                          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+                        </label>
                         <CapsuleSelect
                           id="watch-project"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedWatchProject ? selectedWatchProject.name : tr("不归属项目", "No project")}
+                          selectedLabel={selectedWatchProject ? selectedWatchProject.name : tr("不关联空间", "None")}
                           value={selectedWatchProject ? watchProjectId : ""}
                           onChange={(e) => setWatchProjectId(e.target.value)}
                         >
-                          <option value="">{tr("不归属项目", "No project")}</option>
+                          <option value="">{tr("不关联空间", "None")}</option>
                           {projects.filter((p) => !p.archived || p.id === selectedWatchProject?.id).map((p) => (
                             <option key={p.id} value={p.id}>{p.archived ? tr("{name}（已归档）", "{name} (Archived)", { name: p.name }) : p.name}</option>
                           ))}
@@ -11336,7 +11222,7 @@ export function AgentWorkspaceWindow({
                         <div className="pp-space-runtime-header">
                           <label className="pp-onboard-label">
                             {tr("执行引擎与基模", "Runtime & Model")}
-                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随空间或全局主力", "Optional · Follows Space or global default")}</span>
+                            <span className="pp-onboard-optional">{tr("选填 · 留空跟随关联空间或全局主力", "Optional · Follows linked Space or global default")}</span>
                           </label>
                         </div>
                         <RuntimeSelectionPicker
@@ -11584,7 +11470,6 @@ export function AgentWorkspaceWindow({
             if (nextSection === "inbox") {
               setXrayMatterId(null);
               setSelectedTaskId(null);
-              setTaskWorkbenchView("my_turn");
               setTasksRailRevealSeq((n) => n + 1);
               setSection("tasks");
               return;

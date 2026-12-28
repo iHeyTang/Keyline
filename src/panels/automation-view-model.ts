@@ -212,19 +212,16 @@ export function getMatterAutomationRuleKey(
 export function automationTaskHistoryRefreshKey(
   recentTasks: readonly BackgroundTask[],
   schedules: readonly TaskSchedule[],
-  projectId?: string,
   ruleKey?: string | null,
 ): string {
-  const inProject = (target?: string) => !projectId
-    || (projectId === "__unassigned__" ? !target : projectId === target);
   const runStates = recentTasks.flatMap(task => {
-    if ((task.taskKind && task.taskKind !== "matter") || !inProject(task.projectId)) return [];
+    if (task.taskKind && task.taskKind !== "matter") return [];
     const key = getMatterAutomationRuleKey({ task });
     if (!key || (ruleKey && key !== ruleKey)) return [];
     return [[task.id, task.runId, task.status, task.matterPhase, task.disposition, task.finishedAt] as const];
   }).sort(([a], [b]) => a.localeCompare(b));
   const scheduleStates = schedules.flatMap(schedule => {
-    if (!inProject(schedule.projectId) || (ruleKey && ruleKey !== formatAutomationRuleKey("schedule", schedule.id))) return [];
+    if (ruleKey && ruleKey !== formatAutomationRuleKey("schedule", schedule.id)) return [];
     return [[schedule.id, schedule.nextAt, schedule.updatedAt] as const];
   }).sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify([runStates, scheduleStates]);
@@ -403,30 +400,8 @@ function getBaseStarterScenarios(): AutomationStarterScenario[] {
   ];
 }
 
-export function buildAutomationStarterScenarios(projectName?: string | null): readonly AutomationStarterScenario[] {
-  const baseScenarios = getBaseStarterScenarios();
-  const cleanProject = typeof projectName === "string" ? projectName.trim() : "";
-  if (!cleanProject) return baseScenarios;
-  return [
-    {
-      id: "project-weekly-digest",
-      kind: "schedule",
-      badge: tr("定时执行", "Scheduled"),
-      title: tr("项目周报汇总", "Weekly Project Digest"),
-      description: tr(
-        "每周一 9:30 梳理「{project}」上周进展与下周重点",
-        'Every Monday at 9:30, summarize last week\'s progress and next week\'s priorities for "{project}"',
-        { project: cleanProject },
-      ),
-      prompt: tr(
-        "每周一早上 9:30 梳理项目「{project}」上周工作进展并生成周报",
-        'Every Monday at 9:30 AM, review last week\'s progress for project "{project}" and generate a weekly report',
-        { project: cleanProject },
-      ),
-    },
-    baseScenarios[1]!,
-    baseScenarios[2]!,
-  ];
+export function buildAutomationStarterScenarios(): readonly AutomationStarterScenario[] {
+  return getBaseStarterScenarios();
 }
 
 export function formatWatcherFolderLabel(rawPath: string): string {
@@ -596,54 +571,6 @@ export function filterUnifiedAutomationRules(params: {
     }
     return haystacks.some((s) => s.toLowerCase().includes(normalized));
   });
-}
-
-export interface AutomationSidebarProjectGroup {
-  readonly project: TaskProject;
-  readonly rules: readonly UnifiedAutomationRule[];
-}
-
-export function partitionAutomationRulesForSidebar(params: {
-  rules: readonly UnifiedAutomationRule[];
-  projects: readonly TaskProject[];
-  includeArchivedDisabled?: boolean;
-}): {
-  globalRules: UnifiedAutomationRule[];
-  projectGroups: AutomationSidebarProjectGroup[];
-} {
-  const { rules, projects, includeArchivedDisabled = false } = params;
-  const projectsById = new Map(projects.map((p) => [p.id, p]));
-  const globalRules: UnifiedAutomationRule[] = [];
-  const rulesByProjectId = new Map<string, UnifiedAutomationRule[]>();
-
-  for (const rule of rules) {
-    const pid = getUnifiedAutomationRuleProjectId(rule);
-    const proj = pid ? projectsById.get(pid) : undefined;
-    if (!proj) {
-      globalRules.push(rule);
-      continue;
-    }
-    if (proj.archived && !rule.enabled && !includeArchivedDisabled) {
-      continue;
-    }
-    const bucket = rulesByProjectId.get(proj.id) ?? [];
-    bucket.push(rule);
-    rulesByProjectId.set(proj.id, bucket);
-  }
-
-  const orderedProjects = [
-    ...projects.filter((p) => !p.archived),
-    ...projects.filter((p) => p.archived),
-  ];
-  const projectGroups: AutomationSidebarProjectGroup[] = [];
-  for (const proj of orderedProjects) {
-    const groupRules = rulesByProjectId.get(proj.id);
-    if (groupRules && groupRules.length > 0) {
-      projectGroups.push({ project: proj, rules: groupRules });
-    }
-  }
-
-  return { globalRules, projectGroups };
 }
 
 export function summarizePlaybookCopy(pb: Pick<QuickAction, "description" | "promptTemplate">): string {
