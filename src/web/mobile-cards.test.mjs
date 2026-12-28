@@ -11,8 +11,9 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `
       export { MobileCardInteraction, MobileCardWorkspace } from "./mobile/mobile-card-context.ts";
-      export { MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
+      export { MobileComposer, MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
+      export { MobileExecutionPlanRail } from "./mobile/MobileExecutionPlanRail.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobileMeTab } from "./mobile/MobileMeTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
@@ -25,14 +26,14 @@ const bundle = await build({
       export { MobileParallelCollabRow } from "./mobile/MobileParallelCollabRow.tsx";
       export { MobilePartnerChat, MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
       export { MobileExecutionTrace } from "./mobile/MobileExecutionTrace.tsx";
-      export { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
+      export { MobileAsyncCommandDock, MobileQueueTray, MobileUnifiedLiveBar, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
       export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
       export { MobileDocumentSheet, MobileInlineDocCard, MobileThreadReceiptRow, getMobileDocStatusMeta } from "./mobile/MobileThreadExtras.tsx";
       export { isMobilePreviewableArtifact } from "./mobile/MobileArtifactPreview.tsx";
       export { mobileCardSummary, normalizeMobileNewTaskProjectId, normalizeMobileRootTab, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
       export { collectFoldedRunApprovals, groupMatterDocsByThreadEntry } from "../shared/matter-thread-presentation.ts";
-      export { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
+      export { buildMatterThreadReceipts, partitionMatterWikiReceipts } from "../shared/matter-thread-receipts.ts";
       export { extractMatterQueueDockState } from "../shared/matter-queue-dock.ts";
       export { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
     `,
@@ -55,6 +56,8 @@ const bundle = await build({
 const {
   MobileApprovalCard,
   MobileApprovalDeck,
+  MobileComposer,
+  MobileExecutionPlanRail,
   MobileMarkdown,
   MobileTabBar,
   MobileCardInteraction,
@@ -70,6 +73,7 @@ const {
   MobileExecutionTrace,
   MobileAsyncCommandDock,
   MobileQueueTray,
+  MobileUnifiedLiveBar,
   MobileWakeupWatchDock,
   MobileMatterOverviewLedger,
   MobileDocumentSheet,
@@ -92,6 +96,7 @@ const {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   buildMatterThreadReceipts,
+  partitionMatterWikiReceipts,
   extractMatterQueueDockState,
   AI_ACCOUNT_LIMIT,
 } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
@@ -1276,20 +1281,22 @@ test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receip
   assert.equal(getMobileDocStatusMeta(reviewDoc), null);
   assert.equal(getMobileDocStatusMeta({ ...planDoc, status: "archived" })?.label, "已归档");
 
-  // Interleaved wiki update & staged action receipts render inline
+  // Interleaved wiki update & staged action receipts render as compact borderless micro-strips
+  // (wiki revert action lives inside the Diff BottomSheet footer, not exposed in the scroll lane)
   assert.match(html, /class="m-thread-receipt" data-kind="wiki_update"/);
   assert.match(html, /wiki\/mobile\.md/);
   assert.match(html, /\+18/);
   assert.match(html, /-3/);
   assert.match(html, /查看变更/);
-  assert.match(html, /撤销改动/);
+  assert.doesNotMatch(html, /撤销改动/, "wiki revert button stays inside the Diff sheet footer");
   assert.match(html, /class="m-thread-receipt" data-kind="staged_action"/);
   assert.match(html, /创建移动端 P2 PR/);
   assert.match(html, /查看 PR ↗/);
 
-  // P2-4: Root user prompt and follow-up user bubble share identical <strong>你</strong> + <time> meta
-  const youMetaCount = html.match(/<div class="m-msg-meta"><strong>(?:你|You)<\/strong><time>/g)?.length ?? 0;
-  assert.equal(youMetaCount, 2);
+  // P0 redesign: Root user prompt and follow-up user bubble share compact bottom-right timestamp footers without redundant "你" headers
+  const userFootCount = html.match(/<div class="m-user-foot"><time>/g)?.length ?? 0;
+  assert.equal(userFootCount, 2);
+  assert.doesNotMatch(html, /<div class="m-msg-meta"><strong>(?:你|You)<\/strong>/);
 
   // Previewable artifact classification
   assert.equal(isMobilePreviewableArtifact({ name: "shot.png", mimeType: "image/png", size: 120_000 }), true);
@@ -2752,4 +2759,227 @@ test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me
   }));
   assert.match(extManyHtml, /aria-label="搜索外部消息"/, "optional search renders when more than 5 external channels exist");
   assert.match(extManyHtml, /data-platform="dingtalk"/);
+});
+
+test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipts, execution plan rail, unified live bar, inline send mode pill, and folded approval details", () => {
+  // 1. MobileUnifiedLiveBar consolidates commands + watches + queue into ONE compact 38px bar with +N overflow count
+  const unifiedBarHtml = renderToStaticMarkup(h(MobileUnifiedLiveBar, {
+    commands: [{
+      jobId: "cmd-1",
+      label: "npm run build:web",
+      command: "npm run build:web",
+      startedAt: Date.now() - 42_000,
+      status: "running",
+    }],
+    watches: [{
+      id: "w-1",
+      kind: "http_poll",
+      label: "等待 CI 完成",
+      status: "active",
+      createdAt: Date.now() - 120_000,
+    }],
+    queuedItems: [{
+      taskId: "q-1",
+      displaySummary: "补充暗色验收图",
+      isSynthetic: false,
+      canRestoreToComposer: true,
+      attachments: [],
+      attachmentNames: [],
+    }],
+    partnerName: "幕僚长",
+    workstationOnline: true,
+  }));
+  assert.match(unifiedBarHtml, /class="m-live-dock m-unified-live-bar" data-primary-kind="commands"/);
+  assert.match(unifiedBarHtml, /class="m-dock-status-bar is-compact"/);
+  assert.match(unifiedBarHtml, /class="m-unified-extra-cnt"[^>]*>\+2</);
+  assert.equal(unifiedBarHtml.match(/class="m-dock-status-bar/g)?.length, 1, "must collapse 3 docks into 1 compact status bar");
+
+  // 2. MobileExecutionPlanRail renders rolling 3-row window for >4 steps with progress count and live command subtitle
+  const planRailHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: {
+      steps: [
+        { id: "s1", title: "分析现状布局", status: "completed" },
+        { id: "s2", title: "收敛信息层级与节奏", status: "completed" },
+        { id: "s3", title: "重构移动端组件与样式", status: "in_progress" },
+        { id: "s4", title: "运行构建与单测", status: "pending" },
+        { id: "s5", title: "390px 浅暗色实景验收", status: "pending" },
+      ],
+    },
+    activeCommands: [{
+      jobId: "cmd-2",
+      label: "构建检查",
+      command: "npm run build:web",
+      startedAt: Date.now() - 15_000,
+      status: "running",
+    }],
+    live: true,
+  }));
+  assert.match(planRailHtml, /class="m-exec-plan-rail" data-live="true"/);
+  assert.match(planRailHtml, /执行进度 · 2\/5/);
+  assert.match(planRailHtml, /还差 2 步/);
+  assert.match(planRailHtml, /全部 ▾/);
+  assert.equal(planRailHtml.match(/class="m-exec-plan-step"/g)?.length, 3, "plans with >4 steps show a 3-row rolling window");
+  assert.match(planRailHtml, /\$ npm run build:web/);
+  assert.doesNotMatch(planRailHtml, /390px 浅暗色实景验收/, "distant future step is folded behind All toggle");
+
+  // 3. MobileComposer embeds runningSendMode toggle inline only while running, without adding a separate bar row
+  const composerHtml = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "test-composer" },
+    placeholder: "补充要求…",
+    running: true,
+    runningSendMode: "insert",
+    runningSendModeLabel: "插入",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.match(composerHtml, /class="m-composer-mode-pill is-insert"/);
+  assert.match(composerHtml, />插入</);
+  const idleComposerHtml = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "test-composer-idle" },
+    placeholder: "补充要求…",
+    running: false,
+    runningSendMode: "insert",
+    runningSendModeLabel: "插入",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.doesNotMatch(idleComposerHtml, /m-composer-mode-pill/, "send mode pill stays hidden when task is idle");
+
+  // 4. MobileApprovalCard folds verbose command & AI script details inside closed-by-default <details> while surfacing interception inline
+  const approvalHtml = renderToStaticMarkup(h(MobileApprovalCard, {
+    store: { agentsById: new Map(), bridge: { devices: [] }, workstationOnline: true },
+    approval: {
+      id: "ap-fold-details",
+      title: "执行构建并更新开发预览",
+      actionKind: "command",
+      summary: "即将更新本地开发预览包",
+      status: "pending",
+      createdAt: 1000,
+      detail: {
+        command: "env -u CI npm run dev:mac",
+        cwd: "/Users/demo/Keyline",
+        interceptionReason: "将覆盖 ~/Applications/Keyline Dev.app",
+        aiCommandExplanation: {
+          status: "ready",
+          whatItDoes: "重新构建 macOS 开发版并替换预览包",
+          impact: "覆盖本地预览应用",
+        },
+      },
+      options: [
+        { id: "allow", label: "允许执行", tone: "primary", recommended: true },
+        { id: "deny", label: "取消", tone: "danger" },
+      ],
+    },
+  }));
+  assert.match(approvalHtml, /class="m-approval-interception-inline"/);
+  assert.match(approvalHtml, /将覆盖 ~\/Applications\/Keyline Dev\.app/);
+  assert.match(approvalHtml, /<details class="m-approval-details-fold"><summary class="m-approval-details-summary">/);
+  assert.doesNotMatch(approvalHtml, /<details class="m-approval-details-fold" open/, "technical command/script details must default closed");
+  assert.match(approvalHtml, /AI 解读/);
+
+  // 5. MobileMatterThread binds explicit wiki writes to turn tails via partitionMatterWikiReceipts & uses single-line header + avatar engine corner
+  const lead = { id: "ag-lead", name: "幕僚长", slug: "chief", runtimeProviderId: "rt:claude" };
+  const matter = {
+    task: {
+      id: "m-p0-p1",
+      title: "梳理移动端对话流",
+      text: "帮我更新移动端交互规范",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      runtimeProviderId: "rt:claude",
+      createdAt: 1_000,
+      updatedAt: 4_000,
+      result: { text: "已更新项目文档与设计规范。" },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    bossSummary: "已更新项目文档",
+  };
+  const runsByTask = {
+    "m-p0-p1": {
+      runId: "run-root-1",
+      taskId: "m-p0-p1",
+      status: "completed",
+      runtimeProviderId: "rt:claude",
+      createdAt: 1_100,
+      updatedAt: 3_500,
+      durationMs: 2_400,
+      tools: [{ id: "t1", name: "project_wiki_write", label: "写入资料库", status: "completed", startedAt: 1_500, finishedAt: 2_000 }],
+      cliLogCount: 0,
+    },
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline: [], runsByTask });
+  const providers = [{ id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", available: true }];
+  const presentationCtx = {
+    rootTaskId: matter.task.id,
+    matterTitle: matter.task.title,
+    timeline: [],
+    agentsById: new Map([[lead.id, lead]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const wikiPart = partitionMatterWikiReceipts({
+    projectId: "proj-1",
+    revisions: [{
+      seq: 42,
+      projectId: "proj-1",
+      matterId: matter.task.id,
+      runId: "run-root-1",
+      actorType: "agent",
+      reason: "同步移动端改版规范",
+      changes: [{ relativePath: "wiki/mobile-redesign.md", action: "modified", linesAdded: 12, linesRemoved: 2 }],
+      createdAt: 2_100,
+    }],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: "run-root-1",
+    runsByTask,
+    presentationCtx,
+  });
+  assert.equal(wikiPart.inlineByEntryId.size, 1, "explicit tool wiki write should bind inline to its owning turn");
+  assert.equal(wikiPart.streamReceipts.length, 0, "bound wiki write should not duplicate in stream receipts");
+
+  const threadHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: matter.task.id,
+    matter,
+    xray: {
+      matter,
+      timeline: [],
+      runsByTask,
+      decisions: [],
+      artifacts: [],
+      inputArtifacts: [],
+      documents: [],
+      subtasks: [],
+    },
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    receipts: wikiPart.streamReceipts,
+    inlineWikiReceiptsByEntryId: wikiPart.inlineByEntryId,
+    wikiLatestSeqByPath: wikiPart.latestSeqByPath,
+    wikiMatterSeqsByPath: wikiPart.matterSeqsByPath,
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: {
+      agents: [lead],
+      agentsById: new Map([[lead.id, lead]]),
+      providers,
+      workstationOnline: true,
+    },
+    onFetchWikiDiff: async () => ({ unified: "+new" }),
+  }));
+  assert.match(threadHtml, /class="m-msg-meta is-turn-head"/, "assistant turn uses single-line unified header");
+  assert.match(threadHtml, /class="m-avatar-engine-corner"/, "assistant avatar shows compact engine brand corner badge");
+  assert.match(threadHtml, /class="m-inline-wiki-receipts"/, "explicit wiki write mounts directly at the owning turn tail");
+  assert.match(threadHtml, /data-variant="inline"/);
+  assert.match(threadHtml, /wiki\/mobile-redesign\.md/);
 });

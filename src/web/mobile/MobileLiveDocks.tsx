@@ -37,6 +37,8 @@ export const MobileQueueTray = memo(function MobileQueueTray({
   agentsById,
   workstationOnline = true,
   busyTaskId,
+  embeddedInSheet = false,
+  onCloseParentSheet,
   onPrioritize,
   onEditItem,
   onCancel,
@@ -46,6 +48,8 @@ export const MobileQueueTray = memo(function MobileQueueTray({
   agentsById?: ReadonlyMap<string, AgentProfile>;
   workstationOnline?: boolean;
   busyTaskId?: string | null;
+  embeddedInSheet?: boolean;
+  onCloseParentSheet?: () => void;
   onPrioritize?: (taskId: string) => Promise<void> | void;
   onEditItem?: (item: MatterQueuedFollowupItem) => Promise<void> | void;
   onCancel?: (taskId: string) => Promise<void> | void;
@@ -82,6 +86,134 @@ export const MobileQueueTray = memo(function MobileQueueTray({
     ? tr("本轮结束后自动续跑", "Auto-resumes after current turn")
     : tr("当前轮次结束后按顺序自动执行", "Runs in order after current turn");
 
+  const listNode = (
+    <div className="m-queue-dock-list is-sheet" role="list">
+      {items.map((item, idx) => {
+        const isBusy = busyTaskId === item.taskId;
+        const isExpanded = Boolean(expandedIds[item.taskId]);
+        const interveningAgent = item.interveningAgentId
+          ? agentsById?.get(item.interveningAgentId)
+          : undefined;
+        const canExpand = Boolean(
+          isExpanded
+          || item.expandedDetail
+          || item.displaySummary.includes("\n")
+          || item.displaySummary.length > 32,
+        );
+        const fallbackNames = item.attachments.length === 0 ? item.attachmentNames : [];
+
+        return (
+          <div
+            key={item.taskId}
+            className="m-queue-dock-item"
+            role="listitem"
+            data-expanded={isExpanded || undefined}
+            data-busy={isBusy || undefined}
+          >
+            <div className="m-queue-dock-row">
+              {isMulti && <span className="m-queue-dock-idx">{idx + 1}</span>}
+              {item.sourceBadge && (
+                <span
+                  className={`m-pill ${
+                    item.sourceBadge.tone === "warn"
+                      ? "is-warn"
+                      : item.sourceBadge.tone === "accent"
+                        ? "is-accent"
+                        : "is-muted"
+                  }`}
+                >
+                  {item.sourceBadge.label}
+                </span>
+              )}
+              {interveningAgent && (
+                <span className="m-pill is-info">@{interveningAgent.name}</span>
+              )}
+              <button
+                type="button"
+                className="m-queue-dock-text-btn"
+                aria-expanded={canExpand ? isExpanded : undefined}
+                onClick={() => canExpand && setExpandedIds((prev) => ({ ...prev, [item.taskId]: !prev[item.taskId] }))}
+              >
+                <span className="m-queue-dock-text">{item.displaySummary}</span>
+              </button>
+              {item.metaHint && <span className="m-queue-dock-meta">{item.metaHint}</span>}
+            </div>
+
+            {(item.attachments.length > 0 || fallbackNames.length > 0) && (
+              <div className="m-queue-dock-atts">
+                {item.attachments.map((att) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    className="m-att-chip"
+                    disabled={!workstationOnline || !onDownloadArtifact}
+                    onClick={() => onDownloadArtifact?.(att)}
+                  >
+                    <span>📎 {att.name}</span>
+                  </button>
+                ))}
+                {fallbackNames.map((name, i) => (
+                  <span key={`${name}-${i}`} className="m-att-chip is-static">
+                    <span>📎 {name}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {isExpanded && item.expandedDetail && (
+              <div className="m-queue-dock-detail">{item.expandedDetail}</div>
+            )}
+
+            {(onPrioritize || (onEditItem && item.canRestoreToComposer) || onCancel) && (
+              <div className="m-queue-dock-actions is-sheet">
+                {onPrioritize && (
+                  <button
+                    type="button"
+                    className="m-dock-chip-btn is-accent is-sheet"
+                    disabled={!workstationOnline || isAnyBusy}
+                    onClick={() => { void onPrioritize(item.taskId); }}
+                  >
+                    {isBusy
+                      ? tr("切换中…", "Switching…")
+                      : item.isSynthetic
+                        ? tr("立即续跑", "Run now")
+                        : tr("立即发送", "Send now")}
+                  </button>
+                )}
+                {onEditItem && item.canRestoreToComposer && (
+                  <button
+                    type="button"
+                    className="m-dock-chip-btn is-sheet"
+                    disabled={!workstationOnline || isAnyBusy}
+                    onClick={() => {
+                      setSheetOpen(false);
+                      onCloseParentSheet?.();
+                      void onEditItem(item);
+                    }}
+                  >
+                    {tr("回填编辑", "Edit")}
+                  </button>
+                )}
+                {onCancel && (
+                  <button
+                    type="button"
+                    className="m-dock-chip-btn is-danger is-sheet"
+                    disabled={!workstationOnline || isAnyBusy}
+                    onClick={() => { void onCancel(item.taskId); }}
+                  >
+                    {item.isSynthetic ? tr("取消续跑", "Dismiss") : tr("取消排队", "Remove")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (embeddedInSheet) return listNode;
+
   return (
     <>
       <section className="m-queue-dock" aria-label={tr("待发队列", "Queued follow-ups")}>
@@ -109,128 +241,7 @@ export const MobileQueueTray = memo(function MobileQueueTray({
         subtitle={sheetSubtitle}
         onClose={() => setSheetOpen(false)}
       >
-        <div className="m-queue-dock-list is-sheet" role="list">
-          {items.map((item, idx) => {
-            const isBusy = busyTaskId === item.taskId;
-            const isExpanded = Boolean(expandedIds[item.taskId]);
-            const interveningAgent = item.interveningAgentId
-              ? agentsById?.get(item.interveningAgentId)
-              : undefined;
-            const canExpand = Boolean(
-              isExpanded
-              || item.expandedDetail
-              || item.displaySummary.includes("\n")
-              || item.displaySummary.length > 32,
-            );
-            const fallbackNames = item.attachments.length === 0 ? item.attachmentNames : [];
-
-            return (
-              <div
-                key={item.taskId}
-                className="m-queue-dock-item"
-                role="listitem"
-                data-expanded={isExpanded || undefined}
-                data-busy={isBusy || undefined}
-              >
-                <div className="m-queue-dock-row">
-                  {isMulti && <span className="m-queue-dock-idx">{idx + 1}</span>}
-                  {item.sourceBadge && (
-                    <span
-                      className={`m-pill ${
-                        item.sourceBadge.tone === "warn"
-                          ? "is-warn"
-                          : item.sourceBadge.tone === "accent"
-                            ? "is-accent"
-                            : "is-muted"
-                      }`}
-                    >
-                      {item.sourceBadge.label}
-                    </span>
-                  )}
-                  {interveningAgent && (
-                    <span className="m-pill is-info">@{interveningAgent.name}</span>
-                  )}
-                  <button
-                    type="button"
-                    className="m-queue-dock-text-btn"
-                    aria-expanded={canExpand ? isExpanded : undefined}
-                    onClick={() => canExpand && setExpandedIds((prev) => ({ ...prev, [item.taskId]: !prev[item.taskId] }))}
-                  >
-                    <span className="m-queue-dock-text">{item.displaySummary}</span>
-                  </button>
-                  {item.metaHint && <span className="m-queue-dock-meta">{item.metaHint}</span>}
-                </div>
-
-                {(item.attachments.length > 0 || fallbackNames.length > 0) && (
-                  <div className="m-queue-dock-atts">
-                    {item.attachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        className="m-att-chip"
-                        disabled={!workstationOnline || !onDownloadArtifact}
-                        onClick={() => onDownloadArtifact?.(att)}
-                      >
-                        <span>📎 {att.name}</span>
-                      </button>
-                    ))}
-                    {fallbackNames.map((name, i) => (
-                      <span key={`${name}-${i}`} className="m-att-chip is-static">
-                        <span>📎 {name}</span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {isExpanded && item.expandedDetail && (
-                  <div className="m-queue-dock-detail">{item.expandedDetail}</div>
-                )}
-
-                {(onPrioritize || (onEditItem && item.canRestoreToComposer) || onCancel) && (
-                  <div className="m-queue-dock-actions is-sheet">
-                    {onPrioritize && (
-                      <button
-                        type="button"
-                        className="m-dock-chip-btn is-accent is-sheet"
-                        disabled={!workstationOnline || isAnyBusy}
-                        onClick={() => { void onPrioritize(item.taskId); }}
-                      >
-                        {isBusy
-                          ? tr("切换中…", "Switching…")
-                          : item.isSynthetic
-                            ? tr("立即续跑", "Run now")
-                            : tr("立即发送", "Send now")}
-                      </button>
-                    )}
-                    {onEditItem && item.canRestoreToComposer && (
-                      <button
-                        type="button"
-                        className="m-dock-chip-btn is-sheet"
-                        disabled={!workstationOnline || isAnyBusy}
-                        onClick={() => {
-                          setSheetOpen(false);
-                          void onEditItem(item);
-                        }}
-                      >
-                        {tr("回填编辑", "Edit")}
-                      </button>
-                    )}
-                    {onCancel && (
-                      <button
-                        type="button"
-                        className="m-dock-chip-btn is-danger is-sheet"
-                        disabled={!workstationOnline || isAnyBusy}
-                        onClick={() => { void onCancel(item.taskId); }}
-                      >
-                        {item.isSynthetic ? tr("取消续跑", "Dismiss") : tr("取消排队", "Remove")}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        {listNode}
       </MobileBottomSheet>
     </>
   );
@@ -244,12 +255,14 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
   commands,
   partnerName,
   workstationOnline = true,
+  embeddedInSheet = false,
   onFetchStatus,
   onCancelCommand,
 }: {
   commands: readonly ActiveAsyncCommandSummary[];
   partnerName?: string;
   workstationOnline?: boolean;
+  embeddedInSheet?: boolean;
   onFetchStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
   onCancelCommand?: (jobId: string) => Promise<void> | void;
 }) {
@@ -304,14 +317,15 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
     }
   }, [commands, onFetchStatus, workstationOnline]);
 
+  const isInspecting = embeddedInSheet || sheetOpen;
   useEffect(() => {
-    if (!sheetOpen || !workstationOnline || commands.length === 0 || !onFetchStatus) return;
+    if (!isInspecting || !workstationOnline || commands.length === 0 || !onFetchStatus) return;
     void refreshDetails();
     const timer = window.setInterval(() => {
       void refreshDetails();
     }, 3_000);
     return () => window.clearInterval(timer);
-  }, [sheetOpen, workstationOnline, activeJobIdsKey, commands.length, onFetchStatus, refreshDetails]);
+  }, [isInspecting, workstationOnline, activeJobIdsKey, commands.length, onFetchStatus, refreshDetails]);
 
   const handleCancel = useCallback(async (jobId: string) => {
     if (!onCancelCommand || cancellingIds[jobId]) return;
@@ -331,6 +345,73 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
 
   const summary = buildAsyncCommandDockSummary(commands, partnerName);
   const elapsedLabel = formatAsyncElapsed(nowMs - summary.oldestStartedAt);
+
+  const sheetListNode = (
+    <div className="m-live-dock-sheet-list">
+      {commands.map((cmd) => {
+        const detail = detailsByJob[cmd.jobId];
+        const itemElapsed = formatAsyncElapsed(nowMs - cmd.startedAt);
+        const timeoutLabel = cmd.timeoutSec ? formatAsyncTimeoutLimit(cmd.timeoutSec) : "";
+        const outputBytes = detail?.outputBytes ?? cmd.outputBytes ?? 0;
+        const tailOutput = detail?.tailOutput?.trim() ?? "";
+        const isCancelling = Boolean(cancellingIds[cmd.jobId]);
+
+        return (
+          <div key={cmd.jobId} className="m-live-dock-item">
+            <div className="m-live-dock-item-head">
+              <strong className="m-live-dock-item-title">{cmd.label}</strong>
+              <span className="m-live-dock-item-meta">
+                {timeoutLabel
+                  ? tr("{elapsed} / 上限 {limit}", "{elapsed} / limit {limit}", { elapsed: itemElapsed, limit: timeoutLabel })
+                  : itemElapsed}
+              </span>
+            </div>
+
+            {cmd.command && (
+              <code className="m-live-dock-code">{cmd.command}</code>
+            )}
+
+            <div className="m-live-dock-item-foot">
+              <span className="m-live-dock-item-meta">
+                {tr("输出 {size}", "Output {size}", { size: formatAsyncByteSize(outputBytes) })}
+              </span>
+            </div>
+
+            <pre className="m-live-dock-log is-sheet">
+              {tailOutput || (loadingDetails
+                ? tr("正在读取实时输出…", "Loading live output…")
+                : tr("暂未产生输出，仍在宿主后台运行…", "No output yet; still running in background…"))}
+            </pre>
+
+            <div className="m-queue-dock-actions is-sheet">
+              {onFetchStatus && (
+                <button
+                  type="button"
+                  className="m-dock-chip-btn is-sheet"
+                  disabled={!workstationOnline || loadingDetails}
+                  onClick={() => { void refreshDetails(); }}
+                >
+                  {loadingDetails ? tr("刷新中…", "Refreshing…") : tr("刷新日志", "Refresh log")}
+                </button>
+              )}
+              {onCancelCommand && (
+                <button
+                  type="button"
+                  className="m-dock-chip-btn is-danger is-sheet"
+                  disabled={!workstationOnline || isCancelling}
+                  onClick={() => { void handleCancel(cmd.jobId); }}
+                >
+                  {isCancelling ? tr("取消中…", "Cancelling…") : tr("终止后台命令", "Cancel Command")}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (embeddedInSheet) return sheetListNode;
 
   return (
     <>
@@ -363,68 +444,7 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
         subtitle={`${summary.wakeBadge} · ${tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}`}
         onClose={() => setSheetOpen(false)}
       >
-        <div className="m-live-dock-sheet-list">
-          {commands.map((cmd) => {
-            const detail = detailsByJob[cmd.jobId];
-            const itemElapsed = formatAsyncElapsed(nowMs - cmd.startedAt);
-            const timeoutLabel = cmd.timeoutSec ? formatAsyncTimeoutLimit(cmd.timeoutSec) : "";
-            const outputBytes = detail?.outputBytes ?? cmd.outputBytes ?? 0;
-            const tailOutput = detail?.tailOutput?.trim() ?? "";
-            const isCancelling = Boolean(cancellingIds[cmd.jobId]);
-
-            return (
-              <div key={cmd.jobId} className="m-live-dock-item">
-                <div className="m-live-dock-item-head">
-                  <strong className="m-live-dock-item-title">{cmd.label}</strong>
-                  <span className="m-live-dock-item-meta">
-                    {timeoutLabel
-                      ? tr("{elapsed} / 上限 {limit}", "{elapsed} / limit {limit}", { elapsed: itemElapsed, limit: timeoutLabel })
-                      : itemElapsed}
-                  </span>
-                </div>
-
-                {cmd.command && (
-                  <code className="m-live-dock-code">{cmd.command}</code>
-                )}
-
-                <div className="m-live-dock-item-foot">
-                  <span className="m-live-dock-item-meta">
-                    {tr("输出 {size}", "Output {size}", { size: formatAsyncByteSize(outputBytes) })}
-                  </span>
-                </div>
-
-                <pre className="m-live-dock-log is-sheet">
-                  {tailOutput || (loadingDetails
-                    ? tr("正在读取实时输出…", "Loading live output…")
-                    : tr("暂未产生输出，仍在宿主后台运行…", "No output yet; still running in background…"))}
-                </pre>
-
-                <div className="m-queue-dock-actions is-sheet">
-                  {onFetchStatus && (
-                    <button
-                      type="button"
-                      className="m-dock-chip-btn is-sheet"
-                      disabled={!workstationOnline || loadingDetails}
-                      onClick={() => { void refreshDetails(); }}
-                    >
-                      {loadingDetails ? tr("刷新中…", "Refreshing…") : tr("刷新日志", "Refresh log")}
-                    </button>
-                  )}
-                  {onCancelCommand && (
-                    <button
-                      type="button"
-                      className="m-dock-chip-btn is-danger is-sheet"
-                      disabled={!workstationOnline || isCancelling}
-                      onClick={() => { void handleCancel(cmd.jobId); }}
-                    >
-                      {isCancelling ? tr("取消中…", "Cancelling…") : tr("终止后台命令", "Cancel Command")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        {sheetListNode}
       </MobileBottomSheet>
     </>
   );
@@ -437,6 +457,7 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
 export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
   watches,
   workstationOnline = true,
+  embeddedInSheet = false,
   onCheckWatchNow,
   onTriggerWatchNow,
   onCancelWatch,
@@ -444,6 +465,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
   watches: readonly ActiveWakeupWatchSummary[];
   partnerName?: string;
   workstationOnline?: boolean;
+  embeddedInSheet?: boolean;
   onCheckWatchNow?: (watchId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWatchNow?: (watchId: string) => Promise<void> | void;
   onCancelWatch?: (watchId: string, triggerId?: string) => Promise<void> | void;
@@ -597,38 +619,9 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
     );
   };
 
-  return (
-    <>
-      <section
-        className="m-live-dock is-wakeup-watch"
-        role="status"
-        aria-label={tr("长周期异步唤醒监听状态", "Long-running async wakeup watch status")}
-      >
-        <button
-          type="button"
-          className="m-dock-status-bar"
-          aria-haspopup="dialog"
-          aria-expanded={sheetOpen}
-          onClick={() => setSheetOpen(true)}
-        >
-          <span className="m-live-dot is-warn" aria-hidden="true" />
-          <span className="m-live-dock-headline">{summary.headline}</span>
-          <span className="m-live-dock-elapsed">{nextLabel}</span>
-          <span className="m-dock-bar-action">
-            <span>{tr("管理", "Manage")}</span>
-            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
-          </span>
-        </button>
-      </section>
-
-      <MobileBottomSheet
-        open={sheetOpen}
-        title={tr("监听等待中", "Active Wakeup Watches")}
-        subtitle={`${summary.modeChip} · ${nextLabel}`}
-        onClose={() => setSheetOpen(false)}
-      >
-        <div className="m-live-dock-sheet-list">
-          {activeWatches.map((w) => {
+  const watchListNode = (
+    <div className="m-live-dock-sheet-list">
+      {activeWatches.map((w) => {
             const triggers = resolveWakeupWatchTriggers(w);
             const visibleTriggers = triggers.filter((t) => t.status === "active" || t.status === "satisfied" || t.status === "failed");
             const displayTriggers = visibleTriggers.length > 0 ? visibleTriggers : triggers;
@@ -853,7 +846,284 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
               </div>
             );
           })}
-        </div>
+    </div>
+  );
+
+  if (embeddedInSheet) return watchListNode;
+
+  return (
+    <>
+      <section
+        className="m-live-dock is-wakeup-watch"
+        role="status"
+        aria-label={tr("长周期异步唤醒监听状态", "Long-running async wakeup watch status")}
+      >
+        <button
+          type="button"
+          className="m-dock-status-bar"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
+        >
+          <span className="m-live-dot is-warn" aria-hidden="true" />
+          <span className="m-live-dock-headline">{summary.headline}</span>
+          <span className="m-live-dock-elapsed">{nextLabel}</span>
+          <span className="m-dock-bar-action">
+            <span>{tr("管理", "Manage")}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+          </span>
+        </button>
+      </section>
+
+      <MobileBottomSheet
+        open={sheetOpen}
+        title={tr("监听等待中", "Active Wakeup Watches")}
+        subtitle={`${summary.modeChip} · ${nextLabel}`}
+        onClose={() => setSheetOpen(false)}
+      >
+        {watchListNode}
+      </MobileBottomSheet>
+    </>
+  );
+});
+
+/* ============================================================================
+   4. Mobile Unified Live Activity Bar (Single 38px Bar + Segmented Sheet)
+   ============================================================================ */
+
+type UnifiedLiveTab = "commands" | "watches" | "queue";
+
+export const MobileUnifiedLiveBar = memo(function MobileUnifiedLiveBar({
+  commands,
+  watches,
+  queuedItems,
+  agentsById,
+  partnerName,
+  workstationOnline = true,
+  busyFollowupId,
+  onFetchCommandStatus,
+  onCancelCommand,
+  onCheckWatchNow,
+  onTriggerWatchNow,
+  onCancelWatch,
+  onPrioritizeFollowup,
+  onEditFollowup,
+  onCancelFollowup,
+  onDownloadArtifact,
+}: {
+  commands: readonly ActiveAsyncCommandSummary[];
+  watches: readonly ActiveWakeupWatchSummary[];
+  queuedItems: readonly MatterQueuedFollowupItem[];
+  agentsById?: ReadonlyMap<string, AgentProfile>;
+  partnerName?: string;
+  workstationOnline?: boolean;
+  busyFollowupId?: string | null;
+  onFetchCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  onCancelCommand?: (jobId: string) => Promise<void> | void;
+  onCheckWatchNow?: (watchId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onTriggerWatchNow?: (watchId: string) => Promise<void> | void;
+  onCancelWatch?: (watchId: string, triggerId?: string) => Promise<void> | void;
+  onPrioritizeFollowup?: (taskId: string) => Promise<void> | void;
+  onEditFollowup?: (item: MatterQueuedFollowupItem) => Promise<void> | void;
+  onCancelFollowup?: (taskId: string) => Promise<void> | void;
+  onDownloadArtifact?: (art: Artifact) => void;
+}) {
+  const { tr } = useI18n();
+  const activeWatches = useMemo(
+    () => watches.filter((w) => w.status === "active"),
+    [watches],
+  );
+  const activeTabs = useMemo<UnifiedLiveTab[]>(() => {
+    const list: UnifiedLiveTab[] = [];
+    if (commands.length > 0) list.push("commands");
+    if (activeWatches.length > 0) list.push("watches");
+    if (queuedItems.length > 0) list.push("queue");
+    return list;
+  }, [commands.length, activeWatches.length, queuedItems.length]);
+
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [selectedTab, setSelectedTab] = useState<UnifiedLiveTab>("commands");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasTicking = commands.length > 0 || activeWatches.length > 0;
+  useEffect(() => {
+    if (!hasTicking) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [hasTicking]);
+
+  useEffect(() => {
+    if (activeTabs.length === 0) {
+      setSheetOpen(false);
+    } else if (!activeTabs.includes(selectedTab)) {
+      setSelectedTab(activeTabs[0]!);
+    }
+  }, [activeTabs, selectedTab]);
+
+  if (activeTabs.length === 0) return null;
+
+  const primaryTab = activeTabs[0]!;
+  const effectiveTab = activeTabs.includes(selectedTab) ? selectedTab : primaryTab;
+  const totalCount = commands.length + activeWatches.length + queuedItems.length;
+  const primaryCount = primaryTab === "commands"
+    ? commands.length
+    : primaryTab === "watches"
+      ? activeWatches.length
+      : queuedItems.length;
+  const extraCount = totalCount - primaryCount;
+
+  let dotClass = "is-busy";
+  let headline = "";
+  let metaText = "";
+  let actionLabel = tr("管理", "Manage");
+  let sheetTitle = tr("运行态管理", "Active Tasks");
+  let sheetSubtitle: string | undefined;
+
+  if (primaryTab === "commands") {
+    const summary = buildAsyncCommandDockSummary(commands, partnerName);
+    const elapsed = formatAsyncElapsed(nowMs - summary.oldestStartedAt);
+    dotClass = "is-busy";
+    headline = summary.headline;
+    metaText = elapsed;
+    actionLabel = extraCount > 0 ? tr("管理", "Manage") : tr("日志", "Logs");
+    if (activeTabs.length === 1) {
+      sheetTitle = tr("后台命令运行中", "Running Background Commands");
+      sheetSubtitle = `${summary.wakeBadge} · ${tr("已运行 {elapsed}", "Running {elapsed}", { elapsed })}`;
+    }
+  } else if (primaryTab === "watches") {
+    const summary = buildWakeupWatchDockSummary(activeWatches);
+    const nextLabel = summary.soonestNextCheckAt
+      ? formatWakeupNextCheckLabel(summary.soonestNextCheckAt, nowMs)
+      : tr("已等待 {duration}", "Waited {duration}", {
+          duration: formatWakeupDurationBrief(nowMs - summary.oldestCreatedAt),
+        });
+    dotClass = "is-warn";
+    headline = summary.headline;
+    metaText = nextLabel;
+    if (activeTabs.length === 1) {
+      sheetTitle = tr("监听等待中", "Active Wakeup Watches");
+      sheetSubtitle = `${summary.modeChip} · ${nextLabel}`;
+    }
+  } else {
+    dotClass = "is-accent";
+    const firstSummary = queuedItems[0]?.displaySummary ?? "";
+    headline = firstSummary
+      ? tr("待发队列 ({n}) · {text}", "Queued ({n}) · {text}", { n: queuedItems.length, text: firstSummary })
+      : tr("待发队列 ({n})", "Queued ({n})", { n: queuedItems.length });
+    if (activeTabs.length === 1) {
+      sheetTitle = tr("待发队列 ({n})", "Queued Follow-ups ({n})", { n: queuedItems.length });
+      sheetSubtitle = queuedItems.every((item) => item.isSynthetic)
+        ? tr("本轮结束后自动续跑", "Auto-resumes after current turn")
+        : tr("当前轮次结束后按顺序自动执行", "Runs in order after current turn");
+    }
+  }
+
+  return (
+    <>
+      <section
+        className="m-live-dock m-unified-live-bar"
+        data-primary-kind={primaryTab}
+        role="status"
+        aria-label={tr("运行中与待发状态", "Active background work and queue")}
+      >
+        <button
+          type="button"
+          className="m-dock-status-bar is-compact"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => {
+            setSelectedTab(primaryTab);
+            setSheetOpen(true);
+          }}
+        >
+          <span className={`m-live-dot ${dotClass}`} aria-hidden="true" />
+          <span className="m-live-dock-headline">{headline}</span>
+          {metaText && <span className="m-live-dock-elapsed">{metaText}</span>}
+          {extraCount > 0 && (
+            <span className="m-unified-extra-cnt" aria-label={tr("另有 {n} 项", "{n} more items", { n: extraCount })}>
+              +{extraCount}
+            </span>
+          )}
+          <span className="m-dock-bar-action">
+            <span>{actionLabel}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+          </span>
+        </button>
+      </section>
+
+      <MobileBottomSheet
+        open={sheetOpen}
+        tall
+        title={sheetTitle}
+        subtitle={sheetSubtitle}
+        onClose={() => setSheetOpen(false)}
+      >
+        {activeTabs.length > 1 && (
+          <div className="m-segmented m-unified-sheet-tabs" role="tablist">
+            {activeTabs.map((tabKey) => {
+              const label = tabKey === "commands"
+                ? tr("后台命令", "Commands")
+                : tabKey === "watches"
+                  ? tr("监听", "Watches")
+                  : tr("待发队列", "Queue");
+              const count = tabKey === "commands"
+                ? commands.length
+                : tabKey === "watches"
+                  ? activeWatches.length
+                  : queuedItems.length;
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === tabKey}
+                  className={`m-seg-btn${effectiveTab === tabKey ? " is-active" : ""}`}
+                  onClick={() => setSelectedTab(tabKey)}
+                >
+                  <span>{label}</span>
+                  <span className="m-seg-badge">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {effectiveTab === "commands" && commands.length > 0 && (
+          <MobileAsyncCommandDock
+            commands={commands}
+            partnerName={partnerName}
+            workstationOnline={workstationOnline}
+            embeddedInSheet
+            onFetchStatus={onFetchCommandStatus}
+            onCancelCommand={onCancelCommand}
+          />
+        )}
+        {effectiveTab === "watches" && activeWatches.length > 0 && (
+          <MobileWakeupWatchDock
+            watches={activeWatches}
+            partnerName={partnerName}
+            workstationOnline={workstationOnline}
+            embeddedInSheet
+            onCheckWatchNow={onCheckWatchNow}
+            onTriggerWatchNow={onTriggerWatchNow}
+            onCancelWatch={onCancelWatch}
+          />
+        )}
+        {effectiveTab === "queue" && queuedItems.length > 0 && (
+          <MobileQueueTray
+            items={queuedItems}
+            agentsById={agentsById}
+            workstationOnline={workstationOnline}
+            busyTaskId={busyFollowupId}
+            embeddedInSheet
+            onCloseParentSheet={() => setSheetOpen(false)}
+            onPrioritize={onPrioritizeFollowup}
+            onEditItem={onEditFollowup}
+            onCancel={onCancelFollowup}
+            onDownloadArtifact={onDownloadArtifact}
+          />
+        )}
       </MobileBottomSheet>
     </>
   );

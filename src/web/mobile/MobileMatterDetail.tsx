@@ -15,6 +15,8 @@ import type {
   MatterWaitingMeta,
   MatterXray,
   ReviewVerdict,
+  RuntimeKind,
+  RuntimePreset,
   StagedActionRecord,
   TaskReview,
   WikiRevisionRecord,
@@ -28,6 +30,7 @@ import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-contex
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { agentInternalLink } from "../../panels/agent-links.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { RuntimeEngineIcon } from "../../panels/RuntimeEngineIcon.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
@@ -76,9 +79,11 @@ import {
   type SystemNoticeTone,
 } from "../../shared/matter-thread-presentation.ts";
 import {
-  buildMatterThreadReceipts,
   interleaveThreadEntriesAndReceipts,
+  mergeWikiUpdateReceipts,
+  partitionMatterWikiReceipts,
   type MatterThreadReceipt,
+  type WikiUpdateReceipt,
 } from "../../shared/matter-thread-receipts.ts";
 import {
   RUNNING_SEND_MODE_META,
@@ -94,7 +99,8 @@ import {
   MobileToolImagePreviewSheet,
   type MobileToolImageTarget,
 } from "./MobileArtifactPreview.tsx";
-import { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./MobileLiveDocks.tsx";
+import { MobileUnifiedLiveBar } from "./MobileLiveDocks.tsx";
+import { MobileExecutionPlanRail } from "./MobileExecutionPlanRail.tsx";
 import { MobileLearningReceiptRow } from "./MobileLearningReceiptRow.tsx";
 import { MobileMatterOverviewLedger } from "./MobileMatterOverview.tsx";
 import { MobileReviewVerdictBox } from "./MobileMatterReviewControls.tsx";
@@ -104,7 +110,9 @@ import {
   getMobileDocStatusMeta,
   MobileDocumentSheet,
   MobileInlineDocCard,
+  MobileInlineTurnWikiReceipts,
   MobileThreadReceiptRow,
+  type MobileScopedWikiRollbackFn,
   type MobileWikiRollbackResult,
 } from "./MobileThreadExtras.tsx";
 import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
@@ -189,19 +197,23 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
   );
 
   return (
-    <div className="m-sys-notice" data-tone={notice.tone} role="status">
-      {canExpand ? (
-        <button
-          type="button"
-          className="m-sys-notice-trigger"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
-        >
-          {inline}
-        </button>
-      ) : (
-        <div className="m-sys-notice-static">{inline}</div>
-      )}
+    <div className="m-sys-notice" data-stream-role="notice" data-tone={notice.tone} role="status">
+      <div className="m-sys-notice-bar">
+        <span className="m-sys-notice-rule" aria-hidden="true" />
+        {canExpand ? (
+          <button
+            type="button"
+            className="m-sys-notice-trigger"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {inline}
+          </button>
+        ) : (
+          <div className="m-sys-notice-static">{inline}</div>
+        )}
+        <span className="m-sys-notice-rule" aria-hidden="true" />
+      </div>
       {expanded && canExpand && (
         <div className="m-sys-notice-detail" role="region" aria-label={tr("通知详情", "Notice details")}>
           {detailText}
@@ -211,35 +223,147 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
   );
 }
 
+function toRuntimeIconSource(provider: MobileWorkspaceStore["providers"][number]) {
+  const extra = provider as { preset?: RuntimePreset; command?: string };
+  return {
+    id: provider.id,
+    name: provider.name ?? provider.id,
+    kind: (provider.kind === "acp_local" ? "acp_local" : "cli_process") as RuntimeKind,
+    preset: extra.preset,
+    command: extra.command,
+  };
+}
+
 function MobileAvatarWithEngine({
   agent,
+  provider,
   runtimeBadge,
 }: {
   agent?: AgentProfile;
-  provider?: { id: string; name?: string; kind?: string };
+  provider?: MobileWorkspaceStore["providers"][number];
   runtimeBadge?: string;
 }) {
   return (
     <span className="m-avatar-engine-wrap" title={runtimeBadge || undefined} aria-label={runtimeBadge || undefined}>
       <PartnerAvatar agent={agent} size="xs" />
+      {provider && (
+        <span className="m-avatar-engine-corner" aria-hidden="true">
+          <RuntimeEngineIcon provider={toRuntimeIconSource(provider)} size={10} />
+        </span>
+      )}
     </span>
+  );
+}
+
+function MobileCrossEngineStepRow({
+  provider,
+  engineHeadline,
+  statusNote,
+  durationLabel,
+  summaryExcerpt,
+  isActive,
+  isIncomplete,
+  traceProps,
+  body,
+  superseded,
+  artifactsNode,
+  docsNode,
+  wikiNode,
+  onOpenLink,
+}: {
+  provider?: MobileWorkspaceStore["providers"][number];
+  engineHeadline: string;
+  statusNote: string;
+  durationLabel?: string;
+  summaryExcerpt?: string;
+  isActive: boolean;
+  isIncomplete: boolean;
+  traceProps: MobileTraceProps;
+  body: string;
+  superseded: boolean;
+  artifactsNode?: ReactNode;
+  docsNode?: ReactNode;
+  wikiNode?: ReactNode;
+  onOpenLink?: (href: string) => void;
+}) {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const expanded = manualOpen !== null ? manualOpen : (isActive || isIncomplete);
+  const tone = isActive ? "accent" : isIncomplete ? "warn" : "ready";
+  const statusMeta = [statusNote, durationLabel].filter(Boolean).join(" · ");
+
+  return (
+    <div
+      className="m-cross-engine-step"
+      data-stream-role="notice"
+      data-tone={tone}
+      data-expanded={expanded || undefined}
+    >
+      <button
+        type="button"
+        className="m-cross-engine-trigger"
+        aria-expanded={expanded}
+        onClick={() => setManualOpen((prev) => (prev === null ? !expanded : !prev))}
+      >
+        {provider && (
+          <span className="m-cross-engine-icon" aria-hidden="true">
+            <RuntimeEngineIcon provider={toRuntimeIconSource(provider)} size={12} />
+          </span>
+        )}
+        <span className="m-cross-engine-name">{engineHeadline}</span>
+        {!expanded && summaryExcerpt && (
+          <span className="m-cross-engine-excerpt">{summaryExcerpt}</span>
+        )}
+        <span className="m-cross-engine-status" data-tone={tone}>
+          {isActive && <span className="m-autowork-dot" aria-hidden="true" />}
+          <span>{statusMeta}</span>
+        </span>
+        <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+      </button>
+      {expanded && (
+        <div className="m-cross-engine-body">
+          <MobileExecutionTrace {...traceProps}>
+            {({ trigger, detail }) => (
+              <>
+                {trigger && <div className="m-cross-engine-trace">{trigger}</div>}
+                {detail}
+              </>
+            )}
+          </MobileExecutionTrace>
+          {body ? (
+            <MobileMarkdown
+              text={body}
+              streaming={isActive}
+              superseded={superseded}
+              onOpenLink={onOpenLink}
+            />
+          ) : null}
+          {artifactsNode}
+          {docsNode}
+          {wikiNode}
+        </div>
+      )}
+    </div>
   );
 }
 
 function MobileAutonomousWorkRow({
   group,
   sender,
-  authorName,
+  authorName: _authorName,
   providers = [],
   matterDocs,
   artifactsById,
   entryDocsById,
+  inlineWikiReceiptsByEntryId,
+  wikiLatestSeqByPath,
+  wikiMatterSeqsByPath,
   hasSubsequent,
   interactionState,
   workstationOnline,
   executionTrace,
   renderArtifactChips,
   renderInlineDocs,
+  renderWikiReceiptsList,
   onOpenLink,
   onRetryTask,
 }: {
@@ -250,12 +374,16 @@ function MobileAutonomousWorkRow({
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
   entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
+  inlineWikiReceiptsByEntryId?: ReadonlyMap<string, readonly WikiUpdateReceipt[]>;
+  wikiLatestSeqByPath?: ReadonlyMap<string, number>;
+  wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
   hasSubsequent: boolean;
   interactionState: MatterInteractionState;
   workstationOnline: boolean;
   executionTrace: (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => MobileTraceProps;
   renderArtifactChips: (arts: readonly Artifact[]) => ReactNode;
   renderInlineDocs: (docs: readonly MatterDocument[] | undefined) => ReactNode;
+  renderWikiReceiptsList: (receipts: readonly WikiUpdateReceipt[]) => ReactNode;
   onOpenLink?: (href: string) => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
@@ -359,14 +487,31 @@ function MobileAutonomousWorkRow({
       : tr("正在自主推进中…", "Working autonomously…");
   }, [isInProgress, showMainBody, tail, isWaitingPhase, group.activeCommands.length, resolveStepEngineLabel, tr]);
 
+  const chainWikiReceipts = useMemo(() => {
+    if (!inlineWikiReceiptsByEntryId) return [];
+    const collected: WikiUpdateReceipt[] = [];
+    for (const r of group.rounds) {
+      const list = inlineWikiReceiptsByEntryId.get(r.entry.id);
+      if (list?.length) collected.push(...list);
+    }
+    const merged = mergeWikiUpdateReceipts(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath);
+    return merged ? [merged] : [];
+  }, [group.rounds, inlineWikiReceiptsByEntryId, wikiLatestSeqByPath, wikiMatterSeqsByPath]);
+
+  const tailProvId = tail.runtimeProviderId ?? tail.runSummary?.runtimeProviderId ?? tail.relay?.toProviderId ?? sender?.runtimeProviderId;
+  const tailProvider = tailProvId ? providers.find((p) => p.id === tailProvId) : undefined;
+  const tailRuntimeBadge = resolveStepEngineLabel(tail);
+  const hasLivePlan = isInProgress && !showMainBody && Boolean(group.executionPlan?.steps?.length);
+
   return (
-    <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
-      <div className="m-msg-meta">
-        <MobileAvatarWithEngine agent={sender} />
+    <div
+      className="m-msg-row is-assistant m-autowork-row"
+      data-stream-role="assistant"
+      data-autonomous-phase={group.phase}
+    >
+      <div className="m-msg-meta is-turn-head">
+        <MobileAvatarWithEngine agent={sender} provider={tailProvider} runtimeBadge={tailRuntimeBadge} />
         {incompletePill && <span className={`m-pill ${incompletePill.tone}`}>{incompletePill.label}</span>}
-        {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
-      </div>
-      <div className="m-bubble-assistant">
         <button
           type="button"
           className="m-autowork-trigger"
@@ -382,13 +527,23 @@ function MobileAutonomousWorkRow({
           </span>
           <span className="m-sys-notice-chev" aria-hidden="true">›</span>
         </button>
-
-        {isInProgress && !showMainBody && liveRoundSummary && (
+        {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
+      </div>
+      <div className="m-bubble-assistant">
+        {hasLivePlan ? (
+          <MobileExecutionPlanRail
+            plan={group.executionPlan}
+            activeCommands={group.activeCommands}
+            activeWatches={group.activeWatches}
+            live
+            liveActionLabel={liveRoundSummary || undefined}
+          />
+        ) : isInProgress && !showMainBody && liveRoundSummary ? (
           <div className="m-autowork-live-line" role="status">
             <span className="m-spinner is-sm" />
             <span className="m-autowork-live-text">{liveRoundSummary}</span>
           </div>
-        )}
+        ) : null}
 
         {showMainBody && (
           <>
@@ -444,6 +599,7 @@ function MobileAutonomousWorkRow({
 
         {renderArtifactChips(chainArtifacts)}
         {renderInlineDocs(chainDocs)}
+        {renderWikiReceiptsList(chainWikiReceipts)}
       </div>
 
       <MobileBottomSheet
@@ -569,6 +725,9 @@ export function MobileMatterThread({
   artifactsById,
   entryDocsById,
   entryApprovalsById,
+  inlineWikiReceiptsByEntryId,
+  wikiLatestSeqByPath,
+  wikiMatterSeqsByPath,
   receipts,
   pendingDecisions,
   interactionState,
@@ -579,6 +738,7 @@ export function MobileMatterThread({
   store,
   target,
   approvalTarget,
+  approvalDeckRef,
   historyControl,
   onOpenLink,
   onOpenDocument,
@@ -586,6 +746,7 @@ export function MobileMatterThread({
   onPreviewToolImage,
   onFetchWikiDiff,
   onRollbackWiki,
+  onRollbackWikiRevisions,
   onReceiptsChanged,
   onRetryTask,
   onRetryWithProvider,
@@ -604,6 +765,9 @@ export function MobileMatterThread({
   artifactsById: ReadonlyMap<string, Artifact>;
   entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
   entryApprovalsById?: ReadonlyMap<string, readonly ApprovalRequest[]>;
+  inlineWikiReceiptsByEntryId?: ReadonlyMap<string, readonly WikiUpdateReceipt[]>;
+  wikiLatestSeqByPath?: ReadonlyMap<string, number>;
+  wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
   receipts?: readonly MatterThreadReceipt[];
   pendingDecisions: readonly ApprovalRequest[];
   interactionState: MatterInteractionState;
@@ -614,6 +778,7 @@ export function MobileMatterThread({
   store: MobileWorkspaceStore;
   target?: MatterAttentionTarget;
   approvalTarget?: RefObject<HTMLDivElement | null>;
+  approvalDeckRef?: RefObject<HTMLDivElement | null>;
   historyControl?: ReactNode;
   onOpenLink?: (href: string) => void;
   onOpenDocument?: (doc: MatterDocument) => void;
@@ -626,6 +791,7 @@ export function MobileMatterThread({
     toRevision?: number;
   }) => Promise<{ unified?: string } | null>;
   onRollbackWiki?: (projectId: string, matterId: string, force: boolean) => Promise<MobileWikiRollbackResult>;
+  onRollbackWikiRevisions?: MobileScopedWikiRollbackFn;
   onReceiptsChanged?: () => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
   onRetryWithProvider?: (providerId: string) => Promise<void> | void;
@@ -713,6 +879,26 @@ export function MobileMatterThread({
       </div>
     ) : null
   );
+
+  const renderWikiReceiptsList = (list: readonly WikiUpdateReceipt[]) => (
+    list.length > 0 ? (
+      <MobileInlineTurnWikiReceipts
+        receipts={list}
+        matterId={taskId}
+        workstationOnline={store.workstationOnline}
+        onOpenLink={onOpenLink}
+        onFetchWikiDiff={onFetchWikiDiff}
+        onRollbackWiki={onRollbackWiki}
+        onRollbackWikiRevisions={onRollbackWikiRevisions}
+        onChanged={onReceiptsChanged}
+      />
+    ) : null
+  );
+
+  const renderEntryWikiReceipts = (entryId: string) => {
+    const list = inlineWikiReceiptsByEntryId?.get(entryId);
+    return list?.length ? renderWikiReceiptsList(list) : null;
+  };
 
   const claimedFollowupAttachmentIds = useMemo(() => {
     const claimed = new Set<string>();
@@ -865,12 +1051,7 @@ export function MobileMatterThread({
         <MobileUserBubbleRow
           text={matter.task.text ?? ""}
           hasAttachments={rootInputArtifacts.length > 0}
-          meta={(
-            <>
-              <strong>{tr("你", "You")}</strong>
-              <time>{formatMobileTime(matter.task.createdAt)}</time>
-            </>
-          )}
+          footer={<time>{formatMobileTime(matter.task.createdAt)}</time>}
           agents={store.agents}
           attachments={renderArtifactChips(rootInputArtifacts)}
         />
@@ -887,6 +1068,7 @@ export function MobileMatterThread({
               onOpenLink={onOpenLink}
               onFetchWikiDiff={onFetchWikiDiff}
               onRollbackWiki={onRollbackWiki}
+              onRollbackWikiRevisions={onRollbackWikiRevisions}
               onChanged={onReceiptsChanged}
             />
           );
@@ -935,12 +1117,16 @@ export function MobileMatterThread({
               matterDocs={matterDocs}
               artifactsById={artifactsById}
               entryDocsById={entryDocsById}
+              inlineWikiReceiptsByEntryId={inlineWikiReceiptsByEntryId}
+              wikiLatestSeqByPath={wikiLatestSeqByPath}
+              wikiMatterSeqsByPath={wikiMatterSeqsByPath}
               hasSubsequent={hasSubsequentConversationAfter(entries, entryIndex)}
               interactionState={interactionState}
               workstationOnline={store.workstationOnline}
               executionTrace={executionTrace}
               renderArtifactChips={renderArtifactChips}
               renderInlineDocs={renderInlineDocs}
+              renderWikiReceiptsList={renderWikiReceiptsList}
               onOpenLink={onOpenLink}
               onRetryTask={onRetryTask}
             />
@@ -965,7 +1151,7 @@ export function MobileMatterThread({
           const rootProvId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
           const rootProv = (store.providers ?? []).find((p) => p.id === rootProvId);
           const rootRuntimeBadge = (() => {
-            const provName = rootProv?.name;
+            const provName = rootProv ? (findRuntimeCatalogEntry(rootProv)?.shortName ?? rootProv.name) : "";
             const modelShort = rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })();
@@ -980,6 +1166,7 @@ export function MobileMatterThread({
                   {rootResultPill && <span className={`m-pill ${rootResultPill.tone}`}>{rootResultPill.label}</span>}
                 </>
               )}
+              fallbackSubtitle={rootRuntimeBadge || rootActor?.name}
               time={formatMobileTime(entry.at)}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
@@ -1014,6 +1201,7 @@ export function MobileMatterThread({
               ) : null}
               {renderArtifactChips(rootReportArtifacts)}
               {renderInlineDocs(entryDocsById?.get(entry.id))}
+              {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
         }
@@ -1021,7 +1209,7 @@ export function MobileMatterThread({
         if (entry.kind === "root_interim") {
           if (queued || !store.workstationOnline) {
             return (
-              <div key={entry.id} className="m-bubble-system">
+              <div key={entry.id} className="m-bubble-system" data-stream-role="notice">
                 {summary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
               </div>
             );
@@ -1034,21 +1222,48 @@ export function MobileMatterThread({
           });
           const interimProvId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
           const interimProv = (store.providers ?? []).find((p) => p.id === interimProvId);
-          const interimBadge = [interimProv?.name, rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : ""].filter(Boolean).join(" · ");
+          const interimBadge = [
+            interimProv ? (findRuntimeCatalogEntry(interimProv)?.shortName ?? interimProv.name) : "",
+            rootRun?.runtimeModel ? formatCompactModelLabel(rootRun.runtimeModel) : "",
+          ].filter(Boolean).join(" · ");
+          const hasSubsequentRoot = hasSubsequentConversationAfter(entries, entryIndex);
+          const rootPlan = !hasSubsequentRoot && matter?.executionPlan?.steps?.length
+            && (
+              isRootActive
+              || matter.executionPlan.updatedByTaskId === matter.task.id
+              || matter.executionPlan.chainStartTaskId === matter.task.id
+              || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+            )
+            ? matter.executionPlan
+            : undefined;
+          const rootActiveCmds = (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
+            .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter?.task.id));
+          const rootActiveWatches = (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
+            .filter((w) => w.status === "active" && (!w.taskId || w.taskId === matter?.task.id));
           return (
             <MobileAssistantMessage
               key={entry.id}
               author={<MobileAvatarWithEngine agent={rootActor} provider={interimProv} runtimeBadge={interimBadge} />}
-              time={sidebarStatusLabel}
+              fallbackSubtitle={interimBadge || rootActor?.name}
+              time={isRootActive || isRunning ? "" : sidebarStatusLabel}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
+              {rootPlan && (
+                <MobileExecutionPlanRail
+                  plan={rootPlan}
+                  activeCommands={rootActiveCmds}
+                  activeWatches={rootActiveWatches}
+                  live={isRootActive || isRunning || rootActiveCmds.length > 0 || rootActiveWatches.length > 0}
+                  liveActionLabel={rootRun?.traceDigest?.activeLabel}
+                />
+              )}
               {rootInterimBody?.kind === "summary" ? (
                 <MobileMarkdown
                   text={rootInterimBody.text}
                   streaming={isRunning}
                   onOpenLink={onOpenLink}
                 />
-              ) : (isRootActive || isRunning) ? (
+              ) : (isRootActive || isRunning) && !rootPlan ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
                   <span className="m-spinner is-sm" />
                   <span>
@@ -1057,6 +1272,7 @@ export function MobileMatterThread({
                 </div>
               ) : null}
               {renderInlineDocs(entryDocsById?.get(entry.id))}
+              {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
         }
@@ -1066,10 +1282,13 @@ export function MobileMatterThread({
             && interactionState === "needs_review"
             && store.workstationOnline
             && Boolean(onRetryTask);
+          const termProvId = rootRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? rootActor?.runtimeProviderId;
+          const termProv = (store.providers ?? []).find((p) => p.id === termProvId);
           return (
             <MobileAssistantMessage
               key={entry.id}
-              author={<MobileAvatarWithEngine agent={rootActor} />}
+              author={<MobileAvatarWithEngine agent={rootActor} provider={termProv} />}
+              fallbackSubtitle={rootActor?.name}
               time={formatMobileTime(entry.at)}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
@@ -1083,13 +1302,14 @@ export function MobileMatterThread({
                 onRetryWithProvider={onRetryWithProvider}
               />
               {renderInlineDocs(entryDocsById?.get(entry.id))}
+              {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
         }
 
         if (entry.kind === "run_segment") {
           return (
-            <div key={entry.id} className="m-msg-row is-assistant">
+            <div key={entry.id} className="m-run-segment-row" data-stream-role="notice">
               <MobileExecutionTrace key={entry.id} {...executionTrace(entry.runSummary, entry.segment, entry.id)} />
             </div>
           );
@@ -1139,14 +1359,13 @@ export function MobileMatterThread({
                 text={item.body || item.title}
                 hasAttachments={hasUserAttachments}
                 emptyTextFlag={item.metadata?.emptyText === true}
-                meta={(
+                footer={(
                   <>
-                    <strong>{tr("你", "You")}</strong>
                     {deliveryMode === "steer" && (
-                      <span className="m-pill is-accent">{tr("已实时插话", "Steered live")}</span>
+                      <span className="m-user-foot-tag">{tr("已实时插话", "Steered live")}</span>
                     )}
                     {deliveryMode === "interrupt" && (
-                      <span className="m-pill is-accent">{tr("已立即插入", "Inserted now")}</span>
+                      <span className="m-user-foot-tag">{tr("已立即插入", "Inserted now")}</span>
                     )}
                     <time>{formatMobileTime(displayAt)}</time>
                   </>
@@ -1207,63 +1426,82 @@ export function MobileMatterThread({
               ?? owner?.runtimeProviderId;
             const followupProv = (store.providers ?? []).find((p) => p.id === followupProvId);
             const followupRuntimeBadge = (() => {
-              const provName = followupProv?.name;
+              const provName = followupProv ? (findRuntimeCatalogEntry(followupProv)?.shortName ?? followupProv.name) : "";
               const modelShort = followupRun?.runtimeModel ? formatCompactModelLabel(followupRun.runtimeModel) : "";
               return [provName, modelShort].filter(Boolean).join(" · ");
             })();
             if (isDelegatedCrossEngineTurn(item)) {
               const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
               const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
+              const retName = retProv ? (findRuntimeCatalogEntry(retProv)?.shortName ?? retProv.name) : undefined;
               const statusNote = isFollowupActive
                 ? tr("执行中…", "Running…")
                 : isFollowupIncompleteTerminal
                   ? tr("执行受阻", "Blocked")
-                  : retProv?.name
-                    ? tr("已交回 {name}", "Returned to {name}", { name: retProv.name })
+                  : retName
+                    ? tr("已交回 {name}", "Returned to {name}", { name: retName })
                     : tr("已完成", "Done");
+              const durationLabel = followupRun?.durationMs ? formatAutonomousDurationLabel(followupRun.durationMs) : undefined;
               return (
-                <details
+                <MobileCrossEngineStepRow
                   key={entry.id}
-                  className="m-sys-notice"
-                  data-tone={isFollowupActive ? "accent" : isFollowupIncompleteTerminal ? "warn" : "ready"}
-                  open={isFollowupActive || isFollowupIncompleteTerminal}
-                >
-                  <summary className="m-sys-notice-trigger">
-                    <span className="m-sys-notice-label">
-                      {[followupRuntimeBadge || tr("任务步骤", "Task step"), statusNote].filter(Boolean).join(" · ")}
-                    </span>
-                    <span className="m-sys-notice-chev" aria-hidden="true">›</span>
-                  </summary>
-                  <div style={{ padding: "8px 12px 10px" }}>
-                    <MobileExecutionTrace {...executionTrace(followupRun, entry.runSegment, entry.id)}>
-                      {({ trigger, detail }) => (<>{trigger}{detail}</>)}
-                    </MobileExecutionTrace>
-                    {followupBody ? (
-                      <MobileMarkdown
-                        text={item.body}
-                        streaming={isFollowupActive}
-                        superseded={hasSubsequent}
-                        onOpenLink={onOpenLink}
-                      />
-                    ) : null}
-                    {renderArtifactChips(attachedArts)}
-                    {renderInlineDocs(entryDocs)}
-                  </div>
-                </details>
+                  provider={followupProv}
+                  engineHeadline={followupRuntimeBadge || tr("任务步骤", "Task step")}
+                  statusNote={statusNote}
+                  durationLabel={durationLabel}
+                  summaryExcerpt={followupBody ? mobileCardSummary(followupBody) : undefined}
+                  isActive={isFollowupActive}
+                  isIncomplete={isFollowupIncompleteTerminal}
+                  traceProps={executionTrace(followupRun, entry.runSegment, entry.id)}
+                  body={item.body ?? ""}
+                  superseded={hasSubsequent}
+                  artifactsNode={renderArtifactChips(attachedArts)}
+                  docsNode={renderInlineDocs(entryDocs)}
+                  wikiNode={renderEntryWikiReceipts(entry.id)}
+                  onOpenLink={onOpenLink}
+                />
               );
             }
+            const showFollowupAuthorName = Boolean(sender && owner && sender.id !== owner.id);
+            const followupPlan = isFollowupActive && !hasSubsequent && matter?.executionPlan?.steps?.length
+              && (
+                matter.executionPlan.updatedByTaskId === item.taskId
+                || matter.executionPlan.chainStartTaskId === item.taskId
+                || Boolean(item.taskId && matter.executionPlan.taskIds?.includes(item.taskId))
+              )
+              ? matter.executionPlan
+              : undefined;
+            const followupCmds = isFollowupActive && item.taskId
+              ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
+                  .filter((cmd) => cmd.wakeOnComplete !== false && cmd.taskId === item.taskId)
+              : [];
+            const followupWatches = isFollowupActive && item.taskId
+              ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
+                  .filter((w) => w.status === "active" && w.taskId === item.taskId)
+              : [];
             return (
               <MobileAssistantMessage
                 key={entry.id}
                 author={(
                   <>
                     <MobileAvatarWithEngine agent={sender} provider={followupProv} runtimeBadge={followupRuntimeBadge} />
+                    {showFollowupAuthorName && <strong className="m-msg-author-name">{authorName}</strong>}
                     {followupPill && <span className={`m-pill ${followupPill.tone}`}>{followupPill.label}</span>}
                   </>
                 )}
+                fallbackSubtitle={followupRuntimeBadge || (!showFollowupAuthorName ? authorName : undefined)}
                 time={isFollowupActive ? "" : formatMobileTime(followupDisplayAt)}
                 trace={executionTrace(followupRun, entry.runSegment, entry.id)}
               >
+                {followupPlan && (
+                  <MobileExecutionPlanRail
+                    plan={followupPlan}
+                    activeCommands={followupCmds}
+                    activeWatches={followupWatches}
+                    live
+                    liveActionLabel={followupRun?.traceDigest?.activeLabel}
+                  />
+                )}
                 {followupBody ? (
                   <>
                     <MobileMarkdown
@@ -1296,7 +1534,7 @@ export function MobileMatterThread({
                       </p>
                     ) : null}
                   </>
-                ) : isFollowupActive ? (
+                ) : isFollowupActive && !followupPlan ? (
                   <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
                     <span className="m-spinner is-sm" />
                     <span>
@@ -1330,6 +1568,7 @@ export function MobileMatterThread({
                 ) : null}
                 {renderArtifactChips(attachedArts)}
                 {renderInlineDocs(entryDocs)}
+                {renderEntryWikiReceipts(entry.id)}
               </MobileAssistantMessage>
             );
           }
@@ -1431,57 +1670,50 @@ export function MobileMatterThread({
             : undefined;
           const turnProv = turnProvId ? (store.providers ?? []).find((p) => p.id === turnProvId) : undefined;
           const turnRuntimeBadge = isSubtaskOrReviewTurn ? (() => {
-            const provName = turnProv?.name;
+            const provName = turnProv ? (findRuntimeCatalogEntry(turnProv)?.shortName ?? turnProv.name) : "";
             const modelShort = linkedRun?.runtimeModel ? formatCompactModelLabel(linkedRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })() : "";
           if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(item)) {
             const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
             const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
+            const retName = retProv ? (findRuntimeCatalogEntry(retProv)?.shortName ?? retProv.name) : undefined;
             const statusNote = isTurnActive
               ? tr("执行中…", "Running…")
               : isTurnIncompleteTerminal
                 ? tr("执行受阻", "Blocked")
-                : retProv?.name
-                  ? tr("已交回 {name}", "Returned to {name}", { name: retProv.name })
+                : retName
+                  ? tr("已交回 {name}", "Returned to {name}", { name: retName })
                   : tr("已完成", "Done");
+            const durationLabel = linkedRun?.durationMs ? formatAutonomousDurationLabel(linkedRun.durationMs) : undefined;
             return (
-              <details
+              <MobileCrossEngineStepRow
                 key={entry.id}
-                className="m-sys-notice"
-                data-tone={isTurnActive ? "accent" : isTurnIncompleteTerminal ? "warn" : "ready"}
-                open={isTurnActive || isTurnIncompleteTerminal}
-              >
-                <summary className="m-sys-notice-trigger">
-                  <span className="m-sys-notice-label">
-                    {[turnRuntimeBadge || tr("任务步骤", "Task step"), statusNote].filter(Boolean).join(" · ")}
-                  </span>
-                  <span className="m-sys-notice-chev" aria-hidden="true">›</span>
-                </summary>
-                <div style={{ padding: "8px 12px 10px" }}>
-                  <MobileExecutionTrace {...executionTrace(linkedRun, entry.runSegment, entry.id)}>
-                    {({ trigger, detail }) => (<>{trigger}{detail}</>)}
-                  </MobileExecutionTrace>
-                  {bodyText ? (
-                    <MobileMarkdown
-                      text={bodyText}
-                      streaming={isTurnActive}
-                      superseded={hasSubsequentConversationAfter(entries, entryIndex)}
-                      onOpenLink={onOpenLink}
-                    />
-                  ) : null}
-                  {renderArtifactChips(attachedArts)}
-                  {renderInlineDocs(entryDocs)}
-                </div>
-              </details>
+                provider={turnProv}
+                engineHeadline={turnRuntimeBadge || tr("任务步骤", "Task step")}
+                statusNote={statusNote}
+                durationLabel={durationLabel}
+                summaryExcerpt={bodyText ? mobileCardSummary(bodyText) : undefined}
+                isActive={isTurnActive}
+                isIncomplete={isTurnIncompleteTerminal}
+                traceProps={executionTrace(linkedRun, entry.runSegment, entry.id)}
+                body={bodyText}
+                superseded={hasSubsequentConversationAfter(entries, entryIndex)}
+                artifactsNode={renderArtifactChips(attachedArts)}
+                docsNode={renderInlineDocs(entryDocs)}
+                wikiNode={renderEntryWikiReceipts(entry.id)}
+                onOpenLink={onOpenLink}
+              />
             );
           }
+          const showTurnAuthorName = Boolean(fromAgent && (isReviewTurn || !owner || fromAgent.id !== owner.id || (toAgent && toAgent.id !== fromAgent.id)));
           return (
             <MobileAssistantMessage
               key={entry.id}
               author={(
                 <>
                   <MobileAvatarWithEngine agent={fromAgent} provider={turnProv} runtimeBadge={turnRuntimeBadge} />
+                  {showTurnAuthorName && fromAgent?.name && <strong className="m-msg-author-name">{fromAgent.name}</strong>}
                   {toAgent && toAgent.id !== fromAgent?.id && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
                   {reviewHeaderBadge && (
                     <span className={`m-pill ${noticeTonePillClass(reviewHeaderBadge.tone)}`}>
@@ -1490,6 +1722,7 @@ export function MobileMatterThread({
                   )}
                 </>
               )}
+              fallbackSubtitle={turnRuntimeBadge || (!showTurnAuthorName ? fromAgent?.name : undefined)}
               time={isTurnActive ? "" : formatMobileTime(turnDisplayAt)}
               trace={executionTrace(linkedRun, entry.runSegment, entry.id)}
             >
@@ -1547,6 +1780,7 @@ export function MobileMatterThread({
               )}
               {renderArtifactChips(attachedArts)}
               {renderInlineDocs(entryDocs)}
+              {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
         }
@@ -1574,6 +1808,7 @@ export function MobileMatterThread({
         contextTitle={matter?.task.title}
         focusedApprovalId={target?.kind === "approval" ? target.id : undefined}
         approvalTarget={approvalTarget}
+        deckRef={approvalDeckRef}
         onResolved={onApprovalResolved}
       />
     </>
@@ -1650,6 +1885,9 @@ export function MobileMatterDetail({
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const approvalTarget = useRef<HTMLDivElement>(null);
+  const approvalDeckRef = useRef<HTMLDivElement>(null);
+  const streamElRef = useRef<HTMLDivElement | null>(null);
+  const [approvalInView, setApprovalInView] = useState(true);
   const artifactTarget = useRef<HTMLButtonElement>(null);
   const [revealedTarget, setRevealedTarget] = useState(false);
   const [resolvedHere, setResolvedHere] = useState<string[]>([]);
@@ -1959,25 +2197,42 @@ export function MobileMatterDetail({
     [threadModel, matter, xray?.documents, xray?.runsByTask, presentationCtx],
   );
 
-  const threadReceipts = useMemo<MatterThreadReceipt[]>(() => {
-    if (receiptsData.matterId !== taskId) return [];
-    const turnTimes: number[] = [];
-    if (matter?.task.createdAt) turnTimes.push(matter.task.createdAt);
-    for (const ev of visibleTimeline) {
-      if (ev.kind === "mail" && ev.subKind === "boss_instruction") {
-        turnTimes.push(typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at);
-      }
+  const wikiPresentation = useMemo(() => {
+    if (receiptsData.matterId !== taskId || !matter || !threadModel) {
+      return {
+        inlineByEntryId: new Map<string, WikiUpdateReceipt[]>(),
+        streamReceipts: [] as MatterThreadReceipt[],
+        latestSeqByPath: new Map<string, number>(),
+        matterSeqsByPath: new Map<string, readonly number[]>(),
+      };
     }
     const cursor = xray?.threadPage?.nextCursor;
     const first = cursor && rawTimeline.find((ev) => ev.kind === "followup" && ev.taskId === cursor);
     const since = first ? (typeof first.metadata?.createdAt === "number" ? first.metadata.createdAt : first.at) : 0;
-    return buildMatterThreadReceipts({
+    return partitionMatterWikiReceipts({
       projectId: matterProjectId,
-      revisions: receiptsData.revisions.filter((rev) => rev.createdAt >= since),
-      executedActions: receiptsData.executedActions.filter((act) => (act.executedAt ?? act.updatedAt ?? act.createdAt) >= since),
-      threadEntryTimes: turnTimes,
+      revisions: receiptsData.revisions,
+      executedActions: receiptsData.executedActions,
+      entries: threadModel.entries,
+      rootTaskId: matter.task.id,
+      rootRunId: xray?.runsByTask?.[matter.task.id]?.runId ?? matter.task.runId,
+      runsByTask: xray?.runsByTask ?? {},
+      presentationCtx,
+      hasUnloadedHistory: Boolean(cursor),
+      actionWindowPredicate: since > 0 ? (at) => at >= since : undefined,
     });
-  }, [receiptsData, taskId, matter?.task.createdAt, visibleTimeline, xray?.threadPage?.nextCursor, rawTimeline, matterProjectId]);
+  }, [
+    receiptsData,
+    taskId,
+    matter,
+    threadModel,
+    xray?.threadPage?.nextCursor,
+    xray?.runsByTask,
+    rawTimeline,
+    matterProjectId,
+    presentationCtx,
+  ]);
+  const threadReceipts = wikiPresentation.streamReceipts;
 
   const deliverablesCount = (xray?.artifacts?.length ?? 0) + (xray?.documents?.length ?? 0);
 
@@ -1993,6 +2248,7 @@ export function MobileMatterDetail({
     isThreadReady ? "ready" : "loading",
     threadModel?.entries.length ?? 0,
     threadReceipts.length,
+    wikiPresentation.inlineByEntryId.size,
     xray?.documents?.length ?? 0,
     queueDock.queuedItems.length,
     matter?.task.updatedAt ?? 0,
@@ -2471,7 +2727,34 @@ export function MobileMatterDetail({
       : undefined,
   };
 
-  // Composer top accessory: closed/shelved status banner OR running deliveryMode toggle
+  const setThreadStreamRef = useCallback((el: HTMLDivElement | null) => {
+    streamElRef.current = el;
+    history.setStream(el);
+  }, [history.setStream]);
+
+  useEffect(() => {
+    if (!current || tab !== "thread" || pendingDecisions.length === 0) {
+      setApprovalInView(true);
+      return;
+    }
+    const deckEl = approvalDeckRef.current;
+    const rootEl = streamElRef.current;
+    if (!deckEl || typeof IntersectionObserver === "undefined") {
+      setApprovalInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const hit = entries[0];
+        if (hit) setApprovalInView(hit.isIntersecting);
+      },
+      { root: rootEl, threshold: 0.08 },
+    );
+    observer.observe(deckEl);
+    return () => observer.disconnect();
+  }, [current, tab, pendingDecisions.length, pendingDecisions[0]?.id, isThreadReady]);
+
+  // Composer top accessory: closed/shelved status strip OR scrolled-away pending approval jump bar
   const composerStateTone: "waiting" | "closed" | "cancelled" | undefined = interactionState === "waiting"
     ? "waiting"
     : interactionState === "closed"
@@ -2480,6 +2763,8 @@ export function MobileMatterDetail({
   const waitingSummaryText = interactionState === "waiting"
     ? formatWaitingSummary(matter?.waitingMeta, mattersById)
     : "";
+  const showStickyApprovalBar = !composerStateTone && pendingDecisions.length > 0 && !approvalInView;
+  const primaryApproval = pendingDecisions[0];
   const composerTopAccessory = composerStateTone ? (
     <div className="m-composer-state-strip" data-tone={composerStateTone} role="status">
       <div className="m-composer-state-copy">
@@ -2493,9 +2778,9 @@ export function MobileMatterDetail({
         <span className="m-composer-state-text">
           {composerStateTone === "waiting"
             ? (waitingSummaryText
-              ? tr("{summary} · 发送消息将自动恢复", "{summary} · Send to resume", { summary: waitingSummaryText })
-              : tr("发送消息将自动解除搁置并推进", "Send a message to unshelve and resume"))
-            : tr("发送消息将自动重新打开并推进", "Send a message to reopen and resume")}
+              ? tr("{summary} · 发送即恢复", "{summary} · Send to resume", { summary: waitingSummaryText })
+              : tr("发送消息将自动恢复推进", "Send a message to unshelve"))
+            : tr("发送消息将自动重新打开", "Send a message to reopen")}
         </span>
       </div>
       {store.workstationOnline && (
@@ -2524,29 +2809,31 @@ export function MobileMatterDetail({
         </div>
       )}
     </div>
-  ) : isRunning ? (
-    <div className="m-delivery-mode-bar" role="group" aria-label={tr("运行中发送方式", "Running send mode")}>
-      <span className="m-delivery-mode-label">{tr("发送方式", "Send mode")}</span>
-      <div className="m-delivery-mode-pills">
-        {(["queue", "insert"] as const).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            className={`m-delivery-mode-btn${runningSendMode === mode ? " is-active" : ""}`}
-            aria-pressed={runningSendMode === mode}
-            onClick={() => setRunningSendMode(mode)}
-          >
-            {RUNNING_SEND_MODE_META[mode].shortLabel}
-          </button>
-        ))}
-      </div>
+  ) : showStickyApprovalBar && primaryApproval ? (
+    <div className="m-approval-sticky-bar" role="status">
+      <span className="m-live-dot is-warn" aria-hidden="true" />
+      <span className="m-approval-sticky-copy">
+        {pendingDecisions.length > 1
+          ? tr("待确认 ({n}) · {title}", "Pending ({n}) · {title}", { n: pendingDecisions.length, title: primaryApproval.title })
+          : tr("待确认 · {title}", "Pending · {title}", { title: primaryApproval.title })}
+      </span>
+      <button
+        type="button"
+        className="m-approval-sticky-btn"
+        onClick={() => {
+          threadScroll.unpin();
+          approvalDeckRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+        }}
+      >
+        {tr("去处理", "Review")}
+      </button>
     </div>
   ) : undefined;
 
   const composerPlaceholder = isRunning
     ? (runningSendMode === "insert"
-      ? tr("任务进行中 · 发送后立即插入当前轮次…", "Running · Send to steer or interrupt now…")
-      : tr("任务进行中 · 发送后排队等待本轮完成…", "Running · Send to queue after this turn…"))
+      ? tr("立即插入当前轮次…", "Send to steer or interrupt now…")
+      : tr("排队等待本轮完成…", "Send to queue after this turn…"))
     : interactionState === "waiting"
       ? tr("任务已搁置，输入并发送将自动恢复推进…", "Shelved — send a message to unshelve and continue…")
       : interactionState === "closed"
@@ -2567,9 +2854,8 @@ export function MobileMatterDetail({
     <section className="m-pushed-page" aria-label={tr("任务详情", "Task Details")}>
       <MobileNavBar
         left={
-          <button type="button" className="m-nav-back-btn" onClick={onBack}>
+          <button type="button" className="m-nav-back-btn is-compact" aria-label={backLabel} onClick={onBack}>
             <BackChevronIcon />
-            <span>{backLabel}</span>
           </button>
         }
         title={matter?.task.title || tr("任务详情", "Task Details")}
@@ -2580,9 +2866,8 @@ export function MobileMatterDetail({
             <>
               <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
-                {store.computerLabel && `${store.computerLabel} · `}
                 {sidebarStatus.statusLabel}
-                {owner ? ` · ${owner.name}` : ""}
+                {store.computerLabel ? ` · ${store.computerLabel}` : ""}
               </span>
             </>
           ) : undefined
@@ -2650,7 +2935,7 @@ export function MobileMatterDetail({
       {tab === "thread" && (
         <div className="m-chat-stream-stage" inert={anySheetOpen}>
           <div
-            ref={history.setStream}
+            ref={setThreadStreamRef}
             className="m-chat-stream"
             onScroll={history.handleScroll}
           >
@@ -2681,6 +2966,9 @@ export function MobileMatterDetail({
                       artifactsById={artifactsById}
                       entryDocsById={entryDocsById}
                       entryApprovalsById={entryApprovalsById}
+                      inlineWikiReceiptsByEntryId={wikiPresentation.inlineByEntryId}
+                      wikiLatestSeqByPath={wikiPresentation.latestSeqByPath}
+                      wikiMatterSeqsByPath={wikiPresentation.matterSeqsByPath}
                       receipts={threadReceipts}
                       pendingDecisions={pendingDecisions}
                       interactionState={interactionState}
@@ -2691,6 +2979,7 @@ export function MobileMatterDetail({
                       store={store}
                       target={target}
                       approvalTarget={approvalTarget}
+                      approvalDeckRef={approvalDeckRef}
                       historyControl={history.control}
                       onOpenLink={handleOpenMatterLink}
                       onOpenDocument={(doc) => { void openDocument(doc); }}
@@ -2698,6 +2987,7 @@ export function MobileMatterDetail({
                       onPreviewToolImage={setPreviewToolImage}
                       onFetchWikiDiff={store.fetchWikiDiff}
                       onRollbackWiki={store.rollbackMatterWiki}
+                      onRollbackWikiRevisions={store.rollbackMatterWikiRevisions}
                       onReceiptsChanged={() => {
                         setReceiptsRefreshSeq((n) => n + 1);
                         void loadXray(true);
@@ -2991,11 +3281,15 @@ export function MobileMatterDetail({
         <div className="m-thread-footer-wrap" inert={anySheetOpen}>
           {(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0) && (
             <div className="m-composer-docks">
-              <MobileAsyncCommandDock
+              <MobileUnifiedLiveBar
                 commands={activeAsyncCommands}
+                watches={activeWakeupWatches}
+                queuedItems={queueDock.queuedItems}
+                agentsById={store.agentsById}
                 partnerName={owner?.name}
                 workstationOnline={store.workstationOnline}
-                onFetchStatus={store.fetchAsyncCommandStatus}
+                busyFollowupId={busyFollowupId}
+                onFetchCommandStatus={store.fetchAsyncCommandStatus}
                 onCancelCommand={async (jobId) => {
                   try {
                     await store.cancelAsyncCommand(jobId);
@@ -3007,11 +3301,6 @@ export function MobileMatterDetail({
                     );
                   }
                 }}
-              />
-              <MobileWakeupWatchDock
-                watches={activeWakeupWatches}
-                partnerName={owner?.name}
-                workstationOnline={store.workstationOnline}
                 onCheckWatchNow={async (watchId, triggerId) => {
                   try {
                     const res = await store.checkWakeupWatchNow(watchId, triggerId);
@@ -3047,15 +3336,9 @@ export function MobileMatterDetail({
                     );
                   }
                 }}
-              />
-              <MobileQueueTray
-                items={queueDock.queuedItems}
-                agentsById={store.agentsById}
-                workstationOnline={store.workstationOnline}
-                busyTaskId={busyFollowupId}
-                onPrioritize={handlePrioritizeFollowup}
-                onEditItem={handleEditQueuedFollowup}
-                onCancel={handleCancelFollowup}
+                onPrioritizeFollowup={handlePrioritizeFollowup}
+                onEditFollowup={handleEditQueuedFollowup}
+                onCancelFollowup={handleCancelFollowup}
                 onDownloadArtifact={(art) => {
                   if (isMobilePreviewableArtifact(art)) setPreviewArtifact(art);
                   else void store.downloadArtifact(art.id, art.name);
@@ -3069,6 +3352,9 @@ export function MobileMatterDetail({
             draftSlot={store.draftSlot("task", taskId)}
             placeholder={composerPlaceholder}
             running={isRunning}
+            runningSendMode={isRunning && !composerStateTone ? runningSendMode : undefined}
+            runningSendModeLabel={RUNNING_SEND_MODE_META[runningSendMode].shortLabel}
+            onToggleRunningSendMode={() => setRunningSendMode(runningSendMode === "queue" ? "insert" : "queue")}
             topAccessory={composerTopAccessory}
             hintText={!store.workstationOnline
               ? tr("追问等待「{name}」上线，文件与审批暂不可用", "Follow-ups wait for {name}. Files and approvals are unavailable.", { name: store.workstationName })

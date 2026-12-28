@@ -5,7 +5,13 @@ import type {
 } from "../../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { tr as globalTr, useI18n } from "../../shared/i18n.ts";
-import type { MatterThreadReceipt, MatterWikiReceiptFile } from "../../shared/matter-thread-receipts.ts";
+import {
+  buildDiffRevisionRanges,
+  isUnsupportedScopedRollbackError,
+  type MatterThreadReceipt,
+  type MatterWikiReceiptFile,
+  type WikiUpdateReceipt,
+} from "../../shared/matter-thread-receipts.ts";
 import { formatMobileTime, sanitizeExternalHref } from "./mobile-helpers.ts";
 import { ChevronRightIcon, MobileBottomSheet, MobileMarkdown } from "./MobilePrimitives.tsx";
 
@@ -176,18 +182,47 @@ export interface MobileWikiRollbackResult {
   skippedAssetPaths: string[];
 }
 
+export type MobileScopedWikiRollbackFn = (params: {
+  projectId: string;
+  matterId: string;
+  seqs: number[];
+  expectedCurrentSeqs?: Record<string, number>;
+  force?: boolean;
+}) => Promise<MobileWikiRollbackResult>;
+
+function WikiReceiptGlyph() {
+  return (
+    <svg className="m-micro-strip-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 3.2A1.2 1.2 0 0 1 4.2 2h7.6A1.2 1.2 0 0 1 13 3.2v9.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 12.8V3.2Z" />
+      <path d="M5.5 5.4h5M5.5 8h5M5.5 10.6h3.2" />
+    </svg>
+  );
+}
+
+function ActionReceiptGlyph() {
+  return (
+    <svg className="m-micro-strip-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="m5.7 8.1 1.6 1.6 3.1-3.3" />
+    </svg>
+  );
+}
+
 export function MobileThreadReceiptRow({
   receipt,
   matterId,
   workstationOnline,
+  variant = "stream",
   onOpenLink,
   onFetchWikiDiff,
   onRollbackWiki,
+  onRollbackWikiRevisions,
   onChanged,
 }: {
   receipt: MatterThreadReceipt;
   matterId: string;
   workstationOnline: boolean;
+  variant?: "stream" | "inline";
   onOpenLink?: (url: string) => void;
   onFetchWikiDiff?: (params: {
     projectId: string;
@@ -196,6 +231,7 @@ export function MobileThreadReceiptRow({
     toRevision?: number;
   }) => Promise<{ unified?: string } | null>;
   onRollbackWiki?: (projectId: string, matterId: string, force: boolean) => Promise<MobileWikiRollbackResult>;
+  onRollbackWikiRevisions?: MobileScopedWikiRollbackFn;
   onChanged?: () => void;
 }) {
   const { tr } = useI18n();
@@ -205,7 +241,7 @@ export function MobileThreadReceiptRow({
   );
   const [diffByPath, setDiffByPath] = useState<Record<string, { loading: boolean; unified?: string; error?: string }>>({});
   const [undoBusy, setUndoBusy] = useState(false);
-  const [conflictPaths, setConflictPaths] = useState<string[] | null>(null);
+  const [pendingConflicts, setPendingConflicts] = useState<Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }> | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const activeFile: MatterWikiReceiptFile | undefined = receipt.kind === "wiki_update"
@@ -218,15 +254,28 @@ export function MobileThreadReceiptRow({
     if (existing && (existing.loading || existing.unified !== undefined || existing.error)) return;
     let cancelled = false;
     setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: true } }));
-    void onFetchWikiDiff({
-      projectId: receipt.projectId,
-      relativePath: activeFile.path,
-      toRevision: activeFile.lastSeq,
-      ...(activeFile.firstSeq < activeFile.lastSeq ? { fromRevision: Math.max(0, activeFile.firstSeq - 1) } : {}),
-    })
-      .then((res) => {
+    const ranges = buildDiffRevisionRanges(activeFile.seqs ?? [], activeFile.firstSeq, activeFile.lastSeq);
+    const rangePromises = ranges.length > 0
+      ? ranges.map((r) => onFetchWikiDiff({
+          projectId: receipt.projectId,
+          relativePath: activeFile.path,
+          fromRevision: r.fromRevision,
+          toRevision: r.toRevision,
+        }))
+      : [onFetchWikiDiff({
+          projectId: receipt.projectId,
+          relativePath: activeFile.path,
+          toRevision: activeFile.lastSeq,
+          ...(activeFile.firstSeq < activeFile.lastSeq ? { fromRevision: Math.max(0, activeFile.firstSeq - 1) } : {}),
+        })];
+    void Promise.all(rangePromises)
+      .then((results) => {
         if (cancelled) return;
-        setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: false, unified: res?.unified ?? "" } }));
+        const unified = results
+          .map((res) => res?.unified?.trim() ?? "")
+          .filter(Boolean)
+          .join("\n\n");
+        setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: false, unified } }));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -240,19 +289,19 @@ export function MobileThreadReceiptRow({
     };
   }, [sheetOpen, receipt, activeFile, onFetchWikiDiff, diffByPath]);
 
+  const streamRole = variant === "stream" ? "receipt" : undefined;
+
   if (receipt.kind === "wiki_rollback") {
     const label = receipt.paths.length > 0
-      ? tr("已撤销空间资料库改动（{files}）", "Reverted Space Library changes ({files})", {
-          files: receipt.paths.join(" · "),
+      ? tr("已撤销资料库改动 · {files}", "Reverted Library · {files}", {
+          files: receipt.paths.join("、"),
         })
       : tr("已撤销空间资料库改动", "Reverted Space Library changes");
     return (
-      <div className="m-thread-receipt" data-kind="wiki_rollback" role="status">
-        <div className="m-thread-receipt-main">
-          <span className="m-pill is-muted">{tr("已撤销", "Reverted")}</span>
-          <span className="m-thread-receipt-text">{label}</span>
-          <time className="m-sys-notice-time">{formatMobileTime(receipt.at)}</time>
-        </div>
+      <div className="m-thread-receipt" data-kind="wiki_rollback" data-variant={variant} data-stream-role={streamRole} role="status">
+        <span className="m-micro-strip-icon" aria-hidden="true">↺</span>
+        <span className="m-thread-receipt-text">{label}</span>
+        <time className="m-sys-notice-time">{formatMobileTime(receipt.at)}</time>
       </div>
     );
   }
@@ -266,41 +315,40 @@ export function MobileThreadReceiptRow({
     const resultJson = act.result ? JSON.stringify(act.result, null, 2) : "";
 
     return (
-      <div className="m-thread-receipt" data-kind="staged_action" role="status">
-        <div className="m-thread-receipt-main">
-          <span className="m-pill is-ready">{getMobileActionTypeLabel(act.actionType)}</span>
+      <div className="m-thread-receipt" data-kind="staged_action" data-variant={variant} data-stream-role={streamRole} role="status">
+        <span className="m-micro-strip-icon is-ready" aria-hidden="true"><ActionReceiptGlyph /></span>
+        <button
+          type="button"
+          className="m-thread-receipt-hit"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
+        >
+          <span className="m-thread-receipt-kind">{getMobileActionTypeLabel(act.actionType)}</span>
+          <span className="m-micro-strip-sep" aria-hidden="true">·</span>
           <span className="m-thread-receipt-text">{act.title}</span>
-          <time className="m-sys-notice-time">{formatMobileTime(receipt.at)}</time>
-        </div>
-        <div className="m-thread-receipt-actions">
-          {resultLink && (
-            onOpenLink ? (
-              <button
-                type="button"
-                className="m-dock-link-btn"
-                onClick={() => onOpenLink(resultLink)}
-              >
-                {prUrl ? tr("查看 PR ↗", "View PR ↗") : tr("查看记录 ↗", "View Record ↗")}
-              </button>
-            ) : (
-              <a
-                className="m-dock-link-btn"
-                href={resultLink}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {prUrl ? tr("查看 PR ↗", "View PR ↗") : tr("查看记录 ↗", "View Record ↗")}
-              </a>
-            )
-          )}
-          <button
-            type="button"
-            className="m-dock-chip-btn"
-            onClick={() => setSheetOpen(true)}
-          >
-            {tr("查看详情", "Details")}
-          </button>
-        </div>
+          <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+        </button>
+        {resultLink && (
+          onOpenLink ? (
+            <button
+              type="button"
+              className="m-thread-receipt-link"
+              onClick={() => onOpenLink(resultLink)}
+            >
+              {prUrl ? tr("查看 PR ↗", "View PR ↗") : tr("查看记录 ↗", "View Record ↗")}
+            </button>
+          ) : (
+            <a
+              className="m-thread-receipt-link"
+              href={resultLink}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {prUrl ? tr("查看 PR ↗", "View PR ↗") : tr("查看记录 ↗", "View Record ↗")}
+            </a>
+          )
+        )}
 
         <MobileBottomSheet
           open={sheetOpen}
@@ -357,99 +405,86 @@ export function MobileThreadReceiptRow({
   const totalRemoved = receipt.files.reduce((sum, f) => sum + f.removed, 0);
   const activeDiff = activeFile ? diffByPath[activeFile.path] : undefined;
   const reasons = [...new Set(receipt.revisions.map((r) => r.reason?.trim()).filter((r): r is string => Boolean(r)))];
+  const receiptSeqs = [...new Set(receipt.revisions.map((r) => r.seq).filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b);
+  const canRevert = Boolean(
+    receipt.isLatestWikiGroup && (
+      (onRollbackWikiRevisions && receiptSeqs.length > 0)
+      || onRollbackWiki
+    ),
+  );
 
   const handleUndo = async (force: boolean) => {
-    if (!onRollbackWiki || undoBusy || !workstationOnline) return;
+    if (undoBusy || !workstationOnline || !canRevert) return;
     setUndoBusy(true);
     setStatusError(null);
     try {
-      const res = await onRollbackWiki(receipt.projectId, matterId, force);
+      const expectedCurrentSeqs = force && pendingConflicts
+        ? Object.fromEntries(pendingConflicts.map((c) => [c.relativePath, c.currentSeq]))
+        : undefined;
+      const res = onRollbackWikiRevisions && receiptSeqs.length > 0
+        ? await onRollbackWikiRevisions({
+            projectId: receipt.projectId,
+            matterId,
+            seqs: receiptSeqs,
+            ...(expectedCurrentSeqs ? { expectedCurrentSeqs } : {}),
+            force,
+          })
+        : await onRollbackWiki!(receipt.projectId, matterId, force);
       if (!res.ok && res.conflicts.length > 0) {
-        setConflictPaths(res.conflicts.map((c) => c.relativePath));
+        setPendingConflicts(res.conflicts);
         return;
       }
-      setConflictPaths(null);
+      setPendingConflicts(null);
+      setSheetOpen(false);
       onChanged?.();
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : String(err));
+      if (isUnsupportedScopedRollbackError(err)) {
+        setStatusError(tr(
+          "当前连接的桌面端版本暂不支持按单条回执精确撤销，请先升级桌面端后再试。",
+          "The connected desktop version does not support scoped receipt revert yet. Please update Keyline Desktop first.",
+        ));
+      } else {
+        setStatusError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setUndoBusy(false);
     }
   };
 
+  const canOpenSheet = Boolean(onFetchWikiDiff || canRevert);
+
   return (
-    <div className="m-thread-receipt" data-kind="wiki_update" role="status">
-      <div className="m-thread-receipt-main">
-        <span className="m-pill is-ready">{tr("空间资料库", "Space Library")}</span>
+    <div className="m-thread-receipt" data-kind="wiki_update" data-variant={variant} data-stream-role={streamRole} role="status">
+      <button
+        type="button"
+        className="m-thread-receipt-hit is-wiki"
+        aria-haspopup={canOpenSheet ? "dialog" : undefined}
+        aria-expanded={canOpenSheet ? sheetOpen : undefined}
+        disabled={!canOpenSheet || !workstationOnline}
+        onClick={() => canOpenSheet && setSheetOpen(true)}
+      >
+        <span className="m-micro-strip-icon" aria-hidden="true"><WikiReceiptGlyph /></span>
+        <span className="m-thread-receipt-prefix">{tr("更新资料库", "Updated Library")}</span>
+        <span className="m-micro-strip-sep" aria-hidden="true">·</span>
         <span className="m-thread-receipt-text">
           {primary.path}
           {receipt.files.length > 1
-            ? ` ${tr("等 {count} 个文档", "+{more} more", { count: receipt.files.length, more: receipt.files.length - 1 })}`
+            ? ` ${tr("等 {count} 个", "+{more}", { count: receipt.files.length, more: receipt.files.length - 1 })}`
             : ""}
         </span>
-        <span className="m-pill is-muted">v{primary.lastSeq}</span>
         {(totalAdded > 0 || totalRemoved > 0) && (
           <span className="m-diff-stat">
             {totalAdded > 0 && <span className="m-diff-stat-add">+{totalAdded}</span>}
             {totalRemoved > 0 && <span className="m-diff-stat-del">-{totalRemoved}</span>}
           </span>
         )}
-        <time className="m-sys-notice-time">{formatMobileTime(receipt.at)}</time>
-      </div>
-
-      <div className="m-thread-receipt-actions">
-        {onFetchWikiDiff && (
-          <button
-            type="button"
-            className="m-dock-chip-btn"
-            disabled={!workstationOnline}
-            onClick={() => setSheetOpen(true)}
-          >
-            {tr("查看变更", "View Diff")}
-          </button>
-        )}
-        {receipt.isLatestWikiGroup && onRollbackWiki && (
-          <button
-            type="button"
-            className="m-dock-chip-btn"
-            disabled={undoBusy || !workstationOnline}
-            onClick={() => { void handleUndo(false); }}
-          >
-            {undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销改动", "Revert")}
-          </button>
-        )}
-      </div>
-
-      {statusError && <div className="m-thread-receipt-err">{statusError}</div>}
-
-      {conflictPaths && conflictPaths.length > 0 && (
-        <div className="m-thread-receipt-conflict">
-          <span>
-            {tr(
-              "以下文档在之后有更新改动：{files}。仍要强制恢复吗？",
-              "Newer revisions modified: {files}. Force restore?",
-              { files: conflictPaths.join(", ") },
-            )}
+        {canOpenSheet && (
+          <span className="m-thread-receipt-cta">
+            <span>{tr("查看变更", "Diff")}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
           </span>
-          <div className="m-thread-receipt-actions">
-            <button
-              type="button"
-              className="m-dock-chip-btn is-danger"
-              disabled={undoBusy}
-              onClick={() => { void handleUndo(true); }}
-            >
-              {tr("确认强制恢复", "Force Restore")}
-            </button>
-            <button
-              type="button"
-              className="m-dock-chip-btn"
-              onClick={() => setConflictPaths(null)}
-            >
-              {tr("取消", "Cancel")}
-            </button>
-          </div>
-        </div>
-      )}
+        )}
+      </button>
 
       <MobileBottomSheet
         open={sheetOpen}
@@ -457,7 +492,48 @@ export function MobileThreadReceiptRow({
         title={receipt.files.length === 1 && activeFile
           ? activeFile.path
           : tr("资料库变更 ({count})", "Library Changes ({count})", { count: receipt.files.length })}
+        subtitle={tr("v{seq} · {time}", "v{seq} · {time}", { seq: primary.lastSeq, time: formatMobileTime(receipt.at) })}
         onClose={() => setSheetOpen(false)}
+        footer={canRevert ? (
+          pendingConflicts && pendingConflicts.length > 0 ? (
+            <div className="m-thread-receipt-conflict">
+              <span>
+                {tr(
+                  "以下文档在之后有更新改动：{files}。仍要强制恢复吗？",
+                  "Newer revisions modified: {files}. Force restore?",
+                  { files: pendingConflicts.map((c) => c.relativePath).join(", ") },
+                )}
+              </span>
+              <div className="m-doc-review-actions">
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  disabled={undoBusy}
+                  onClick={() => setPendingConflicts(null)}
+                >
+                  {tr("取消", "Cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="m-btn m-btn-danger m-btn-sm"
+                  disabled={undoBusy}
+                  onClick={() => { void handleUndo(true); }}
+                >
+                  {tr("确认强制恢复", "Force Restore")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="m-btn m-btn-danger-soft m-btn-block"
+              disabled={undoBusy || !workstationOnline}
+              onClick={() => { void handleUndo(false); }}
+            >
+              {undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销本次资料库改动", "Revert Library Changes")}
+            </button>
+          )
+        ) : undefined}
       >
         {receipt.files.length > 1 && (
           <div className="m-chip-rail" role="tablist">
@@ -475,6 +551,7 @@ export function MobileThreadReceiptRow({
             ))}
           </div>
         )}
+        {statusError && <div className="m-thread-receipt-err">{statusError}</div>}
         {reasons.length > 0 && (
           <div className="m-card m-card-pad">
             {reasons.map((r, idx) => (
@@ -495,6 +572,51 @@ export function MobileThreadReceiptRow({
           <p className="m-ledger-row-summary">{tr("暂无可展示的文本差异。", "No text diff available.")}</p>
         )}
       </MobileBottomSheet>
+    </div>
+  );
+}
+
+export function MobileInlineTurnWikiReceipts({
+  receipts,
+  matterId,
+  workstationOnline,
+  onOpenLink,
+  onFetchWikiDiff,
+  onRollbackWiki,
+  onRollbackWikiRevisions,
+  onChanged,
+}: {
+  receipts: readonly WikiUpdateReceipt[];
+  matterId: string;
+  workstationOnline: boolean;
+  onOpenLink?: (url: string) => void;
+  onFetchWikiDiff?: (params: {
+    projectId: string;
+    relativePath: string;
+    fromRevision?: number;
+    toRevision?: number;
+  }) => Promise<{ unified?: string } | null>;
+  onRollbackWiki?: (projectId: string, matterId: string, force: boolean) => Promise<MobileWikiRollbackResult>;
+  onRollbackWikiRevisions?: MobileScopedWikiRollbackFn;
+  onChanged?: () => void;
+}) {
+  if (receipts.length === 0) return null;
+  return (
+    <div className="m-inline-wiki-receipts">
+      {receipts.map((receipt) => (
+        <MobileThreadReceiptRow
+          key={receipt.id}
+          receipt={receipt}
+          matterId={matterId}
+          workstationOnline={workstationOnline}
+          variant="inline"
+          onOpenLink={onOpenLink}
+          onFetchWikiDiff={onFetchWikiDiff}
+          onRollbackWiki={onRollbackWiki}
+          onRollbackWikiRevisions={onRollbackWikiRevisions}
+          onChanged={onChanged}
+        />
+      ))}
     </div>
   );
 }

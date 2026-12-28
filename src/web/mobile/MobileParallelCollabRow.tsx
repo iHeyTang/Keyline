@@ -165,6 +165,7 @@ export function MobileParallelCollabRow({
     <div
       className="m-msg-row is-assistant m-autowork-row m-collab-work-row"
       data-collab-phase={phase}
+      data-stream-role="collab"
     >
       <div className="m-bubble-assistant m-collab-card">
         <button

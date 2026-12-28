@@ -243,7 +243,8 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   // MobileMatterDetail uses the shared conversation stream auto-scroll controller
   assert.match(matterDetailSrc, /useConversationStreamScroll\(/);
   assert.match(matterDetailSrc, /resetKey:\s*`\$\{taskId\}:\$\{tab\}:\$\{isThreadReady \? "ready" : "loading"\}`/);
-  assert.match(matterDetailSrc, /ref=\{history\.setStream\}/);
+  assert.match(matterDetailSrc, /ref=\{setThreadStreamRef\}/);
+  assert.match(matterDetailSrc, /history\.setStream\(el\)/);
   assert.match(matterDetailSrc, /ref=\{threadScroll\.contentRef\}/);
   assert.match(matterDetailSrc, /onScroll=\{history\.handleScroll\}/);
   assert.match(matterDetailSrc, /threadScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
@@ -261,8 +262,16 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.doesNotMatch(matterDetailSrc, /ownerSheetOpen|更换负责伙伴/);
   assert.match(matterDetailSrc, /deleteSheetOpen/);
   assert.match(matterDetailSrc, /m-composer-state-strip/);
-  assert.match(matterDetailSrc, /m-delivery-mode-bar/);
+  assert.match(matterDetailSrc, /runningSendMode=\{isRunning && !composerStateTone \? runningSendMode : undefined\}/);
   assert.match(matterDetailSrc, /runningSendModeToDeliveryMode/);
+  assert.match(matterDetailSrc, /<MobileUnifiedLiveBar/);
+  assert.match(matterDetailSrc, /partitionMatterWikiReceipts/);
+  assert.match(matterDetailSrc, /m-approval-sticky-bar/);
+  assert.match(mobileCss, /\.m-composer-mode-pill\s*\{/);
+  assert.match(mobileCss, /\.m-exec-plan-rail\s*\{/);
+  assert.match(mobileCss, /\.m-cross-engine-step\s*\{/);
+  assert.match(mobileCss, /\.m-approval-details-fold\s*\{/);
+  assert.match(mobileCss, /\.m-approval-sticky-bar\s*\{/);
   assert.match(matterDetailSrc, /\{tab === "thread" && \(\s*(?:<>|<div[^>]*inert=\{anySheetOpen\}[^>]*>)[\s\S]*<MobileComposer/);
 
   // P2-3 & P2-7: New-task draft slot normalization & unread partner indicator
