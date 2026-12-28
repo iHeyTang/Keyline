@@ -1,10 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
-import type { AgentProfile, ExternalChannelLink, RuntimeProviderRecord, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
+import {
+  normalizeReasoningEffort,
+  type AgentProfile,
+  type ExternalChannelLink,
+  type ReasoningEffortLevel,
+  type RuntimeProviderRecord,
+  type TaskProject,
+  type TaskProjectInput,
+} from "../../packages/agent/protocol.ts";
 import type { ExecutionBackendDescriptor, ResolvedProjectSettingsSection } from "../../packages/agent/plugins/types.ts";
 import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
+import { RuntimeEngineModelField } from "./RuntimeModelSelect";
+import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
@@ -79,6 +89,8 @@ export function ProjectEditorModal({
   const [linkedProjectIds, setLinkedProjectIds] = useState<string[]>([]);
   const [linkedChannelIds, setLinkedChannelIds] = useState<string[]>([]);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
+  const [runtimeModel, setRuntimeModel] = useState("");
+  const [runtimeReasoningEffort, setRuntimeReasoningEffort] = useState<ReasoningEffortLevel | "">("");
   const [runBootstrap, setRunBootstrap] = useState(true);
   const [showMore, setShowMore] = useState(false);
   const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
@@ -107,13 +119,9 @@ export function ProjectEditorModal({
     () => allProjects.filter((p) => !p.archived && p.id !== project?.id),
     [allProjects, project?.id],
   );
-  const availableProviders = useMemo(
-    () => providers.filter((p) => p.available),
+  const externalProviders = useMemo(
+    () => providers.filter(isExternalRuntimeProvider),
     [providers],
-  );
-  const selectedProvider = useMemo(
-    () => (runtimeProviderId ? providers.find((p) => p.id === runtimeProviderId) : undefined),
-    [providers, runtimeProviderId],
   );
 
   useEffect(() => {
@@ -131,6 +139,8 @@ export function ProjectEditorModal({
       setLinkedProjectIds([...(project.linkedProjectIds ?? [])]);
       setLinkedChannelIds([...(project.linkedChannelIds ?? [])]);
       setRuntimeProviderId(project.runtimeProviderId ?? "");
+      setRuntimeModel(typeof project.runtimeOverride?.model === "string" ? project.runtimeOverride.model : "");
+      setRuntimeReasoningEffort(normalizeReasoningEffort(project.runtimeOverride?.reasoningEffort) ?? "");
       setRunBootstrap(false);
       setShowMore(Boolean(
         project.wikiDir?.trim()
@@ -150,6 +160,8 @@ export function ProjectEditorModal({
       setLinkedProjectIds([]);
       setLinkedChannelIds([]);
       setRuntimeProviderId("");
+      setRuntimeModel("");
+      setRuntimeReasoningEffort("");
       setRunBootstrap(activeAgents.length > 0);
       setShowMore(false);
     }
@@ -337,6 +349,14 @@ export function ProjectEditorModal({
           linkedProjectIds: contextScopeMode === "linked" ? linkedProjectIds : [],
           linkedChannelIds: contextScopeMode === "linked" ? linkedChannelIds : [],
           runtimeProviderId: runtimeProviderId || null,
+          runtimeOverride: runtimeProviderId
+            ? (() => {
+                const nextOverride: Record<string, unknown> = {};
+                if (runtimeModel.trim()) nextOverride.model = runtimeModel.trim();
+                if (runtimeReasoningEffort) nextOverride.reasoningEffort = runtimeReasoningEffort;
+                return Object.keys(nextOverride).length > 0 ? nextOverride : null;
+              })()
+            : null,
         },
         { runBootstrap: !isEditing && runBootstrap && activeAgents.length > 0 },
       );
@@ -413,29 +433,39 @@ export function ProjectEditorModal({
   };
 
   const renderSpaceRuntimeField = () => (
-    availableProviders.length > 0 ? (
+    externalProviders.length > 0 ? (
       <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="pp-project-runtime">
-          {tr("空间默认引擎", "Space Default Engine")}
-          <span className="pp-onboard-optional">{tr("选填 · 留空跟随伙伴全局引擎", "Optional · Uses Partner default when blank")}</span>
-        </label>
-        <CapsuleSelect
-          id="pp-project-runtime"
-          className="pp-onboard-select"
-          variant="compact"
-          selectedLabel={
-            selectedProvider
-              ? selectedProvider.name
-              : tr("跟随伙伴默认引擎", "Follow Partner default")
-          }
-          value={selectedProvider ? runtimeProviderId : ""}
-          onChange={(e) => setRuntimeProviderId(e.target.value)}
-        >
-          <option value="">{tr("跟随伙伴默认引擎", "Follow Partner default")}</option>
-          {availableProviders.map((prov) => (
-            <option key={prov.id} value={prov.id}>{prov.name}</option>
-          ))}
-        </CapsuleSelect>
+        <div className="pp-space-runtime-header">
+          <label className="pp-onboard-label">
+            {tr("空间专属引擎与基模", "Space Engine & Model")}
+            <span className="pp-onboard-optional">{tr("选填 · 留空跟随伙伴全局默认", "Optional · Follows Partner default when unset")}</span>
+          </label>
+          {runtimeProviderId && (
+            <button
+              type="button"
+              className="pp-text-link pp-runtime-reset-link"
+              onClick={() => {
+                setRuntimeProviderId("");
+                setRuntimeModel("");
+                setRuntimeReasoningEffort("");
+              }}
+            >
+              {tr("恢复跟随默认", "Follow default")}
+            </button>
+          )}
+        </div>
+        <RuntimeEngineModelField
+          providers={externalProviders}
+          providerId={runtimeProviderId}
+          modelId={runtimeModel}
+          reasoningEffort={runtimeReasoningEffort}
+          showReasoningControl
+          onChange={(nextProviderId, nextModelId, _pinSlot, extras) => {
+            setRuntimeProviderId(nextProviderId);
+            setRuntimeModel(nextModelId);
+            setRuntimeReasoningEffort(extras?.reasoningEffort ?? "");
+          }}
+        />
       </div>
     ) : null
   );

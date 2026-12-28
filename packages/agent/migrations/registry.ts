@@ -552,4 +552,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       repairDanglingPartnerRefs(db, now);
     },
   },
+  {
+    version: 34,
+    name: "0034_task_runtime_model",
+    mode: "transactional",
+    up({ db }) {
+      if (!db.prepare("PRAGMA table_info(background_tasks)").all().some((c) => c.name === "runtime_model")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN runtime_model TEXT");
+      }
+    },
+  },
 ];

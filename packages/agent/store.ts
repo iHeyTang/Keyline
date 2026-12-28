@@ -2986,6 +2986,21 @@ export class AgentStore {
     return this.buildMatterSummary(updated, true);
   }
 
+  setMatterRuntime(
+    taskOrRootId: string,
+    patch: {
+      runtimeProviderId?: string | null;
+      runtimeModel?: string | null;
+      reasoningEffort?: ReasoningEffortLevel | null;
+    },
+  ): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const updated = this.background.setMatterRuntime(rootId, patch);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
   setMatterWorkspacePath(taskOrRootId: string, workspacePath: string | null): MatterSummary {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);

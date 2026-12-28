@@ -23,7 +23,7 @@ test("fresh v32 database enforces single active partner per org and supports pee
   const dir = makeTempDir();
   const store = new AgentStore(dir);
   try {
-    assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 33);
+    assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 34);
     const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({ name: "本机工作区" });
     assert.ok(org);
 

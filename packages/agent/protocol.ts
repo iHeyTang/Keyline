@@ -2569,8 +2569,10 @@ export interface BackgroundTask {
   executionSafetyMode?: ExecutionSafetyMode;
   /** Optional task-level reasoning effort override (passed to Codex, Claude, AGY, and Keyline AI). */
   reasoningEffort?: ReasoningEffortLevel;
-  /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
+  /** Optional per-task runtime provider override (e.g. "换引擎重做" or composer switcher). */
   runtimeProviderId?: string;
+  /** Optional per-task model ID override (paired with runtimeProviderId or Space/Partner default engine). */
+  runtimeModel?: string;
   reviewRound?: number;
   maxReviewRounds?: number;
   priority?: number;
@@ -3435,6 +3437,12 @@ export interface TaskScheduleInput {
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
   onlyNotifyOnChange?: boolean;
+  /** Optional runtime engine override for tasks spawned by this schedule (blank inherits Space / Partner default). */
+  runtimeProviderId?: string | null;
+  /** Optional runtime model override for tasks spawned by this schedule. */
+  runtimeModel?: string | null;
+  /** Optional reasoning effort override for tasks spawned by this schedule. */
+  reasoningEffort?: ReasoningEffortLevel | null;
 }
 
 export interface TaskSchedule extends Omit<TaskScheduleInput, "projectId"> {
@@ -3568,6 +3576,7 @@ export interface Send {
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
+  runtimeModel?: string;
   externalOrigin?: MessageExternalOrigin;
   /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */
   senderType?: "user" | "system";

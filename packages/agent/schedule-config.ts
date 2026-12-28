@@ -1,7 +1,10 @@
-import { SCHEDULE_SETUP_FIELDS, type TaskScheduleInput } from "./protocol.ts";
+import { normalizeReasoningEffort, SCHEDULE_SETUP_FIELDS, type TaskScheduleInput } from "./protocol.ts";
 import { extractPlaybookVariables } from "./composer-commands.ts";
 
-type ScheduleConfig = Pick<TaskScheduleInput, "setupRequired" | "variableValues" | "useSavedPrompt">;
+type ScheduleConfig = Pick<
+  TaskScheduleInput,
+  "setupRequired" | "variableValues" | "useSavedPrompt" | "runtimeProviderId" | "runtimeModel" | "reasoningEffort"
+>;
 
 export function scheduleConfig(raw: Record<string, unknown>): ScheduleConfig {
   const result: ScheduleConfig = {};
@@ -21,6 +24,25 @@ export function scheduleConfig(raw: Record<string, unknown>): ScheduleConfig {
       || Object.entries(values).some(([k, v]) => !k.trim() || k.length > 40 || typeof v !== "string")
       || JSON.stringify(values).length > 32_000) throw new Error("定时任务变量无效或过长。");
     result.variableValues = values as Record<string, string>;
+  }
+  if (raw.runtimeProviderId !== undefined && raw.runtimeProviderId !== null) {
+    if (typeof raw.runtimeProviderId !== "string" || raw.runtimeProviderId.trim().length > 64) {
+      throw new Error("定时任务执行引擎标识无效。");
+    }
+    const clean = raw.runtimeProviderId.trim();
+    if (clean) result.runtimeProviderId = clean;
+  }
+  if (raw.runtimeModel !== undefined && raw.runtimeModel !== null) {
+    if (typeof raw.runtimeModel !== "string" || raw.runtimeModel.trim().length > 160) {
+      throw new Error("定时任务模型标识无效。");
+    }
+    const clean = raw.runtimeModel.trim();
+    if (clean) result.runtimeModel = clean;
+  }
+  if (raw.reasoningEffort !== undefined && raw.reasoningEffort !== null && raw.reasoningEffort !== "") {
+    const effort = normalizeReasoningEffort(raw.reasoningEffort);
+    if (!effort) throw new Error("定时任务思考深度设置无效。");
+    result.reasoningEffort = effort;
   }
   return result;
 }
