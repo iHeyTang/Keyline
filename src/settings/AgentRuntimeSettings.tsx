@@ -21,11 +21,7 @@ import type {
   SystemAssistantState,
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
-import {
-  formatMediaKindLabel,
-  type MediaCatalogSnapshot,
-  type OfficialMediaKind,
-} from "../../packages/agent/media-provenance.ts";
+import { type MediaCatalogSnapshot } from "../../packages/agent/media-provenance.ts";
 import { getEngineFailoverRules } from "../../packages/agent/runtime-failover-policy.ts";
 import {
   canAutoInstallRuntime,
@@ -306,29 +302,6 @@ function formatCooldownRemaining(cooldownUntil?: number): string {
     return rem > 0 ? `${hours}h${rem}m` : `${hours}h`;
   }
   return `${mins}m`;
-}
-
-function formatExternalMediaBadgeTooltip(
-  catalog: MediaCatalogSnapshot,
-  trFn: (zh: string, en: string) => string,
-): string {
-  const parts: string[] = [];
-  const entries: Array<[OfficialMediaKind, { enabled: boolean; models: Array<{ displayName: string }> }]> = [
-    ["image", catalog.images],
-    ["video", catalog.videos],
-    ["music", catalog.music],
-    ["speech", catalog.speech],
-  ];
-  for (const [kind, cat] of entries) {
-    if (!cat.enabled || cat.models.length === 0) continue;
-    const names = cat.models.slice(0, 3).map((m) => m.displayName).join("、");
-    parts.push(`${formatMediaKindLabel(kind, trFn)}（${names}）`);
-  }
-  const summary = parts.join("；");
-  return trFn(
-    `默认走本引擎自身能力；对话中点名 Keyline 提供的媒体模型（${summary}）或本引擎无对应能力时自动调用，共用 Keyline 账号余额。`,
-    `Uses this engine's own defaults first. Naming Keyline media models (${summary}) or requesting a capability this engine lacks automatically calls Keyline Media using your Keyline account balance.`,
-  );
 }
 
 export default function AgentRuntimeSettings({
@@ -1998,21 +1971,6 @@ export default function AgentRuntimeSettings({
             );
           }
 
-          const supportsKeylineMedia = Boolean(
-            mediaCatalog?.available && (!catalogEntry || catalogEntry.supportsMcp),
-          );
-          const externalMediaBadge = supportsKeylineMedia && mediaCatalog ? (
-            <Tooltip
-              content={formatExternalMediaBadgeTooltip(mediaCatalog, tr)}
-              placement="up"
-              renderAnchor={(props) => (
-                <span {...props} className="rt-badge" data-tone="muted">
-                  {tr("可点名 Keyline 媒体", "Keyline Media")}
-                </span>
-              )}
-            />
-          ) : null;
-
           // ---- Single-slot engine card (clean original layout + optional multi-slot trigger) ----
           if (!group.hasMultiSlots) {
             const authInfo = authById[provider.id];
@@ -2056,7 +2014,6 @@ export default function AgentRuntimeSettings({
                         {provider.available && hasApiKeyConfigured && (
                           <span className="rt-badge" data-tone="muted">API Key</span>
                         )}
-                        {provider.available && externalMediaBadge}
                         {showPlanBadge && quota?.planLabel && (
                           <span
                             className="rt-badge"
@@ -2445,7 +2402,6 @@ export default function AgentRuntimeSettings({
                       <span className="rt-badge rt-badge-pool">
                         {tr("{count} 槽位", "{count} slots", { count: group.slots.length })}
                       </span>
-                      {group.slots.some((s) => s.available) && externalMediaBadge}
                       {hasUpdate && updateInfo?.latestVersion && (
                         <span className="rt-badge" data-tone="update">
                           {tr("新版 {version}", "New {version}", { version: updateInfo.latestVersion })}

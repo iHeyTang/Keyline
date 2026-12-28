@@ -24,3 +24,10 @@ test("RuntimeSlotEditorModal supports editing, switching, and clearing API keys 
   assert.match(modalsSrc, /清除密钥/);
   assert.doesNotMatch(modalsSrc, /apiKeyPresets\.length > 1 && !isEdit/);
 });
+
+test("AgentRuntimeSettings omits per-card external Keyline Media badge while keeping KeylineRuntimePanel mediaCatalog", () => {
+  assert.doesNotMatch(settingsSrc, /可点名 Keyline 媒体/);
+  assert.doesNotMatch(settingsSrc, /externalMediaBadge/);
+  assert.doesNotMatch(settingsSrc, /formatExternalMediaBadgeTooltip/);
+  assert.match(settingsSrc, /<KeylineRuntimePanel\b(?:(?!\/>)[\s\S])*\bmediaCatalog=\{mediaCatalog\}/);
+});
