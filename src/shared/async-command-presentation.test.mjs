@@ -5,6 +5,7 @@ import test from "node:test";
 import { describeSidebarAppUpdate, describeStagedUpdateBanner } from "../panels/staged-update-presentation.ts";
 import { fileURLToPath } from "node:url";
 import { isCallerRoleAllowedForWorkspaceRpc } from "../../packages/agent/rpc-acl.ts";
+import { resetLocaleForTest, setLocaleForTest } from "./i18n.ts";
 import {
   buildAsyncCommandDockSummary,
   formatAsyncByteSize,
@@ -44,24 +45,49 @@ test("buildAsyncCommandDockSummary clearly conveys auto-wakeup continuity for si
   };
   const single = buildAsyncCommandDockSummary([cmd1], "superun 开发工程师");
   assert.equal(single.headline, "后台执行中 · BU1 完结校验 → 触发 BU5");
-  assert.equal(single.wakeBadge, "完成后自动唤醒superun 开发工程师");
+  assert.equal(single.wakeBadge, "完成后自动唤醒");
   assert.equal(single.wakeCount, 1);
   assert.equal(single.oldestStartedAt, 5_000);
+
+  const singleNoPartner = buildAsyncCommandDockSummary([cmd1]);
+  assert.equal(singleNoPartner.wakeBadge, "完成后自动唤醒");
 
   const manual = buildAsyncCommandDockSummary([{ ...cmd1, wakeOnComplete: false }], "superun 开发工程师");
   assert.equal(manual.wakeBadge, "不自动唤醒");
 
-  const multi = buildAsyncCommandDockSummary([cmd1, { ...cmd1, jobId: "acmd_2", startedAt: 2_000 }], "superun 开发工程师");
+  const multi = buildAsyncCommandDockSummary([cmd1, { ...cmd1, jobId: "acmd_2", startedAt: 2_000 }], "幕僚长");
   assert.match(multi.headline, /后台执行中（2 项）/);
+  assert.equal(multi.wakeBadge, "完成后自动唤醒");
   assert.equal(multi.oldestStartedAt, 2_000);
+
+  const multiManual = buildAsyncCommandDockSummary([
+    { ...cmd1, wakeOnComplete: false },
+    { ...cmd1, jobId: "acmd_2", wakeOnComplete: false, startedAt: 2_000 },
+  ]);
+  assert.equal(multiManual.wakeBadge, "不自动唤醒");
+  assert.equal(multiManual.wakeCount, 0);
+
+  try {
+    setLocaleForTest("en-US");
+    const enSingle = buildAsyncCommandDockSummary([cmd1], "Chief of Staff");
+    assert.equal(enSingle.wakeBadge, "Auto-wake when done");
+    const enManual = buildAsyncCommandDockSummary([{ ...cmd1, wakeOnComplete: false }], "Chief of Staff");
+    assert.equal(enManual.wakeBadge, "No auto-wake");
+    const enMulti = buildAsyncCommandDockSummary([cmd1, { ...cmd1, jobId: "acmd_2", startedAt: 2_000 }], "Chief of Staff");
+    assert.equal(enMulti.wakeBadge, "Auto-wake when done");
+  } finally {
+    resetLocaleForTest();
+  }
 });
 
 test("ActiveAsyncCommandDock and Tauri RPC allowlist are wired across Matter, Direct Chat, and Rust bridge", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = path.resolve(here, "../..");
+  const dockSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ActiveAsyncCommandDock.tsx"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const wsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
 
+  assert.doesNotMatch(dockSrc, /自动唤醒\s*\{partner\}|不会自动唤醒伙伴|automatically wake\s*(?:\{partner\}|the Partner)/i);
   assert.match(xraySrc, /<ActiveAsyncCommandDock/);
   assert.match(wsSrc, /<ActiveAsyncCommandDock/);
   assert.equal(isCallerRoleAllowedForWorkspaceRpc("workspace", "async_command_status"), true);
