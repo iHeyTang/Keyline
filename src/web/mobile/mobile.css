@@ -1514,23 +1514,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   flex: none;
 }
 
-.m-avatar-engine-badge {
-  position: absolute;
-  right: -1px;
-  bottom: 0;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 9px;
-  height: 9px;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  filter: drop-shadow(0 0 1px var(--m-bg, #fff));
-  pointer-events: none;
-}
-
 .m-msg-meta strong {
   color: var(--m-text);
   font-weight: 560;

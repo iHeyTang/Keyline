@@ -1,17 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Tooltip } from "../../packages/ui/index.js";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
+  AgentProfile,
+  MatterRunSummary,
   ReasoningEffortLevel,
+  Run,
+  RunStatus,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
-import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { useI18n } from "../shared/i18n";
 import { formatCompactModelLabel } from "../shared/runtime-inheritance";
+import {
+  buildTurnDetails,
+  buildTurnDetailsFromMatterRun,
+  buildTurnDetailsFromRun,
+  computeTurnDetailsPopoverPosition,
+  type TurnDetailsPopoverPosition,
+} from "../shared/turn-details-presentation";
 import { PartnerAvatar, type PartnerAvatarSize } from "./PartnerAvatar";
 import type { PartnerCompanionScene, PartnerIdentityLike } from "./mofli-partner";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { useRuntimeModelCatalog } from "./RuntimeModelSelect";
+import { TurnDetailsCardContent } from "./TurnDetailsButton";
 import {
   groupRuntimeProvidersByEngine,
   isExternalRuntimeProvider,
@@ -253,6 +264,10 @@ export function TurnAvatarWithEngine({
   animated = false,
   scene = "idle",
   fallbackLabel = "AI",
+  run,
+  matterRun,
+  status,
+  startedAt,
   provider,
   modelId,
   reasoningEffort,
@@ -262,11 +277,15 @@ export function TurnAvatarWithEngine({
   sourceTurnText,
   onReanswer,
 }: {
-  agent?: Partial<PartnerIdentityLike> | null;
+  agent?: AgentProfile | Partial<PartnerIdentityLike> | null;
   size?: PartnerAvatarSize;
   animated?: boolean;
   scene?: PartnerCompanionScene;
   fallbackLabel?: string;
+  run?: Run;
+  matterRun?: MatterRunSummary;
+  status?: RunStatus;
+  startedAt?: number;
   provider?: RuntimeProviderRecord;
   modelId?: string;
   reasoningEffort?: ReasoningEffortLevel;
@@ -277,11 +296,140 @@ export function TurnAvatarWithEngine({
   onReanswer?: (providerId: string, opts?: TurnReanswerOptions) => Promise<void> | void;
 }) {
   const { tr, locale } = useI18n();
-  const isEn = locale === "en-US";
-  const [open, setOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [mode, setMode] = useState<"details" | "reanswer">("details");
   const [pickedProviderId, setPickedProviderId] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
-  const rootRef = useRef<HTMLSpanElement>(null);
+  const [position, setPosition] = useState<TurnDetailsPopoverPosition>({
+    bottom: 64,
+    left: 16,
+    maxHeight: 360,
+    placement: "down",
+  });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const openTimerRef = useRef<number | undefined>(undefined);
+  const closeTimerRef = useRef<number | undefined>(undefined);
+  const popoverId = useId();
+
+  const open = pinnedOpen || hoverOpen;
+  const effectiveStatus: RunStatus = matterRun?.status ?? run?.status ?? status ?? (animated ? "running" : "completed");
+  const isRunning = effectiveStatus === "running";
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== undefined) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = undefined;
+    }
+    if (closeTimerRef.current !== undefined) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+  }, []);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const scheduleHoverOpen = useCallback(() => {
+    clearTimers();
+    if (pinnedOpen || hoverOpen) return;
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = undefined;
+      setHoverOpen(true);
+    }, 100);
+  }, [clearTimers, pinnedOpen, hoverOpen]);
+
+  const scheduleHoverClose = useCallback(() => {
+    clearTimers();
+    if (pinnedOpen) return;
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = undefined;
+      setHoverOpen(false);
+      setMode("details");
+    }, 180);
+  }, [clearTimers, pinnedOpen]);
+
+  const closeAll = useCallback(() => {
+    clearTimers();
+    setPinnedOpen(false);
+    setHoverOpen(false);
+    setMode("details");
+  }, [clearTimers]);
+
+  useEffect(() => {
+    if (!open || !isRunning) return;
+    setLiveNowMs(Date.now());
+    const timer = window.setInterval(() => setLiveNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [open, isRunning]);
+
+  const updatePosition = useCallback(() => {
+    const anchor = triggerRef.current;
+    if (!anchor) return false;
+    const rect = anchor.getBoundingClientRect();
+    if (
+      (rect.width === 0 && rect.height === 0)
+      || rect.bottom < 0
+      || rect.top > window.innerHeight
+    ) {
+      return false;
+    }
+    setPosition(
+      computeTurnDetailsPopoverPosition(rect, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }, { preferredHeight: mode === "reanswer" ? 300 : 280 }),
+    );
+    return true;
+  }, [mode]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!updatePosition()) {
+      closeAll();
+    }
+  }, [open, updatePosition, closeAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      closeAll();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeAll();
+        triggerRef.current?.focus();
+      }
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && popoverRef.current?.contains(target)) return;
+      if (!updatePosition()) closeAll();
+    };
+    const onResize = () => {
+      if (!updatePosition()) closeAll();
+    };
+    const onBlur = () => closeAll();
+
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [open, updatePosition, closeAll]);
 
   const externalProviders = useMemo(
     () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
@@ -301,60 +449,45 @@ export function TurnAvatarWithEngine({
     return otherGroup?.primary ?? readyGroups[0]?.primary;
   }, [pickedProviderId, externalProviders, readyGroups, provider]);
 
-  const { catalog } = useRuntimeModelCatalog(open ? selectedProvider : undefined);
+  const { catalog } = useRuntimeModelCatalog(open && mode === "reanswer" ? selectedProvider : undefined);
   const models = catalog && selectedProvider && catalog.providerId === selectedProvider.id ? catalog.models : [];
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  const fullAgent = agent && "runtimeProviderId" in agent ? agent as AgentProfile : undefined;
+  const details = useMemo(() => {
+    if (!open) return null;
+    if (matterRun) {
+      return buildTurnDetailsFromMatterRun(
+        {
+          ...matterRun,
+          ...(modelId && !matterRun.runtimeModel ? { runtimeModel: modelId } : {}),
+          ...(reasoningEffort && !matterRun.reasoningEffort ? { reasoningEffort } : {}),
+        },
+        { provider, agent: fullAgent, nowMs: liveNowMs },
+      );
+    }
+    if (run) {
+      return buildTurnDetailsFromRun(run, { provider, agent: fullAgent, nowMs: liveNowMs });
+    }
+    return buildTurnDetails({
+      status: effectiveStatus,
+      runtimeKind: provider?.kind,
+      runtimeProviderId: provider?.id,
+      runtimeModel: modelId,
+      reasoningEffort,
+      startedAt,
+      nowMs: liveNowMs,
+      provider,
+      agent: fullAgent,
+    });
+  }, [open, matterRun, run, effectiveStatus, provider, modelId, reasoningEffort, startedAt, fullAgent, liveNowMs, locale]);
 
-  const engineLabel = compactEngineLabel(provider);
-  const cleanModel = modelId?.trim() || "";
-  const effortLabel = reasoningEffort
-    ? formatReasoningEffortLabel(reasoningEffort, isEn ? "en" : "zh")
-    : "";
-  const modelSummary = [
-    engineLabel,
-    cleanModel && (!engineLabel || !cleanModel.toLowerCase().includes(engineLabel.toLowerCase()))
-      ? cleanModel
-      : (cleanModel && !engineLabel ? cleanModel : ""),
-    effortLabel && !cleanModel.toLowerCase().includes(reasoningEffort?.toLowerCase() ?? "__")
-      ? effortLabel
-      : "",
-  ].filter(Boolean).join(" · ");
-
-  const interactive = Boolean(canReanswer && onReanswer && readyGroups.length > 0 && !disabled);
-  const compactBadge = size === "xs" || size === "sm";
-  const tooltipText = modelSummary
-    ? (interactive
-      ? tr("{model} · 点击换引擎重答本轮", "{model} · Click to re-answer with another engine", { model: modelSummary })
-      : modelSummary)
-    : (interactive
-      ? tr("点击换引擎重答本轮", "Click to re-answer with another engine")
-      : tr("AI 伙伴", "AI Partner"));
+  const interactiveReanswer = Boolean(canReanswer && onReanswer && readyGroups.length > 0 && !disabled);
 
   const triggerReanswer = async (targetProviderId: string, targetModelId?: string) => {
     if (!onReanswer || submitting) return;
     setSubmitting(true);
     try {
-      setOpen(false);
+      closeAll();
       await Promise.resolve(
         onReanswer(targetProviderId, {
           ...(targetModelId ? { runtimeModel: targetModelId } : {}),
@@ -368,126 +501,153 @@ export function TurnAvatarWithEngine({
     }
   };
 
-  const avatarContent = (
-    <>
-      <PartnerAvatar
-        agent={agent}
-        size={size}
-        animated={animated}
-        scene={scene}
-        fallbackLabel={fallbackLabel}
-      />
-      {provider && (
-        <span
-          className="pp-turn-avatar-engine-badge"
-          data-compact={compactBadge || undefined}
-          aria-hidden="true"
-        >
-          <RuntimeEngineIcon provider={provider} size={compactBadge ? 8 : 10} />
-        </span>
-      )}
-    </>
-  );
-
   return (
-    <span className="pp-turn-avatar-wrap" ref={rootRef}>
-      <Tooltip
-        content={tooltipText}
-        placement="up"
-        renderAnchor={(anchorProps) => (
-          interactive ? (
-            <button
-              {...anchorProps}
-              type="button"
-              className="pp-turn-avatar-trigger is-interactive"
-              aria-label={tooltipText}
-              aria-haspopup="dialog"
-              aria-expanded={open}
-              disabled={submitting}
-              onClick={() => setOpen((v) => !v)}
-            >
-              {avatarContent}
-            </button>
-          ) : (
-            <span
-              {...anchorProps}
-              className="pp-turn-avatar-trigger"
-              aria-label={tooltipText}
-            >
-              {avatarContent}
-            </span>
-          )
-        )}
-      />
+    <span
+      className="pp-turn-avatar-wrap"
+      onMouseEnter={scheduleHoverOpen}
+      onMouseLeave={scheduleHoverClose}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className="pp-turn-avatar-trigger is-interactive"
+        aria-label={tr("查看本轮详情", "Inspect turn details")}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        onClick={() => {
+          clearTimers();
+          setPinnedOpen((prev) => {
+            const next = !prev;
+            if (!next) {
+              setHoverOpen(false);
+              setMode("details");
+            }
+            return next;
+          });
+        }}
+      >
+        <PartnerAvatar
+          agent={agent}
+          size={size}
+          animated={animated}
+          scene={scene}
+          fallbackLabel={fallbackLabel}
+        />
+      </button>
 
-      {open && interactive && (
+      {open && details && createPortal(
         <div
-          className="pp-reanswer-popover"
+          ref={popoverRef}
+          id={popoverId}
+          className="pp-turn-details-popover"
           role="dialog"
-          aria-label={tr("换引擎重答本轮", "Re-answer this turn with another engine")}
+          aria-label={mode === "reanswer"
+            ? tr("换引擎重答本轮", "Re-answer this turn with another engine")
+            : tr("本轮任务详情", "Turn execution details")}
+          data-placement={position.placement}
+          style={{
+            ...(position.top !== undefined ? { top: position.top } : {}),
+            ...(position.bottom !== undefined ? { bottom: position.bottom } : {}),
+            left: position.left,
+            maxHeight: position.maxHeight,
+          }}
+          onMouseEnter={clearTimers}
+          onMouseLeave={scheduleHoverClose}
         >
-          <div className="pp-reanswer-head">
-            <span className="pp-reanswer-title">{tr("换引擎重答本轮", "Re-answer with another engine")}</span>
-            <span className="pp-reanswer-hint">{tr("保留原回复方便对比", "Keeps original reply")}</span>
-          </div>
-          <div className="pp-reanswer-engine-list">
-            {readyGroups.map((group) => {
-              const prov = group.primary;
-              const isSelected = selectedProvider?.id === prov.id;
-              const isSameAsCurrent = Boolean(provider && runtimeEngineKey(prov) === runtimeEngineKey(provider));
-              return (
+          {mode === "reanswer" && interactiveReanswer ? (
+            <>
+              <div className="pp-reanswer-head">
+                <span className="pp-reanswer-title">{tr("换引擎重答本轮", "Re-answer with another engine")}</span>
                 <button
-                  key={group.key}
                   type="button"
-                  className="pp-reanswer-engine-pill"
-                  data-selected={isSelected || undefined}
-                  onClick={() => setPickedProviderId(prov.id)}
+                  className="pp-reanswer-back-btn"
+                  onClick={() => setMode("details")}
                 >
-                  <RuntimeEngineIcon provider={prov} size={12} monochrome={!isSelected} />
-                  <span>{compactEngineLabel(prov)}</span>
-                  {isSameAsCurrent && (
-                    <span className="pp-reanswer-tag">{tr("当前", "Now")}</span>
-                  )}
+                  {tr("← 返回详情", "← Details")}
                 </button>
-              );
-            })}
-          </div>
-          {selectedProvider && (
-            <div className="pp-reanswer-models">
-              <button
-                type="button"
-                className="pp-reanswer-model-item is-primary"
-                disabled={submitting}
-                onClick={() => { void triggerReanswer(selectedProvider.id); }}
-              >
-                <span>
-                  {tr("立即用 {name} 重答", "Re-answer with {name}", {
-                    name: compactEngineLabel(selectedProvider),
-                  })}
-                </span>
-                <span className="pp-reanswer-model-sub">
-                  {catalog?.configuredDefault
-                    ? formatCompactModelLabel(catalog.configuredDefault)
-                    : tr("引擎默认模型", "Engine default")}
-                </span>
-              </button>
-              {models.slice(0, 6).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className="pp-reanswer-model-item"
-                  disabled={submitting}
-                  onClick={() => { void triggerReanswer(selectedProvider.id, m.id); }}
-                >
-                  <span>{m.displayName || m.id}</span>
-                  {m.displayName && m.displayName.toLowerCase() !== m.id.toLowerCase() && (
-                    <span className="pp-reanswer-model-sub pp-mono">{m.id}</span>
-                  )}
-                </button>
-              ))}
-            </div>
+              </div>
+              <div className="pp-reanswer-engine-list">
+                {readyGroups.map((group) => {
+                  const prov = group.primary;
+                  const isSelected = selectedProvider?.id === prov.id;
+                  const isSameAsCurrent = Boolean(provider && runtimeEngineKey(prov) === runtimeEngineKey(provider));
+                  return (
+                    <button
+                      key={group.key}
+                      type="button"
+                      className="pp-reanswer-engine-pill"
+                      data-selected={isSelected || undefined}
+                      onClick={() => setPickedProviderId(prov.id)}
+                    >
+                      <RuntimeEngineIcon provider={prov} size={12} monochrome={!isSelected} />
+                      <span>{compactEngineLabel(prov)}</span>
+                      {isSameAsCurrent && (
+                        <span className="pp-reanswer-tag">{tr("当前", "Now")}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedProvider && (
+                <div className="pp-reanswer-models">
+                  <button
+                    type="button"
+                    className="pp-reanswer-model-item is-primary"
+                    disabled={submitting}
+                    onClick={() => { void triggerReanswer(selectedProvider.id); }}
+                  >
+                    <span>
+                      {tr("立即用 {name} 重答", "Re-answer with {name}", {
+                        name: compactEngineLabel(selectedProvider),
+                      })}
+                    </span>
+                    <span className="pp-reanswer-model-sub">
+                      {catalog?.configuredDefault
+                        ? formatCompactModelLabel(catalog.configuredDefault)
+                        : tr("引擎默认模型", "Engine default")}
+                    </span>
+                  </button>
+                  {models.slice(0, 6).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className="pp-reanswer-model-item"
+                      disabled={submitting}
+                      onClick={() => { void triggerReanswer(selectedProvider.id, m.id); }}
+                    >
+                      <span>{m.displayName || m.id}</span>
+                      {m.displayName && m.displayName.toLowerCase() !== m.id.toLowerCase() && (
+                        <span className="pp-reanswer-model-sub pp-mono">{m.id}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <TurnDetailsCardContent
+              details={details}
+              footer={interactiveReanswer ? (
+                <div className="pp-turn-details-section pp-turn-details-reanswer-foot" data-divided="">
+                  <button
+                    type="button"
+                    className="pp-turn-details-reanswer-btn"
+                    disabled={submitting}
+                    onClick={() => {
+                      setPinnedOpen(true);
+                      setMode("reanswer");
+                    }}
+                  >
+                    <span>{tr("换引擎重答本轮", "Re-answer with another engine")}</span>
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              ) : undefined}
+            />
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );

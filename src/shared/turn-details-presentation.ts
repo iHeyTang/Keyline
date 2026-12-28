@@ -30,6 +30,7 @@ export interface TurnDetailsTokenSummary {
 
 export interface TurnDetailsViewModel {
   status: RunStatus;
+  isRunning: boolean;
   statusLabel: string;
   statusTone: TurnDetailsStatusTone;
   modelLabel: string;
@@ -52,6 +53,7 @@ export interface TurnDetailsInput {
   startedAt?: number;
   finishedAt?: number;
   durationMs?: number;
+  nowMs?: number;
   tools?: readonly ToolExecution[];
   provider?: RuntimeProviderRecord;
   agent?: AgentProfile;
@@ -290,20 +292,24 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
   const effortLabel = formatEffortLabel(input.reasoningEffort);
 
-  const computedDurationMs = input.durationMs !== undefined
-    ? input.durationMs
-    : (input.startedAt !== undefined && input.finishedAt !== undefined && input.finishedAt >= input.startedAt
-      ? input.finishedAt - input.startedAt
-      : undefined);
+  const isRunning = input.status === "running";
+  const computedDurationMs = isRunning && typeof input.startedAt === "number" && input.startedAt > 0
+    ? Math.max(0, (input.nowMs ?? Date.now()) - input.startedAt)
+    : input.durationMs !== undefined
+      ? input.durationMs
+      : (input.startedAt !== undefined && input.finishedAt !== undefined && input.finishedAt >= input.startedAt
+        ? input.finishedAt - input.startedAt
+        : undefined);
 
   const durationLabel = formatTurnDuration(computedDurationMs);
   const toolsSummary = summarizeTools(input.tools);
-  const finishedAtLabel = typeof input.finishedAt === "number" && Number.isFinite(input.finishedAt) && input.finishedAt > 0
+  const finishedAtLabel = !isRunning && typeof input.finishedAt === "number" && Number.isFinite(input.finishedAt) && input.finishedAt > 0
     ? formatExactTime(input.finishedAt)
     : undefined;
 
   return {
     status: input.status,
+    isRunning,
     statusLabel: statusMeta.label,
     statusTone: statusMeta.tone,
     modelLabel: model.label,
@@ -319,7 +325,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
 
 export function buildTurnDetailsFromRun(
   run: Run,
-  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile } = {},
+  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile; nowMs?: number } = {},
 ): TurnDetailsViewModel {
   const finishedAt = run.status === "running" ? undefined : (run.updatedAt || run.createdAt);
   const durationMs = finishedAt !== undefined && run.createdAt > 0
@@ -335,6 +341,7 @@ export function buildTurnDetailsFromRun(
     startedAt: run.createdAt,
     finishedAt,
     durationMs,
+    nowMs: opts.nowMs,
     tools: run.tools,
     provider: opts.provider,
     agent: opts.agent,
@@ -343,7 +350,7 @@ export function buildTurnDetailsFromRun(
 
 export function buildTurnDetailsFromMatterRun(
   summary: MatterRunSummary,
-  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile } = {},
+  opts: { provider?: RuntimeProviderRecord; agent?: AgentProfile; nowMs?: number } = {},
 ): TurnDetailsViewModel {
   const finishedAt = summary.status === "running"
     ? undefined
@@ -357,7 +364,8 @@ export function buildTurnDetailsFromMatterRun(
     usage: summary.usage,
     startedAt: summary.startedAt,
     finishedAt,
-    durationMs: summary.durationMs,
+    durationMs: summary.status === "running" && summary.startedAt > 0 ? undefined : summary.durationMs,
+    nowMs: opts.nowMs,
     tools: summary.tools,
     provider: opts.provider,
     agent: opts.agent,

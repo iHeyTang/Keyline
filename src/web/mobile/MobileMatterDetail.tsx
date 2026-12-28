@@ -29,7 +29,6 @@ import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-contex
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { agentInternalLink } from "../../panels/agent-links.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
-import { RuntimeEngineIcon } from "../../panels/RuntimeEngineIcon.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
@@ -212,24 +211,15 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
 
 function MobileAvatarWithEngine({
   agent,
-  provider,
   runtimeBadge,
 }: {
   agent?: AgentProfile;
   provider?: { id: string; name?: string; kind?: string };
   runtimeBadge?: string;
 }) {
-  const iconProvider = provider
-    ? { id: provider.id, name: provider.name ?? provider.id, kind: provider.kind === "acp_local" ? "acp_local" as const : "cli_process" as const }
-    : undefined;
   return (
     <span className="m-avatar-engine-wrap" title={runtimeBadge || undefined} aria-label={runtimeBadge || undefined}>
       <PartnerAvatar agent={agent} size="xs" />
-      {iconProvider && (
-        <span className="m-avatar-engine-badge" aria-hidden="true">
-          <RuntimeEngineIcon provider={iconProvider} size={8} />
-        </span>
-      )}
     </span>
   );
 }
