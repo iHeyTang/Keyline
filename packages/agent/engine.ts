@@ -195,6 +195,7 @@ import {
 } from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch, summarizeMatterWorkingLedger } from "./matter-ledger.ts";
+import { formatExecutionPlanPromptBlock, isExecutionPlanToolName } from "./execution-plan.ts";
 import {
   curateMatterOverviewWithCompleter,
   detectExplicitOverviewCurationInstruction,
@@ -18930,6 +18931,15 @@ export class AgentEngine {
             rootTaskEarly ? matterForExecution(rootTaskEarly).title : undefined,
           )
         : undefined;
+      const isMainMatterContinuation = Boolean(
+        rootTaskId
+        && (task?.taskKind === "followup" || task?.taskKind === "recovery")
+        && !resumedRelay
+        && !isMatterFanoutTurn,
+      );
+      const executionPlanGuidance = isMainMatterContinuation && rootTaskId
+        ? formatExecutionPlanPromptBlock(this.store.getMatterExecutionPlan(rootTaskId))
+        : undefined;
       // High-priority compact Runway Brief — intentionally NOT truncated by `focusedExternalCoding`
       // so local coding runs on both built-in AI and external CLIs always respect learned project habits.
       const workingRoutineRunwayBrief = (() => {
@@ -19078,6 +19088,7 @@ export class AgentEngine {
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
           ...(activeWakeupWatchesNote ? [activeWakeupWatchesNote] : []),
           ...(workingRoutineRunwayBrief ? [workingRoutineRunwayBrief] : []),
+          ...(executionPlanGuidance ? [executionPlanGuidance] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
           ...(staleWikiDriftWarning ? [staleWikiDriftWarning] : []),
           ...(projectLivePulseHint ? [projectLivePulseHint] : []),
@@ -19843,6 +19854,31 @@ export class AgentEngine {
               }
               toolNamesById.set(event.id, event.name);
               this.store.toolStart(runId, event.id, event.name, event.label, event.input);
+              if (rootTaskId && isExecutionPlanToolName(event.name)) {
+                const triggerMailForPlan = task?.taskKind === "followup"
+                  ? followupMails.find((m) => m.kind === "boss_instruction" && m.metadata?.followupTaskId === task.id)
+                  : undefined;
+                const triggerKindForPlan = typeof triggerMailForPlan?.metadata?.triggerKind === "string"
+                  ? triggerMailForPlan.metadata.triggerKind.trim()
+                  : "";
+                const isAutoContinuationTurn = Boolean(
+                  triggerKindForPlan === "async_command_completed"
+                  || triggerKindForPlan === "async_wakeup_triggered"
+                  || triggerKindForPlan === "auto_resume_dependency"
+                  || triggerKindForPlan === "auto_resume_schedule"
+                  || triggerKindForPlan === "signal_flow_wake"
+                  || triggerKindForPlan === "silent_continuity_advance"
+                  || triggerKindForPlan === "retry_with_runtime"
+                  || triggerMailForPlan?.metadata?.silentContinuity === true,
+                );
+                this.store.recordMatterExecutionPlanFromTool(rootTaskId, {
+                  toolName: event.name,
+                  input: event.input,
+                  taskId: backgroundTaskId ?? rootTaskId,
+                  agentId: currentAgent.id,
+                  ...(!isAutoContinuationTurn ? { chainStartTaskId: backgroundTaskId ?? rootTaskId } : {}),
+                });
+              }
               publishStep();
               break;
             }
@@ -19854,6 +19890,32 @@ export class AgentEngine {
                 label: event.label,
                 input: event.input,
               });
+              if (rootTaskId && isExecutionPlanToolName(toolName)) {
+                const triggerMailForPlan = task?.taskKind === "followup"
+                  ? followupMails.find((m) => m.kind === "boss_instruction" && m.metadata?.followupTaskId === task.id)
+                  : undefined;
+                const triggerKindForPlan = typeof triggerMailForPlan?.metadata?.triggerKind === "string"
+                  ? triggerMailForPlan.metadata.triggerKind.trim()
+                  : "";
+                const isAutoContinuationTurn = Boolean(
+                  triggerKindForPlan === "async_command_completed"
+                  || triggerKindForPlan === "async_wakeup_triggered"
+                  || triggerKindForPlan === "auto_resume_dependency"
+                  || triggerKindForPlan === "auto_resume_schedule"
+                  || triggerKindForPlan === "signal_flow_wake"
+                  || triggerKindForPlan === "silent_continuity_advance"
+                  || triggerKindForPlan === "retry_with_runtime"
+                  || triggerMailForPlan?.metadata?.silentContinuity === true,
+                );
+                this.store.recordMatterExecutionPlanFromTool(rootTaskId, {
+                  toolName,
+                  input: event.input,
+                  output: event.output,
+                  taskId: backgroundTaskId ?? rootTaskId,
+                  agentId: currentAgent.id,
+                  ...(!isAutoContinuationTurn ? { chainStartTaskId: backgroundTaskId ?? rootTaskId } : {}),
+                });
+              }
               publishStep();
               break;
             }
@@ -22671,6 +22733,8 @@ export class AgentEngine {
           triggerLabel,
           asyncCommandJobId: job.jobId,
           asyncCommandLabel: job.label,
+          asyncCommandCommand: boundText(job.command.replace(/\s+/g, " ").trim(), 240),
+          asyncCommandDurationMs: job.durationMs,
           asyncCommandStatus: job.status,
           asyncCommandExitCode: job.exitCode ?? null,
         },
@@ -22718,6 +22782,7 @@ export class AgentEngine {
           wakeupWatchId: watch.watchId,
           wakeupWatchKind: watch.kind,
           wakeupWatchLabel: watch.label,
+          ...(watch.configSummary ? { wakeupWatchConfigSummary: boundText(watch.configSummary, 180) } : {}),
           wakeupTriggerReason: event.triggerReason,
         },
       });
@@ -23840,6 +23905,14 @@ export class AgentEngine {
                 }
                 toolNamesById.set(event.id, event.name);
                 this.store.toolStart(runId, event.id, event.name, event.label, event.input);
+                if (active.rootTaskId && isExecutionPlanToolName(event.name)) {
+                  this.store.recordMatterExecutionPlanFromTool(active.rootTaskId, {
+                    toolName: event.name,
+                    input: event.input,
+                    taskId: active.backgroundTaskId ?? active.rootTaskId,
+                    agentId: active.agentId,
+                  });
+                }
                 publishStep();
                 break;
               }
@@ -23851,6 +23924,15 @@ export class AgentEngine {
                   label: event.label,
                   input: event.input,
                 });
+                if (active.rootTaskId && isExecutionPlanToolName(toolName)) {
+                  this.store.recordMatterExecutionPlanFromTool(active.rootTaskId, {
+                    toolName,
+                    input: event.input,
+                    output: event.output,
+                    taskId: active.backgroundTaskId ?? active.rootTaskId,
+                    agentId: active.agentId,
+                  });
+                }
                 publishStep();
                 break;
               }

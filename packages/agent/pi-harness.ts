@@ -739,10 +739,27 @@ function safeToolTraceMeta(
     return { label, ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}) };
   }
   if (toolName === "shell" || toolName === "async_command_start") {
-    const cmd = typeof args?.command === "string"
-      ? boundText(scrub(args.command.trim().split(/\r?\n/)[0] ?? ""), 72)
-      : "";
-    return { label: cmd ? `${baseLabel} · ${cmd}` : baseLabel };
+    const userLabel = typeof args?.label === "string" ? boundText(scrub(args.label.trim()), 80) : "";
+    const fullCmd = typeof args?.command === "string" ? boundText(scrub(args.command.trim()), 1_200) : "";
+    const firstLine = fullCmd ? boundText(fullCmd.split(/\r?\n/)[0]!.trim(), 72) : "";
+    const meta: Record<string, unknown> = {};
+    if (userLabel) meta.label = userLabel;
+    if (fullCmd) meta.command = fullCmd;
+    return {
+      label: userLabel || (firstLine ? `${baseLabel} · ${firstLine}` : baseLabel),
+      ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}),
+    };
+  }
+  if (toolName === "wakeup_watch_create") {
+    const userLabel = typeof args?.label === "string" ? boundText(scrub(args.label.trim()), 80) : "";
+    const kind = typeof args?.kind === "string" ? args.kind.trim() : "";
+    const meta: Record<string, unknown> = {};
+    if (userLabel) meta.label = userLabel;
+    if (kind) meta.kind = kind;
+    return {
+      label: userLabel ? `${baseLabel} · ${userLabel}` : baseLabel,
+      ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}),
+    };
   }
   if (toolName === "update_plan") {
     const rawItems = Array.isArray(args?.items) ? args.items : [];
@@ -751,7 +768,11 @@ function safeToolTraceMeta(
         Boolean(it && typeof it === "object" && typeof (it as Record<string, unknown>).step === "string" && typeof (it as Record<string, unknown>).status === "string"))
       .slice(0, 30)
       .map((it) => ({ step: boundText(it.step, 160), status: it.status }));
-    return { label: baseLabel, ...(items.length ? { input: JSON.stringify({ items }) } : {}) };
+    const explanation = typeof args?.explanation === "string" && args.explanation.trim()
+      ? boundText(args.explanation.trim(), 240)
+      : undefined;
+    const payload = items.length ? { ...(explanation ? { explanation } : {}), items } : undefined;
+    return { label: baseLabel, ...(payload ? { input: JSON.stringify(payload) } : {}) };
   }
   return { label: baseLabel };
 }

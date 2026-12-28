@@ -432,6 +432,24 @@ function MobileAutonomousWorkRow({
         onClose={() => setSheetOpen(false)}
       >
         {sheetOpen && (
+          <>
+          {group.executionPlan && group.executionPlan.steps.length > 0 && (
+            <div style={{ marginBottom: 12, padding: "8px 10px", borderRadius: 10, background: "var(--m-surface-subtle, rgba(127,127,127,0.08))" }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, opacity: 0.85 }}>
+                {tr("阶段进度", "Stages")}
+              </div>
+              <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                {group.executionPlan.steps.map((step) => (
+                  <li key={step.id} style={{ display: "flex", alignItems: "baseline", gap: 6, fontSize: 12.5, opacity: step.status === "completed" ? 0.65 : 1 }}>
+                    <span aria-hidden="true">
+                      {step.status === "completed" ? "✓" : step.status === "in_progress" ? "●" : step.status === "blocked" ? "!" : step.status === "skipped" ? "–" : "○"}
+                    </span>
+                    <span>{step.title}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           <ol className="m-autowork-timeline is-sheet" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
             {group.rounds.map((round) => {
               const isTailRound = round === tail;
@@ -443,7 +461,13 @@ function MobileAutonomousWorkRow({
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
               const metaTag = isTailRound && isWaitingPhase
-                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
+                ? (group.activeCommands.length === 1
+                    ? tr("后台 · {label}", "Bg · {label}", { label: group.activeCommands[0]!.label })
+                    : group.activeCommands.length > 0
+                      ? tr("后台运行中 ({n})", "Running ({n})", { n: group.activeCommands.length })
+                      : group.activeWatches.length === 1
+                        ? tr("监听 · {label}", "Watch · {label}", { label: group.activeWatches[0]!.label })
+                        : tr("监听等待中", "Watching"))
                 : isTailRound && isRunningPhase
                   ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
                   : round.outcomeTrigger?.shortLabel;
@@ -503,6 +527,7 @@ function MobileAutonomousWorkRow({
               );
             })}
           </ol>
+          </>
         )}
       </MobileBottomSheet>
     </div>
@@ -604,6 +629,7 @@ export function MobileMatterThread({
     runId: run?.runId,
     scope: { taskId },
     count: segment?.traceCount !== undefined ? segment.traceCount : run?.traceCount,
+    traceDigest: !segment || segment.window?.isTail ? run?.traceDigest : undefined,
     cliLogCount: run?.cliLogCount,
     tools: segment?.tools ?? run?.tools,
     mediaTools: segment ? segment.mediaTools : run?.mediaTools,

@@ -36,12 +36,13 @@ import {
   type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
-  type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterExecutionPlan, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
-  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
+  type RunStatus, type RunTrace, type RunTraceDigest, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
-import { mergeUsage } from "./execution-trace.ts";
+import { buildRunTraceDigest, mergeUsage, type TraceDigestToolRow } from "./execution-trace.ts";
+import { extractExecutionPlanFromTool, mergeMatterExecutionPlan } from "./execution-plan.ts";
 import {
   boundMediaAwareToolPayload,
   compactMediaToolForPagePreview,
@@ -436,6 +437,7 @@ export class AgentStore {
     cliLogCount: number;
     traceCount?: number;
     traceStepTimes?: number[];
+    traceDigest?: RunTraceDigest;
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
@@ -2859,6 +2861,7 @@ export class AgentStore {
       ...(enriched.closedAt !== undefined ? { closedAt: enriched.closedAt } : {}),
       ...(enriched.waitingMeta ? { waitingMeta: enriched.waitingMeta } : {}),
       ...(enriched.workingLedger ? { workingLedger: enriched.workingLedger } : {}),
+      ...(enriched.executionPlan ? { executionPlan: enriched.executionPlan } : {}),
       progressDone,
       progressTotal,
       bossSummary: cleanBossSummary || fallbackSummary,
@@ -3251,6 +3254,7 @@ export class AgentStore {
         cliLogCount: number;
         traceCount?: number;
         traceStepTimes?: number[];
+        traceDigest?: RunTraceDigest;
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
@@ -3384,14 +3388,19 @@ export class AgentStore {
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
         const pagedMedia = pagedMediaToolsByRun?.get(r.id);
         const traceSummary = traceSummaries?.get(r.id);
+        const tools = toolsByRun.get(r.id) ?? [];
+        const traceDigest = traceSummaries
+          ? traceSummary?.digest
+          : buildRunTraceDigest(tools);
         const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
-          tools: toolsByRun.get(r.id) ?? [],
+          tools,
           ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
           ...(traceSummaries ? { traceCount: traceSummary?.count ?? 0 } : {}),
           ...(traceSummaries && traceSummary?.stepTimes.length ? { traceStepTimes: traceSummary.stepTimes } : {}),
+          ...(traceDigest ? { traceDigest } : {}),
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
@@ -3430,6 +3439,9 @@ export class AgentStore {
         const traceStepTimes = page
           ? (cached ? cached.traceStepTimes : traceSummaries?.get(r.id)?.stepTimes)
           : undefined;
+        const traceDigest = cached
+          ? cached.traceDigest
+          : (page ? traceSummaries?.get(r.id)?.digest : buildRunTraceDigest(tools));
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
@@ -3448,6 +3460,7 @@ export class AgentStore {
           ...(thinking.length ? { thinking } : {}),
           ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceSummaries?.get(r.id)?.count ?? 0) } : {}),
           ...(traceStepTimes?.length ? { traceStepTimes } : {}),
+          ...(traceDigest ? { traceDigest } : {}),
           tools,
           ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
@@ -4159,6 +4172,46 @@ export class AgentStore {
       touchUpdatedAt: opts?.touchUpdatedAt ?? false,
     });
     return { rootTaskId: rootId, ledger: persisted };
+  }
+
+  getMatterExecutionPlan(taskOrRootId: string): MatterExecutionPlan | undefined {
+    const target = this.background.findTask(taskOrRootId);
+    if (!target) return undefined;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.findTask(rootId);
+    return rootTask?.executionPlan;
+  }
+
+  recordMatterExecutionPlanFromTool(
+    taskOrRootId: string,
+    params: {
+      toolName: string;
+      input?: string;
+      output?: string;
+      taskId?: string;
+      agentId?: string;
+      chainStartTaskId?: string;
+      now?: number;
+    },
+  ): MatterExecutionPlan | undefined {
+    const parsed = extractExecutionPlanFromTool(params.toolName, params.input, params.output);
+    if (!parsed) return undefined;
+    const target = this.background.findTask(taskOrRootId);
+    if (!target) return undefined;
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const rootTask = this.background.findTask(rootId);
+    if (!rootTask) return undefined;
+    const merged = mergeMatterExecutionPlan(rootTask.executionPlan, parsed, {
+      taskId: params.taskId ?? target.id,
+      agentId: params.agentId ?? target.assigneeAgentId,
+      chainStartTaskId: params.chainStartTaskId,
+      now: params.now,
+    });
+    this.updateMatterMeta(rootId, {
+      executionPlan: merged,
+      touchUpdatedAt: false,
+    });
+    return merged;
   }
 
   listMatterFollowupsWithResults(rootTaskId: string): BackgroundTask[] {
@@ -6763,7 +6816,7 @@ export class AgentStore {
   }
 
   private readTraceSummaries(runIds: readonly string[]) {
-    const summaries = new Map<string, { count: number; stepTimes: number[] }>();
+    const summaries = new Map<string, { count: number; stepTimes: number[]; digest?: RunTraceDigest }>();
     if (!runIds.length) return summaries;
     const ensure = (runId: string) => {
       let item = summaries.get(runId);
@@ -6774,10 +6827,27 @@ export class AgentStore {
       return item;
     };
     const scope = JSON.stringify(runIds);
-    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, status FROM tool_executions
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+      CASE
+        WHEN input IS NULL THEN NULL
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+          OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__todowrite'
+          OR lower(name) LIKE '%__todo_write' THEN substr(input, 1, 4096)
+        ELSE substr(input, 1, 512)
+      END AS input,
+      CASE
+        WHEN output IS NULL THEN NULL
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+          OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__todowrite'
+          OR lower(name) LIKE '%__todo_write' THEN substr(output, 1, 4096)
+        ELSE substr(output, 1, 256)
+      END AS output
+      FROM tool_executions
       WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
       ORDER BY rowid ASC`)
-      .all(scope) as { runId: string; id: string; status: string }[];
+      .all(scope) as unknown as (TraceDigestToolRow & { runId: string })[];
     if (toolRows.length > 0) {
       const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
       const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
@@ -6795,9 +6865,13 @@ export class AgentStore {
       for (const [rid, evs] of timingEventsByRun) {
         toolTimingByRun.set(rid, timeline(evs).toolTiming);
       }
+      const digestRowsByRun = new Map<string, TraceDigestToolRow[]>();
       for (const row of toolRows) {
         const item = ensure(row.runId);
         item.count += 1;
+        const digestList = digestRowsByRun.get(row.runId);
+        if (digestList) digestList.push(row);
+        else digestRowsByRun.set(row.runId, [row]);
         // Still-running tools always stay in the tail segment (matching filterToolsForSegmentWindow),
         // so omit their timestamps from stepTimes while retaining them in total count.
         if (row.status === "running") continue;
@@ -6806,6 +6880,10 @@ export class AgentStore {
         if (typeof ts === "number" && Number.isFinite(ts)) {
           item.stepTimes.push(ts);
         }
+      }
+      for (const [rid, rows] of digestRowsByRun) {
+        const digest = buildRunTraceDigest(rows);
+        if (digest) ensure(rid).digest = digest;
       }
     }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
@@ -7642,7 +7720,7 @@ export class AgentStore {
         priority, task_kind, root_task_id,
         matter_phase, progress_done, progress_total, boss_summary, org_id, project_id,
         execution_safety_mode, reasoning_effort, disposition, last_delivered_at, last_viewed_at, closed_at,
-        waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+        waiting_meta_json, handoff_brief_json, working_ledger_json, execution_plan_json, title_source
       FROM background_tasks
       ORDER BY created_at ASC, id ASC
     `).all() as unknown as SyncThreadTaskRow[];
@@ -7972,10 +8050,10 @@ export class AgentStore {
           matter_phase, progress_done,
           progress_total, boss_summary, org_id, project_id, execution_safety_mode, reasoning_effort,
           disposition, last_delivered_at, last_viewed_at, closed_at,
-          waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
+          waiting_meta_json, handoff_brief_json, working_ledger_json, execution_plan_json, title_source
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
       `);
       const updateTaskStmt = this.db.prepare(`
@@ -7985,7 +8063,7 @@ export class AgentStore {
           progress_done = ?, progress_total = ?, boss_summary = ?,
           org_id = COALESCE(?, org_id), project_id = COALESCE(?, project_id),
           disposition = ?, last_delivered_at = ?, closed_at = ?,
-          waiting_meta_json = ?, handoff_brief_json = ?, working_ledger_json = ?,
+          waiting_meta_json = ?, handoff_brief_json = ?, working_ledger_json = ?, execution_plan_json = ?,
           title_source = COALESCE(?, title_source)
         WHERE id = ?
       `);
@@ -8042,6 +8120,7 @@ export class AgentStore {
             t.waiting_meta_json ?? null,
             t.handoff_brief_json ?? null,
             t.working_ledger_json ?? null,
+            t.execution_plan_json ?? null,
             t.title_source ?? null,
           );
           if (Number(info.changes) > 0) result.importedTasks += 1;
@@ -8070,6 +8149,7 @@ export class AgentStore {
             t.waiting_meta_json ?? null,
             t.handoff_brief_json ?? null,
             t.working_ledger_json ?? null,
+            t.execution_plan_json ?? null,
             t.title_source ?? null,
             t.id,
           );
@@ -9136,6 +9216,7 @@ export interface SyncThreadTaskRow {
   waiting_meta_json: string | null;
   handoff_brief_json: string | null;
   working_ledger_json: string | null;
+  execution_plan_json?: string | null;
   title_source: string | null;
 }
 

@@ -39,11 +39,16 @@ const denied = () => new Error("当前运行未授权本地命令或外部 MCP �
 const string = { type: "string" };
 const shell: McpToolDescriptor = {
   name: "shell",
-  description: "在当前工作区运行命令，返回 job.exitCode 与 job.tailOutput。超出等待时间转入后台，收到自动唤醒前不要重复执行。禁止读取或打印凭证。",
+  description: "在当前工作区运行命令，返回 job.exitCode 与 job.tailOutput。建议传入简短的 label（5-15字）说明命令目的；超出等待时间转入后台，收到自动唤醒前不要重复执行。禁止读取或打印凭证。",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["command"],
-    properties: { command: string, cwd: string, timeoutSec: { type: "integer", minimum: 1, maximum: 7200 },
-      waitMs: { type: "integer", minimum: 0, maximum: 15000 } },
+    properties: {
+      command: string,
+      label: { type: "string", description: "简短说明本次命令的目的（5-15字）。" },
+      cwd: string,
+      timeoutSec: { type: "integer", minimum: 1, maximum: 7200 },
+      waitMs: { type: "integer", minimum: 0, maximum: 15000 },
+    },
   },
 };
 const external: McpToolDescriptor[] = [{

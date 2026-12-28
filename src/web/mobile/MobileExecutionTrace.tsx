@@ -9,6 +9,7 @@ import {
   parseMediaToolStep,
   resolveNativeMediaEngineLabel,
   summarizeExecutionTrace,
+  summarizeRunTraceDigest,
   type ExecutionStep,
   type ExecutionStepImage,
   type FileChangeItem,
@@ -20,6 +21,7 @@ import type {
   Run,
   RunPhase,
   RunTrace,
+  RunTraceDigest,
   RunTraceSegmentWindow,
   RunUsage,
   ThinkingStep,
@@ -61,6 +63,7 @@ export interface MobileTraceProps {
   runId?: string;
   scope?: { taskId: string } | { channelId: string };
   count?: number;
+  traceDigest?: RunTraceDigest;
   cliLogCount?: number;
   tools?: readonly ToolExecution[];
   mediaTools?: readonly ToolExecution[];
@@ -723,6 +726,7 @@ export function MobileExecutionTrace({
   mediaTools,
   segmentWindow,
   thinking,
+  traceDigest,
   approvals,
   status,
   phase,
@@ -928,11 +932,13 @@ export function MobileExecutionTrace({
   }
 
   const isSheetMode = presentation === "sheet";
+  const digestLabel = !isRunning ? summarizeRunTraceDigest(traceDigest, tr) : traceDigest?.activeLabel;
   const summaryLabel = visibleSteps.length > 0 && (count === undefined || trace !== undefined)
     ? summarizeExecutionTrace(syntheticRun, parsedTrace, undefined, { includeDuration: false, translate: tr })
-    : (total > 0
-      ? tr("查看执行过程 ({n})", "View execution details ({n})", { n: total })
-      : tr("查看执行过程", "View execution details"));
+    : (digestLabel
+      ?? (total > 0
+        ? tr("查看执行过程 ({n})", "View execution details ({n})", { n: total })
+        : tr("查看执行过程", "View execution details")));
   const label = isSheetMode
     ? summaryLabel
     : (open ? tr("收起执行过程", "Hide execution details") : summaryLabel);

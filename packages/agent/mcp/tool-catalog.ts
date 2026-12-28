@@ -804,18 +804,18 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "async_command_start",
-        description: "Run a long local shell command (>20-30s: builds, tests, deploys) in Keyline's host with 0-token exit wakeup. Returns immediately; end your turn instead of polling.",
+        description: "Run a long local shell command (>20-30s: builds, tests, deploys) in Keyline's host with 0-token exit wakeup. Always pass a concise user-facing `label` (5-20 chars) describing what the command does. Returns immediately; end your turn instead of polling.",
         inputSchema: {
           type: "object",
           properties: {
             command: { type: "string" },
-            label: { type: "string" },
+            label: { type: "string", description: "Short user-facing summary of what this command does (5-20 chars)." },
             cwd: { type: "string" },
             timeoutSec: { type: "integer" },
             wakeNote: { type: "string" },
             wakeOnComplete: { type: "boolean" },
           },
-          required: ["command"],
+          required: ["command", "label"],
           additionalProperties: false,
         },
       },

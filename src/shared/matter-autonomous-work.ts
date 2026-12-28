@@ -2,6 +2,7 @@ import type {
   ActiveAsyncCommandSummary,
   ActiveWakeupWatchSummary,
   BackgroundTask,
+  MatterExecutionPlan,
   MatterRunSummary,
   MatterSummary,
   MatterTimelineItem,
@@ -46,6 +47,10 @@ export interface AutonomousRoundTrigger {
   fullLabel: string;
   tone: SystemNoticeTone;
   detail?: string;
+  /** Concise single-line command preview or watch config summary when available. */
+  commandPreview?: string;
+  /** Human-readable command/watch label when available. */
+  label?: string;
   at: number;
   followupTaskId?: string;
   asyncSourceTaskId?: string;
@@ -97,6 +102,8 @@ export interface MatterAutonomousWorkGroup {
   taskIds: string[];
   activeCommands: ActiveAsyncCommandSummary[];
   activeWatches: ActiveWakeupWatchSummary[];
+  /** Unified execution plan (persisted across rounds or recovered from latest round trace digest). */
+  executionPlan?: MatterExecutionPlan;
   totalDurationMs: number;
   totalTokens: number;
   totalCostUsd: number;
@@ -133,6 +140,60 @@ const AUTO_RESUME_SCHEDULE_LEGACY_RE = /^已到约定时间(?:（备注：(.+?)�
 const ASYNC_WAIT_TOOL_RE = /(?:^|__|_)async_command_start$|(?:^|__|_)wakeup_watch_create$/i;
 const ASYNC_DURATION_RE = /耗时\s*([0-9]+(?:\.[0-9]+)?\s*(?:ms|s|m|h|秒|分钟?|小时)(?:\s*[0-9]+(?:\.[0-9]+)?\s*(?:s|秒))?)/i;
 const ASYNC_EXIT_CODE_RE = /退出码\s*(-?\d+)/;
+const ASYNC_BODY_LABEL_RE = /(?:^|\n)-\s*任务标签[：:]\s*([^\n（(]+)/;
+const ASYNC_TRIGGER_LABEL_RE = /^后台命令(?:已完成|执行失败|超时终止|结果待核实)[（(]([^，,）)]+)/;
+const ASYNC_BODY_COMMAND_RE = /(?:^|\n)-\s*执行命令[：:]\s*`([^`\n]+)`/;
+const WAKEUP_BODY_LABEL_RE = /(?:^|\n)-\s*监听名称[：:]\s*([^\n（(]+)/;
+const WAKEUP_TRIGGER_LABEL_RE = /^异步监听[^（(]*[（(]([^，,）)]+)/;
+
+const GENERIC_ASYNC_LABELS = new Set([
+  "后台命令",
+  "background command",
+  "shell",
+  "bash",
+  "异步监听",
+]);
+
+function extractTriggerEntityLabel(
+  ev: MatterTimelineItem,
+  kind: AutonomousTriggerKind,
+  fullLabel: string,
+): string | undefined {
+  const meta = ev.metadata;
+  const body = ev.body ?? "";
+  let candidate: string | undefined;
+  if (kind === "async_command_completed") {
+    candidate = asTrimmedString(meta?.asyncCommandLabel)
+      ?? body.match(ASYNC_BODY_LABEL_RE)?.[1]?.trim()
+      ?? fullLabel.match(ASYNC_TRIGGER_LABEL_RE)?.[1]?.trim();
+  } else if (kind === "async_wakeup_triggered") {
+    candidate = asTrimmedString(meta?.wakeupWatchLabel)
+      ?? body.match(WAKEUP_BODY_LABEL_RE)?.[1]?.trim()
+      ?? fullLabel.match(WAKEUP_TRIGGER_LABEL_RE)?.[1]?.trim();
+  }
+  if (!candidate) return undefined;
+  const clean = candidate.replace(/\s+/g, " ").trim();
+  if (!clean || GENERIC_ASYNC_LABELS.has(clean.toLowerCase())) return undefined;
+  return clean;
+}
+
+function extractTriggerCommandPreview(
+  ev: MatterTimelineItem,
+  kind: AutonomousTriggerKind,
+): string | undefined {
+  const meta = ev.metadata;
+  const body = ev.body ?? "";
+  if (kind === "async_command_completed") {
+    const raw = asTrimmedString(meta?.asyncCommandCommand)
+      ?? body.match(ASYNC_BODY_COMMAND_RE)?.[1]?.trim();
+    return raw ? truncateText(raw.replace(/\s+/g, " ").trim(), 180) : undefined;
+  }
+  if (kind === "async_wakeup_triggered") {
+    const cfg = asTrimmedString(meta?.wakeupWatchConfigSummary);
+    return cfg ? truncateText(cfg.replace(/\s+/g, " ").trim(), 160) : undefined;
+  }
+  return undefined;
+}
 
 function asTrimmedString(val: unknown): string | undefined {
   return typeof val === "string" && val.trim() ? val.trim() : undefined;
@@ -250,6 +311,8 @@ export function formatAutonomousTriggerShortLabel(
 ): string {
   const meta = ev.metadata;
   const rawText = `${fullLabel} ${ev.body ?? ""}`;
+  const entityLabel = extractTriggerEntityLabel(ev, kind, fullLabel);
+  const shortEntity = entityLabel ? truncateText(entityLabel, 24) : undefined;
 
   if (kind === "async_command_completed") {
     const cmdStatus = asTrimmedString(meta?.asyncCommandStatus)
@@ -258,7 +321,9 @@ export function formatAutonomousTriggerShortLabel(
     const dur = durMatch?.[1]?.replace(/\s+/g, "") ?? "";
 
     if (cmdStatus === "timed_out") {
-      return tr("后台命令超时", "Cmd timed out");
+      return shortEntity
+        ? tr("{label} · 超时", "{label} · timed out", { label: shortEntity })
+        : tr("后台命令超时", "Cmd timed out");
     }
     if (cmdStatus === "failed") {
       const code = typeof meta?.asyncCommandExitCode === "number" && Number.isFinite(meta.asyncCommandExitCode)
@@ -267,9 +332,19 @@ export function formatAutonomousTriggerShortLabel(
             const m = rawText.match(ASYNC_EXIT_CODE_RE);
             return m ? Number(m[1]) : undefined;
           })();
+      if (shortEntity) {
+        return code !== undefined
+          ? tr("{label} · 退出码 {code}", "{label} · exit {code}", { label: shortEntity, code })
+          : tr("{label} · 失败", "{label} · failed", { label: shortEntity });
+      }
       return code !== undefined
         ? tr("命令失败 · 退出码 {code}", "Cmd failed · exit {code}", { code })
         : tr("后台命令失败", "Cmd failed");
+    }
+    if (shortEntity) {
+      return dur
+        ? `${shortEntity} · ${dur}`
+        : shortEntity;
     }
     return dur
       ? tr("后台命令 · {dur}", "Bg cmd · {dur}", { dur })
@@ -279,9 +354,19 @@ export function formatAutonomousTriggerShortLabel(
   if (kind === "async_wakeup_triggered") {
     const reason = asTrimmedString(meta?.wakeupTriggerReason)
       || (/超时唤醒/.test(rawText) ? "timeout" : /探测异常/.test(rawText) ? "error_threshold" : undefined);
-    if (reason === "timeout") return tr("监听超时", "Watch timed out");
-    if (reason === "error_threshold") return tr("监听异常", "Watch failed");
-    return tr("异步监听命中", "Watch triggered");
+    if (reason === "timeout") {
+      return shortEntity
+        ? tr("监听超时 · {label}", "Watch timed out · {label}", { label: shortEntity })
+        : tr("监听超时", "Watch timed out");
+    }
+    if (reason === "error_threshold") {
+      return shortEntity
+        ? tr("监听异常 · {label}", "Watch failed · {label}", { label: shortEntity })
+        : tr("监听异常", "Watch failed");
+    }
+    return shortEntity
+      ? tr("监听命中 · {label}", "Watch · {label}", { label: shortEntity })
+      : tr("异步监听命中", "Watch triggered");
   }
 
   if (kind === "auto_resume_dependency") {
@@ -572,6 +657,44 @@ export function buildMatterAutonomousWorkModel(params: {
       && !hasAsyncWaitToolCall(tail.runSummary)
       && !hasRunningToolCall(tail.runSummary);
 
+    // Resolve the unified ExecutionPlan for this chain:
+    // 1) Prefer the Matter's persisted cross-round `executionPlan` when it belongs to this chain;
+    // 2) Fall back to the latest `traceDigest.latestPlan` captured in any round of this chain
+    //    (covers older historical chains before the latest human turn and pre-migration runs).
+    const matterPlan = matter.executionPlan;
+    const planMatchesChain = Boolean(
+      matterPlan?.steps?.length
+      && (
+        (matterPlan.updatedByTaskId && chainTaskIds.has(matterPlan.updatedByTaskId))
+        || (matterPlan.chainStartTaskId && chainTaskIds.has(matterPlan.chainStartTaskId))
+        || Boolean(matterPlan.taskIds?.some((tid) => chainTaskIds.has(tid)))
+        || (!hasSubsequent && (phase === "running" || phase === "waiting"))
+      ),
+    );
+    let executionPlan: MatterExecutionPlan | undefined = planMatchesChain ? matterPlan : undefined;
+    if (!executionPlan) {
+      for (let i = rounds.length - 1; i >= 0; i -= 1) {
+        const round = rounds[i]!;
+        const digestPlan = round.runSummary?.traceDigest?.latestPlan;
+        if (digestPlan && digestPlan.length > 0) {
+          executionPlan = {
+            revision: 1,
+            steps: digestPlan.map((it, idx) => ({
+              id: `digest_${round.taskId}_${idx}`,
+              title: it.text,
+              status: it.status,
+              taskId: round.taskId,
+            })),
+            updatedByTaskId: round.taskId,
+            chainStartTaskId: first.taskId,
+            taskIds: rounds.map((r) => r.taskId),
+            updatedAt: round.at,
+          };
+          break;
+        }
+      }
+    }
+
     const group: MatterAutonomousWorkGroup = {
       id: `autowork:${tail.taskId}`,
       tailTaskId: tail.taskId,
@@ -585,6 +708,7 @@ export function buildMatterAutonomousWorkModel(params: {
       taskIds: rounds.map((r) => r.taskId),
       activeCommands: matchedCommands,
       activeWatches: matchedWatches,
+      ...(executionPlan ? { executionPlan } : {}),
       totalDurationMs,
       totalTokens,
       totalCostUsd,
@@ -621,6 +745,8 @@ export function buildMatterAutonomousWorkModel(params: {
         const detail = noticePres?.detail
           || asTrimmedString(entry.item.metadata?.continuityReason)
           || asTrimmedString(entry.item.body);
+        const entityLabel = extractTriggerEntityLabel(entry.item, triggerKind, fullLabel);
+        const commandPreview = extractTriggerCommandPreview(entry.item, triggerKind);
         const trigger: AutonomousRoundTrigger = {
           entryId: entry.id,
           item: entry.item,
@@ -629,6 +755,8 @@ export function buildMatterAutonomousWorkModel(params: {
           fullLabel,
           tone: noticePres?.tone ?? (triggerKind === "silent_continuity_advance" ? "muted" : "accent"),
           ...(detail ? { detail } : {}),
+          ...(commandPreview ? { commandPreview } : {}),
+          ...(entityLabel ? { label: entityLabel } : {}),
           at: noticePres?.displayAt ?? entry.at,
           followupTaskId: asTrimmedString(entry.item.metadata?.followupTaskId),
           asyncSourceTaskId: asTrimmedString(entry.item.metadata?.asyncSourceTaskId)
@@ -822,6 +950,47 @@ export function formatAutonomousRoundTime(
   return endLabel || startLabel;
 }
 
+function summarizeGroupPlanBadge(plan?: MatterExecutionPlan): {
+  stepFraction?: string;
+  activeTitle?: string;
+  completedCount: number;
+  totalCount: number;
+  blockedCount: number;
+} {
+  const steps = plan?.steps ?? [];
+  if (steps.length === 0) {
+    return { completedCount: 0, totalCount: 0, blockedCount: 0 };
+  }
+  let completedCount = 0;
+  let blockedCount = 0;
+  let activeIndex = -1;
+  let activeTitle: string | undefined;
+  for (let i = 0; i < steps.length; i += 1) {
+    const s = steps[i]!;
+    if (s.status === "completed") completedCount += 1;
+    else if (s.status === "blocked") {
+      blockedCount += 1;
+      if (activeIndex < 0) {
+        activeIndex = i;
+        activeTitle = s.title;
+      }
+    } else if (s.status === "in_progress" && activeIndex < 0) {
+      activeIndex = i;
+      activeTitle = s.title;
+    }
+  }
+  const currentOrd = activeIndex >= 0
+    ? activeIndex + 1
+    : Math.min(steps.length, completedCount + 1);
+  return {
+    stepFraction: `${currentOrd}/${steps.length}`,
+    ...(activeTitle ? { activeTitle } : {}),
+    completedCount,
+    totalCount: steps.length,
+    blockedCount,
+  };
+}
+
 export function buildAutonomousWorkHeadline(
   group: MatterAutonomousWorkGroup,
   opts?: {
@@ -834,18 +1003,29 @@ export function buildAutonomousWorkHeadline(
   const usageLabel = formatAutonomousUsageLabel(group.totalTokens, group.totalCostUsd);
   const rawLiveStep = opts?.liveStepText?.trim();
   const liveStep = rawLiveStep && durationLabel ? rawLiveStep.replace(/[…]+$/, "") : rawLiveStep;
+  const planInfo = summarizeGroupPlanBadge(group.executionPlan);
 
   if (group.phase === "running") {
     if (group.tailStreamingFinal) {
-      const secondaryParts = [durationLabel].filter(Boolean);
+      const secondaryParts = [
+        planInfo.totalCount > 0 ? tr("{done}/{total} 步", "{done}/{total} steps", { done: planInfo.completedCount, total: planInfo.totalCount }) : undefined,
+        durationLabel,
+      ].filter(Boolean);
       return {
         primary: tr("正在生成交付", "Generating response"),
         ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
         tone: "running",
       };
     }
+    const stepLead = planInfo.totalCount > 0 && planInfo.stepFraction
+      ? tr("第 {frac} 步", "Step {frac}", { frac: planInfo.stepFraction })
+      : undefined;
+    const focusLabel = liveStep
+      ? truncateText(liveStep, 40)
+      : (planInfo.activeTitle ? truncateText(planInfo.activeTitle, 36) : undefined);
     const secondaryParts = [
-      liveStep ? truncateText(liveStep, 48) : undefined,
+      stepLead,
+      focusLabel,
       durationLabel,
     ].filter(Boolean);
     return {
@@ -874,7 +1054,10 @@ export function buildAutonomousWorkHeadline(
         count: group.activeWatches.length,
       });
     }
-    const secondaryParts = [waitTarget, durationLabel].filter(Boolean);
+    const stepLead = planInfo.totalCount > 0 && planInfo.stepFraction
+      ? tr("第 {frac} 步", "Step {frac}", { frac: planInfo.stepFraction })
+      : undefined;
+    const secondaryParts = [stepLead, waitTarget, durationLabel].filter(Boolean);
     return {
       primary: tr("自主推进中", "Working autonomously"),
       ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
@@ -890,6 +1073,9 @@ export function buildAutonomousWorkHeadline(
         ? tr("已停止", "stopped")
         : tr("已中断", "interrupted");
     const secondaryParts = [
+      planInfo.totalCount > 0
+        ? tr("完成 {done}/{total} 步", "{done}/{total} steps", { done: planInfo.completedCount, total: planInfo.totalCount })
+        : undefined,
       durationLabel ? tr("耗时 {duration}", "{duration}", { duration: durationLabel }) : undefined,
       usageLabel,
     ].filter(Boolean);
@@ -902,6 +1088,9 @@ export function buildAutonomousWorkHeadline(
 
   // Delivered
   const secondaryParts = [
+    planInfo.totalCount > 0
+      ? tr("完成 {done}/{total} 步", "{done}/{total} steps", { done: planInfo.completedCount, total: planInfo.totalCount })
+      : undefined,
     durationLabel ? tr("耗时 {duration}", "{duration}", { duration: durationLabel }) : undefined,
     usageLabel,
   ].filter(Boolean);
