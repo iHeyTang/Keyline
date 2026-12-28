@@ -339,11 +339,11 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.ok(matterSwitchMatch, "Expected matterId switch effect using resolveSidebarTransitionOnMatterSwitch");
   assert.doesNotMatch(matterSwitchMatch[0], /taskSidebar\.setOpen\(false\)/);
 
-  // Non-task project stages in TasksView and AutomationsWorkspaceView retain in-place Wiki
+  // Non-task Space stages in TasksView retain in-place Wiki; Automations is peer-level to Spaces and never embeds Space Wiki
   assert.match(viewsSrc, /resolveStageContextProject\(/);
   assert.match(viewsSrc, /if \(wikiActive && wikiStageProject\) return \{ kind: "wiki", project: wikiStageProject \};/);
-  assert.match(autoSrc, /<ProjectWikiView/);
-  assert.match(autoSrc, /<ProjectWikiHeaderButton/);
+  assert.doesNotMatch(autoSrc, /<ProjectWikiView/);
+  assert.doesNotMatch(autoSrc, /<ProjectWikiHeaderButton/);
 
   // Each task's sidebar survives workspace and wiki switches independently.
   assert.match(workspaceSrc, /workbench\.taskSidebars\.get\(matterId\) \?\? defaultTaskSidebar/);

@@ -579,3 +579,95 @@ test("v33 migration and runtime resolution heal dangling partner references on h
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("deleting a Space cleanly unlinks peer automations (schedules, watchers, signal flows) and external channels without removing rules", () => {
+  const dir = makeTempDir();
+  const store = new AgentStore(dir);
+  try {
+    const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({ name: "本机工作区" });
+    const partner = store.workspace.upsertAgent({
+      orgId: org.id,
+      name: "Mofli",
+      description: "专属伙伴",
+    });
+    const space = store.workspace.upsertProject({
+      orgId: org.id,
+      name: "临时业务空间",
+      color: "#2563eb",
+    });
+
+    const now = Date.now();
+    const sched = store.background.createSchedule({
+      orgId: org.id,
+      projectId: space.id,
+      requestId: "req-peer-sched",
+      title: "每日简报",
+      text: "汇总昨日重点",
+      startsAt: now + 60_000,
+      timeZone: "Asia/Shanghai",
+      cadence: "daily",
+    }, now);
+    const watcher = store.background.createWatcher({
+      orgId: org.id,
+      projectId: space.id,
+      title: "监听收件目录",
+      folderPath: join(dir, "inbox"),
+      promptTemplate: "整理新增文件",
+    }, now);
+    const flow = store.signalFlows.upsertFlow({
+      orgId: org.id,
+      projectId: space.id,
+      title: "网页变化提醒",
+      source: { kind: "web_url", url: "https://example.com/status" },
+      target: {
+        kind: "wake_or_create_matter",
+        projectId: space.id,
+        promptTemplate: "分析状态变更",
+      },
+    });
+    const ep = store.connectors.upsertEndpoint({
+      platform: "feishu",
+      label: "飞书测试",
+      config: { appId: "cli_test" },
+    });
+    const extChannel = store.workspace.createChannel({
+      orgId: org.id,
+      kind: "direct",
+      title: "研发群",
+      primaryAgentId: partner.id,
+    });
+    store.connectors.upsertChannelLink({
+      endpointId: ep.id,
+      platform: "feishu",
+      externalChatId: "oc_test_group",
+      externalTitle: "研发群",
+      channelId: extChannel.id,
+      agentId: partner.id,
+      sourceKind: "group",
+      trustScope: "external_group",
+      linkedProjectIds: [space.id],
+    });
+
+    const del = store.workspace.deleteProject(space.id);
+    assert.equal(del.deleted, true);
+    assert.equal(del.unlinkedSchedules, 1);
+    assert.equal(del.unlinkedWatchers, 1);
+    assert.equal(del.unlinkedSignalFlows, 1);
+
+    // All peer automations survive with projectId cleared
+    assert.equal(store.background.schedule(sched.id).projectId, undefined);
+    assert.equal(store.background.watcher(watcher.id).projectId, undefined);
+    const refreshedFlow = store.signalFlows.getFlow(flow.id);
+    assert.ok(refreshedFlow);
+    assert.equal(refreshedFlow.projectId, undefined);
+    assert.equal("projectId" in refreshedFlow.target ? refreshedFlow.target.projectId : undefined, undefined);
+
+    // External channel linkedProjectIds is also scrubbed
+    const refreshedLink = store.connectors.findChannelLinkByChannelId(extChannel.id);
+    assert.ok(refreshedLink);
+    assert.deepEqual(refreshedLink.linkedProjectIds ?? [], []);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

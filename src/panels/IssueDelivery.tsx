@@ -127,12 +127,12 @@ export function IssueDeliveryFields({control, project, maintenanceScope, mainten
       {children}
       <div className="pp-auto-ai-hint">
         {project?.defaultCwd && <code>{project.defaultCwd}</code>}
-        {project && !project.defaultCwd && <span className="pp-auto-inline-error">{tr("请先在项目设置中指定默认目录。", "Set a default folder in project settings first.")}</span>}
+        {project && !project.defaultCwd && <span className="pp-auto-inline-error">{tr("请先在空间设置中指定默认目录。", "Set a default folder in Space settings first.")}</span>}
         {maintenance
           ? tr("维护使用下方指定的 Git 子仓。本机 gh 登录身份须与所选账号一致。",
             "Maintenance uses the Git repository specified below. Sign in to gh locally with the selected account.")
-          : tr("项目默认目录须绑定该仓库。本机 gh 登录身份须与所选账号一致。",
-            "The default project folder must point to this Git repository. Sign in to gh locally with the selected account.")}
+          : tr("空间默认目录须绑定该仓库。本机 gh 登录身份须与所选账号一致。",
+            "The Space's default folder must point to this Git repository. Sign in to gh locally with the selected account.")}
       </div>
       <label className="pp-onboard-field">
         <span className="pp-onboard-label">{tr("允许自动追加的已有标签", "Existing labels that can be added automatically")}</span>
@@ -256,7 +256,7 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
       {repo && <><dt>{tr("仓库", "Repository")}</dt><dd>{repo}</dd></>}
       {policy && <>
         <dt>{tr("账号", "Account")}</dt><dd>{review.account}</dd>
-        <dt>{tr("项目", "Project")}</dt><dd>{review.project}<code>{review.directory}</code></dd>
+        <dt>{tr("关联空间", "Linked Space")}</dt><dd>{review.project}<code>{review.directory}</code></dd>
         <dt>{tr("负责伙伴", "Partner")}</dt><dd>{review.partner}</dd>
         {"promptTemplate" in flow.target && flow.target.promptTemplate &&
           <><dt>{tr("任务说明", "Task instructions")}</dt><dd>{flow.target.promptTemplate}</dd></>}
