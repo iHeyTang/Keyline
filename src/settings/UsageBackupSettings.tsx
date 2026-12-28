@@ -42,6 +42,7 @@ interface UsageAnalyticsSummary {
     runs: number;
     inputTokens: number;
     cachedInputTokens?: number;
+    cacheReadInputTokens?: number;
     cacheReadReportedRuns?: number;
     cacheWriteTokens?: number;
     cacheWriteReportedRuns?: number;
@@ -223,12 +224,27 @@ export function UsageAnalyticsPreferences() {
               )}
               {(data.totals.cachedInputTokens !== undefined || data.totals.cacheWriteTokens !== undefined) && (
                 <div className="usage-cache-totals usage-kpi-sub">
-                  {data.totals.cachedInputTokens !== undefined && (
-                    <span>{tr("缓存读取 {tokens}（{reported}/{runs} 次上报）", "Cache read {tokens} ({reported}/{runs} runs reporting)", {
-                      tokens: formatTokens(data.totals.cachedInputTokens),
-                      reported: data.totals.cacheReadReportedRuns ?? 0, runs: data.totals.runs,
-                    })}</span>
-                  )}
+                  {data.totals.cachedInputTokens !== undefined && (() => {
+                    const hitPct = data.totals.cacheReadInputTokens && data.totals.cacheReadInputTokens > 0
+                      ? Math.min(100, Math.round((data.totals.cachedInputTokens / data.totals.cacheReadInputTokens) * 100))
+                      : undefined;
+                    return (
+                      <span>
+                        {hitPct !== undefined
+                          ? tr("缓存读取 {tokens}（{pct}% · {reported}/{runs} 次上报）", "Cache read {tokens} ({pct}% · {reported}/{runs} runs reporting)", {
+                            tokens: formatTokens(data.totals.cachedInputTokens),
+                            pct: hitPct,
+                            reported: data.totals.cacheReadReportedRuns ?? 0,
+                            runs: data.totals.runs,
+                          })
+                          : tr("缓存读取 {tokens}（{reported}/{runs} 次上报）", "Cache read {tokens} ({reported}/{runs} runs reporting)", {
+                            tokens: formatTokens(data.totals.cachedInputTokens),
+                            reported: data.totals.cacheReadReportedRuns ?? 0,
+                            runs: data.totals.runs,
+                          })}
+                      </span>
+                    );
+                  })()}
                   {data.totals.cacheWriteTokens !== undefined && (
                     <span>{tr("缓存写入 {tokens}（{reported}/{runs} 次上报）", "Cache write {tokens} ({reported}/{runs} runs reporting)", {
                       tokens: formatTokens(data.totals.cacheWriteTokens),

@@ -1275,6 +1275,33 @@ test("ACP usage preserves cache values through merging and never reconstructs in
   assert.deepEqual(extractAcpUsage({ tokens: { input_tokens: 100, cachedReadTokens: -1, cache_write_tokens: Infinity } }),
     { inputTokens: 100 });
   assert.equal(extractAcpUsage({ sessionUpdate: "usage_update", used: 400, size: 8000 }), undefined);
+  assert.deepEqual(
+    extractAcpUsage({
+      sessionUpdate: "usage_update",
+      used: 86_773,
+      size: 1_048_576,
+      _meta: {
+        antigravity: {
+          turnUsage: {
+            inputTokens: 88_451,
+            outputTokens: 6_407,
+            cachedReadTokens: 303_329,
+            cachedWriteTokens: 0,
+            thoughtTokens: 4_423,
+            totalTokens: 398_187,
+          },
+        },
+      },
+    }),
+    {
+      inputTokens: 88_451,
+      outputTokens: 6_407,
+      cachedInputTokens: 303_329,
+      cacheWriteTokens: 0,
+      reasoningTokens: 4_423,
+      totalTokens: 398_187,
+    },
+  );
   assert.equal(extractAcpUsage({ totalTokens: 125, outputTokens: 10 })?.inputTokens, undefined);
 });
 

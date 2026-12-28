@@ -46,6 +46,7 @@ import {
   isPathWithinAuthorizedImageRoots,
   mergeUsage,
   parseCliLogsToTrace,
+  resolveUsageBreakdown,
 } from "./execution-trace.ts";
 import { RepositoryDeliveryFlow } from "./repository-delivery-flow.ts";
 import type { AutomationDeliveries } from "./automation-deliveries.ts";
@@ -20319,8 +20320,11 @@ export class AgentEngine {
         && boundExternalSessionId
         && persistedExecutionCwd
       ) {
+        const fallbackInputTokens = externalUsage
+          ? resolveUsageBreakdown(externalUsage, activeProvider.preset ?? activeProvider.id).totalInputTokens
+          : undefined;
         const finalInputTokens = liveSessionUsage?.inputTokens
-          ?? (externalUsage?.inputTokens && externalUsage.inputTokens > 0 ? externalUsage.inputTokens : undefined);
+          ?? (fallbackInputTokens && fallbackInputTokens > 0 ? fallbackInputTokens : undefined);
         const finalWindowTokens = liveSessionUsage?.windowTokens;
         try {
           this.store.workspace.upsertSession({

@@ -8,6 +8,7 @@ import {
   formatRunElapsedDuration,
   parseMediaToolStep,
   resolveNativeMediaEngineLabel,
+  resolveUsageBreakdown,
   summarizeExecutionTrace,
   summarizeRunTraceDigest,
   type ExecutionStep,
@@ -918,14 +919,14 @@ export function MobileExecutionTrace({
     if (durLabel) items.push(tr("耗时 {dur}", "Took {dur}", { dur: durLabel }));
     const u = parsedTrace.usage ?? usage;
     if (u) {
-      const totalTokens = (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+      const totalTokens = resolveUsageBreakdown(u, runtimeProviderId ?? (runtimeKind === "builtin_api" ? "keyline" : undefined)).effectiveTotalTokens;
       if (totalTokens > 0) items.push(`${formatCompactTokens(totalTokens)} tok`);
       if (typeof u.costUsd === "number" && u.costUsd > 0) {
         items.push(u.costUsd < 0.01 ? `$${u.costUsd.toFixed(4)}` : `$${u.costUsd.toFixed(2)}`);
       }
     }
     return items;
-  }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, tr]);
+  }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, runtimeProviderId, runtimeKind, tr]);
 
   if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0) {
     return children ? children({}) : null;

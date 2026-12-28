@@ -61,7 +61,7 @@ test("buildTurnDetails formats Codex-style usage with input, output, cache hit r
   assert.ok(details.finishedAtLabel);
 });
 
-test("a reported zero is distinct from unknown cache usage and only inclusive counters yield uncached input", () => {
+test("a reported zero is distinct from unknown cache usage and cache accounting resolves across engines", () => {
   const show = (preset, cache) => buildTurnDetails({
     status: "completed", provider: { id: "rt:custom", preset },
     usage: { inputTokens: 100, ...cache },
@@ -71,12 +71,38 @@ test("a reported zero is distinct from unknown cache usage and only inclusive co
   assert.equal(show("codex", { cachedInputTokens: 0 }).cachedInputLabel, "0 (0%)");
   assert.equal(show("codex", { cachedInputTokens: 0 }).uncachedInputLabel, "100");
   assert.equal(show("codex", { cachedInputTokens: 100 }).uncachedInputLabel, "0");
-  assert.equal(show("agy", { cachedInputTokens: 30 }).uncachedInputLabel, undefined);
-  assert.equal(show("agy", { cachedInputTokens: 30 }).cachedInputLabel, "30");
+
+  // Antigravity CLI (separate accounting): total input = 100 + 30 = 130, hit rate = 30/130 = 23%
+  assert.equal(show("agy", { cachedInputTokens: 30 }).inputLabel, "130");
+  assert.equal(show("agy", { cachedInputTokens: 30 }).uncachedInputLabel, "100");
+  assert.equal(show("agy", { cachedInputTokens: 30 }).cachedInputLabel, "30 (23%)");
+  assert.equal(show("agy", { cachedInputTokens: 30 }).totalCompactLabel, "130 tok");
+
+  // Claude Code (separate accounting): total input = 100 + 20 + 10 = 130, hit rate = 20/130 = 15%
+  assert.equal(show("claude", { cachedInputTokens: 20, cacheWriteTokens: 10 }).inputLabel, "130");
+  assert.equal(show("claude", { cachedInputTokens: 20, cacheWriteTokens: 10 }).uncachedInputLabel, "100");
+  assert.equal(show("claude", { cachedInputTokens: 20, cacheWriteTokens: 10 }).cachedInputLabel, "20 (15%)");
   assert.equal(show("claude", { cachedInputTokens: 20, cacheWriteTokens: 10 }).totalCompactLabel, "130 tok");
+
+  // DeepSeek Harness (included accounting): input = 100, cacheRead = 60, cacheWrite = 10 -> uncached = 30, hit = 60%
+  assert.equal(show("dsh", { cachedInputTokens: 60, cacheWriteTokens: 10 }).inputLabel, "100");
+  assert.equal(show("dsh", { cachedInputTokens: 60, cacheWriteTokens: 10 }).uncachedInputLabel, "30");
+  assert.equal(show("dsh", { cachedInputTokens: 60, cacheWriteTokens: 10 }).cachedInputLabel, "60 (60%)");
+
+  // Unknown custom engine without totalTokens and ambiguous 0 < cached <= input avoids guessing a denominator
+  assert.equal(show("custom", { cachedInputTokens: 30 }).uncachedInputLabel, undefined);
+  assert.equal(show("custom", { cachedInputTokens: 30 }).cachedInputLabel, "30");
+  // Unknown custom engine WITH totalTokens auto-detects separate vs included accounting
+  assert.equal(show("custom", { cachedInputTokens: 30, outputTokens: 20, totalTokens: 150 }).cachedInputLabel, "30 (23%)");
+  assert.equal(show("custom", { cachedInputTokens: 30, outputTokens: 20, totalTokens: 150 }).inputLabel, "130");
+  assert.equal(show("custom", { cachedInputTokens: 30, outputTokens: 20, totalTokens: 120 }).cachedInputLabel, "30 (30%)");
+  assert.equal(show("custom", { cachedInputTokens: 30, outputTokens: 20, totalTokens: 120 }).uncachedInputLabel, "70");
+  // Unknown custom engine with zero cache is unambiguous
+  assert.equal(show("custom", { cachedInputTokens: 0 }).cachedInputLabel, "0 (0%)");
+  assert.equal(show("custom", { cachedInputTokens: 0 }).uncachedInputLabel, "100");
 });
 
-test("buildTurnDetails handles Anthropic separate cache accounting without inflated percentages", () => {
+test("buildTurnDetails handles Anthropic and Antigravity separate cache accounting with unified total input and hit rate", () => {
   const details = buildTurnDetails({
     status: "completed",
     runtimeKind: "cli_process",
@@ -101,12 +127,57 @@ test("buildTurnDetails handles Anthropic separate cache accounting without infla
   assert.equal(details.modelLabel, "claude-sonnet-4-6");
   assert.equal(details.durationLabel, "< 1 秒");
   assert.equal(details.tokens.hasTokenUsage, true);
-  assert.equal(details.tokens.inputLabel, "120");
+  assert.equal(details.tokens.inputLabel, "53,120");
   assert.equal(details.tokens.outputLabel, "900");
-  assert.equal(details.tokens.cachedInputLabel, "45,000");
+  assert.equal(details.tokens.cachedInputLabel, "45,000 (85%)");
+  assert.equal(details.tokens.uncachedInputLabel, "120");
   assert.equal(details.tokens.cacheWriteLabel, "8,000");
   assert.equal(details.tokens.totalCompactLabel, "54k tok");
   assert.equal(details.tokens.costLabel, "$0.0084");
+
+  const agyTurn = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "acp_local",
+    runtimeProviderId: "rt:agy",
+    usage: {
+      model: "gemini-4-neon-xhigh",
+      inputTokens: 88_451,
+      cachedInputTokens: 303_329,
+      cacheWriteTokens: 0,
+      outputTokens: 6_407,
+      reasoningTokens: 4_423,
+    },
+    provider: {
+      id: "rt:agy",
+      name: "Antigravity CLI",
+      preset: "agy",
+      kind: "acp_local",
+      available: true,
+    },
+  });
+  assert.equal(agyTurn.tokens.inputLabel, "391,780");
+  assert.equal(agyTurn.tokens.outputLabel, "6,407");
+  assert.equal(agyTurn.tokens.cachedInputLabel, "303,329 (77%)");
+  assert.equal(agyTurn.tokens.uncachedInputLabel, "88,451");
+  assert.equal(agyTurn.tokens.totalCompactLabel, "398.2k tok");
+
+  // Warmup AGY run where cachedInputTokens <= inputTokens and legacy row lacks totalTokens
+  const agyWarmup = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "acp_local",
+    runtimeProviderId: "rt:agy",
+    usage: {
+      model: "gemini-4-neon-xhigh",
+      inputTokens: 195_454,
+      cachedInputTokens: 190_817,
+      cacheWriteTokens: 0,
+      outputTokens: 2_895,
+    },
+  });
+  assert.equal(agyWarmup.tokens.inputLabel, "386,271");
+  assert.equal(agyWarmup.tokens.cachedInputLabel, "190,817 (49%)");
+  assert.equal(agyWarmup.tokens.uncachedInputLabel, "195,454");
+  assert.equal(agyWarmup.tokens.totalCompactLabel, "389.2k tok");
 });
 
 test("buildTurnDetails falls back cleanly when CLI omits model and token usage", () => {
@@ -260,7 +331,9 @@ test("buildTurnDetails computes live elapsed duration and partial tokens while a
   assert.equal(liveRun.statusTone, "accent");
   assert.equal(liveRun.modelLabel, "gemini-4-neon-xhigh");
   assert.equal(liveRun.tokens.hasTokenUsage, true);
-  assert.equal(liveRun.tokens.inputLabel, "120,000");
+  assert.equal(liveRun.tokens.inputLabel, "210,000");
+  assert.equal(liveRun.tokens.cachedInputLabel, "90,000 (43%)");
+  assert.equal(liveRun.tokens.uncachedInputLabel, "120,000");
   assert.equal(liveRun.tokens.outputLabel, "3,400");
   assert.equal(liveRun.tokens.reasoningLabel, "1,200");
   assert.equal(liveRun.finishedAtLabel, undefined);

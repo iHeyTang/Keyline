@@ -54,7 +54,7 @@ import {
   type ComposerDocumentItem,
   type ComposerSkillItem,
 } from "../../packages/agent/composer-commands.ts";
-import { formatCompactTokens, formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
+import { formatCompactTokens, formatRunElapsedDuration, resolveUsageBreakdown } from "../../packages/agent/execution-trace.ts";
 import { computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import {
   buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem, resolveMatterRootTurnAgentId,
@@ -3006,17 +3006,18 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const matterUsageTotals = useMemo(() => {
-    let input = 0;
-    let output = 0;
+    let totalTokens = 0;
     let cost = 0;
     for (const runSum of Object.values(runsByTask)) {
       if (!runSum.usage) continue;
-      input += runSum.usage.inputTokens ?? 0;
-      output += runSum.usage.outputTokens ?? 0;
+      const preset = (runSum.runtimeProviderId ? providersById.get(runSum.runtimeProviderId)?.preset : undefined)
+        ?? runSum.runtimeProviderId
+        ?? ((runSum.runtimeKind as string | undefined) === "builtin_api" ? "keyline" : undefined);
+      totalTokens += resolveUsageBreakdown(runSum.usage, preset).effectiveTotalTokens;
       cost += runSum.usage.costUsd ?? 0;
     }
-    return { totalTokens: input + output, costUsd: cost };
-  }, [runsByTask]);
+    return { totalTokens, costUsd: cost };
+  }, [runsByTask, providersById]);
 
   const headerLayout = useMemo(
     () => resolveMatterHeaderLayout({

@@ -2242,6 +2242,7 @@ export interface RunUsage {
   cacheWriteTokens?: number;
   outputTokens?: number;
   reasoningTokens?: number;
+  totalTokens?: number;
   costUsd?: number;
   model?: string;
 }
