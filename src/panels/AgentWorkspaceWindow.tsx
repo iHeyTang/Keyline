@@ -6727,11 +6727,14 @@ export function AgentWorkspaceWindow({
   ]);
   const inboxItems = bundle?.inbox ?? [];
   const tasksNavBadge = useMemo(
-    () => computeTasksNavBadgeSummary(matters, inboxItems),
+    () => computeTasksNavBadgeSummary(matters, inboxItems, { excludeCollapsedAutomations: true }),
     [matters, inboxItems],
   );
   const attentionCounts = formatTasksAttentionCounts(tasksNavBadge);
-  const inboxPendingCount = tasksNavBadge.total;
+  const inboxPendingCount = useMemo(
+    () => computeTasksNavBadgeSummary(matters, inboxItems).total,
+    [matters, inboxItems],
+  );
   const inboxUrgentCount = useMemo(
     () => inboxItems.filter(isActionableUrgentInboxItem).length,
     [inboxItems],
