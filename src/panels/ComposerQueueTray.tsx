@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import type { AgentProfile, MatterWorkspaceLockBlocker } from "../../packages/agent/protocol.ts";
+import type { AgentProfile } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import type { MatterQueuedFollowupItem } from "../shared/matter-queue-dock";
 import { useI18n } from "../shared/i18n";
@@ -15,9 +15,6 @@ export interface ComposerQueueTrayProps {
   agentsById?: ReadonlyMap<string, AgentProfile>;
   busyTaskId?: string | null;
   className?: string;
-  workspaceLockBlocker?: MatterWorkspaceLockBlocker | null;
-  hasActiveLeadTurn?: boolean;
-  onOpenBlockerMatter?: (rootTaskId: string) => void;
   onPrioritize?: (taskId: string) => Promise<void> | void;
   onCancel?: (taskId: string) => Promise<void> | void;
   onEditItem?: (item: MatterQueuedFollowupItem) => Promise<void> | void;
@@ -102,9 +99,6 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
   agentsById,
   busyTaskId,
   className,
-  workspaceLockBlocker,
-  hasActiveLeadTurn = false,
-  onOpenBlockerMatter,
   onPrioritize,
   onCancel,
   onEditItem,
@@ -140,8 +134,6 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
 
   const isMulti = items.length > 1;
   const allSynthetic = items.every((item) => item.isSynthetic);
-  const blockedByExternalDirLock = Boolean(workspaceLockBlocker && !hasActiveLeadTurn);
-  const effectiveOnPrioritize = blockedByExternalDirLock ? undefined : onPrioritize;
   const hasExpandedItem = items.some((item) => Boolean(expandedIds[item.taskId]));
   const toggleRowExpanded = (taskId: string) => {
     setExpandedIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
@@ -157,26 +149,6 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
         aria-label={tr("待执行消息队列", "Queued messages")}
         aria-live="polite"
       >
-        {workspaceLockBlocker && (
-          <div className="pp-queue-tray-blocker" role="status">
-            <span className="pp-queue-tray-blocker-text">
-              {tr(
-                "等待同目录任务「{title}」释放目录后自动开始",
-                "Waiting for \"{title}\" to finish using this directory",
-                { title: workspaceLockBlocker.title },
-              )}
-            </span>
-            {onOpenBlockerMatter && (
-              <button
-                type="button"
-                className="pp-queue-tray-blocker-link"
-                onClick={() => onOpenBlockerMatter(workspaceLockBlocker.rootTaskId)}
-              >
-                {tr("查看占用任务", "View active task")}
-              </button>
-            )}
-          </div>
-        )}
         {isMulti && (
           <div className="pp-queue-tray-head">
             <button
@@ -386,7 +358,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                       />
                     )}
 
-                    {effectiveOnPrioritize && (
+                    {onPrioritize && (
                       <Tooltip
                         content={prioritizeTooltip}
                         placement="up"
@@ -397,7 +369,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-send"
                             disabled={isAnyBusy}
                             aria-label={prioritizeAriaLabel}
-                            onClick={() => { void effectiveOnPrioritize(item.taskId); }}
+                            onClick={() => { void onPrioritize(item.taskId); }}
                           >
                             {isBusy ? (
                               <svg

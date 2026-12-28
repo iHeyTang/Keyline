@@ -2755,13 +2755,6 @@ export interface MatterNavigation {
   pageSize: number;
 }
 
-export interface MatterWorkspaceLockBlocker {
-  taskId: string;
-  rootTaskId: string;
-  title: string;
-  workspacePath: string;
-}
-
 export interface MatterXray {
   matter: MatterSummary;
   subtasks: BackgroundTask[];
@@ -2780,8 +2773,6 @@ export interface MatterXray {
   canSteerActiveTurn?: boolean;
   /** Live runtime hint: true when a lead turn (root matter / followup / recovery) is currently executing. */
   hasActiveLeadTurn?: boolean;
-  /** Live runtime hint: another Matter currently holding the exclusive physical directory write lock blocking this Matter's queued turn. */
-  workspaceLockBlocker?: MatterWorkspaceLockBlocker;
   /** Live runtime hint: while the software-level Overview Curator is curating this Matter's Overview. */
   overviewCurating?: boolean;
   /** Live runtime hint: currently running host background commands associated with this Matter. */

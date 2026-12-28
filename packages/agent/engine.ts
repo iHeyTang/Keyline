@@ -6133,12 +6133,9 @@ export class AgentEngine {
         const navigation = this.store.getMatterNavigation(validation(args.taskId, "事项标识", 64));
         const rootId = navigation.task.id;
         const hasLocalLeadInFlight = this.hasAnyMatterLeadTurnInFlight(rootId);
-        const workspaceLockBlocker = !hasLocalLeadInFlight
-          ? this.orchestrator.findWorkspaceLockBlocker(rootId)
-          : undefined;
         for (const item of navigation.timeline) {
           if (item.kind === "followup" && item.taskId && this.prioritizedFollowupIds.has(item.taskId)) {
-            if (item.metadata?.status === "queued" && hasLocalLeadInFlight && !workspaceLockBlocker) {
+            if (item.metadata?.status === "queued" && hasLocalLeadInFlight) {
               item.metadata = { ...item.metadata, switching: true };
             } else {
               this.prioritizedFollowupIds.delete(item.taskId);
@@ -6617,13 +6614,6 @@ export class AgentEngine {
           const afterPrioritize = this.store.background.findTask(task.id);
           if (afterPrioritize?.status === "queued" && !this.hasAnyMatterLeadTurnInFlight(rootId)) {
             this.prioritizedFollowupIds.delete(task.id);
-            const blocker = this.orchestrator.findWorkspaceLockBlocker(rootId);
-            if (blocker) {
-              this.store.updateMatterMeta(rootId, {
-                matterPhase: "running",
-                bossSummary: `等待同目录任务「${boundText(blocker.title, 48)}」释放目录后执行…`,
-              });
-            }
           }
           this.publish(this.snapshot(undefined, task.channelId));
         }
@@ -14551,9 +14541,6 @@ export class AgentEngine {
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
     const hasLocalLeadInFlight = hasActiveLeadTurn || this.hasAnyMatterLeadTurnInFlight(rootId);
-    const workspaceLockBlocker = !hasLocalLeadInFlight
-      ? this.orchestrator.findWorkspaceLockBlocker(rootId)
-      : undefined;
     const canSteerActiveTurn = activeLeadRuns.some((run) => Boolean(run.steer));
     let timeline = xray.timeline;
     if (this.prioritizedFollowupIds.size > 0) {
@@ -14563,7 +14550,7 @@ export class AgentEngine {
           return ev;
         }
         const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
-        if ((status && status !== "queued") || !hasLocalLeadInFlight || workspaceLockBlocker) {
+        if ((status && status !== "queued") || !hasLocalLeadInFlight) {
           this.prioritizedFollowupIds.delete(ev.taskId);
           return ev;
         }
@@ -14585,7 +14572,6 @@ export class AgentEngine {
       timeline,
       hasActiveLeadTurn,
       canSteerActiveTurn,
-      ...(workspaceLockBlocker ? { workspaceLockBlocker } : {}),
       ...(overviewCurating ? { overviewCurating: true } : {}),
     };
   }

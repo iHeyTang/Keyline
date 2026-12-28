@@ -4,7 +4,7 @@ import {
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type MatterWorkspaceLockBlocker, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
+  type MatterSummary, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
@@ -15,7 +15,7 @@ import {
   type IndependentVerifyCheckedPath,
 } from "./independent-verify.ts";
 import type { AgentStore } from "./store.ts";
-import { resolveMutatingWorkspaceLockPath, type BackgroundTaskInput } from "./background-store.ts";
+import type { BackgroundTaskInput } from "./background-store.ts";
 import {
   buildMatterRelayChain,
   computeMatterRelayWaveState,
@@ -2667,8 +2667,6 @@ export class TeamOrchestrator {
     const chosenMatterRoots = new Set<string>();
     const chosenMatterAgents = new Set<string>();
     const chosenReadOnlyCounts = new Map<string, number>();
-    const activeMutatingDirs = new Set(this.store.background.listAllRunningMutatingWorkspacePaths());
-    const chosenMutatingDirs = new Set<string>();
     const MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT = 4;
 
     for (const candidate of candidates) {
@@ -2676,8 +2674,8 @@ export class TeamOrchestrator {
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
       // within the same Matter, AND single-flight per (Matter, Agent) for mutating turns.
       // Read-only independent exploration/research subtasks may run concurrently (up to cap)
-      // even for the same specialist, while mutating tasks sharing the same physical workspace
-      // directory are guarded by a global per-directory write lock across all running tasks.
+      // even for the same specialist, while distinct Matters in the same Space always run in
+      // parallel without cross-Matter directory serialization.
       const kind = candidate.task.taskKind ?? "matter";
       const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
       const isParallelReadOnlySubtask = kind === "subtask"
@@ -2686,9 +2684,6 @@ export class TeamOrchestrator {
       if (rootKey && this.store.workspace.hasPendingProjectDisambiguation(rootKey)) {
         continue;
       }
-      const rootTask = rootKey && rootKey !== candidate.task.id
-        ? this.store.background.findTask(rootKey)
-        : candidate.task;
       const channelId = candidate.task.channelId ?? "channel:general";
       let fallbackPrimaryAgentId: string | undefined;
       if (!candidate.task.assigneeAgentId) {
@@ -2702,36 +2697,8 @@ export class TeamOrchestrator {
         ?? fallbackPrimaryAgentId
         ?? "agent:general";
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
-      const projectId = candidate.task.projectId ?? rootTask?.projectId;
-      const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
-      const mutatingWorkspacePath = !isParallelReadOnlySubtask
-        ? resolveMutatingWorkspaceLockPath({
-            taskKind: candidate.task.taskKind,
-            workspaceMode: candidate.task.workspaceMode,
-            workspacePath: candidate.task.workspacePath,
-            rootWorkspaceMode: rootTask?.workspaceMode,
-            rootWorkspacePath: rootTask?.workspacePath,
-            executionSafetyMode: candidate.task.executionSafetyMode,
-            rootExecutionSafetyMode: rootTask?.executionSafetyMode,
-            isAutomated: Boolean(
-              candidate.task.automationSource
-              || rootTask?.automationSource
-              || candidate.task.scheduleId
-              || rootTask?.scheduleId,
-            ),
-            projectDefaultCwd: project?.defaultCwd,
-          })
-        : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
-      }
-      if (mutatingWorkspacePath) {
-        if (
-          chosenMutatingDirs.has(mutatingWorkspacePath)
-          || activeMutatingDirs.has(mutatingWorkspacePath)
-        ) {
-          continue;
-        }
       }
       if (matterAgentKey) {
         if (isParallelReadOnlySubtask) {
@@ -2759,57 +2726,9 @@ export class TeamOrchestrator {
       if (isLeadTurn && rootKey) {
         chosenMatterRoots.add(rootKey);
       }
-      if (mutatingWorkspacePath) {
-        chosenMutatingDirs.add(mutatingWorkspacePath);
-      }
       chosen.push(candidate);
     }
     return chosen;
-  }
-
-  /**
-   * Returns another Matter currently holding the exclusive physical directory write lock
-   * that prevents this Matter's queued lead turn from starting, or undefined if unblocked.
-   */
-  findWorkspaceLockBlocker(rootTaskId: string): MatterWorkspaceLockBlocker | undefined {
-    const queuedLeads = this.store.background.listQueuedLeadTasks(rootTaskId);
-    if (queuedLeads.length === 0) return undefined;
-    const holders = this.store.background.listRunningMutatingWorkspaceHolders();
-    if (holders.length === 0) return undefined;
-    const holderByPath = new Map<string, MatterWorkspaceLockBlocker>();
-    for (const holder of holders) {
-      if (holder.rootTaskId === rootTaskId) continue;
-      if (!holderByPath.has(holder.workspacePath)) {
-        holderByPath.set(holder.workspacePath, holder);
-      }
-    }
-    if (holderByPath.size === 0) return undefined;
-    const rootTask = this.store.background.findTask(rootTaskId);
-    for (const queued of queuedLeads) {
-      const projectId = queued.projectId ?? rootTask?.projectId;
-      const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
-      const lockPath = resolveMutatingWorkspaceLockPath({
-        taskKind: queued.taskKind,
-        workspaceMode: queued.workspaceMode,
-        workspacePath: queued.workspacePath,
-        rootWorkspaceMode: rootTask?.workspaceMode,
-        rootWorkspacePath: rootTask?.workspacePath,
-        executionSafetyMode: queued.executionSafetyMode,
-        rootExecutionSafetyMode: rootTask?.executionSafetyMode,
-        isAutomated: Boolean(
-          queued.automationSource
-          || rootTask?.automationSource
-          || queued.scheduleId
-          || rootTask?.scheduleId,
-        ),
-        projectDefaultCwd: project?.defaultCwd,
-      });
-      if (lockPath) {
-        const blocker = holderByPath.get(lockPath);
-        if (blocker) return blocker;
-      }
-    }
-    return undefined;
   }
 
   private markMatterInterrupted(rootId: string, summary: string, _resultText?: string) {
