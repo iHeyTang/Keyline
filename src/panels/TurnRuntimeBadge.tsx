@@ -383,7 +383,7 @@ export function TurnAvatarWithEngine({
           data-compact={compactBadge || undefined}
           aria-hidden="true"
         >
-          <RuntimeEngineIcon provider={provider} size={compactBadge ? 9 : 11} />
+          <RuntimeEngineIcon provider={provider} size={compactBadge ? 8 : 10} />
         </span>
       )}
     </>

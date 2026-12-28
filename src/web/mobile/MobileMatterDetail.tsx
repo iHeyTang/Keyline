@@ -227,7 +227,7 @@ function MobileAvatarWithEngine({
       <PartnerAvatar agent={agent} size="xs" />
       {iconProvider && (
         <span className="m-avatar-engine-badge" aria-hidden="true">
-          <RuntimeEngineIcon provider={iconProvider} size={9} />
+          <RuntimeEngineIcon provider={iconProvider} size={8} />
         </span>
       )}
     </span>
