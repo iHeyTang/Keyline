@@ -167,26 +167,17 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(xraySrc, /<DeskHeaderActionBar/);
   assert.match(workspaceSrc, /wikiRevealRequest=\{!embedded && taskWikiRevealRequest\?\.matterId === matterId \? taskWikiRevealRequest : null\}/);
 
-  // Flat two-pane project rail: Tasks pane directly under search/filter/+ header,
-  // followed by draggable horizontal splitter and bottom-docked Quick Actions & Automations (opening add menu upward)
+  // Tasks rail stays pure without duplicating Automations in a secondary bottom pane
   assert.match(viewsSrc, /bodyLayout="split"/);
   assert.match(viewsSrc, /className="pp-task-rail-filter-trigger pp-task-rail-create-btn"/);
-  assert.match(
-    viewsSrc,
-    /className="pp-task-rail-tasks-pane"[\s\S]*?className="pp-task-rail-split-handle"[\s\S]*?role="separator"[\s\S]*?aria-orientation="horizontal"[\s\S]*?className="pp-task-rail-tools-pane"/,
-  );
-  assert.match(
-    viewsSrc,
-    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">[\s\S]*?指令与自动化[\s\S]*?<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
-  );
+  assert.match(viewsSrc, /className="pp-task-rail-tasks-pane"/);
+  assert.doesNotMatch(viewsSrc, /指令与自动化/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tools-toggle/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tasks-section/);
   assert.doesNotMatch(viewsSrc, /projectRailAutomations\.slice\(0,\s*3\)/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-group-btn/);
   assert.match(viewsSrc, /pp-task-rail-closed-toggle/);
   assert.match(cssSrc, /\.pp-topbar-wiki-btn\s*\{/);
-  assert.match(cssSrc, /\.pp-task-rail-split-handle\s*\{/);
-  assert.match(cssSrc, /\.pp-task-rail-tools-pane\[data-has-items="true"\]\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
 
   // Task rows swap the timestamp for one menu trigger. Tool rows keep their action mask.
@@ -218,15 +209,12 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
-  // Top task rail stays dedicated to manual/promoted tasks while automated runs route to the bottom rail
-  // with per-rule MatterStatusGlyph indicators matching tasks; clicking a rule opens its triggered task list.
+  // Top task rail stays dedicated to manual/promoted tasks while automations live exclusively
+  // in the top-level Automations workspace view.
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
   assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered,\s*\{\s*collapsedRuleKeys:\s*bottomRailRuleKeys\s*\}\)/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-automated-group/);
-  assert.match(viewsSrc, /computeAutomationRuleActivityMap\(/);
-  assert.match(viewsSrc, /railAutomations\.map\(\(rule\) =>/);
-  assert.match(viewsSrc, /activity \? \(\s*<MatterStatusGlyph kind=\{activity\.iconKind\} \/>/);
-  assert.match(viewsSrc, /onClick=\{\(\) => openRailAutomations\(rule\.key,\s*"tasks"\)\}/);
+  assert.doesNotMatch(viewsSrc, /railAutomations\.map\(\(rule\) =>/);
   assert.match(viewsSrc, /primaryActiveMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /pp-task-rail-waiting-group/);
   assert.match(viewsSrc, /pp-task-rail-waiting-toggle/);

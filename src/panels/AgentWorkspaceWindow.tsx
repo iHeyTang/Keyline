@@ -7599,18 +7599,18 @@ export function AgentWorkspaceWindow({
         setSection("tools");
       } else if (key === "3") {
         event.preventDefault();
-        openBrowserNav();
+        openAutomationsNav();
       } else if (key === "4") {
         event.preventDefault();
-        openAutomationsNav();
+        openBrowserNav();
       } else if (key === "5") {
+        event.preventDefault();
+        openExternalMessagesNav();
+      } else if (key === "6") {
         event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("marketplace");
-      } else if (key === "6" && allExternalChannels.length > 0) {
-        event.preventDefault();
-        openExternalMessagesNav();
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -8183,81 +8183,40 @@ export function AgentWorkspaceWindow({
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
           <div className="pp-sidebar-nav-primary">
-            <button
-              type="button"
-              className="pp-nav-item"
-              data-tour-target="tasks"
-              data-split-counts={tasksNavBadge.decisionCount > 0 && tasksNavBadge.newReplyCount > 0 || undefined}
-              title={attentionCounts
-                ? tr("任务 · {counts} ({shortcut}1)", "Tasks · {counts} ({shortcut}1)", { counts: attentionCounts, shortcut: macShortcut })
-                : tr("全部任务总盘面 ({shortcut}1)", "All Tasks Overview ({shortcut}1)", { shortcut: macShortcut })}
-              aria-label={attentionCounts ? tr("任务 · {counts}", "Tasks · {counts}", { counts: attentionCounts }) : undefined}
-              aria-current={
-                !showFirstAgentOnboarding
-                && section === "tasks"
-                && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
-                  ? "page"
-                  : undefined
-              }
-              disabled={activeAgents.length === 0 && !firstPartnerTask}
-              onClick={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : openTasksNav}
-            >
-              <NavIcon kind="tasks" />
-              <span className="pp-nav-label">{tr("任务", "Tasks")}</span>
-              {tasksNavBadge.decisionCount > 0 && (
-                <span className="pp-tab-badge" data-tone="warn" aria-hidden="true">
-                  <span className="pp-count-long">{tr("{n} 待确认", "{n} to do", { n: tasksNavBadge.decisionCount })}</span>
-                  <span className="pp-count-short">{Math.min(99, tasksNavBadge.decisionCount)}{tasksNavBadge.decisionCount > 99 && "+"}</span>
-                </span>
-              )}
-              {tasksNavBadge.newReplyCount > 0 && (
-                <span className="pp-tab-badge" aria-hidden="true">
-                  <span className="pp-count-long">{tr("{n} 新", "{n} new", { n: tasksNavBadge.newReplyCount })}</span>
-                  <span className="pp-count-short">{Math.min(99, tasksNavBadge.newReplyCount)}{tasksNavBadge.newReplyCount > 99 && "+"}</span>
-                </span>
-              )}
-              {tasksNavBadge.total > 0 && !tasksNavBadge.decisionCount && !tasksNavBadge.newReplyCount && (
-                <span className="pp-tab-badge" data-tone={tasksNavBadge.hasUrgent ? "warn" : undefined} aria-hidden="true">
-                  {tr("{n} 待处理", "{n} pending", { n: tasksNavBadge.total })}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              data-tour-target="external"
-              title={allExternalChannels.length > 0
-                ? tr("外部消息 · {count} 个频道 ({shortcut}6)", "External Messages · {count} channels ({shortcut}6)", { count: allExternalChannels.length, shortcut: macShortcut })
-                : tr("外部消息（尚未接入频道，点击前往外部连接）", "External Messages (no channels connected yet — click to open Connections)")}
-              aria-current={!showFirstAgentOnboarding && section === "chat" && !partnerConfigMode ? "page" : undefined}
-              disabled={activeAgents.length === 0}
-              onClick={openExternalMessagesNav}
-            >
-              <NavIcon kind="chat" />
-              <span className="pp-nav-label">{tr("外部消息", "External")}</span>
-              {externalPendingApprovalsCount > 0 ? (
-                <span className="pp-tab-badge" data-tone="warn" aria-hidden="true">
-                  {tr("{n} 待批", "{n} pending", { n: externalPendingApprovalsCount })}
-                </span>
-              ) : hasExternalRunning ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="running"
-                  aria-label={tr("运行中", "Running")}
-                />
-              ) : hasExternalUnread ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="unread"
-                  aria-label={tr("有未读外部消息", "Unread external messages")}
-                />
-              ) : allExternalChannels.length > 0 ? (
-                <span className="pp-tab-badge" aria-hidden="true">
-                  {allExternalChannels.length}
-                </span>
-              ) : null}
-            </button>
+            {(() => {
+              const taskBadgeCount = (tasksNavBadge.decisionCount + tasksNavBadge.newReplyCount) > 0
+                ? tasksNavBadge.decisionCount + tasksNavBadge.newReplyCount
+                : tasksNavBadge.total;
+              const taskBadgeWarn = tasksNavBadge.decisionCount > 0 || tasksNavBadge.hasUrgent;
+              return (
+                <button
+                  type="button"
+                  className="pp-nav-item"
+                  data-tour-target="tasks"
+                  title={attentionCounts
+                    ? tr("任务 · {counts} ({shortcut}1)", "Tasks · {counts} ({shortcut}1)", { counts: attentionCounts, shortcut: macShortcut })
+                    : tr("全部任务总盘面 ({shortcut}1)", "All Tasks Overview ({shortcut}1)", { shortcut: macShortcut })}
+                  aria-label={attentionCounts ? tr("任务 · {counts}", "Tasks · {counts}", { counts: attentionCounts }) : undefined}
+                  aria-current={
+                    !showFirstAgentOnboarding
+                    && section === "tasks"
+                    && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
+                      ? "page"
+                      : undefined
+                  }
+                  disabled={activeAgents.length === 0 && !firstPartnerTask}
+                  onClick={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : openTasksNav}
+                >
+                  <NavIcon kind="tasks" />
+                  <span className="pp-nav-label">{tr("任务", "Tasks")}</span>
+                  {taskBadgeCount > 0 && (
+                    <span className="pp-tab-badge" data-tone={taskBadgeWarn ? "warn" : undefined} aria-hidden="true">
+                      {Math.min(99, taskBadgeCount)}{taskBadgeCount > 99 && "+"}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -8279,26 +8238,10 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              data-tour-target="browser"
-              title={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
-              onClick={() => openBrowserNav()}
-            >
-              <NavIcon kind="browser" />
-              <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
-              {browserAwaitingTakeoverCount > 0 && (
-                <span className="pp-tab-badge" data-tone="warn">
-                  {browserAwaitingTakeoverCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
+              data-tour-target="automations"
               title={automationsNavActivity.tooltipSuffix
-                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
+                ? tr("自动化 · {suffix} ({shortcut}3)", "Automations · {suffix} ({shortcut}3)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}3)", "Automations ({shortcut}3)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
               disabled={activeAgents.length === 0 && !canReviewSchedules}
               onClick={() => openAutomationsNav()}
@@ -8325,7 +8268,59 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
+              data-tour-target="browser"
+              title={tr("浏览器 ({shortcut}4)", "Browser ({shortcut}4)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
+              onClick={() => openBrowserNav()}
+            >
+              <NavIcon kind="browser" />
+              <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
+              {browserAwaitingTakeoverCount > 0 && (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {browserAwaitingTakeoverCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              data-tour-target="external"
+              title={allExternalChannels.length > 0
+                ? tr("外部消息 ({shortcut}5)", "External Messages ({shortcut}5)", { shortcut: macShortcut })
+                : tr("外部消息（尚未接入频道，点击前往外部连接）", "External Messages (no channels connected yet — click to open Connections)")}
+              aria-current={!showFirstAgentOnboarding && section === "chat" && !partnerConfigMode ? "page" : undefined}
+              disabled={activeAgents.length === 0}
+              onClick={openExternalMessagesNav}
+            >
+              <NavIcon kind="chat" />
+              <span className="pp-nav-label">{tr("外部消息", "External")}</span>
+              {externalPendingApprovalsCount > 0 ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="warn"
+                  aria-label={tr("有待审批的外部消息", "External messages awaiting approval")}
+                />
+              ) : hasExternalRunning ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={tr("运行中", "Running")}
+                />
+              ) : hasExternalUnread ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="unread"
+                  aria-label={tr("有未读外部消息", "Unread external messages")}
+                />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              data-tour-target="marketplace"
+              title={tr("模板广场 ({shortcut}6)", "Template Marketplace ({shortcut}6)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
               onClick={() => openMarketplace()}
             >
