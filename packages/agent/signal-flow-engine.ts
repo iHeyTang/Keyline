@@ -576,7 +576,7 @@ export class SignalFlowEngine {
   private readonly etags = new Map<string, string>();
   private unsubscribeConnectorBus?: () => void;
   private unsubscribeWebhook?: () => void;
-  private timer: NodeJS.Timeout | null = null;
+  private unsubscribePeriodicTick?: () => void;
   private closed = false;
 
   constructor(deps: SignalFlowEngineDeps) {
@@ -619,24 +619,22 @@ export class SignalFlowEngine {
   start(): void {
     if (this.closed) return;
     this.sync();
-    if (!this.timer) {
-      this.timer = setInterval(() => {
-        if (!this.closed) void this.tickDue();
-      }, TICK_INTERVAL_MS);
-      this.timer.unref?.();
+    if (!this.unsubscribePeriodicTick) {
+      this.unsubscribePeriodicTick = this.triggerRuntime.registerPeriodicJob({
+        id: "signal_flows",
+        intervalMs: TICK_INTERVAL_MS,
+        initialDelayMs: 3_500,
+        onTick: () => {
+          if (!this.closed) return this.tickDue();
+        },
+      });
     }
-    const boot = setTimeout(() => {
-      if (!this.closed) void this.tickDue();
-    }, 3_500);
-    boot.unref?.();
   }
 
   stop(): void {
     this.closed = true;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.unsubscribePeriodicTick?.();
+    this.unsubscribePeriodicTick = undefined;
     this.unsubscribeConnectorBus?.();
     this.unsubscribeConnectorBus = undefined;
     this.unsubscribeWebhook?.();
@@ -675,7 +673,7 @@ export class SignalFlowEngine {
     if (this.closed) return;
     const enabled = this.deps.store.listFlows({ enabledOnly: true });
     const activeKeys = new Set<string>();
-    const desiredFolders: Array<{ id: string; targetPath: string; onChange: () => void; debounceMs?: number }> = [];
+    const desiredFolders: Array<{ id: string; targetPath: string; recursive?: boolean; onChange: () => void; debounceMs?: number }> = [];
     const now = Date.now();
 
     for (const flow of enabled) {
@@ -687,6 +685,7 @@ export class SignalFlowEngine {
           desiredFolders.push({
             id: `${flowId}:${triggerId}`,
             targetPath: trigger.source.folderPath.trim(),
+            recursive: Boolean(trigger.source.recursive),
             debounceMs: 450,
             onChange: () => {
               if (this.closed) return;

@@ -1081,7 +1081,7 @@ export class AsyncWakeupManager {
   private readonly maxActivePerScope: number;
   private readonly maxActiveGlobal: number;
   private readonly tickIntervalMs: number;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private unsubscribePeriodicTick?: () => void;
   private unsubscribeConnectorBus?: () => void;
   private unsubscribeWebhook?: () => void;
   private closed = false;
@@ -1112,21 +1112,20 @@ export class AsyncWakeupManager {
 
   start(): void {
     if (this.closed) return;
-    if (!this.timer) {
-      this.timer = setInterval(() => {
-        void this.tickDue();
-      }, this.tickIntervalMs);
-      this.timer.unref?.();
+    if (!this.unsubscribePeriodicTick) {
+      this.unsubscribePeriodicTick = this.triggerRuntime.registerPeriodicJob({
+        id: "async_wakeups",
+        intervalMs: this.tickIntervalMs,
+        onTick: () => this.tickDue(),
+      });
     }
     this.syncFileWatchers();
   }
 
   stop(): void {
     this.closed = true;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
+    this.unsubscribePeriodicTick?.();
+    this.unsubscribePeriodicTick = undefined;
     this.unsubscribeConnectorBus?.();
     this.unsubscribeConnectorBus = undefined;
     this.unsubscribeWebhook?.();

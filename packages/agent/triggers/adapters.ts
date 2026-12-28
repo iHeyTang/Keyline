@@ -13,7 +13,7 @@ import {
   type WakeupWatchKind,
 } from "../protocol.ts";
 import { buildEnhancedShellEnv } from "../runtime-adapter.ts";
-import { computeWebDiffSummary, extractWebWatcherContent } from "../web-watcher.ts";
+import { computeWebDiffSummary, extractWebWatcherContent } from "./web-extract.ts";
 import type {
   ConnectorEventObservation,
   FileBaselineSnapshot,
