@@ -1787,6 +1787,10 @@ export function MobileMatterDetail({
     return result;
   }, [threadModel, matter, xray?.runsByTask, foldedApprovals.approvalsByRunId]);
 
+  const providersById = useMemo(
+    () => new Map((store.providers ?? []).map((p) => [p.id, p])),
+    [store.providers],
+  );
   const presentationCtx = useMemo<MatterTimelinePresentationContext>(() => ({
     rootTaskId: matter?.task.id ?? taskId,
     matterTitle: matter?.task.title,
@@ -1794,7 +1798,8 @@ export function MobileMatterDetail({
     timeline: visibleTimeline,
     foldedDecisionIds: foldedApprovals.foldedDecisionIds,
     agentsById: store.agentsById,
-  }), [matter?.task.id, matter?.task.title, taskId, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, store.agentsById]);
+    providersById,
+  }), [matter?.task.id, matter?.task.title, taskId, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, store.agentsById, providersById]);
 
   const entryDocsById = useMemo(
     () => (threadModel && matter

@@ -1311,3 +1311,97 @@ test("silent_continuity_advance folds superseded intermediate followup into a si
   assert.equal(rootMailPres.kind, "system_notice");
   assert.equal(rootMailPres.label, "代码修改已完成，正在跑本地端到端测试");
 });
+
+test("cross-engine handoff and return mails render pure engine notices with context mode and cache status instead of partner name", () => {
+  const providersById = new Map([
+    ["rt:antigravity", { id: "rt:antigravity", name: "Antigravity CLI", preset: "agy", kind: "cli_process" }],
+    ["rt:astra", { id: "rt:astra", name: "Astra", kind: "cli_process" }],
+  ]);
+  const singlePartnerAgents = new Map([
+    ["agent:lead", { name: "幕僚长" }],
+  ]);
+
+  const dispatchMail = {
+    id: "mail:handoff-clean-return",
+    kind: "mail",
+    at: 2_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "交接检查缓存实现",
+    body: "请检查并发写锁问题",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "collaborate",
+      contextMode: "clean",
+      freshContext: true,
+      relayFromProviderId: "rt:antigravity",
+      relayToProviderId: "rt:astra",
+      returnToProviderId: "rt:antigravity",
+      wokenTaskId: "sub-astra-1",
+    },
+  };
+  const returnMail = {
+    id: "mail:handoff-return-agy",
+    kind: "mail",
+    at: 3_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "handoff",
+    title: "回传结果：检查缓存实现",
+    body: "发现第 42 行竞态问题",
+    metadata: {
+      matterRelay: true,
+      relayIntent: "report_back",
+      contextMode: "continue",
+      autoReturn: true,
+      relayFromProviderId: "rt:astra",
+      relayToProviderId: "rt:antigravity",
+      wokenTaskId: "sub-agy-return-1",
+    },
+  };
+  const legacySelfReviewMail = {
+    id: "mail:legacy-self-review",
+    kind: "mail",
+    at: 4_000,
+    fromAgentId: "agent:lead",
+    toAgentId: "agent:lead",
+    subKind: "review_request",
+    title: "请核查实现",
+    body: "检查逻辑",
+    metadata: {
+      matterRelay: true,
+      contextMode: "clean",
+      wokenTaskId: "sub-legacy-1",
+    },
+  };
+
+  const ctx = {
+    rootTaskId: "matter-1",
+    timeline: [dispatchMail, returnMail, legacySelfReviewMail],
+    decisions: [],
+    agentsById: singlePartnerAgents,
+    providersById,
+  };
+
+  const dispatchPres = classifyMatterTimelineItem(dispatchMail, ctx);
+  assert.equal(dispatchPres.kind, "system_notice");
+  assert.equal(dispatchPres.icon, "switch");
+  assert.ok(!dispatchPres.label.includes("幕僚长"), "must never render partner name in cross-engine notice");
+  assert.ok(dispatchPres.label.includes("Antigravity"));
+  assert.ok(dispatchPres.label.includes("Astra"));
+  assert.ok(dispatchPres.label.includes("干净上下文"));
+  assert.ok(dispatchPres.label.includes("自动切回"));
+
+  const returnPres = classifyMatterTimelineItem(returnMail, ctx);
+  assert.equal(returnPres.kind, "system_notice");
+  assert.equal(returnPres.tone, "ready");
+  assert.ok(!returnPres.label.includes("幕僚长"));
+  assert.ok(returnPres.label.includes("Astra → Antigravity"));
+  assert.ok(returnPres.label.includes("已续接原会话"));
+
+  const legacySelfPres = classifyMatterTimelineItem(legacySelfReviewMail, ctx);
+  assert.equal(legacySelfPres.kind, "system_notice");
+  assert.ok(!legacySelfPres.label.includes("幕僚长"), "self-handoff without provider metadata must not display partner name");
+  assert.ok(legacySelfPres.label.includes("干净上下文"));
+});

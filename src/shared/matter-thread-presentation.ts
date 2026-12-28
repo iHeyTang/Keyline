@@ -9,8 +9,10 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { formatApprovalDecisionOutcome } from "../../packages/agent/execution-trace.ts";
+import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
 import { tr } from "./i18n.ts";
+import { formatCompactModelLabel } from "./runtime-inheritance.ts";
 
 export type SystemNoticeTone = "muted" | "accent" | "ready" | "warn" | "error" | "purple";
 
@@ -58,6 +60,7 @@ export interface MatterTimelinePresentationContext {
   timeline?: readonly MatterTimelineItem[];
   foldedDecisionIds?: ReadonlySet<string>;
   agentsById?: ReadonlyMap<string, { name: string }>;
+  providersById?: ReadonlyMap<string, { id: string; name?: string; preset?: string; kind?: string }>;
 }
 
 const RESUME_INTERRUPTED_LEGACY_RE = /^请承接上次中断前的上下文与工作区现状/;
@@ -986,21 +989,76 @@ export function classifyMatterTimelineItem(
       const isReturn = ev.metadata?.autoReturn === true
         || relayIntent === "report_back"
         || relayIntent === "revision";
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? (isReturn
-          ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
-          : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const rawContextMode = asTrimmedString(ev.metadata?.contextMode);
+      const isCleanContext = rawContextMode === "clean" || ev.metadata?.freshContext === true;
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || (ev.fromAgentId && ev.fromAgentId === ev.toAgentId));
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = isReturn ? "ready" : "accent";
+        if (isReturn) {
+          label = fromEngine && toEngine
+            ? tr("{from} → {to} · 已续接原会话", "{from} → {to} · Resumed original session", { from: fromEngine, to: toEngine })
+            : toEngine
+              ? tr("已切回 {to} · 已续接原会话", "Returned to {to} · Resumed original session", { to: toEngine })
+              : tr("已切回原引擎 · 已续接原会话", "Returned to original engine · Resumed session");
+        } else {
+          const contextTag = isCleanContext
+            ? tr("干净上下文", "Clean context")
+            : tr("延续上下文", "Continue context");
+          const preserveTag = returnToProvId
+            ? tr("原会话保留中（完成后自动切回）", "Original session preserved (auto-returns)")
+            : fromEngine
+              ? tr("原 {from} 会话保留中", "{from} session preserved", { from: fromEngine })
+              : tr("原会话保留中", "Original session preserved");
+          label = fromEngine && toEngine
+            ? `${fromEngine} → ${toEngine} · ${contextTag} · ${preserveTag}`
+            : toEngine
+              ? tr("已切至 {to} · {context} · {preserve}", "Switched to {to} · {context} · {preserve}", {
+                  to: toEngine,
+                  context: contextTag,
+                  preserve: preserveTag,
+                })
+              : (isCleanContext
+                ? tr("已切入干净上下文处理", "Running in clean context")
+                : tr("已发起跨引擎接力", "Dispatched cross-engine handoff"));
+        }
+      } else {
+        label = from && to && ev.fromAgentId !== ev.toAgentId
+          ? (isReturn
+            ? tr("{from} 将结果交回 {to} 处理", "{from} returned results to {to}", { from, to })
+            : tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to }))
           : (ev.title || tr("已转交处理", "Handed off"));
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
@@ -1048,19 +1106,64 @@ export function classifyMatterTimelineItem(
     if (isSystemDispatch) {
       const from = agentName(ev.fromAgentId);
       const to = agentName(ev.toAgentId);
-      const label = from && to && ev.fromAgentId !== ev.toAgentId
-        ? tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to })
-        : to
-          ? tr("已邀请 {to} 处理", "Invited {to} to handle", { to })
-          : (ev.title || tr("已邀请伙伴处理", "Invited a Partner to handle"));
+      const fromProvId = asTrimmedString(ev.metadata?.relayFromProviderId);
+      const toProvId = asTrimmedString(ev.metadata?.relayToProviderId) ?? asTrimmedString(ev.metadata?.reviewerProviderId);
+      const toModel = asTrimmedString(ev.metadata?.relayToModel);
+      const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
+      const rawContextMode = asTrimmedString(ev.metadata?.contextMode);
+      const isCleanContext = rawContextMode === "clean" || ev.metadata?.freshContext === true;
+      const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
+        if (!provId) return undefined;
+        const prov = ctx.providersById?.get(provId);
+        const base = prov
+          ? (findRuntimeCatalogEntry(prov as Parameters<typeof findRuntimeCatalogEntry>[0])?.shortName ?? prov.name ?? prov.id)
+          : provId;
+        const compactModel = model ? formatCompactModelLabel(model) : "";
+        if (compactModel && !compactModel.toLowerCase().includes(base.toLowerCase())) {
+          return `${base} · ${compactModel}`;
+        }
+        return base;
+      };
+      const fromEngine = resolveEngineLabel(fromProvId);
+      const toEngine = resolveEngineLabel(toProvId, toModel);
+      const isCrossEngine = Boolean(fromEngine || toEngine || returnToProvId || !from || !to || ev.fromAgentId === ev.toAgentId);
+
+      let label: string;
+      let icon: SystemNoticeIcon = "info";
+      let tone: SystemNoticeTone = "muted";
+      if (isCrossEngine) {
+        icon = "switch";
+        tone = "accent";
+        const contextTag = isCleanContext
+          ? tr("干净上下文", "Clean context")
+          : tr("延续上下文", "Continue context");
+        const preserveTag = returnToProvId
+          ? tr("原会话保留中（完成后自动切回）", "Original session preserved (auto-returns)")
+          : fromEngine
+            ? tr("原 {from} 会话保留中", "{from} session preserved", { from: fromEngine })
+            : tr("原会话保留中", "Original session preserved");
+        label = fromEngine && toEngine
+          ? `${fromEngine} → ${toEngine} · ${contextTag} · ${preserveTag}`
+          : toEngine
+            ? tr("已切至 {to} · {context} · {preserve}", "Switched to {to} · {context} · {preserve}", {
+                to: toEngine,
+                context: contextTag,
+                preserve: preserveTag,
+              })
+            : (isCleanContext
+              ? tr("已切入干净上下文处理", "Running in clean context")
+              : tr("已发起跨引擎接力", "Dispatched cross-engine handoff"));
+      } else {
+        label = tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to });
+      }
       const detailParts = [
         ev.title && !ev.title.startsWith("邀请「") ? ev.title : "",
         ev.body?.trim() && ev.body.trim() !== ev.title ? ev.body.trim() : "",
       ].filter(Boolean);
       return {
         kind: "system_notice",
-        icon: "info",
-        tone: "muted",
+        icon,
+        tone,
         label,
         ...(detailParts.length > 0 ? { detail: detailParts.join("\n\n") } : {}),
         displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,

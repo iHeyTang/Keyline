@@ -4622,7 +4622,16 @@ export function AgentWorkspaceWindow({
     instruction: string,
     attachments: AgentDraftAttachment[] = [],
     deliveryMode?: MatterInstructionDeliveryMode,
-    options?: { skipMentionFanout?: boolean },
+    options?: {
+      skipMentionFanout?: boolean;
+      contextMode?: "continue" | "clean";
+      autoReturn?: boolean;
+      oneShotRuntime?: {
+        runtimeProviderId: string;
+        runtimeModel?: string | null;
+        reasoningEffort?: ReasoningEffortLevel | null;
+      };
+    },
   ) => {
     try {
       const priorMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId)
@@ -4632,6 +4641,7 @@ export function AgentWorkspaceWindow({
       const hasOptimisticSafety = Object.prototype.hasOwnProperty.call(optimisticTaskSafetyOverrides, rootTaskId);
       const hasOptimisticRuntime = Object.prototype.hasOwnProperty.call(optimisticTaskRuntimeOverrides, rootTaskId);
       const pendingRuntime = hasOptimisticRuntime ? optimisticTaskRuntimeOverrides[rootTaskId] : undefined;
+      const useOneShot = Boolean(options?.oneShotRuntime?.runtimeProviderId);
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         threadPage: {},
         taskId: rootTaskId,
@@ -4639,9 +4649,18 @@ export function AgentWorkspaceWindow({
         instruction,
         ...(deliveryMode ? { deliveryMode } : {}),
         ...(options?.skipMentionFanout ? { skipMentionFanout: true } : {}),
+        ...(options?.contextMode && options.contextMode !== "continue" ? { contextMode: options.contextMode } : {}),
+        ...(useOneShot ? {
+          oneShotRuntime: {
+            runtimeProviderId: options!.oneShotRuntime!.runtimeProviderId,
+            ...(options!.oneShotRuntime!.runtimeModel ? { runtimeModel: options!.oneShotRuntime!.runtimeModel } : {}),
+            ...(options!.oneShotRuntime!.reasoningEffort ? { reasoningEffort: options!.oneShotRuntime!.reasoningEffort } : {}),
+          },
+          ...(options?.autoReturn ? { autoReturn: true } : {}),
+        } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
-        ...(hasOptimisticRuntime ? {
+        ...(!useOneShot && hasOptimisticRuntime ? {
           runtimeProviderId: pendingRuntime?.runtimeProviderId ?? null,
           runtimeModel: pendingRuntime?.runtimeModel ?? null,
           reasoningEffort: pendingRuntime?.reasoningEffort ?? null,

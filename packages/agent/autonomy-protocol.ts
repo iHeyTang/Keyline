@@ -474,7 +474,7 @@ export function buildAutonomyProtocolLines(params: {
         "用户机密只用 boss_request_secret 盲填。临时口令用 ephemeral_secret，长期按需选 tool_secret、keychain_generic、mcp_secret 或 connector_secret，可附 actionUrl。明文不得进聊天，不开 Terminal、不用 .command、shell、osascript、swift 弹窗或引导手动打开钥匙串。成功后继续验证。",
       );
       if (!params.hasMatterTeamProtocol) {
-        lines.push('用户指定或确需协作时用 team_handoff 或 team_plan_subtasks，勿重复分派。写清目标、授权、证据位置和待办，需自己续办才设 returnToAgentId，交接后结束本轮。普通复核用 intent:"review" 并沿用对方会话。仅在用户明确要求从头独立评估时用 contextMode:"clean" 或 independent_verify，点名填 reviewerAgentId。');
+        lines.push('用户指定或确需换用其他执行引擎时，用 `engine_handoff` 或 `task_plan_steps`，勿重复分派。写清目标、授权、证据位置和待办；需要对方完成后交回你续接原会话继续处理/修改时，必须设 `autoReturn: true`；需要不受此前讨论影响的独立视角时设 `contextMode: "clean"`，否则默认沿用目标引擎在本任务的独立会话。交接后简短告知用户并结束本轮。');
       }
     }
   }

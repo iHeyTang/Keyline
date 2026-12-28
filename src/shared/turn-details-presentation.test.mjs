@@ -301,3 +301,74 @@ test("buildTurnDetails formats native reasoningEffort values cleanly without syn
   });
   assert.equal(unset.effortLabel, undefined);
 });
+
+test("buildTurnDetails surfaces sessionMode labels for resumed, clean, and fresh sessions", () => {
+  const agyProvider = { id: "rt:agy", name: "Antigravity CLI", preset: "agy", kind: "cli_process" };
+
+  const resumed = buildTurnDetailsFromMatterRun(
+    {
+      runId: "run-resumed",
+      taskId: "t-1",
+      status: "completed",
+      runtimeKind: "cli_process",
+      runtimeProviderId: "rt:agy",
+      sessionMode: "resumed",
+      startedAt: 1_000,
+      updatedAt: 2_000,
+      finishedAt: 2_000,
+      durationMs: 1_000,
+      tools: [],
+      cliLogCount: 0,
+    },
+    { provider: agyProvider },
+  );
+  assert.equal(resumed.sessionTone, "done");
+  assert.match(resumed.sessionLabel ?? "", /续接原会话|Resumed session/);
+
+  const clean = buildTurnDetailsFromMatterRun(
+    {
+      runId: "run-clean",
+      taskId: "t-2",
+      status: "completed",
+      runtimeKind: "cli_process",
+      runtimeProviderId: "rt:agy",
+      sessionMode: "clean",
+      startedAt: 1_000,
+      updatedAt: 2_000,
+      finishedAt: 2_000,
+      durationMs: 1_000,
+      tools: [],
+      cliLogCount: 0,
+    },
+    { provider: agyProvider },
+  );
+  assert.equal(clean.sessionTone, "accent");
+  assert.match(clean.sessionLabel ?? "", /干净独立会话|Clean isolated session/);
+
+  const fresh = buildTurnDetailsFromMatterRun(
+    {
+      runId: "run-fresh",
+      taskId: "t-3",
+      status: "completed",
+      runtimeKind: "cli_process",
+      runtimeProviderId: "rt:agy",
+      sessionMode: "fresh",
+      startedAt: 1_000,
+      updatedAt: 2_000,
+      finishedAt: 2_000,
+      durationMs: 1_000,
+      tools: [],
+      cliLogCount: 0,
+    },
+    { provider: agyProvider },
+  );
+  assert.equal(fresh.sessionTone, "muted");
+  assert.match(fresh.sessionLabel ?? "", /新建会话|Fresh session/);
+
+  const pickerSrc = readFileSync(join(__dirname, "../panels/ComposerRuntimePicker.tsx"), "utf8");
+  const detailsSrc = readFileSync(join(__dirname, "../panels/TurnDetailsButton.tsx"), "utf8");
+  assert.match(pickerSrc, /engineSessions/);
+  assert.match(pickerSrc, /onContextModeChange/);
+  assert.match(pickerSrc, /onAutoReturnChange/);
+  assert.match(detailsSrc, /details\.sessionLabel/);
+});

@@ -646,3 +646,179 @@ test("Stage 1: matter_retry_with_runtime (re-answer), watcher and signal flow ru
   assert.equal(flowCleared.runtimeProviderId, undefined);
   assert.equal(flowCleared.runtimeOverride, undefined);
 });
+
+test("matter_xray engineSessions, clean-context followup, one-shot autoReturn, and run sessionMode work end-to-end", async (t) => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+  });
+  engine.tickBackground = () => ({ needsConnection: false });
+
+  const agy = store.workspace.upsertProvider({
+    id: "rt:antigravity",
+    kind: "cli_process",
+    preset: "agy",
+    name: "Antigravity",
+    command: "agy",
+    available: true,
+    config: { model: "gemini-4-neon-xhigh" },
+  });
+  const astra = store.workspace.upsertProvider({
+    id: "rt:astra",
+    kind: "cli_process",
+    preset: "codex",
+    name: "Astra",
+    command: "astra",
+    available: true,
+    config: { model: "astra-1" },
+  });
+
+  const org = engine.handle("organization_upsert", { name: "上下文与回传测试工作区", mission: "验证通用切模与回传" });
+  const partner = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "幕僚长",
+    description: "主力伙伴",
+    runtimeProviderId: agy.id,
+  });
+
+  const created = engine.handle("matter_create", {
+    orgId: org.id,
+    title: "通用跨引擎上下文与自动切回验证",
+    text: "实现缓存模块",
+    runtimeProviderId: agy.id,
+    runtimeModel: "gemini-4-neon-xhigh",
+  });
+  const matter = created.task;
+
+  // Complete root turn on AGY and bind AGY's warm session + started event with sessionMode
+  const rootRun = store.begin({
+    requestId: "run-root-agy",
+    text: matter.text,
+    channelId: matter.channelId,
+    agentId: partner.id,
+    runtimeProviderId: agy.id,
+    runtimeModel: "gemini-4-neon-xhigh",
+  }, matter.text, matter.id);
+  store.event(rootRun.id, "started", {
+    provider: agy.id,
+    runtimeKind: agy.kind,
+    model: "gemini-4-neon-xhigh",
+    sessionMode: "fresh",
+    cwd: dir,
+  });
+  completeTaskForTest(store, matter.id, rootRun, "已完成首版缓存实现，核心逻辑在 cache.ts。");
+  store.workspace.upsertSession({
+    channelId: matter.channelId,
+    agentId: partner.id,
+    taskId: matter.id,
+    runtimeProviderId: agy.id,
+    externalSessionId: "ext-agy-warm-01",
+    cwd: dir,
+    contextInputTokens: 48_000,
+    incrementTurns: true,
+  });
+
+  // 1. matter_xray exposes engineSessions and sessionMode
+  const xray1 = engine.handle("matter_xray", { taskId: matter.id });
+  assert.equal(xray1.engineSessions?.length, 1);
+  assert.equal(xray1.engineSessions?.[0]?.runtimeProviderId, agy.id);
+  assert.equal(xray1.engineSessions?.[0]?.turnCount, 1);
+  assert.equal(xray1.engineSessions?.[0]?.contextInputTokens, 48_000);
+  assert.equal(xray1.runsByTask?.[matter.id]?.sessionMode, "fresh");
+
+  // 2. One-shot cross-engine instruct with clean context + autoReturn preserves primary runtime
+  await engine.handle("matter_instruct", {
+    taskId: matter.id,
+    instruction: "独立检查 cache.ts 是否有并发竞态",
+    contextMode: "clean",
+    autoReturn: true,
+    oneShotRuntime: {
+      runtimeProviderId: astra.id,
+      runtimeModel: "astra-1",
+      reasoningEffort: "high",
+    },
+  });
+
+  // Primary matter runtime MUST remain AGY (not overwritten by Astra)
+  const matterAfterOneShot = store.background.task(matter.id);
+  assert.equal(matterAfterOneShot.runtimeProviderId, agy.id);
+  assert.equal(matterAfterOneShot.runtimeModel, "gemini-4-neon-xhigh");
+
+  const oneShotFollowup = store.background.listFollowupsForMatter(matter.id).at(-1);
+  assert.ok(oneShotFollowup, "one-shot followup should be created");
+  assert.equal(oneShotFollowup.runtimeProviderId, astra.id);
+  assert.equal(oneShotFollowup.runtimeModel, "astra-1");
+  assert.equal(oneShotFollowup.reasoningEffort, "high");
+  // Clean context must NOT inject prior discussion digest
+  assert.ok(!oneShotFollowup.text.includes("已完成首版缓存实现，核心逻辑在 cache.ts"), "clean context should omit prior discussion digest");
+  assert.ok(oneShotFollowup.text.includes("干净上下文"));
+  const reqId = store.background.getTaskRequestId(oneShotFollowup.id);
+  assert.match(reqId ?? "", /^boss-instruct:[^:]+:(?:user:)?clean:/);
+
+  // Record clean run completion on Astra and fire orchestrator.onTaskCompleted
+  const astraRun = store.begin({
+    requestId: "run-astra-clean",
+    text: oneShotFollowup.text,
+    channelId: matter.channelId,
+    agentId: partner.id,
+    runtimeProviderId: astra.id,
+    runtimeModel: "astra-1",
+  }, oneShotFollowup.text, oneShotFollowup.id);
+  store.event(astraRun.id, "started", {
+    provider: astra.id,
+    runtimeKind: astra.kind,
+    model: "astra-1",
+    sessionMode: "clean",
+    cwd: dir,
+  });
+  completeTaskForTest(store, oneShotFollowup.id, astraRun, "发现 cache.ts 第 42 行存在未加锁的并发写竞态，建议改为单飞锁。");
+  const completedOneShot = store.background.task(oneShotFollowup.id);
+  const autoReturned = engine.orchestrator.maybeHandleRelayTurnCompletion(
+    matter.id,
+    completedOneShot,
+    "发现 cache.ts 第 42 行存在未加锁的并发写竞态，建议改为单飞锁。",
+  );
+  assert.equal(autoReturned, true, "completing one-shot Astra followup should trigger relay auto-return");
+
+  // System MUST automatically dispatch a report_back subtask back to AGY (preserving AGY's warm session!)
+  const subtasksAfterReturn = store.background.listSubtasksForMatter(matter.id, true);
+  const returnSubtask = subtasksAfterReturn.find(
+    (s) => s.runtimeProviderId === agy.id && s.parentTaskId === oneShotFollowup.id,
+  );
+  assert.ok(returnSubtask, "completing one-shot Astra turn should auto-dispatch return subtask to AGY");
+  assert.equal(returnSubtask.runtimeModel, "gemini-4-neon-xhigh");
+  assert.ok(returnSubtask.text.includes("并发写竞态"));
+
+  // AGY's preserved session is still intact in channel_sessions
+  assert.equal(
+    store.workspace.getActiveSession(matter.channelId, partner.id, matter.id, agy.id)?.externalSessionId,
+    "ext-agy-warm-01",
+  );
+
+  // Check sessionMode + followup metadata on matter_xray
+  const xray2 = engine.handle("matter_xray", { taskId: matter.id });
+  assert.equal(xray2.runsByTask?.[oneShotFollowup.id]?.sessionMode, "clean");
+  const followupTimelineItem = xray2.timeline.find((item) => item.kind === "followup" && item.taskId === oneShotFollowup.id);
+  assert.equal(followupTimelineItem?.metadata?.contextMode, "clean");
+  assert.equal(followupTimelineItem?.metadata?.returnToProviderId, agy.id);
+
+  // 3. Remote workspace allowlist permits contextMode, autoReturn, oneShotRuntime on matter_instruct
+  const remoteInstruct = remoteWorkspaceArgs("matter_instruct", {
+    taskId: matter.id,
+    instruction: "测试远程参数透传",
+    contextMode: "clean",
+    autoReturn: true,
+    oneShotRuntime: { runtimeProviderId: astra.id },
+    ignoredField: "drop-me",
+  });
+  assert.deepEqual(remoteInstruct, {
+    taskId: matter.id,
+    instruction: "测试远程参数透传",
+    contextMode: "clean",
+    autoReturn: true,
+    oneShotRuntime: { runtimeProviderId: astra.id },
+  });
+});

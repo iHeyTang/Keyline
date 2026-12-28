@@ -1,5 +1,6 @@
 import type {
   AgentProfile,
+  MatterRunSessionMode,
   MatterRunSummary,
   ReasoningEffortLevel,
   Run,
@@ -37,6 +38,8 @@ export interface TurnDetailsViewModel {
   modelIsFallback: boolean;
   engineLabel?: string;
   effortLabel?: string;
+  sessionLabel?: string;
+  sessionTone?: TurnDetailsStatusTone;
   durationLabel?: string;
   toolsSummary?: string;
   finishedAtLabel?: string;
@@ -49,6 +52,7 @@ export interface TurnDetailsInput {
   runtimeProviderId?: string;
   runtimeModel?: string;
   reasoningEffort?: ReasoningEffortLevel;
+  sessionMode?: MatterRunSessionMode;
   usage?: RunUsage;
   startedAt?: number;
   finishedAt?: number;
@@ -286,11 +290,27 @@ function formatEffortLabel(effort?: ReasoningEffortLevel): string | undefined {
   return formatReasoningEffortLabel(effort, locale);
 }
 
+function formatSessionModeMeta(
+  mode?: MatterRunSessionMode,
+): { label: string; tone: TurnDetailsStatusTone } | undefined {
+  switch (mode) {
+    case "resumed":
+      return { label: tr("续接原会话（保留缓存）", "Resumed session (cache kept)"), tone: "done" };
+    case "clean":
+      return { label: tr("干净独立会话（不污染主线）", "Clean isolated session"), tone: "accent" };
+    case "fresh":
+      return { label: tr("新建会话", "Fresh session"), tone: "muted" };
+    default:
+      return undefined;
+  }
+}
+
 export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel {
   const statusMeta = getStatusMeta(input.status);
   const model = resolveModelLabel(input);
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
   const effortLabel = formatEffortLabel(input.reasoningEffort);
+  const sessionMeta = formatSessionModeMeta(input.sessionMode);
 
   const isRunning = input.status === "running";
   const computedDurationMs = isRunning && typeof input.startedAt === "number" && input.startedAt > 0
@@ -316,6 +336,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     modelIsFallback: model.isFallback,
     ...(engineLabel ? { engineLabel } : {}),
     ...(effortLabel ? { effortLabel } : {}),
+    ...(sessionMeta ? { sessionLabel: sessionMeta.label, sessionTone: sessionMeta.tone } : {}),
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
@@ -361,6 +382,7 @@ export function buildTurnDetailsFromMatterRun(
     runtimeProviderId: summary.runtimeProviderId,
     runtimeModel: summary.runtimeModel,
     reasoningEffort: summary.reasoningEffort,
+    sessionMode: summary.sessionMode,
     usage: summary.usage,
     startedAt: summary.startedAt,
     finishedAt,

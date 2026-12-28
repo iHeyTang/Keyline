@@ -126,7 +126,8 @@ export function isDirectMentionFanoutRequestId(requestId?: string | null): boole
 
 export function isFreshContextRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
-  return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId);
+  return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId)
+    || /^boss-instruct:[^:]+:(?:user:)?(?:fresh|clean):/.test(requestId);
 }
 
 /**
@@ -278,9 +279,38 @@ export function findPendingRelayReturn(
     if (isAsyncWakeup(mail)) {
       linkAsyncTurn(mail, pending);
     } else if (mail.kind === "boss_instruction") {
-      // A new user turn supersedes the return. Steering and approvals
+      // A new user turn supersedes earlier pending returns. Steering and approvals
       // within the current turn leave its caller intact.
       if (meta?.followupTaskId || meta?.reviewTaskId || meta?.fanoutTaskIds) pending.clear();
+      const followupTaskId = asTrimmed(meta?.followupTaskId);
+      const returnToProviderId = asTrimmed(meta?.returnToProviderId);
+      if (followupTaskId && returnToProviderId && mail.toAgentId === agentId) {
+        const toProviderId = asTrimmed(meta?.relayToProviderId) ?? asTrimmed(meta?.oneShotProviderId);
+        if (!cleanProviderId || !toProviderId || toProviderId === cleanProviderId) {
+          const contextMode = normalizeMatterContextMode(meta?.contextMode) ?? "continue";
+          pending.set(followupTaskId, {
+            mailId: mail.id,
+            intent: "collaborate",
+            contextMode,
+            hop: 1,
+            maxHops: DEFAULT_MATTER_RELAY_MAX_HOPS,
+            fromAgentId: mail.toAgentId,
+            toAgentId: mail.toAgentId,
+            returnToAgentId: mail.toAgentId,
+            ...(toProviderId ? { toProviderId } : {}),
+            ...(asTrimmed(meta?.relayToModel) ? { toModel: asTrimmed(meta?.relayToModel) } : {}),
+            returnToProviderId,
+            ...(asTrimmed(meta?.returnToModel) ? { returnToModel: asTrimmed(meta?.returnToModel) } : {}),
+            ...(normalizeReasoningEffort(meta?.returnToReasoningEffort)
+              ? { returnToReasoningEffort: normalizeReasoningEffort(meta?.returnToReasoningEffort) }
+              : {}),
+            freshContext: contextMode === "clean",
+            autoReturn: false,
+            wokenTaskId: followupTaskId,
+            subject: mail.subject,
+          });
+        }
+      }
     } else {
       const info = extractMatterRelayInfoFromMail(mail);
       if (!info?.wokenTaskId) continue;

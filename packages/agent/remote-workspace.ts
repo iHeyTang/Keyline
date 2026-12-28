@@ -74,7 +74,7 @@ const fields = new Map<string, string[]>([
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
-    "workRelations", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "attachments"]],
+    "workRelations", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "contextMode", "autoReturn", "oneShotRuntime", "attachments"]],
   ["matter_set_runtime", ["taskId", "runtimeProviderId", "runtimeModel", "reasoningEffort"]],
   ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "reasoningEffort"]],
   ["matter_independent_verify", ["taskId", "reviewerAgentId", "reviewerProviderId", "reasoningEffort", "readOnly", "focusPoints", "documentIds", "threadPage"]],
