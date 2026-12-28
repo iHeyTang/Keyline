@@ -13,7 +13,7 @@ import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
 
 test("Mainstream CLI runtimes expose MCP parity and inject MCP configs cleanly", () => {
-  for (const preset of ["codex", "claude", "agy", "grok", "qwen", "droid", "amp", "dsh", "codebuddy"]) {
+  for (const preset of ["codex", "claude", "agy", "grok", "qwen", "qoder", "crush", "pi", "droid", "amp", "dsh", "codebuddy"]) {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     assert.ok(entry, `catalog entry missing for ${preset}`);
     assert.equal(entry.supportsMcp, true, `${preset} should report supportsMcp=true`);

@@ -815,7 +815,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   });
   assert.deepEqual(doubaoResume, ["--resume", SAMPLE_VARS.sessionId, "-p", SAMPLE_VARS.prompt]);
 
-  // Droid, Qoder, Pi, Aider presets
+  // Droid, Pi, Aider CLI presets + Qoder/Crush ACP presets
   const droidArgs = buildCliProcessArgs({
     executable: "/usr/local/bin/droid",
     provider: { preset: "droid", command: "/usr/local/bin/droid" },
@@ -826,16 +826,20 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.ok(droidArgs.includes("--session-id"));
   assert.deepEqual(droidArgs.slice(-2), ["-m", "claude-sonnet-4-5"]);
 
-  const qoderArgs = buildCliProcessArgs({
-    executable: "/usr/local/bin/qodercli",
-    provider: { preset: "qoder", command: "/usr/local/bin/qodercli" },
-    cfg: BUILTIN_CLI_PRESETS.qoder.config,
+  const piResumeArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/pi",
+    provider: { preset: "pi", command: "/usr/local/bin/pi" },
+    cfg: BUILTIN_CLI_PRESETS.pi.config,
     vars: SAMPLE_VARS,
     useResume: true,
+    piSessionDir: "/tmp/pi-sessions",
+    safetyMode: "readonly",
   });
-  assert.ok(qoderArgs.includes("-r"));
-  assert.ok(qoderArgs.includes("-w"));
-  assert.ok(qoderArgs.includes(SAMPLE_VARS.cwd));
+  assert.ok(piResumeArgs.includes("--session-id"));
+  assert.ok(piResumeArgs.includes(SAMPLE_VARS.sessionId));
+  assert.ok(piResumeArgs.includes("--session-dir"));
+  assert.ok(piResumeArgs.includes("--exclude-tools"));
+  assert.ok(piResumeArgs.includes("edit,write,bash,powershell"));
 
   // ACP default launch args across all ACP-based domestic & global engines (including legacy opencode with preset:"acp")
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" }, { args: [] }), ["acp"]);
@@ -847,6 +851,13 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:goose", preset: "goose", command: "goose", name: "Goose Agent" }, {}), ["acp"]);
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:cline", preset: "cline", command: "cline", name: "Cline CLI" }, {}), ["--acp"]);
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:auggie", preset: "auggie", command: "auggie", name: "Auggie CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:qoder", preset: "qoder", command: "qodercli", name: "Qoder CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:qoder", preset: "qoder", command: "qodercli", name: "Qoder CLI" }, { model: "fast" }), ["--model", "fast", "--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:crush", preset: "crush", command: "crush", name: "Crush CLI" }, {}), ["acp", "--normal"]);
+  assert.deepEqual(
+    resolveAcpLaunchArgs({ id: "rt:crush", preset: "crush", command: "crush", name: "Crush CLI" }, {}, { crushDataDir: "/tmp/crush-data" }),
+    ["acp", "-D", "/tmp/crush-data", "--normal"],
+  );
 });
 
 test("parseStructuredCliLine parses Cursor tool_call subtypes, Pi JSON events, and OpenCode/Crush step frames", () => {
