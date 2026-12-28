@@ -496,8 +496,8 @@
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar,
 .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar[data-live="true"],
 .pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-turn-avatar-wrap .pp-mofli-avatar {
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   background: transparent;
   border: 0;
