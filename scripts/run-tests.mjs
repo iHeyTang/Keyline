@@ -7,7 +7,7 @@ const major = Number(process.versions.node.split(".")[0] || "22");
 const tsFlags = major < 24 ? ["--experimental-transform-types"] : [];
 const fileTimeoutMs = process.env.KEYLINE_TEST_FILE_TIMEOUT_MS;
 const testFlags = fileTimeoutMs ? [`--test-timeout=${fileTimeoutMs}`] : [];
-const agentTests = "packages/agent";
+const agentTests = ["packages/agent", "packages/agent/triggers"];
 const uiTests = [
   "src/panels", "src/plugins", "src/settings", "src/shared", "src/web", "packages/ui", "scripts",
 ];
@@ -23,7 +23,7 @@ const suite = args[0] || "agent";
 let files = [];
 
 if (suite === "agent") {
-  files = collectTests(agentTests);
+  files = agentTests.flatMap(collectTests);
 } else if (suite === "ui") {
   files = uiTests.flatMap(collectTests);
 } else if (suite === "all" || suite === "core") {
@@ -34,7 +34,7 @@ if (suite === "agent") {
     }
     testFlags.push(args[1]);
   }
-  files = [agentTests, ...uiTests].flatMap(collectTests);
+  files = [...agentTests, ...uiTests].flatMap(collectTests);
 } else {
   files = args;
 }

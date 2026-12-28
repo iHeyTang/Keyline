@@ -793,8 +793,8 @@ export class AgentEngine {
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
-  private readonly backgroundRuntimeLeases = new Map<string, () => void>();
-  private readonly startedBackgroundRuntimes = new Set<string>();
+  private unsubscribeTaskSchedulesJob?: () => void;
+  private unsubscribePluginRuntimesJob?: () => void;
   private readonly activeToolGrants = new Map<string, { grant: McpRunGrant; ctx: import("./mcp/types.ts").McpToolContext }>();
 
   private hasActiveBackgroundWork(ext: RegisteredPluginExtension): boolean {
@@ -808,38 +808,27 @@ export class AgentEngine {
 
   private syncProviderRuntimes(mode: "start" | "sync" = "sync") {
     const active = listBackgroundRuntimeExtensions();
-    const activeSlugs = new Set(active.map((ext) => ext.slug));
-    for (const [slug, release] of this.backgroundRuntimeLeases) {
-      if (activeSlugs.has(slug)) continue;
-      release();
-      this.backgroundRuntimeLeases.delete(slug);
-      this.startedBackgroundRuntimes.delete(slug);
-    }
-    if (this.closed) return;
-    for (const ext of active) {
-      const host = ext.host;
-      if (!host) continue;
-      if (this.hasActiveBackgroundWork(ext)) {
-        if (!this.backgroundRuntimeLeases.has(ext.slug)) {
-          host.acquireLease("runtime:background");
-          this.backgroundRuntimeLeases.set(ext.slug, () => host.releaseLease("runtime:background"));
-        }
-        const alreadyStarted = this.startedBackgroundRuntimes.has(ext.slug);
-        this.startedBackgroundRuntimes.add(ext.slug);
-        const rpcMethod = mode === "start" || !alreadyStarted ? "runtime.start" : "runtime.sync";
-        void host.request(rpcMethod, {}, 15_000).catch(() => {});
-      } else {
-        if (this.startedBackgroundRuntimes.has(ext.slug) && host.isRunning()) {
-          void host.request("runtime.stop", {}, 5_000).catch(() => {});
-        }
-        this.startedBackgroundRuntimes.delete(ext.slug);
-        const release = this.backgroundRuntimeLeases.get(ext.slug);
-        if (release) {
-          release();
-          this.backgroundRuntimeLeases.delete(ext.slug);
-        }
-      }
-    }
+    const specs = active
+      .filter((ext) => Boolean(ext.host))
+      .map((ext) => {
+        const host = ext.host!;
+        return {
+          id: `plugin_bg:${ext.slug}`,
+          active: this.hasActiveBackgroundWork(ext),
+          instance: host,
+          hooks: {
+            acquire: () => {
+              host.acquireLease("runtime:background");
+              return () => host.releaseLease("runtime:background");
+            },
+            start: () => host.request("runtime.start", {}, 15_000).then(() => {}),
+            sync: () => host.request("runtime.sync", {}, 15_000).then(() => {}),
+            stop: () => host.request("runtime.stop", {}, 5_000).then(() => {}),
+            isRunning: () => host.isRunning(),
+          },
+        };
+      });
+    this.triggerRuntime.syncExternalRuntimes(specs, mode);
   }
   private readonly webWatchers: WebWatcherService;
   readonly signalFlows: SignalFlowEngine;
@@ -2213,6 +2202,7 @@ export class AgentEngine {
       },
     });
     this.folderWatchers = new FolderWatcherService({
+      triggerRuntime: this.triggerRuntime,
       isIgnored:event=>skipIgnoredFile(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",event),
       listEnabled: () => this.store.background.listWatchers().filter((w) => w.enabled),
       isProcessed: (watcherId, signature) => this.store.background.isWatcherFileProcessed(watcherId, signature),
@@ -2550,6 +2540,7 @@ export class AgentEngine {
     });
     this.webWatchers = new WebWatcherService({
       store: store.webWatchers,
+      triggerRuntime: this.triggerRuntime,
       onChanged: (watcher, diffSummary, excerpt) => {
         const renderedPrompt = watcher.promptTemplate
           .replace(/\{\{\s*title\s*\}\}/gi, watcher.title)
@@ -2738,6 +2729,31 @@ export class AgentEngine {
         this.signalFlows.start();
         this.repositoryDelivery.start();
         this.asyncWakeups.start();
+        if (!this.unsubscribeTaskSchedulesJob) {
+          this.unsubscribeTaskSchedulesJob = this.triggerRuntime.registerPeriodicJob({
+            id: "task_schedules",
+            intervalMs: 15_000,
+            initialDelayMs: 15_000,
+            onTick: (now) => {
+              if (this.closed || this.drainMode) return;
+              const changed = this.store.materializeSchedules(now);
+              if (changed) {
+                this.publish(this.snapshot());
+                this.tickBackground();
+              }
+            },
+          });
+        }
+        if (!this.unsubscribePluginRuntimesJob) {
+          this.unsubscribePluginRuntimesJob = this.triggerRuntime.registerPeriodicJob({
+            id: "plugin_background_runtimes",
+            intervalMs: 60_000,
+            initialDelayMs: 60_000,
+            onTick: () => {
+              if (!this.closed && !this.drainMode) this.syncProviderRuntimes("sync");
+            },
+          });
+        }
         // An ephemeral workspace has no independent login, sync, CLI, or broker.
         if (isolated) return;
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
@@ -24799,13 +24815,14 @@ export class AgentEngine {
     this.lastWikiCurateAttemptByProject.clear();
     this.wikiWrittenTaskIds.clear();
     this.folderWatchers.close();
-    for (const release of this.backgroundRuntimeLeases.values()) release();
-    this.backgroundRuntimeLeases.clear();
-    this.startedBackgroundRuntimes.clear();
     this.webWatchers.stop();
     this.signalFlows.stop();
     this.repositoryDelivery.close();
     this.asyncWakeups.stop();
+    this.unsubscribeTaskSchedulesJob?.();
+    this.unsubscribeTaskSchedulesJob = undefined;
+    this.unsubscribePluginRuntimesJob?.();
+    this.unsubscribePluginRuntimesJob = undefined;
     this.triggerRuntime.stop();
     if (this.syncStartupTimer) {
       clearTimeout(this.syncStartupTimer);
