@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import {
   CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
+  type MatterSummary, type MatterWorkspaceLockBlocker, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
@@ -16,7 +15,7 @@ import {
   type IndependentVerifyCheckedPath,
 } from "./independent-verify.ts";
 import type { AgentStore } from "./store.ts";
-import type { BackgroundTaskInput } from "./background-store.ts";
+import { resolveMutatingWorkspaceLockPath, type BackgroundTaskInput } from "./background-store.ts";
 import {
   buildMatterRelayChain,
   computeMatterRelayWaveState,
@@ -1040,9 +1039,15 @@ export class TeamOrchestrator {
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const resolvedMatterOwner = this.store.workspace.resolveAgent(matter.assigneeAgentId, matter.orgId);
     const matterOwnerId = resolvedMatterOwner.id;
-    const ownerAgentId = options?.assigneeAgentId?.trim()
-      ? this.store.workspace.resolveAgent(options.assigneeAgentId.trim(), matter.orgId).id
-      : matterOwnerId;
+    const explicitAssigneeId = options?.assigneeAgentId?.trim();
+    const explicitAssignee = explicitAssigneeId
+      ? this.store.workspace.findAgent(explicitAssigneeId)
+      : undefined;
+    const ownerAgentId = explicitAssignee && !explicitAssignee.archived
+      ? explicitAssignee.id
+      : explicitAssigneeId
+        ? this.store.workspace.resolveAgent(explicitAssigneeId, matter.orgId).id
+        : matterOwnerId;
     const isInterveningPartner = ownerAgentId !== matterOwnerId;
     const matterOwnerProfile = this.store.workspace.findAgent(matterOwnerId);
     const assigneeProfile = isInterveningPartner
@@ -2699,15 +2704,23 @@ export class TeamOrchestrator {
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
       const projectId = candidate.task.projectId ?? rootTask?.projectId;
       const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
-      const rawEffectiveDir = candidate.task.workspacePath?.trim()
-        || rootTask?.workspacePath?.trim()
-        || project?.defaultCwd?.trim()
-        || "";
-      const effectiveSafety = candidate.task.executionSafetyMode ?? rootTask?.executionSafetyMode;
       const mutatingWorkspacePath = !isParallelReadOnlySubtask
-        && effectiveSafety !== "readonly"
-        && rawEffectiveDir
-        ? resolve(rawEffectiveDir)
+        ? resolveMutatingWorkspaceLockPath({
+            taskKind: candidate.task.taskKind,
+            workspaceMode: candidate.task.workspaceMode,
+            workspacePath: candidate.task.workspacePath,
+            rootWorkspaceMode: rootTask?.workspaceMode,
+            rootWorkspacePath: rootTask?.workspacePath,
+            executionSafetyMode: candidate.task.executionSafetyMode,
+            rootExecutionSafetyMode: rootTask?.executionSafetyMode,
+            isAutomated: Boolean(
+              candidate.task.automationSource
+              || rootTask?.automationSource
+              || candidate.task.scheduleId
+              || rootTask?.scheduleId,
+            ),
+            projectDefaultCwd: project?.defaultCwd,
+          })
         : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
@@ -2752,6 +2765,51 @@ export class TeamOrchestrator {
       chosen.push(candidate);
     }
     return chosen;
+  }
+
+  /**
+   * Returns another Matter currently holding the exclusive physical directory write lock
+   * that prevents this Matter's queued lead turn from starting, or undefined if unblocked.
+   */
+  findWorkspaceLockBlocker(rootTaskId: string): MatterWorkspaceLockBlocker | undefined {
+    const queuedLeads = this.store.background.listQueuedLeadTasks(rootTaskId);
+    if (queuedLeads.length === 0) return undefined;
+    const holders = this.store.background.listRunningMutatingWorkspaceHolders();
+    if (holders.length === 0) return undefined;
+    const holderByPath = new Map<string, MatterWorkspaceLockBlocker>();
+    for (const holder of holders) {
+      if (holder.rootTaskId === rootTaskId) continue;
+      if (!holderByPath.has(holder.workspacePath)) {
+        holderByPath.set(holder.workspacePath, holder);
+      }
+    }
+    if (holderByPath.size === 0) return undefined;
+    const rootTask = this.store.background.findTask(rootTaskId);
+    for (const queued of queuedLeads) {
+      const projectId = queued.projectId ?? rootTask?.projectId;
+      const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
+      const lockPath = resolveMutatingWorkspaceLockPath({
+        taskKind: queued.taskKind,
+        workspaceMode: queued.workspaceMode,
+        workspacePath: queued.workspacePath,
+        rootWorkspaceMode: rootTask?.workspaceMode,
+        rootWorkspacePath: rootTask?.workspacePath,
+        executionSafetyMode: queued.executionSafetyMode,
+        rootExecutionSafetyMode: rootTask?.executionSafetyMode,
+        isAutomated: Boolean(
+          queued.automationSource
+          || rootTask?.automationSource
+          || queued.scheduleId
+          || rootTask?.scheduleId,
+        ),
+        projectDefaultCwd: project?.defaultCwd,
+      });
+      if (lockPath) {
+        const blocker = holderByPath.get(lockPath);
+        if (blocker) return blocker;
+      }
+    }
+    return undefined;
   }
 
   private markMatterInterrupted(rootId: string, summary: string, _resultText?: string) {

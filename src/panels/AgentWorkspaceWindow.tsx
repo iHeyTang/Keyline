@@ -7759,6 +7759,7 @@ export function AgentWorkspaceWindow({
           });
         } : undefined}
         onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
+        onOpenMatter={(targetMatterId) => openMatterXray(targetMatterId)}
         onRefresh={(rootTaskId) => {
           void loadBundle();
           void loadMatterXray(rootTaskId);

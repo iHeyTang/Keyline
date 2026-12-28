@@ -1977,9 +1977,7 @@ export class WorkspaceStore {
     if (cleanId) {
       const found = this.findAgent(cleanId);
       if (found && !found.archived) {
-        if (!cleanOrg || !found.orgId || found.orgId === cleanOrg) {
-          return found;
-        }
+        return found;
       }
     }
     if (cleanOrg) {
