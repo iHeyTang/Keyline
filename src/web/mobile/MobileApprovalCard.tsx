@@ -129,9 +129,15 @@ export function MobileApprovalCard({
   const aiReady = detail.aiExplanation?.status === "ready"
     && Boolean(detail.aiExplanation.whatItDoes || detail.aiExplanation.impact || detail.aiExplanation.checkFocus);
   const aiPending = detail.aiExplanation?.status === "pending";
-  const hasExplainBlock = !compact && Boolean(interceptionReason || aiReady || aiPending);
   const rawSummary = approval.summary || detail.instantSummary || detail.reason || "";
-  const hideSummaryInExplain = shouldHideApprovalSummaryInExplainBlock(approval, detail, rawSummary);
+  const duplicateEscalationSummary = Boolean(
+    detail.reviewEscalationReason && rawSummary.trim() === detail.reviewEscalationReason.trim(),
+  );
+  const topSummary = !duplicateEscalationSummary
+    ? (aiReady && detail.aiExplanation?.whatItDoes
+        ? detail.aiExplanation.whatItDoes
+        : (!shouldHideApprovalSummaryInExplainBlock(approval, detail, rawSummary) ? rawSummary : detail.instantSummary || rawSummary))
+    : "";
   const safeElicitationHref = detail.elicitationUrl ? sanitizeExternalHref(detail.elicitationUrl) : null;
   const safeBrowserHref = detail.browserUrl ? sanitizeExternalHref(detail.browserUrl) : null;
 
@@ -268,139 +274,170 @@ export function MobileApprovalCard({
             </span>
           )}
         </div>
-      ) : rawSummary && !hideSummaryInExplain && (
+      ) : topSummary && (
         <p className="m-approval-summary">
-          {mobileCardSummary(rawSummary)}
+          {mobileCardSummary(topSummary)}
         </p>
       )}
 
-      {hasExplainBlock && (
-        <div className="m-approval-explain">
-          <div className="m-approval-explain-head">
-            <strong>{tr("脚本解读", "Script Summary")}</strong>
-            {aiPending && <span className="m-pill is-muted">{tr("AI 深度解读中…", "AI analyzing…")}</span>}
-            {aiReady && <span className="m-pill is-ready">{tr("AI 解读", "AI Summary")}</span>}
-          </div>
-          {aiReady ? (
-            <>
-              {detail.aiExplanation?.whatItDoes && (
-                <div>
-                  <strong>{tr("操作说明：", "What it does: ")}</strong>
-                  {detail.aiExplanation.whatItDoes}
+      {interceptionReason && (
+        <div className="m-approval-interception-inline">
+          <strong>{tr("拦截原因：", "Why intercepted: ")}</strong>
+          <span>{interceptionReason}</span>
+        </div>
+      )}
+
+      {(() => {
+        const hasScriptExplain = !compact && Boolean(aiReady || aiPending || detail.instantSummary);
+        const hasCapabilityGrant = approval.actionKind === "capability_grant" && Boolean(detail.capabilityGrant);
+        const hasCommandOrTool = Boolean(detail.command || detail.toolName);
+        const hasMetaKv = Boolean(
+          detail.cwd || detail.paths.length > 0 || detail.browserUrl || detail.networkHost || detail.elicitationUrl,
+        );
+        const hasAttempted = Boolean(approval.attempted && approval.attempted.length > 0);
+        const hasCollapsibleDetails = hasScriptExplain || hasCapabilityGrant || hasCommandOrTool || hasMetaKv || hasAttempted;
+        if (!hasCollapsibleDetails) return null;
+
+        const foldTitle = hasCommandOrTool || hasScriptExplain
+          ? tr("查看命令与影响解读", "View command & impact details")
+          : hasCapabilityGrant
+            ? tr("查看权限申请详情", "View permission scope details")
+            : tr("查看执行详情", "View execution details");
+
+        return (
+          <details className="m-approval-details-fold">
+            <summary className="m-approval-details-summary">
+              <span className="m-approval-details-label">{foldTitle}</span>
+              <span className="m-approval-details-right">
+                {aiPending && <span className="m-pill is-muted">{tr("AI 深度解读中…", "AI analyzing…")}</span>}
+                {aiReady && <span className="m-pill is-ready">{tr("AI 解读", "AI Summary")}</span>}
+                <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+              </span>
+            </summary>
+            <div className="m-approval-details-body">
+              {hasScriptExplain && (
+                <div className="m-approval-explain">
+                  <div className="m-approval-explain-head">
+                    <strong>{tr("脚本解读", "Script Summary")}</strong>
+                  </div>
+                  {aiReady ? (
+                    <>
+                      {detail.aiExplanation?.whatItDoes && (
+                        <div>
+                          <strong>{tr("操作说明：", "What it does: ")}</strong>
+                          {detail.aiExplanation.whatItDoes}
+                        </div>
+                      )}
+                      {detail.aiExplanation?.impact && (
+                        <div>
+                          <strong>{tr("潜在影响：", "Impact: ")}</strong>
+                          {detail.aiExplanation.impact}
+                        </div>
+                      )}
+                      {detail.aiExplanation?.checkFocus && (
+                        <div>
+                          <strong>{tr("核对重点：", "Check focus: ")}</strong>
+                          {detail.aiExplanation.checkFocus}
+                        </div>
+                      )}
+                    </>
+                  ) : detail.instantSummary && (
+                    <div>
+                      <strong>{tr("做什么：", "What it does: ")}</strong>
+                      {detail.instantSummary}
+                    </div>
+                  )}
                 </div>
               )}
-              {detail.aiExplanation?.impact && (
-                <div>
-                  <strong>{tr("潜在影响：", "Impact: ")}</strong>
-                  {detail.aiExplanation.impact}
+
+              {hasCapabilityGrant && detail.capabilityGrant && (
+                <div className="m-approval-meta-kv">
+                  <div>
+                    <strong>{tr("申请权限：", "Permission: ")}</strong>
+                    {detail.capabilityGrant.capabilityLabel}
+                    {detail.capabilityGrant.requestedToolTitle ? ` · ${detail.capabilityGrant.requestedToolTitle}` : ""}
+                  </div>
+                  {detail.capabilityGrant.capabilityDescription && (
+                    <div>
+                      <strong>{tr("权限范围：", "Scope: ")}</strong>
+                      {detail.capabilityGrant.capabilityDescription}
+                    </div>
+                  )}
+                  {detail.capabilityGrant.nextStep && (
+                    <div>
+                      <strong>{tr("开通后继续：", "Next step: ")}</strong>
+                      {detail.capabilityGrant.nextStep}
+                    </div>
+                  )}
                 </div>
               )}
-              {detail.aiExplanation?.checkFocus && (
-                <div>
-                  <strong>{tr("核对重点：", "Check focus: ")}</strong>
-                  {detail.aiExplanation.checkFocus}
+
+              {detail.command && (
+                <pre className="m-approval-code">{detail.command}</pre>
+              )}
+
+              {!detail.command && detail.toolName && (
+                <div className="m-approval-meta-kv">
+                  <div>
+                    <strong>{tr("工具：", "Tool: ")}</strong>
+                    {detail.toolName}
+                  </div>
+                  {detail.toolInput && <div>{detail.toolInput.slice(0, 260)}</div>}
                 </div>
               )}
-            </>
-          ) : detail.instantSummary && (
-            <div>
-              <strong>{tr("做什么：", "What it does: ")}</strong>
-              {detail.instantSummary}
-            </div>
-          )}
-          {interceptionReason && (
-            <div className="m-approval-interception">
-              <strong>{tr("拦截原因：", "Why intercepted: ")}</strong>
-              {interceptionReason}
-            </div>
-          )}
-        </div>
-      )}
 
-      {approval.actionKind === "capability_grant" && detail.capabilityGrant && (
-        <div className="m-approval-meta-kv">
-          <div>
-            <strong>{tr("申请权限：", "Permission: ")}</strong>
-            {detail.capabilityGrant.capabilityLabel}
-            {detail.capabilityGrant.requestedToolTitle ? ` · ${detail.capabilityGrant.requestedToolTitle}` : ""}
-          </div>
-          {detail.capabilityGrant.capabilityDescription && (
-            <div>
-              <strong>{tr("权限范围：", "Scope: ")}</strong>
-              {detail.capabilityGrant.capabilityDescription}
-            </div>
-          )}
-          {detail.capabilityGrant.nextStep && (
-            <div>
-              <strong>{tr("开通后继续：", "Next step: ")}</strong>
-              {detail.capabilityGrant.nextStep}
-            </div>
-          )}
-        </div>
-      )}
+              {hasMetaKv && (
+                <div className="m-approval-meta-kv">
+                  {detail.cwd && <div>{tr("目录：{cwd}", "Dir: {cwd}", { cwd: detail.cwd })}</div>}
+                  {detail.paths.length > 0 && (
+                    <div>{tr("路径：{paths}", "Paths: {paths}", { paths: detail.paths.slice(0, 3).join("、") })}</div>
+                  )}
+                  {detail.networkHost && <div>{tr("目标主机：{host}", "Host: {host}", { host: detail.networkHost })}</div>}
+                  {detail.elicitationUrl && (
+                    <div>
+                      {tr("授权链接：", "Auth link: ")}
+                      {safeElicitationHref ? (
+                        <a href={safeElicitationHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
+                          {detail.elicitationUrl}
+                        </a>
+                      ) : detail.elicitationUrl}
+                    </div>
+                  )}
+                  {detail.browserUrl && (
+                    <div>
+                      {tr("页面：", "URL: ")}
+                      {safeBrowserHref ? (
+                        <a href={safeBrowserHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
+                          {detail.browserUrl}
+                        </a>
+                      ) : detail.browserUrl}
+                    </div>
+                  )}
+                </div>
+              )}
 
-      {detail.command && (
-        <pre className="m-approval-code">{detail.command}</pre>
-      )}
-
-      {!detail.command && detail.toolName && (
-        <div className="m-approval-meta-kv">
-          <div>
-            <strong>{tr("工具：", "Tool: ")}</strong>
-            {detail.toolName}
-          </div>
-          {detail.toolInput && <div>{detail.toolInput.slice(0, 260)}</div>}
-        </div>
-      )}
-
-      {(detail.cwd || detail.paths.length > 0 || detail.browserUrl || detail.networkHost || detail.elicitationUrl) && (
-        <div className="m-approval-meta-kv">
-          {detail.cwd && <div>{tr("目录：{cwd}", "Dir: {cwd}", { cwd: detail.cwd })}</div>}
-          {detail.paths.length > 0 && (
-            <div>{tr("路径：{paths}", "Paths: {paths}", { paths: detail.paths.slice(0, 3).join("、") })}</div>
-          )}
-          {detail.networkHost && <div>{tr("目标主机：{host}", "Host: {host}", { host: detail.networkHost })}</div>}
-          {detail.elicitationUrl && (
-            <div>
-              {tr("授权链接：", "Auth link: ")}
-              {safeElicitationHref ? (
-                <a href={safeElicitationHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
-                  {detail.elicitationUrl}
-                </a>
-              ) : detail.elicitationUrl}
+              {hasAttempted && approval.attempted && (
+                <div className="m-approval-attempted">
+                  <div className="m-approval-attempted-title">
+                    {tr(
+                      "负责人已尝试 {count} 次排查恢复",
+                      approval.attempted.length === 1
+                        ? "Owner attempted 1 recovery step"
+                        : "Owner attempted {count} recovery steps",
+                      { count: approval.attempted.length },
+                    )}
+                  </div>
+                  <ul>
+                    {approval.attempted.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
-          )}
-          {detail.browserUrl && (
-            <div>
-              {tr("页面：", "URL: ")}
-              {safeBrowserHref ? (
-                <a href={safeBrowserHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
-                  {detail.browserUrl}
-                </a>
-              ) : detail.browserUrl}
-            </div>
-          )}
-        </div>
-      )}
-
-      {approval.attempted && approval.attempted.length > 0 && (
-        <details className="m-approval-attempted">
-          <summary>
-            {tr(
-              "负责人已尝试 {count} 次排查恢复",
-              approval.attempted.length === 1
-                ? "Owner attempted 1 recovery step"
-                : "Owner attempted {count} recovery steps",
-              { count: approval.attempted.length },
-            )}
-          </summary>
-          <ul>
-            {approval.attempted.map((step, idx) => (
-              <li key={idx}>{step}</li>
-            ))}
-          </ul>
-        </details>
-      )}
+          </details>
+        );
+      })()}
 
       {isSecretInput && (
         <div className="m-approval-secret-warn">
@@ -547,6 +584,7 @@ export function MobileApprovalDeck({
   contextTitle,
   focusedApprovalId,
   approvalTarget,
+  deckRef,
   onOpenMatter,
   onResolved,
 }: {
@@ -555,6 +593,7 @@ export function MobileApprovalDeck({
   contextTitle?: string | null;
   focusedApprovalId?: string;
   approvalTarget?: RefObject<HTMLDivElement | null>;
+  deckRef?: RefObject<HTMLDivElement | null>;
   onOpenMatter?: (taskId: string) => void;
   onResolved?: (approvalId: string) => void;
 }) {
@@ -576,11 +615,16 @@ export function MobileApprovalDeck({
 
   const currentIndex = approvals.findIndex((ap) => ap.id === current.id);
   const isTargetMatch = Boolean(focusedApprovalId && approvals.some((ap) => ap.id === focusedApprovalId));
+  const setDeckNodes = (el: HTMLDivElement | null) => {
+    if (deckRef) deckRef.current = el;
+    if (isTargetMatch && approvalTarget) approvalTarget.current = el;
+  };
 
   return (
     <div
       className="m-approval-deck"
-      ref={isTargetMatch ? approvalTarget : undefined}
+      data-stream-role="approval"
+      ref={setDeckNodes}
       data-approval-target={isTargetMatch || undefined}
     >
       {approvals.length > 1 && (

@@ -243,7 +243,8 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   // MobileMatterDetail uses the shared conversation stream auto-scroll controller
   assert.match(matterDetailSrc, /useConversationStreamScroll\(/);
   assert.match(matterDetailSrc, /resetKey:\s*`\$\{taskId\}:\$\{tab\}:\$\{isThreadReady \? "ready" : "loading"\}`/);
-  assert.match(matterDetailSrc, /ref=\{history\.setStream\}/);
+  assert.match(matterDetailSrc, /ref=\{setThreadStreamRef\}/);
+  assert.match(matterDetailSrc, /history\.setStream\(el\)/);
   assert.match(matterDetailSrc, /ref=\{threadScroll\.contentRef\}/);
   assert.match(matterDetailSrc, /onScroll=\{history\.handleScroll\}/);
   assert.match(matterDetailSrc, /threadScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
@@ -261,8 +262,30 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.doesNotMatch(matterDetailSrc, /ownerSheetOpen|更换负责伙伴/);
   assert.match(matterDetailSrc, /deleteSheetOpen/);
   assert.match(matterDetailSrc, /m-composer-state-strip/);
-  assert.match(matterDetailSrc, /m-delivery-mode-bar/);
+  assert.match(matterDetailSrc, /runningSendMode=\{isRunning && !composerStateTone \? runningSendMode : undefined\}/);
+  assert.doesNotMatch(matterDetailSrc, /runningSendModeLabel=\{RUNNING_SEND_MODE_META/, "mobile composer must keep 2-char compact mode labels");
   assert.match(matterDetailSrc, /runningSendModeToDeliveryMode/);
+  assert.match(matterDetailSrc, /<MobileUnifiedLiveBar/);
+  assert.match(matterDetailSrc, /partitionMatterWikiReceipts/);
+  assert.match(matterDetailSrc, /m-approval-sticky-bar/);
+  assert.match(matterDetailSrc, /formatApprovalDisplayTitle\(primaryApproval/, "sticky approval bar must format approval title consistently");
+  assert.match(matterDetailSrc, /approvalDeckRef\.current\?\.scrollIntoView\(\{\s*behavior:\s*"smooth",\s*block:\s*"start"\s*\}\)/);
+  assert.match(mobileCss, /\.m-composer-mode-pill\s*\{/);
+  assert.match(mobileCss, /\.m-composer-mode-pill::after\s*\{/);
+  assert.doesNotMatch(mobileCss, /\.m-delivery-mode-bar\s*\{/, "retired delivery-mode-bar CSS must be cleaned up");
+  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*>\s*strong\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*>\s*time\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(mobileCss, /\.m-exec-plan-rail\s*\{/);
+  assert.match(mobileCss, /\.m-cross-engine-step\s*\{/);
+  assert.match(mobileCss, /\.m-approval-details-fold\s*\{/);
+  assert.match(mobileCss, /\.m-approval-sticky-bar\s*\{/);
+  const threadExtrasSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileThreadExtras.tsx"), "utf8");
+  assert.match(threadExtrasSrc, /createWikiDiffLoader\(/, "mobile wiki diff sheet must reuse shared createWikiDiffLoader");
+  assert.match(threadExtrasSrc, /buildWikiDiffCacheKey\(/, "mobile wiki diff cache must key by project + path + revision ranges");
+  assert.match(threadExtrasSrc, /buildWikiReceiptIdentityKey\(/, "mobile scoped rollback must bind to receipt identity key");
+  assert.match(threadExtrasSrc, /isMatchingPendingRollbackConflict\(/, "mobile rollback conflict confirmation must validate receipt identity");
+  assert.doesNotMatch(threadExtrasSrc, /useEffect\([\s\S]*?\[[^\]]*\bdiffBy(?:Path|Key)\b/, "diff state must never appear in diff-loading useEffect deps");
+  assert.doesNotMatch(threadExtrasSrc, /subtitle=\{tr\("v\{seq\} · \{time\}",\s*"v\{seq\} · \{time\}",\s*\{\s*seq:\s*primary\.lastSeq/, "multi-file diff sheet subtitle must follow activeFile rather than fixed primary.lastSeq");
   assert.match(matterDetailSrc, /\{tab === "thread" && \(\s*(?:<>|<div[^>]*inert=\{anySheetOpen\}[^>]*>)[\s\S]*<MobileComposer/);
 
   // P2-3 & P2-7: New-task draft slot normalization & unread partner indicator

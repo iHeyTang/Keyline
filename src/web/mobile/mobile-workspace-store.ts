@@ -865,6 +865,31 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return res;
   }, [showToast, tr]);
 
+  const rollbackMatterWikiRevisions = useCallback(async (params: {
+    projectId: string;
+    matterId: string;
+    seqs: number[];
+    expectedCurrentSeqs?: Record<string, number>;
+    force?: boolean;
+  }) => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      ok: boolean;
+      conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+      rolledBackPaths: string[];
+      skippedAssetPaths: string[];
+    }>("project_wiki_rollback_revisions", {
+      projectId: params.projectId,
+      matterId: params.matterId,
+      seqs: params.seqs,
+      ...(params.expectedCurrentSeqs ? { expectedCurrentSeqs: params.expectedCurrentSeqs } : {}),
+      force: Boolean(params.force),
+    });
+    if (res?.ok) {
+      showToast(tr("已撤销本次资料库改动", "Library changes reverted"), "ok");
+    }
+    return res;
+  }, [showToast, tr]);
+
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
       taskId, disposition, source: "mobile",
@@ -1218,6 +1243,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     fetchMatterReceipts,
     fetchWikiDiff,
     rollbackMatterWiki,
+    rollbackMatterWikiRevisions,
     setMatterDisposition,
     requestIndependentVerify,
     handleReviewAction,
