@@ -626,13 +626,16 @@ export function ComposerRuntimePicker({
           )}
 
           <div className="pp-runtime-popover-foot">
-            <span className="pp-safety-popover-note">
-              {resolved.isOverridden
+            <span
+              className="pp-safety-popover-note"
+              title={resolved.isOverridden
                 ? tr("仅对{scopeLabel}生效 · 后续轮次将沿用本次选择", "Applies to {scopeLabel} and its upcoming turns", { scopeLabel: resolvedScopeLabel })
                 : tr("当前{inherited} · 切换仅对{scopeLabel}生效", "Using {inherited} · changes apply to {scopeLabel}", {
                     inherited: inheritedLabel,
                     scopeLabel: resolvedScopeLabel,
                   })}
+            >
+              {tr("仅对{scopeLabel}生效", "Applies to {scopeLabel} only", { scopeLabel: resolvedScopeLabel })}
             </span>
             {onOpenRuntimeSettings && (
               <button

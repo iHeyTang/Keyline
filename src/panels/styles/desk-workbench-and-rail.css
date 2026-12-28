@@ -2273,6 +2273,13 @@
   gap: 8px;
 }
 
+.pp-runtime-popover-foot .pp-safety-popover-note {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pp-runtime-recent-section {
   padding-top: 6px;
   padding-bottom: 6px;
