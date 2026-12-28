@@ -1006,8 +1006,6 @@ export function classifyMatterTimelineItem(
       const toProvId = asTrimmedString(ev.metadata?.relayToProviderId);
       const toModel = asTrimmedString(ev.metadata?.relayToModel);
       const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
-      const rawContextMode = asTrimmedString(ev.metadata?.contextMode);
-      const isCleanContext = rawContextMode === "clean" || ev.metadata?.freshContext === true;
       const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
         if (!provId) return undefined;
         const prov = ctx.providersById?.get(provId);
@@ -1039,33 +1037,20 @@ export function classifyMatterTimelineItem(
       let tone: SystemNoticeTone = "muted";
       if (isCrossEngine) {
         icon = "switch";
-        tone = isReturn ? "ready" : "accent";
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
         if (isReturn) {
-          label = fromEngine && toEngine
-            ? tr("{from} → {to} · 已续接原会话", "{from} → {to} · Resumed original session", { from: fromEngine, to: toEngine })
+          label = fromEngine && toEngine && !sameEngineBase
+            ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
             : toEngine
-              ? tr("已切回 {to} · 已续接原会话", "Returned to {to} · Resumed original session", { to: toEngine })
-              : tr("已切回原引擎 · 已续接原会话", "Returned to original engine · Resumed session");
+              ? tr("已切回 {to}", "Returned to {to}", { to: toEngine })
+              : tr("已切回原引擎", "Returned to original engine");
         } else {
-          const contextTag = isCleanContext
-            ? tr("干净上下文", "Clean context")
-            : tr("延续上下文", "Continue context");
-          const preserveTag = returnToProvId
-            ? tr("原会话保留中（完成后自动切回）", "Original session preserved (auto-returns)")
-            : fromEngine
-              ? tr("原 {from} 会话保留中", "{from} session preserved", { from: fromEngine })
-              : tr("原会话保留中", "Original session preserved");
-          label = fromEngine && toEngine
-            ? `${fromEngine} → ${toEngine} · ${contextTag} · ${preserveTag}`
+          label = fromEngine && toEngine && !sameEngineBase
+            ? `${fromEngine} → ${toEngine}`
             : toEngine
-              ? tr("已切至 {to} · {context} · {preserve}", "Switched to {to} · {context} · {preserve}", {
-                  to: toEngine,
-                  context: contextTag,
-                  preserve: preserveTag,
-                })
-              : (isCleanContext
-                ? tr("已切入干净上下文处理", "Running in clean context")
-                : tr("已发起跨引擎接力", "Dispatched cross-engine handoff"));
+              ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+              : tr("已转交处理", "Handed off");
         }
       } else {
         label = from && to && ev.fromAgentId !== ev.toAgentId
@@ -1133,8 +1118,6 @@ export function classifyMatterTimelineItem(
       const toProvId = asTrimmedString(ev.metadata?.relayToProviderId) ?? asTrimmedString(ev.metadata?.reviewerProviderId);
       const toModel = asTrimmedString(ev.metadata?.relayToModel);
       const returnToProvId = asTrimmedString(ev.metadata?.returnToProviderId);
-      const rawContextMode = asTrimmedString(ev.metadata?.contextMode);
-      const isCleanContext = rawContextMode === "clean" || ev.metadata?.freshContext === true;
       const resolveEngineLabel = (provId?: string, model?: string): string | undefined => {
         if (!provId) return undefined;
         const prov = ctx.providersById?.get(provId);
@@ -1163,26 +1146,13 @@ export function classifyMatterTimelineItem(
       let tone: SystemNoticeTone = "muted";
       if (isCrossEngine) {
         icon = "switch";
-        tone = "accent";
-        const contextTag = isCleanContext
-          ? tr("干净上下文", "Clean context")
-          : tr("延续上下文", "Continue context");
-        const preserveTag = returnToProvId
-          ? tr("原会话保留中（完成后自动切回）", "Original session preserved (auto-returns)")
-          : fromEngine
-            ? tr("原 {from} 会话保留中", "{from} session preserved", { from: fromEngine })
-            : tr("原会话保留中", "Original session preserved");
-        label = fromEngine && toEngine
-          ? `${fromEngine} → ${toEngine} · ${contextTag} · ${preserveTag}`
+        tone = "muted";
+        const sameEngineBase = Boolean(fromProvId && toProvId && fromProvId === toProvId);
+        label = fromEngine && toEngine && !sameEngineBase
+          ? `${fromEngine} → ${toEngine}`
           : toEngine
-            ? tr("已切至 {to} · {context} · {preserve}", "Switched to {to} · {context} · {preserve}", {
-                to: toEngine,
-                context: contextTag,
-                preserve: preserveTag,
-              })
-            : (isCleanContext
-              ? tr("已切入干净上下文处理", "Running in clean context")
-              : tr("已发起跨引擎接力", "Dispatched cross-engine handoff"));
+            ? tr("已交由 {to} 处理", "Handed off to {to}", { to: toEngine })
+            : tr("已转交处理", "Handed off");
       } else {
         label = tr("{from} 邀请 {to} 处理", "{from} invited {to} to handle", { from, to });
       }

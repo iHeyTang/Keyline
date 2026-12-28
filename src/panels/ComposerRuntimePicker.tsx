@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProfile,
-  MatterEngineSessionSummary,
   ReasoningEffortLevel,
   RuntimeProviderRecord,
   TaskProject,
@@ -48,8 +47,6 @@ export interface ComposerRuntimePickerProps {
   onChange: (next: RuntimeSelectionValue) => void;
   onResetToDefault?: () => void;
   onOpenRuntimeSettings?: () => void;
-  /** Active preserved per-engine sessions in the current Matter (shows warm-session dots & cache reassurance). */
-  engineSessions?: readonly MatterEngineSessionSummary[];
 }
 
 export type RuntimeSelectionPickerProps = ComposerRuntimePickerProps;
@@ -136,7 +133,6 @@ export function ComposerRuntimePicker({
   onChange,
   onResetToDefault,
   onOpenRuntimeSettings,
-  engineSessions,
 }: ComposerRuntimePickerProps) {
   const { tr, locale } = useI18n();
   const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
@@ -341,36 +337,6 @@ export function ComposerRuntimePicker({
     () => new Map(externalProviders.map((p) => [p.id, p])),
     [externalProviders],
   );
-  const preservedSessionByEngineKey = useMemo(() => {
-    const map = new Map<string, { turnCount: number; updatedAt: number; provider: RuntimeProviderRecord }>();
-    if (!engineSessions?.length) return map;
-    for (const session of engineSessions) {
-      const prov = providerById.get(session.runtimeProviderId);
-      if (!prov) continue;
-      const key = runtimeEngineKey(prov);
-      const prev = map.get(key);
-      if (!prev || session.updatedAt > prev.updatedAt) {
-        map.set(key, {
-          turnCount: Math.max(prev?.turnCount ?? 0, session.turnCount ?? 0),
-          updatedAt: session.updatedAt,
-          provider: prov,
-        });
-      }
-    }
-    return map;
-  }, [engineSessions, providerById]);
-
-  const activeEngineKey = activeProvider ? runtimeEngineKey(activeProvider) : undefined;
-  const activePreservedSession = activeEngineKey ? preservedSessionByEngineKey.get(activeEngineKey) : undefined;
-  const latestOtherPreservedSession = useMemo(() => {
-    let best: { turnCount: number; updatedAt: number; provider: RuntimeProviderRecord } | undefined;
-    for (const [key, entry] of preservedSessionByEngineKey.entries()) {
-      if (activeEngineKey && key === activeEngineKey) continue;
-      if (!best || entry.updatedAt > best.updatedAt) best = entry;
-    }
-    return best;
-  }, [preservedSessionByEngineKey, activeEngineKey]);
-
   const validRecentSelections = useMemo(
     () => recentSelections
       .map((item) => ({ item, provider: providerById.get(item.providerId) }))
@@ -477,15 +443,7 @@ export function ComposerRuntimePicker({
           )}
 
           <div className="pp-runtime-popover-section">
-            <div className="pp-runtime-section-head">
-              <span className="pp-runtime-section-label">{tr("引擎", "Engine")}</span>
-              {preservedSessionByEngineKey.size > 0 && (
-                <span className="pp-runtime-session-legend" title={tr("绿点表示该引擎在本任务中已有保留会话与缓存，切回即可续接", "Green dot marks engines with a preserved session & cache in this task")}>
-                  <span className="pp-runtime-session-dot" aria-hidden="true" />
-                  <span>{tr("会话保留", "Session saved")}</span>
-                </span>
-              )}
-            </div>
+            <div className="pp-runtime-section-label">{tr("引擎", "Engine")}</div>
             <div className="pp-runtime-engine-grid" role="listbox" aria-label={tr("选择执行引擎", "Choose runtime engine")}>
               {visibleGroups.map((group) => {
                 const prov = group.primary;
@@ -495,12 +453,6 @@ export function ComposerRuntimePicker({
                     || runtimeEngineKey(prov) === runtimeEngineKey(activeProvider)),
                 );
                 const ready = group.slots.some(isRuntimeProviderReady);
-                const preserved = preservedSessionByEngineKey.get(group.key);
-                const preservedTitle = preserved
-                  ? (preserved.turnCount > 0
-                    ? tr("已保留 {n} 轮会话 · 切回自动续接缓存", "{n} turns preserved · resumes cached session", { n: preserved.turnCount })
-                    : tr("已保留会话 · 切回自动续接缓存", "Session preserved · resumes cache"))
-                  : undefined;
                 return (
                   <button
                     key={group.key}
@@ -510,14 +462,10 @@ export function ComposerRuntimePicker({
                     className="pp-runtime-engine-pill"
                     data-selected={isSelected || undefined}
                     data-unavailable={!ready || undefined}
-                    title={preservedTitle}
                     onClick={() => handleSelectEngine(prov)}
                   >
                     <RuntimeEngineIcon provider={prov} size={13} monochrome={!isSelected} />
                     <span className="pp-runtime-engine-pill-name">{compactEngineName(prov)}</span>
-                    {preserved && (
-                      <span className="pp-runtime-session-dot" aria-label={tr("已保留会话", "Session preserved")} />
-                    )}
                   </button>
                 );
               })}
@@ -679,25 +627,12 @@ export function ComposerRuntimePicker({
 
           <div className="pp-runtime-popover-foot">
             <span className="pp-safety-popover-note">
-              {latestOtherPreservedSession && !activePreservedSession
-                ? tr("原 {from} 会话保留中 · 切回不丢缓存", "{from}'s session stays preserved · switch back without losing cache", {
-                    from: compactEngineName(latestOtherPreservedSession.provider),
-                  })
-                : activePreservedSession
-                  ? (activePreservedSession.turnCount > 0
-                    ? tr("已保留 {n} 轮会话 · 发送即续接缓存{other}", "{n} turns preserved · resumes cached session{other}", {
-                        n: activePreservedSession.turnCount,
-                        other: latestOtherPreservedSession
-                          ? tr("（{name} 会话同步保留）", " ({name} also preserved)", { name: compactEngineName(latestOtherPreservedSession.provider) })
-                          : "",
-                      })
-                    : tr("已保留会话 · 发送即续接缓存", "Session preserved · resumes cache on next turn"))
-                  : resolved.isOverridden
-                    ? tr("仅对{scopeLabel}生效 · 后续轮次将沿用本次选择", "Applies to {scopeLabel} and its upcoming turns", { scopeLabel: resolvedScopeLabel })
-                    : tr("当前{inherited} · 切换仅对{scopeLabel}生效", "Using {inherited} · changes apply to {scopeLabel}", {
-                        inherited: inheritedLabel,
-                        scopeLabel: resolvedScopeLabel,
-                      })}
+              {resolved.isOverridden
+                ? tr("仅对{scopeLabel}生效 · 后续轮次将沿用本次选择", "Applies to {scopeLabel} and its upcoming turns", { scopeLabel: resolvedScopeLabel })
+                : tr("当前{inherited} · 切换仅对{scopeLabel}生效", "Using {inherited} · changes apply to {scopeLabel}", {
+                    inherited: inheritedLabel,
+                    scopeLabel: resolvedScopeLabel,
+                  })}
             </span>
             {onOpenRuntimeSettings && (
               <button
