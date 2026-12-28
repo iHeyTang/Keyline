@@ -197,13 +197,16 @@ export function PartnerMemoryPanel({
     }
   };
 
-  const filterTabs: readonly (readonly [KindFilter, string, number])[] = [
-    ["all", tr("全部", "All"), counts.all],
+  const activeKindTabs: readonly (readonly [KindFilter, string, number])[] = [
     ...(counts.preference > 0 ? [["preference", getMemoryKindLabel("preference"), counts.preference] as const] : []),
     ...(counts.rule > 0 ? [["rule", getMemoryKindLabel("rule"), counts.rule] as const] : []),
     ...(counts.fact > 0 ? [["fact", getMemoryKindLabel("fact"), counts.fact] as const] : []),
     ...(counts.constraint > 0 ? [["constraint", getMemoryKindLabel("constraint"), counts.constraint] as const] : []),
     ...(counts.other > 0 ? [["other", tr("其他", "Other"), counts.other] as const] : []),
+  ];
+  const filterTabs: readonly (readonly [KindFilter, string, number])[] = [
+    ["all", tr("全部", "All"), counts.all],
+    ...(activeKindTabs.length > 1 ? activeKindTabs : []),
   ];
 
   return (
