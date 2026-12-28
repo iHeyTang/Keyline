@@ -461,13 +461,19 @@
 }
 
 /* Keep the original borderless header style: scale up the speaker mark, add top breathing room,
-   and subtly indent the body rail beneath the hanging avatar line */
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
+   and subtly indent the body rail beneath the hanging avatar line.
+   Match `.pp-assistant-msg` as a descendant of `.pp-task-thread-inner` so turns wrapped with
+   an engine-switch divider (`.pp-thread-turn-group`) or share-select frame keep identical layout. */
+.pp-thread-turn-group {
+  min-width: 0;
+}
+
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) {
   --pp-turn-body-indent: 20px;
   gap: 10px;
 }
 
-.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) {
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) {
   --pp-turn-body-indent: 14px;
 }
 
@@ -475,26 +481,27 @@
   margin-top: 18px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) > :not(.pp-assistant-header):not(.pp-trace-with-header) {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > :not(.pp-assistant-header):not(.pp-trace-with-header) {
   margin-inline-start: var(--pp-turn-body-indent);
   max-width: calc(100% - var(--pp-turn-body-indent));
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header {
   gap: 10px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-trace-with-header > .pp-trace-rail {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header > .pp-trace-rail {
   margin: 0 0 2px 19px;
   padding: 2px 0 2px 16px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-assistant-header,
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) > .pp-trace-with-header > .pp-assistant-header {
   gap: 10px;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar,
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar[data-live="true"],
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar,
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-header > .pp-mofli-avatar[data-live="true"],
 .pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-turn-avatar-wrap .pp-mofli-avatar {
   width: 40px;
   height: 40px;
@@ -506,13 +513,13 @@
   overflow: visible;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-assistant-name {
   font-size: 15px;
   font-weight: var(--keyline-font-weight-semibold);
   letter-spacing: -0.01em;
 }
 
-.pp-task-thread-inner > .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
+.pp-task-thread-inner .pp-assistant-msg:not([data-turn-segment="true"]) .pp-handoff-kind-pill {
   flex: none;
   padding: 3px 9px;
   border-radius: 6px;

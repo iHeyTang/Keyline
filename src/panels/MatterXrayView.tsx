@@ -4911,7 +4911,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
 
               return wrapShareSelectable(
-                <div key={ev.id}>
+                <div key={ev.id} className="pp-thread-turn-group">
                   {followupSwitch && (
                     <EngineSwitchDivider
                       fromProvider={followupSwitch.fromProvider}
@@ -5296,7 +5296,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               </>
             );
             return wrapShareSelectable(
-              <div key={ev.id}>
+              <div key={ev.id} className="pp-thread-turn-group">
                 {actorSwitch && (
                   <EngineSwitchDivider
                     fromProvider={actorSwitch.fromProvider}
