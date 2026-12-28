@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { resolveTaskProjectCandidates } from "./engine-helpers.ts";
@@ -514,7 +514,7 @@ test("SQL null-safety for mutating subtasks, parallel read-only session isolatio
       const runnable = engine.orchestrator.selectRunnableTasks();
       const runnableIds = new Set(runnable.map((r) => r.task.id));
       assert.equal(runnableIds.has(roSameAgent.id), false, "readonly subtask for same agent must wait while mutating subtask with NULL safety mode runs");
-      assert.equal(runnableIds.has(matter2.task.id), false, "global directory write lock must block mutating Matter 2 sharing same project defaultCwd");
+      assert.equal(runnableIds.has(matter2.task.id), true, "distinct Matter 2 in the same Space must run concurrently without cross-Matter directory blocking");
       assert.equal(runnableIds.has(roOtherAgent.id), true, "readonly subtask for another agent may still run concurrently");
     } finally {
       rmSync(sharedRepoDir, { recursive: true, force: true });
@@ -1600,97 +1600,43 @@ test("Fix 8: $skill matches unspaced Chinese prompts, blocks untrusted external 
   }
 });
 
-test("directory write lock excludes unbound scheduled patrols & isolated worktrees, and surfaces workspaceLockBlocker without fake switching", () => {
+test("distinct Matters in the same Space run concurrently without directory interception, and prioritize never sticks in fake switching", () => {
   const { store, cleanup } = makeTempStore();
   const engine = new AgentEngine(store, async () => ({}), () => {});
   const sharedParentDir = mkdtempSync(join(tmpdir(), "keyline-space-parent-"));
   const gitRepoDir = mkdtempSync(join(tmpdir(), "keyline-space-git-"));
-  const isolatedWorkDir = mkdtempSync(join(tmpdir(), "keyline-isolated-run-"));
   try {
     mkdirSync(join(gitRepoDir, ".git"), { recursive: true });
-    const org = engine.handle("organization_upsert", { name: "锁粒度回归组织", mission: "测试目录锁与切换态" });
+    const org = engine.handle("organization_upsert", { name: "并发空间回归组织", mission: "测试同空间并发与防假切换" });
     const partner = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", description: "主力伙伴" });
 
-    // 1. Space bound to a non-git parent directory: an unbound scheduled patrol running in this Space
-    //    must NOT block interactive Matters in the same Space.
+    // 1. Multiple interactive Matters & scheduled patrols in the SAME Space (non-git parent dir)
+    //    must run concurrently without cross-Matter directory blocking.
     const parentSpace = engine.handle("project_upsert", {
       orgId: org.id,
       name: "superun",
       defaultCwd: sharedParentDir,
     });
-    const patrolRoot = store.background.createTask({
+    const matterA = engine.handle("matter_create", {
       orgId: org.id,
       projectId: parentSpace.id,
-      assigneeAgentId: partner.id,
-      requestId: "schedule:patrol-1:1700000000000",
-      title: "superun 每日双站会话巡检与问题归档",
-      text: "执行巡检",
-      channelId: DEFAULT_CHANNEL_ID,
-      workspaceMode: "isolated_dir",
-      executionSafetyMode: "auto_approve",
-    }, Date.now(), { id: "patrol-1", at: Date.now() });
-    const patrolRootRun = store.begin({
-      requestId: "run-patrol-root",
-      text: "执行巡检",
-      channelId: DEFAULT_CHANNEL_ID,
-      agentId: partner.id,
-    }, "执行巡检", patrolRoot.id);
-    store.finish(patrolRootRun.id, "completed");
-
-    const patrolWake = store.createBackgroundTask({
-      orgId: org.id,
-      projectId: parentSpace.id,
-      assigneeAgentId: partner.id,
-      requestId: "async-wakeup:aw_1:1",
-      title: "监听超时唤醒：superun 每日双站会话巡检与问题归档",
-      text: "巡检唤醒",
-      channelId: DEFAULT_CHANNEL_ID,
-      parentTaskId: patrolRoot.id,
-      rootTaskId: patrolRoot.id,
-      taskKind: "followup",
-      workspaceMode: "isolated_dir",
-      executionSafetyMode: "auto_approve",
-    });
-    const patrolWakeRun = store.begin({
-      requestId: "run-patrol-wake",
-      text: "巡检唤醒",
-      channelId: DEFAULT_CHANNEL_ID,
-      agentId: partner.id,
-    }, "巡检唤醒", patrolWake.id);
-    store.setRunWorkspacePath(patrolWakeRun.id, sharedParentDir);
-
-    const interactiveMatter = engine.handle("matter_create", {
-      orgId: org.id,
-      projectId: parentSpace.id,
-      title: "推送 MR !2792",
-      text: "请推送提交到 MR !2792",
+      title: "superun移动端滚动优化",
+      text: "推送 MR !2792",
       ownerAgentId: partner.id,
     });
-    const runnableWithPatrol = engine.orchestrator.selectRunnableTasks();
-    assert.equal(
-      runnableWithPatrol.some((r) => r.task.id === interactiveMatter.task.id),
-      true,
-      "unbound scheduled patrol must NOT hold a Space-wide directory lock blocking interactive conversations",
-    );
-    store.finish(patrolWakeRun.id, "completed");
-
-    // 2. Two interactive Matters on the SAME non-git parentSpace DO serialize cleanly,
-    //    AND Matter B exposes workspaceLockBlocker + never gets stuck in fake `switching: true`!
-    const matterA = interactiveMatter;
     const matterB = engine.handle("matter_create", {
       orgId: org.id,
       projectId: parentSpace.id,
-      title: "另一条同目录代码任务",
-      text: "修改公共模块",
+      title: "实录对话流卡片讨论",
+      text: "讨论实录页面卡片设计",
       ownerAgentId: partner.id,
     });
-    // Complete Matter B's root so we can test a queued followup + matter_prioritize_followup
     const bRootRun = store.begin({
       requestId: "run-b-root",
-      text: "修改公共模块",
+      text: "讨论实录页面卡片设计",
       channelId: matterB.task.channelId,
       agentId: partner.id,
-    }, "修改公共模块", matterB.task.id);
+    }, "讨论实录页面卡片设计", matterB.task.id);
     store.finish(bRootRun.id, "completed");
 
     // Matter A is actively running directly in sharedParentDir
@@ -1702,85 +1648,53 @@ test("directory write lock excludes unbound scheduled patrols & isolated worktre
     }, "推送 MR !2792", matterA.task.id);
     store.setRunWorkspacePath(aRun.id, sharedParentDir);
 
-    // Queue a followup on Matter B while Matter A holds the shared non-git dir lock
+    // Follow-up on Matter B in the SAME Space must be immediately runnable (never blocked by Matter A!)
     engine.handle("matter_instruct", {
       taskId: matterB.task.id,
-      instruction: "继续补推代码",
+      instruction: "把整个对话流包装成一个大卡片，是不是有点重了？",
       deliveryMode: "queue",
     });
     const bFollowup = store.background.listFollowupsForMatter(matterB.task.id).at(-1);
     assert.ok(bFollowup);
     assert.equal(
       engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === bFollowup.id),
-      false,
-      "interactive Matter B must wait while interactive Matter A mutates the same non-git directory",
-    );
-
-    const blockedXray = engine.handle("matter_xray", { taskId: matterB.task.id });
-    assert.equal(blockedXray.workspaceLockBlocker?.rootTaskId, matterA.task.id);
-    assert.equal(blockedXray.workspaceLockBlocker?.title, "推送 MR !2792");
-    assert.equal(blockedXray.workspaceLockBlocker?.workspacePath, resolve(sharedParentDir));
-
-    // Clicking prioritize ("直接发送") while blocked externally MUST NOT leave switching=true stuck!
-    const prioritizedBlockedXray = engine.handle("matter_prioritize_followup", { taskId: bFollowup.id });
-    const prioritizedEv = prioritizedBlockedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
-    assert.equal(prioritizedEv?.metadata?.switching, undefined, "externally locked followup must NEVER be marked switching=true");
-    assert.equal(prioritizedBlockedXray.workspaceLockBlocker?.rootTaskId, matterA.task.id);
-    assert.match(prioritizedBlockedXray.matter.bossSummary ?? "", /推送 MR !2792/);
-
-    const blockedNav = engine.handle("matter_navigation", { taskId: matterB.task.id });
-    const navEv = blockedNav.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
-    assert.equal(navEv?.metadata?.switching, undefined, "matter_navigation must also not mark externally locked followup as switching");
-
-    // 3. When Matter A's run actually executes in a separate isolated directory (e.g. snapshot/worktree),
-    //    Matter B is immediately unblocked!
-    store.setRunWorkspacePath(aRun.id, isolatedWorkDir);
-    assert.equal(
-      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === bFollowup.id),
       true,
-      "running task in a distinct isolated directory must not block project.defaultCwd",
+      "interactive Matter B in the same Space must run concurrently with Matter A",
     );
-    const unblockedXray = engine.handle("matter_xray", { taskId: matterB.task.id });
-    assert.equal(unblockedXray.workspaceLockBlocker, undefined);
+
+    // Meanwhile, a follow-up inside the SAME running Matter A MUST remain serialized behind Matter A
+    engine.handle("matter_instruct", {
+      taskId: matterA.task.id,
+      instruction: "同对话补充说明",
+      deliveryMode: "queue",
+    });
+    const aFollowup = store.background.listFollowupsForMatter(matterA.task.id).at(-1);
+    assert.ok(aFollowup);
+    assert.equal(
+      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === aFollowup.id),
+      false,
+      "same-Matter follow-up must still wait for Matter A's active turn",
+    );
     store.finish(aRun.id, "completed");
 
-    // 4. Two interactive Matters in a Git repository under isolated_dir run concurrently
-    //    (each gets its own detached worktree in prepareExecutionWorkspace).
-    const gitSpace = engine.handle("project_upsert", {
+    // 2. If a queued follow-up is blocked with NO active local lead turn in flight (e.g. unmet dependency),
+    //    calling matter_prioritize_followup must NEVER leave switching=true stuck in xray or navigation!
+    const depBlocker = engine.handle("matter_create", {
       orgId: org.id,
-      name: "KeylineRepo",
-      defaultCwd: gitRepoDir,
-    });
-    const gitM1 = engine.handle("matter_create", {
-      orgId: org.id,
-      projectId: gitSpace.id,
-      title: "Git 任务 1",
-      text: "修改文件 A",
+      title: "前置依赖任务",
+      text: "先完成前置步骤",
       ownerAgentId: partner.id,
     });
-    const gitM2 = engine.handle("matter_create", {
-      orgId: org.id,
-      projectId: gitSpace.id,
-      title: "Git 任务 2",
-      text: "修改文件 B",
-      ownerAgentId: partner.id,
-    });
-    const gitRun1 = store.begin({
-      requestId: "run-git-1",
-      text: "修改文件 A",
-      channelId: gitM1.task.channelId,
-      agentId: partner.id,
-    }, "修改文件 A", gitM1.task.id);
-    assert.equal(
-      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === gitM2.task.id),
-      true,
-      "Git repository Matters under isolated_dir must run in parallel using separate worktrees",
-    );
-    store.finish(gitRun1.id, "completed");
+    store.workspace.addDependency(bFollowup.id, depBlocker.task.id);
+    const prioritizedXray = engine.handle("matter_prioritize_followup", { taskId: bFollowup.id });
+    const prioritizedEv = prioritizedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
+    assert.equal(prioritizedEv?.metadata?.switching, undefined, "idle Matter's queued followup must never stick in switching=true");
+    const nav = engine.handle("matter_navigation", { taskId: matterB.task.id });
+    const navEv = nav.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
+    assert.equal(navEv?.metadata?.switching, undefined, "matter_navigation must also not show switching=true when no local turn is running");
   } finally {
     rmSync(sharedParentDir, { recursive: true, force: true });
     rmSync(gitRepoDir, { recursive: true, force: true });
-    rmSync(isolatedWorkDir, { recursive: true, force: true });
     engine.close();
     cleanup();
   }

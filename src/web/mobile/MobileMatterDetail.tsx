@@ -1100,10 +1100,7 @@ export function MobileMatterThread({
             const authorName = sender?.name ?? owner?.name ?? tr("数字伙伴", "Partner");
             const followupStatus = resolveFollowupTimelineStatus(item);
             const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
-            const followupBlocker = followupStatus === "queued" ? xray?.workspaceLockBlocker : undefined;
-            const isFollowupSwitching = followupStatus === "queued"
-              && !followupBlocker
-              && isSwitchingFollowupTimelineItem(item);
+            const isFollowupSwitching = followupStatus === "queued" && isSwitchingFollowupTimelineItem(item);
             const isFollowupInterrupted = followupStatus === "interrupted";
             const isFollowupStopped = followupStatus === "stopped";
             const isFollowupFailed = followupStatus === "failed";
@@ -1122,10 +1119,8 @@ export function MobileMatterThread({
             const entryDocs = entryDocsById?.get(entry.id);
             const followupPill = isFollowupSwitching
               ? { label: tr("切换中", "Switching"), tone: "is-accent" }
-              : followupBlocker
-                ? { label: tr("等待目录", "Waiting for dir"), tone: "is-warn" }
-                : followupStatus === "queued"
-                  ? { label: tr("排队中", "Queued"), tone: "is-muted" }
+              : followupStatus === "queued"
+                ? { label: tr("排队中", "Queued"), tone: "is-muted" }
                 : followupStatus === "running" && !followupRun
                   ? { label: tr("执行中", "Running"), tone: "is-accent" }
                   : isFollowupInterrupted && followupBody
@@ -1193,15 +1188,9 @@ export function MobileMatterThread({
                     <span>
                       {isFollowupSwitching
                         ? tr("正在切入你的最新消息…", "Switching to your latest message…")
-                        : followupBlocker
-                          ? tr(
-                              "等待同目录任务「{title}」释放目录后自动继续…",
-                              "Waiting for \"{title}\" to finish using this directory…",
-                              { title: followupBlocker.title },
-                            )
-                          : followupStatus === "queued"
-                            ? tr("排队等待开始处理…", "Queued to start…")
-                            : tr("正在处理中…", "Processing…")}
+                        : followupStatus === "queued"
+                          ? tr("排队等待开始处理…", "Queued to start…")
+                          : tr("正在处理中…", "Processing…")}
                     </span>
                   </div>
                 ) : showFollowupRecovery ? (
@@ -2925,7 +2914,7 @@ export function MobileMatterDetail({
                 agentsById={store.agentsById}
                 workstationOnline={store.workstationOnline}
                 busyTaskId={busyFollowupId}
-                onPrioritize={xray?.workspaceLockBlocker && !xray.hasActiveLeadTurn ? undefined : handlePrioritizeFollowup}
+                onPrioritize={handlePrioritizeFollowup}
                 onEditItem={handleEditQueuedFollowup}
                 onCancel={handleCancelFollowup}
                 onDownloadArtifact={(art) => {
