@@ -249,8 +249,9 @@ export function InboxView({
   }, [filter, pendingItems]);
 
   const tabItems = useMemo(() => {
-    if (filter === "history") return allItems.filter((i) => i.status === "resolved");
-    return allItems.filter((i) => i.status === "pending");
+    const visible = allItems.filter((i) => i.kind !== "plan_review");
+    if (filter === "history") return visible.filter((i) => i.status === "resolved");
+    return visible.filter((i) => i.status === "pending");
   }, [allItems, filter]);
 
   const filteredItems = useMemo(() => {
@@ -742,7 +743,7 @@ export function InboxView({
                   {searchQuery.trim()
                     ? t("换个关键词试试，或清空搜索条件。", "Try a different keyword or clear the search filter.")
                     : filter === "history"
-                      ? t("已拍板、已审阅或已验收的事项会归档在这里。", "Decided, reviewed, and accepted Matters are archived here.")
+                      ? t("已拍板或已验收的事项会归档在这里。", "Decided and accepted Matters are archived here.")
                       : t("伙伴完成交付或需要你确认时，会自动出现在这里。", "When Partners finish deliverables or need your confirmation, they will appear here automatically.")}
                 </p>
               </div>

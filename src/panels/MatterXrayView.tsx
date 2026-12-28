@@ -107,7 +107,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider, type MatterNewTaskPrefill } from "./AgentSnippetCard";
 import { buildMatterPartnerSummonDraft } from "./matter-partner-summon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
-import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
+import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard } from "./DocumentSidebar";
 import {
   ConversationSidebar,
   ConversationSidebarDrawer,
@@ -3292,19 +3292,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   const renderInlineMatterDocs = (docs: readonly MatterDocument[] | undefined) => {
     if (!docs?.length) return null;
     return (
-      <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的计划与文档", "Plans and documents from this turn")}>
+      <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的文档", "Documents from this turn")}>
         {docs.map((doc) => {
           const isDocActive = embedded
             ? (docSidebarOpen && activeDocId === doc.id)
             : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && resolvedSidebarActiveDocId === doc.id);
-          return doc.kind === "plan" ? (
-            <InlinePlanSidebarButton
-              key={doc.id}
-              doc={doc}
-              active={isDocActive}
-              onOpen={openMatterDoc}
-            />
-          ) : (
+          return (
             <InlineDocAttachmentCard
               key={doc.id}
               doc={doc}
@@ -3361,17 +3354,18 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const activeOwnerScene: PartnerCompanionScene = matter.matterPhase === "needs_boss"
     ? "waiting"
-    : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
-      ? "thinking"
-      : matter.matterPhase === "finalizing"
-        ? "responding"
-        : matter.matterPhase === "running" || matter.matterPhase === "recovering"
-          ? "tooling"
-          : isRootFailed
-            ? "failed"
-            : isRootStopped || isRootInterrupted
-              ? "interrupted"
-              : "idle";
+    : matter.matterPhase === "finalizing"
+      ? "responding"
+      : matter.matterPhase === "running"
+        || matter.matterPhase === "planning"
+        || matter.matterPhase === "triaged"
+        || matter.matterPhase === "recovering"
+        ? "tooling"
+        : isRootFailed
+          ? "failed"
+          : isRootStopped || isRootInterrupted
+            ? "interrupted"
+            : "idle";
 
   const rootReportScene: PartnerCompanionScene = isRootFailed
     ? "failed"

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type {
   MatterDocument,
-  MatterDocumentStatus,
   StagedActionType,
 } from "../../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
@@ -18,29 +17,16 @@ export interface MobileDocStatusMeta {
 /**
  * Mirrors desktop `getVisibleDocStatusMeta` in `DocumentSidebar.tsx` without importing
  * Tauri-bound modules into the web mobile bundle.
- * Approval statuses only apply to Plan documents; reading docs never show "待批准".
+ * Only archived documents surface an explicit status pill; no approval workflow statuses are shown.
  */
 export function getMobileDocStatusMeta(
   doc: Pick<MatterDocument, "kind" | "status">,
-  opts?: { includeDraftForPlan?: boolean },
+  _opts?: { includeDraftForPlan?: boolean },
 ): MobileDocStatusMeta | null {
   if (doc.status === "archived") {
     return { label: globalTr("已归档", "Archived"), pillClass: "is-muted" };
   }
-  if (doc.kind !== "plan") return null;
-  if (doc.status === "draft" && !opts?.includeDraftForPlan) return null;
-  switch (doc.status) {
-    case "proposed":
-      return { label: globalTr("待批准", "Pending Approval"), pillClass: "is-warn" };
-    case "approved":
-      return { label: globalTr("已批准", "Approved"), pillClass: "is-ready" };
-    case "changes_requested":
-      return { label: globalTr("待修改", "Changes Requested"), pillClass: "is-busy" };
-    case "draft":
-      return { label: globalTr("草稿", "Draft"), pillClass: "is-muted" };
-    default:
-      return null;
-  }
+  return null;
 }
 
 export function MobileInlineDocCard({
@@ -85,48 +71,19 @@ export function MobileInlineDocCard({
 export function MobileDocumentSheet({
   doc,
   loadFailed,
-  workstationOnline,
   onClose,
   onRetryLoad,
-  onSetStatus,
   onOpenLink,
 }: {
   doc: MatterDocument | null;
   loadFailed: boolean;
-  workstationOnline: boolean;
+  workstationOnline?: boolean;
   onClose: () => void;
   onRetryLoad: (doc: MatterDocument) => void;
-  onSetStatus?: (doc: MatterDocument, status: MatterDocumentStatus, note?: string) => Promise<void>;
   onOpenLink?: (href: string) => void;
 }) {
   const { tr } = useI18n();
-  const [reviewNote, setReviewNote] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setReviewNote("");
-    setSaving(false);
-  }, [doc?.id, doc?.currentRevision, doc?.status]);
-
-  const statusMeta = doc ? getMobileDocStatusMeta(doc, { includeDraftForPlan: true }) : null;
-  const canReviewPlan = Boolean(
-    doc
-    && doc.kind === "plan"
-    && doc.status !== "archived"
-    && !doc.contentDeferred
-    && onSetStatus,
-  );
-
-  const handleReview = async (status: "approved" | "changes_requested") => {
-    if (!doc || !onSetStatus || saving || !workstationOnline) return;
-    setSaving(true);
-    try {
-      await onSetStatus(doc, status, reviewNote.trim() || undefined);
-      setReviewNote("");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const statusMeta = doc ? getMobileDocStatusMeta(doc) : null;
 
   return (
     <MobileBottomSheet
@@ -134,36 +91,6 @@ export function MobileDocumentSheet({
       tall
       title={doc ? `${doc.title} · v${doc.currentRevision ?? 1}` : undefined}
       onClose={onClose}
-      footer={canReviewPlan && doc ? (
-        <div className="m-doc-review-bar">
-          <input
-            type="text"
-            className="m-approval-note-input"
-            value={reviewNote}
-            disabled={saving || !workstationOnline}
-            placeholder={tr("补充审批说明或修改意见（可选）", "Optional approval note or feedback")}
-            onChange={(e) => setReviewNote(e.target.value)}
-          />
-          <div className="m-doc-review-actions">
-            <button
-              type="button"
-              className="m-btn m-btn-secondary m-btn-sm"
-              disabled={saving || !workstationOnline}
-              onClick={() => { void handleReview("changes_requested"); }}
-            >
-              {tr("退回修改", "Request Changes")}
-            </button>
-            <button
-              type="button"
-              className="m-btn m-btn-primary m-btn-sm"
-              disabled={saving || !workstationOnline}
-              onClick={() => { void handleReview("approved"); }}
-            >
-              {saving ? tr("提交中…", "Submitting…") : doc.status === "approved" ? tr("再次批准", "Approve Again") : tr("批准计划", "Approve Plan")}
-            </button>
-          </div>
-        </div>
-      ) : undefined}
     >
       {doc && (
         <>

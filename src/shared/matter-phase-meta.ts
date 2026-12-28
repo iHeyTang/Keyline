@@ -7,8 +7,8 @@ export interface MatterPhaseMetaEntry {
 }
 
 export const MATTER_PHASE_META: Record<MatterPhase, MatterPhaseMetaEntry> = {
-  triaged: { get label() { return tr("已立项", "Triaged"); }, tone: "busy" },
-  planning: { get label() { return tr("规划中", "Planning"); }, tone: "busy" },
+  triaged: { get label() { return tr("推进中", "In Progress"); }, tone: "busy" },
+  planning: { get label() { return tr("推进中", "In Progress"); }, tone: "busy" },
   running: { get label() { return tr("推进中", "In Progress"); }, tone: "busy" },
   recovering: { get label() { return tr("排查中", "Investigating"); }, tone: "busy" },
   needs_boss: { get label() { return tr("待确认", "Needs Confirmation"); }, tone: "warn" },

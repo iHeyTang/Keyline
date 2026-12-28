@@ -125,9 +125,19 @@ test("strictly isolates agents, slugs, channels, matters, docs, and auto-routing
     docKey: "plan",
     title: "Org A 架构计划",
     kind: "plan",
-    status: "proposed",
     content: "# Plan A",
     authorAgentId: engA.id,
+  });
+  const decisionA = store.workspace.createApproval({
+    channelId: matterA.task.channelId,
+    taskId: matterA.task.id,
+    rootTaskId: matterA.task.id,
+    agentId: engA.id,
+    actionKind: "owner_escalation",
+    title: "Org A 架构拍板",
+    summary: "确认是否启用新架构",
+    options: [{ id: "yes", label: "启用", tone: "primary" }],
+    detail: {},
   });
 
   // Org B: Content Studio (reuses the exact same @lead slug independently!)
@@ -168,15 +178,18 @@ test("strictly isolates agents, slugs, channels, matters, docs, and auto-routing
   assert.equal(bundleB.activeOrgId, orgB.id);
   assert.deepEqual(bundleB.agents.map((a) => a.id), [writerB.id]);
   assert.deepEqual(bundleB.matters.map((m) => m.task.id), [matterB.task.id]);
-  assert.equal(bundleB.inbox.some((i) => i.document?.id === docA.id), false);
+  assert.equal(bundleB.inbox.some((i) => i.approval?.id === decisionA.id), false);
+  assert.equal(engine.handle("doc_list", { rootTaskId: matterB.task.id }).some((d) => d.id === docA.id), false);
 
-  // Switch back to Org A -> sees ONLY Org A's data (including Org A's proposed plan in Inbox)
+  // Switch back to Org A -> sees ONLY Org A's data (including Org A's pending decision in Inbox & docA in docs)
   engine.handle("organization_set_active", { orgId: orgA.id });
   const bundleA = engine.handle("channel_workspace_bundle", {});
   assert.equal(bundleA.activeOrgId, orgA.id);
   assert.deepEqual(bundleA.agents.map((a) => a.id), [engA.id]);
   assert.deepEqual(bundleA.matters.map((m) => m.task.id), [matterA.task.id]);
-  assert.equal(bundleA.inbox.some((i) => i.document?.id === docA.id), true);
+  assert.equal(bundleA.inbox.some((i) => i.approval?.id === decisionA.id), true);
+  assert.equal(bundleA.inbox.some((i) => i.kind === "plan_review"), false);
+  assert.equal(engine.handle("doc_list", { rootTaskId: matterA.task.id }).some((d) => d.id === docA.id), true);
 
   // Delete Org A -> smoothly falls back to Org B; delete Org B -> back to zero orgs (onboarding state)
   const delA = engine.handle("organization_delete", { id: orgA.id });

@@ -102,7 +102,7 @@ test("enforces Owner Recovery Loop before bothering Boss, emits structured Decis
     bossSummary: "已交由研发工程师牵头推进",
   });
   assert.equal(matter.ownerAgentId, "agent:coder");
-  assert.equal(matter.matterPhase, "planning");
+  assert.equal(matter.matterPhase, "running");
   // Set maxRecoveryAttempts = 2 to test boundary cleanly
   store.updateMatterMeta(matter.task.id, { maxRecoveryAttempts: 2 });
 

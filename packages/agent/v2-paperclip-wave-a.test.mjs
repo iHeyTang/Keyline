@@ -17,7 +17,7 @@ function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test("versioned matter_documents: optimistic concurrency, revision history, and plan approval notification", async () => {
+test("versioned matter_documents: optimistic concurrency, revision history, and retired plan approval workflow", async () => {
   const dataDir = makeTempDir("keyline-wave-a-docs-");
   const store = new AgentStore(dataDir);
   seedTestTeam(store.workspace);
@@ -30,7 +30,7 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
       ownerAgentId: "agent:coder",
     });
 
-    // 1. Create Plan document (v1, default status 'proposed')
+    // 1. Create Plan document (v1, defaults to 'draft' — approval statuses retired)
     const v1 = await engine.handle("doc_upsert", {
       channelId: "channel:secretary",
       rootTaskId: matter.task.id,
@@ -43,21 +43,23 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
       authorAgentId: "agent:coder",
     });
     assert.equal(v1.currentRevision, 1);
-    assert.equal(v1.status, "proposed");
+    assert.equal(v1.status, "draft");
     assert.equal(v1.kind, "plan");
 
-    // 2. Update to v2 with matching baseRevision
+    // 2. Update to v2 with matching baseRevision (legacy status 'proposed' normalizes to 'draft')
     const v2 = await engine.handle("doc_upsert", {
       id: v1.id,
       docKey: "plan",
       title: "导出模块重构计划",
       kind: "plan",
+      status: "proposed",
       content: "# Plan v2\n\n1. 调研接口\n2. 实现流式导出\n3. 补充回归测试",
       summary: "增加流式导出与回归测试",
       baseRevision: 1,
       authorType: "user",
     });
     assert.equal(v2.currentRevision, 2);
+    assert.equal(v2.status, "draft");
 
     // 3. Stale baseRevision (optimistic lock conflict) must be rejected
     assert.throws(
@@ -82,17 +84,15 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     assert.equal(xray.documents.length, 1);
     assert.equal(xray.documents[0].id, v1.id);
 
-    // 6. Approving plan marks status 'approved' and sends boss_instruction mail to Lead Owner
-    const approved = await engine.handle("doc_set_status", {
-      documentId: v1.id,
-      status: "approved",
-      note: "优先保证流式内存可控",
-    });
-    assert.equal(approved.status, "approved");
+    // 6. All documents (including plan) only support draft/archived — approval transitions are rejected
+    assert.throws(
+      () => store.workspace.setDocumentStatus(v1.id, "approved"),
+      /仅支持 draft 与 archived/,
+    );
     const mail = store.workspace.listMail({ rootTaskId: matter.task.id, limit: 20 });
-    assert.ok(mail.some((m) => m.kind === "boss_instruction" && m.body.includes("优先保证流式内存可控")));
+    assert.equal(mail.some((m) => m.kind === "boss_instruction"), false);
 
-    // 7. Non-plan documents (review / spec / doc) must never enter approval workflow statuses
+    // 7. Non-plan documents (review / spec / doc) also normalize legacy statuses to 'draft' and support archiving
     const reviewDoc = await engine.handle("doc_upsert", {
       channelId: "channel:secretary",
       rootTaskId: matter.task.id,
@@ -108,10 +108,15 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     assert.equal(reviewDoc.status, "draft");
     assert.throws(
       () => store.workspace.setDocumentStatus(reviewDoc.id, "proposed"),
-      /仅执行计划/,
+      /仅支持 draft 与 archived/,
     );
     const archivedReview = store.workspace.setDocumentStatus(reviewDoc.id, "archived");
     assert.equal(archivedReview.status, "archived");
+    const archivedPlan = await engine.handle("doc_set_status", {
+      documentId: v1.id,
+      status: "archived",
+    });
+    assert.equal(archivedPlan.status, "archived");
   } finally {
     engine.close();
     store.close();
@@ -253,7 +258,7 @@ test("artifact_materialize & shared Matter workspace: materializes binary ZIP sa
   }
 });
 
-test("unified Inbox aggregates decisions, proposed plans, and completed matters in priority order and supports dismiss", async () => {
+test("unified Inbox aggregates decisions and completed matters (never plan_review) in priority order and supports dismiss", async () => {
   const dataDir = makeTempDir("keyline-wave-a-inbox-");
   const store = new AgentStore(dataDir);
   seedTestTeam(store.workspace);
@@ -274,7 +279,7 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
     });
     store.updateMatterMeta(doneMatter.id, { matterPhase: "completed", bossSummary: "已交付 3 份核心竞品对比表" });
 
-    // 2. Create a proposed Plan document
+    // 2. Create a Plan document (must not surface in Inbox as plan_review)
     const planDoc = await engine.handle("doc_upsert", {
       channelId: "channel:secretary",
       docKey: "plan",
@@ -285,6 +290,7 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
       authorType: "agent",
       authorAgentId: "agent:coordinator",
     });
+    assert.equal(planDoc.status, "draft");
 
     // 3. Create a pending Decision Card
     const decision = store.workspace.createApproval({
@@ -297,15 +303,13 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
       detail: {},
     });
 
-    // Verify pending Inbox priority order: decision -> plan_review -> matter_completed
+    // Verify pending Inbox priority order: decision -> matter_completed (no plan_review)
     const pending = await engine.handle("inbox_list", { includeResolved: false });
     assert.deepEqual(
       pending.map((item) => item.kind),
-      ["decision", "plan_review", "matter_completed"],
+      ["decision", "matter_completed"],
     );
 
-    // Approve the plan -> leaves pending inbox, appears in resolved history
-    await engine.handle("doc_set_status", { documentId: planDoc.id, status: "approved" });
     // Dismiss the completed matter -> leaves pending inbox
     await engine.handle("inbox_dismiss", { itemId: `inbox:matter:${doneMatter.id}` });
 
@@ -314,7 +318,8 @@ test("unified Inbox aggregates decisions, proposed plans, and completed matters 
     assert.equal(pendingAfter[0].approval.id, decision.id);
 
     const withHistory = await engine.handle("inbox_list", { includeResolved: true });
-    assert.equal(withHistory.filter((i) => i.status === "resolved").length, 2);
+    assert.equal(withHistory.some((i) => i.kind === "plan_review"), false);
+    assert.equal(withHistory.filter((i) => i.status === "resolved").length, 1);
 
     // Verify leaked ::browser-complete{...} directives in historical bossSummary are stripped cleanly
     const messyMatter = store.createBackgroundTask({

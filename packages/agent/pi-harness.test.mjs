@@ -602,7 +602,7 @@ test("Pi exposes the granted desk handoff schema up front for reports only when 
 });
 
 test("Pi ends a verified foreground handoff without duplicating work in the batch or a paid follow-up", async t => {
-  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "planning", taskLink: "keyline://task/task-1" };
+  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "running", taskLink: "keyline://task/task-1" };
   const tools = ["matter_create", "create_document"].map(name => descriptor(name, { annotations: {readOnlyHint:false} }));
   const calls = mcp(t, tools, receipt);
   const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };

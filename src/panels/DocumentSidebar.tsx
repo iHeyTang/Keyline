@@ -26,19 +26,13 @@ export const DOC_STATUS_META: Record<MatterDocumentStatus, { readonly label: str
   archived: { get label() { return globalTr("已归档", "Archived"); }, tone: "muted" },
 };
 
-/** Approval status badges only apply to Plan documents; reading docs (review/spec/doc) never show "待批准". */
+/** Documents only surface an explicit status chip when archived; no approval workflow statuses are shown. */
 export function getVisibleDocStatusMeta(
   doc: Pick<MatterDocument, "kind" | "status">,
-  opts?: { includeDraftForPlan?: boolean },
+  _opts?: { includeDraftForPlan?: boolean },
 ): { label: string; tone: "ok" | "warn" | "busy" | "muted" } | null {
-  const entry = doc.status === "archived"
-    ? DOC_STATUS_META.archived
-    : doc.kind !== "plan"
-      ? null
-      : (doc.status === "draft" && !opts?.includeDraftForPlan)
-        ? null
-        : (DOC_STATUS_META[doc.status] ?? null);
-  return entry ? { label: entry.label, tone: entry.tone } : null;
+  if (doc.status !== "archived") return null;
+  return { label: DOC_STATUS_META.archived.label, tone: DOC_STATUS_META.archived.tone };
 }
 
 const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
@@ -186,12 +180,11 @@ function defaultNewDocDraft(documents: MatterDocument[]): {
   content: string;
   summary: string;
 } {
-  const hasPlan = documents.some((d) => d.docKey === "plan");
   return {
-    key: hasPlan ? `doc-${documents.length + 1}.md` : "plan",
-    title: hasPlan ? globalTr("新文档.md", "New Document.md") : globalTr("执行计划 (Plan)", "Execution Plan"),
-    kind: hasPlan ? "doc" : "plan",
-    content: globalTr("# 目标与步骤\n\n1. \n", "# Goals & Steps\n\n1. \n"),
+    key: `doc-${documents.length + 1}.md`,
+    title: globalTr("新文档.md", "New Document.md"),
+    kind: "doc",
+    content: globalTr("# 标题\n\n", "# Title\n\n"),
     summary: globalTr("初始版本", "Initial version"),
   };
 }
@@ -284,11 +277,10 @@ export function DocumentSidebar({
   const docViewStateKey = scrollScopeKey && activeDoc ? `${scrollScopeKey}::doc:${activeDoc.id}` : null;
   const prevDocViewKeyRef = useRef<string | null>(docViewStateKey);
   const [editTitle, setEditTitle] = useState(initialDraft?.title ?? "");
-  const [editKind, setEditKind] = useState<MatterDocumentKind>(initialDraft?.kind ?? "plan");
-  const [editKey, setEditKey] = useState(initialDraft?.key ?? "plan");
+  const [editKind, setEditKind] = useState<MatterDocumentKind>(initialDraft?.kind ?? "doc");
+  const [editKey, setEditKey] = useState(initialDraft?.key ?? "doc-1.md");
   const [editContent, setEditContent] = useState(initialDraft?.content ?? "");
   const [editSummary, setEditSummary] = useState(initialDraft?.summary ?? "");
-  const [reviewNote, setReviewNote] = useState("");
   const [revisions, setRevisions] = useState<MatterDocumentRevision[]>([]);
   const [loadingRevs, setLoadingRevs] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -429,31 +421,6 @@ export function DocumentSidebar({
     }
   };
 
-  const handleSetStatus = async (status: MatterDocumentStatus) => {
-    if (!activeDoc || saving) return;
-    setSaving(true);
-    showNotice("");
-    try {
-      const updated = await invoke<MatterDocument>("agent_workspace_rpc", {
-        method: "doc_set_status",
-        args: {
-          documentId: activeDoc.id,
-          status,
-          ...(reviewNote.trim() ? { note: reviewNote.trim() } : {}),
-        },
-      });
-      setReviewNote("");
-      await onDocumentChanged(updated);
-      showNotice(status === "approved"
-        ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
-        : tr("已退回修改并附带你的意见", "Changes requested with your feedback"));
-    } catch (err) {
-      showNotice(typeof err === "string" ? err : err instanceof Error ? err.message : tr("更新状态失败。", "Failed to update status."), { tone: "error" });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleRestoreRevision = async (rev: MatterDocumentRevision) => {
     if (!activeDoc || saving) return;
     setSaving(true);
@@ -492,10 +459,10 @@ export function DocumentSidebar({
   };
 
   const authorAgent = activeDoc?.authorAgentId ? agentsById.get(activeDoc.authorAgentId) : undefined;
-  const statusMeta = activeDoc ? getVisibleDocStatusMeta(activeDoc, { includeDraftForPlan: true }) : null;
+  const statusMeta = activeDoc ? getVisibleDocStatusMeta(activeDoc) : null;
 
   return (
-    <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label={tr("计划与文档侧栏", "Plans & Documents sidebar")}>
+    <aside className={`pp-doc-sidebar ${embedded ? "pp-doc-sidebar-embedded" : ""}`} aria-label={tr("文档侧栏", "Documents sidebar")}>
       <header className="pp-doc-sidebar-head">
         <div className="pp-doc-sidebar-top">
           <div className="pp-doc-sidebar-top-lead">
@@ -521,9 +488,9 @@ export function DocumentSidebar({
             ) : (
               <strong
                 className="pp-doc-sidebar-heading"
-                title={mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("计划与文档", "Plans & Docs"))}
+                title={mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("文档", "Docs"))}
               >
-                {mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("计划与文档", "Plans & Docs"))}
+                {mode === "create" ? tr("新建文档", "New Document") : (activeDoc?.title || tr("文档", "Docs"))}
               </strong>
             )}
           </div>
@@ -604,10 +571,10 @@ export function DocumentSidebar({
                 value={editKind}
                 onChange={(e) => setEditKind(e.target.value as MatterDocumentKind)}
               >
-                <option value="plan">{tr("Plan（执行计划）", "Plan (Execution Plan)")}</option>
-                <option value="review">{tr("Review（审校报告）", "Review (Review Report)")}</option>
-                <option value="spec">{tr("Spec（技术方案）", "Spec (Technical Spec)")}</option>
                 <option value="doc">{tr("Doc（通用文档）", "Doc (General Document)")}</option>
+                <option value="spec">{tr("Spec（技术方案）", "Spec (Technical Spec)")}</option>
+                <option value="review">{tr("Review（审校报告）", "Review (Review Report)")}</option>
+                <option value="plan">{tr("Plan（方案）", "Plan (Proposal)")}</option>
               </CapsuleSelect>
             </div>
             <textarea
@@ -689,7 +656,7 @@ export function DocumentSidebar({
             buildLocator={(selectedText) => ({
               kind: "document",
               docId: activeDoc.id,
-              docTitle: activeDoc.title || tr("计划与文档", "Plans & Docs"),
+              docTitle: activeDoc.title || tr("文档", "Docs"),
               revision: activeDoc.currentRevision,
               selectedText,
             })}
@@ -698,42 +665,12 @@ export function DocumentSidebar({
           </SelectionAnnotationRegion>
         ) : (
           <div className="pp-ws-empty">
-            <div className="pp-ws-empty-title">{tr("暂无计划或文档", "No plans or documents yet")}</div>
-            <p className="pp-ws-empty-desc">{tr("可在这里查看和编辑文档，或审批待确认的执行计划。", "Read and edit documents or approve pending plans here.")}</p>
+            <div className="pp-ws-empty-title">{tr("暂无文档", "No documents yet")}</div>
+            <p className="pp-ws-empty-desc">{tr("可在这里查看和编辑版本化文档。", "Read and edit versioned documents here.")}</p>
             <Button variant="glass" size="small" onClick={startNewDoc}>{tr("+ 手动新建文档", "+ New Document")}</Button>
           </div>
         )}
       </div>
-
-      {/* Plan Approval Bar (Paperclip Plan Confirmation Gate) */}
-      {activeDoc && !bodyUnavailable && mode === "read" && activeDoc.kind === "plan" && (activeDoc.status === "proposed" || activeDoc.status === "draft") && (
-        <footer className="pp-doc-approval-bar">
-          <input
-            type="text"
-            className="pp-decision-note-input"
-            value={reviewNote}
-            placeholder={tr("补充审批意见或修改要求（可选）…", "Add approval note or requested changes (optional)…")}
-            onChange={(e) => setReviewNote(e.target.value)}
-          />
-          <div className="pp-doc-approval-actions">
-            <button
-              type="button"
-              className="pp-btn-primary"
-              disabled={saving}
-              onClick={() => { void handleSetStatus("approved"); }}
-            >
-              {tr("批准此计划并推进", "Approve Plan & Proceed")}
-            </button>
-            <Button
-              variant="glass"
-              disabled={saving}
-              onClick={() => { void handleSetStatus("changes_requested"); }}
-            >
-              {tr("提出修改意见", "Request Changes")}
-            </Button>
-          </div>
-        </footer>
-      )}
     </aside>
   );
 }

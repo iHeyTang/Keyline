@@ -5,7 +5,6 @@ import type {
   Artifact,
   BackgroundTask,
   MatterDocument,
-  MatterDocumentStatus,
   MatterInteractionState,
   MatterLedgerDeliverable,
   MatterLedgerItem,
@@ -2190,16 +2189,6 @@ export function MobileMatterDetail({
     handleOpenMatterLink(deliverable.href);
   }, [handleOpenMatterLink]);
 
-  const handleSetDocStatus = useCallback(async (doc: MatterDocument, status: MatterDocumentStatus, note?: string) => {
-    try {
-      const updated = await store.setDocumentStatus(doc.id, status, note);
-      setActiveDoc((curr) => (curr?.id === updated.id ? { ...curr, ...updated } : curr));
-      await loadXray(true);
-    } catch (err) {
-      store.showToast(err instanceof Error ? err.message : tr("更新文档状态失败", "Failed to update document status"), "error");
-    }
-  }, [store, loadXray, tr]);
-
   const jumpState = deliveryJumpState(target, xray, fallbackMatter);
   const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
     || (target.kind === "approval" && !pendingDecisions.some(ap => ap.id === target.id)));
@@ -3457,7 +3446,6 @@ export function MobileMatterDetail({
         workstationOnline={store.workstationOnline}
         onClose={closeDocument}
         onRetryLoad={(doc) => { void openDocument(doc); }}
-        onSetStatus={handleSetDocStatus}
         onOpenLink={handleOpenMatterLink}
       />
 

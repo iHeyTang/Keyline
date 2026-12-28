@@ -688,7 +688,7 @@ export class RepositoryDeliveryFlow {
       taskKind: "matter",
       assigneeAgentId: agent.id,
       executionSafetyMode: "readonly",
-      matterPhase: "planning",
+      matterPhase: "running",
       bossSummary: "正在分类新 Issue，等待结果后执行授权的操作。",
     });
     const directory = join(realpathSync(this.store.orgWorkspaceRoot(orgId)), "deliveries", id.slice(0, 24));

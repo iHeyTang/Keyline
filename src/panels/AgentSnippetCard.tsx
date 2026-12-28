@@ -252,11 +252,9 @@ function getPhaseMeta(
     case "recovering":
       return { label: trFn("排查中", "Recovering"), tone: "warn" };
     case "running":
-      return { label: trFn("推进中", "In Progress"), tone: "busy" };
     case "planning":
-      return { label: trFn("规划中", "Planning"), tone: "busy" };
     case "triaged":
-      return { label: trFn("已接单", "Triaged"), tone: "busy" };
+      return { label: trFn("推进中", "In Progress"), tone: "busy" };
     case "finalizing":
       return { label: trFn("汇总中", "Finalizing"), tone: "busy" };
     case "stopped":

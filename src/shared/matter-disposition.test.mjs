@@ -814,7 +814,7 @@ test("matter-owned plan_review items never leak into external task-rail rows or 
   assert.equal(isActionableUrgentInboxItem(matterPlanWaiting), false);
   assert.equal(isActionableUrgentInboxItem(matterPlanClosed), false);
   assert.equal(isActionableUrgentInboxItem(matterPlanOrphan), false);
-  assert.equal(isActionableUrgentInboxItem(standaloneChatPlan), true);
+  assert.equal(isActionableUrgentInboxItem(standaloneChatPlan), false);
   assert.equal(isActionableUrgentInboxItem(matterDecision), true);
   assert.equal(isActionableUrgentInboxItem(externalDecision), true);
   assert.equal(isActionableUrgentInboxItem({ ...standaloneChatPlan, status: "resolved" }), false);
@@ -834,8 +834,24 @@ test("matter-owned plan_review items never leak into external task-rail rows or 
   );
   assert.deepEqual(
     external.map((item) => item.id),
-    ["inbox:plan:doc-chat:v1", "inbox:decision:ap-ext"],
+    ["inbox:decision:ap-ext"],
   );
+
+  // Legacy planning/triaged phases normalize to "推进中" rather than "规划中"/"已立项"
+  const legacyPlanning = resolveMatterSidebarStatus(makeMatter("m-legacy-plan", {
+    matterPhase: "planning",
+    disposition: "in_progress",
+    task: { status: "running" },
+  }));
+  assert.equal(legacyPlanning.statusLabel, "推进中");
+  assert.equal(legacyPlanning.railTag?.label, "推进中");
+  const legacyTriaged = resolveMatterSidebarStatus(makeMatter("m-legacy-triaged", {
+    matterPhase: "triaged",
+    disposition: "in_progress",
+    task: { status: "queued" },
+  }));
+  assert.equal(legacyTriaged.statusLabel, "推进中");
+  assert.equal(legacyTriaged.railTag?.label, "推进中");
 
   // Badge counts only m-approval (awaitingApproval) + 2 genuine external items, never matter-owned plans
   const badge = computeTasksNavBadgeSummary(matters, [

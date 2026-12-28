@@ -1469,7 +1469,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "matter_doc_write",
-        description: "Create or update a versioned Matter document (`docKey='plan'` with `kind='plan'` for sidebar Plan, or `review.md`/`spec.md`). Approval statuses apply only to `kind='plan'`.",
+        description: "Create or update a versioned Matter document (e.g. `plan.md`, `review.md`, `spec.md`, or general notes). Documents use `draft` or `archived` status.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1478,7 +1478,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
             format: { type: "string", enum: ["markdown", "text", "json"] },
             content: { type: "string" },
-            status: { type: "string", enum: ["draft", "proposed", "approved", "changes_requested", "archived"] },
+            status: { type: "string", enum: ["draft", "archived"] },
             summary: { type: "string" },
             baseRevision: { type: "integer" },
             rootTaskId: { type: "string" },

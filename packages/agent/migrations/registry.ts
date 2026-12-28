@@ -934,4 +934,28 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 38,
+    name: "0038_retire_planning_phase_and_plan_approval",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (hasTable("background_tasks")) {
+        db.exec(`
+          UPDATE background_tasks
+          SET matter_phase = 'running'
+          WHERE task_kind = 'matter' AND matter_phase IN ('planning', 'triaged')
+        `);
+      }
+      if (hasTable("matter_documents")) {
+        db.exec(`
+          UPDATE matter_documents
+          SET status = 'draft'
+          WHERE status IN ('proposed', 'approved', 'changes_requested')
+        `);
+      }
+    },
+  },
 ];

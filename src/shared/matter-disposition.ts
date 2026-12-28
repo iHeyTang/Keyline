@@ -337,25 +337,20 @@ export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
  * Whether a pending inbox item should surface as a standalone urgent item
  * (external task-rail row, tray urgent badge, or desktop pet alert):
  * - Pending `decision` items (approvals / escalations)
- * - Standalone `plan_review` items created outside any top-level Matter
  *
- * Matter-owned plan documents (`kind === "plan_review"` with `rootTaskId`) live
- * inside their own Matter thread and sidebar; excluding them prevents duplicate
- * "待审方案" rows in the task rail and perpetual urgent alerts when the user
- * continues or closes the Matter in conversation without clicking plan approval.
+ * Legacy `plan_review` items are retired and never surface as urgent alerts.
  */
 export function isActionableUrgentInboxItem(
   item: Pick<InboxItem, "kind" | "status" | "rootTaskId">,
 ): boolean {
   if (item.status !== "pending") return false;
   if (item.kind === "decision") return true;
-  if (item.kind === "plan_review") return !item.rootTaskId;
   return false;
 }
 
 /**
- * Pending inbox items (approvals or plan reviews) that originate outside a top-level Matter
- * (e.g. external outbound approval or partner direct chat approval/plan).
+ * Pending inbox items (approvals) that originate outside a top-level Matter
+ * (e.g. external outbound approval or partner direct chat approval).
  */
 export function selectExternalPendingInboxItems(
   inboxItems: readonly InboxItem[],
