@@ -587,15 +587,17 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-specialists|pp-partner-dock-btn|pp-partner-dock-stack/);
 
-  // Primary Nav keeps 5 flat items (Tasks -> Tools -> Browser -> Automations -> Marketplace);
-  // External Messages lives quietly inside Tasks' secondary sidebar footer rather than primary nav.
+  // Primary Nav promotes External Messages to a top-level entry alongside Tasks -> Tools -> Browser -> Automations -> Marketplace.
   const primaryNavBlock = workspaceSrc.slice(primaryNavStart, sectionsScrollStart);
   assert.doesNotMatch(primaryNavBlock, /tr\("伙伴",\s*"Partners"\)/);
-  assert.doesNotMatch(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
-  assert.match(primaryNavBlock, /data-tour-target="tasks"[\s\S]*?data-tour-target="tools"[\s\S]*?data-tour-target="browser"/);
+  assert.match(primaryNavBlock, /data-tour-target="external"/);
+  assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
+  assert.match(primaryNavBlock, /data-tour-target="tasks"[\s\S]*?data-tour-target="external"[\s\S]*?data-tour-target="tools"[\s\S]*?data-tour-target="browser"/);
   const paperclipViewsSrc = readFileSync(new URL("./PaperclipViews.tsx", import.meta.url), "utf8");
-  assert.match(paperclipViewsSrc, /className="pp-task-rail-foot-btn pp-task-rail-ext-btn"/);
-  assert.match(paperclipViewsSrc, /tr\("外部消息",\s*"External"\)/);
+  assert.doesNotMatch(paperclipViewsSrc, /className="pp-task-rail-foot-btn pp-task-rail-ext-btn"/);
+  assert.match(paperclipViewsSrc, /<button[\s\S]*?className="pp-task-rail-tools-label"/);
+  const workbenchRailCss = readFileSync(new URL("./styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
+  assert.match(workbenchRailCss, /\.pp-task-rail-tools-pane\s*\{[^}]*overflow:\s*visible;/);
   assert.doesNotMatch(workspaceSrc, /pp-partner-tree-item|pp-partner-ext-toggle|pp-ext-switcher|pp-ext-channel-banner/);
   assert.match(workspaceSrc, /<ExternalMessagesReaderBar/);
   assert.doesNotMatch(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);

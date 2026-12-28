@@ -7244,12 +7244,17 @@ export function AgentWorkspaceWindow({
     setChiefPopoverOpen(false);
     setXrayMatterId(null);
     setPartnerConfigMode(null);
+    if (allExternalChannels.length === 0) {
+      setSettingsPage("connections");
+      setSection("settings");
+      return;
+    }
     const firstExt = allExternalChannels[0];
     if (firstExt && (!currentChannel || !isExternalChannel(currentChannel))) {
       setChannelId(firstExt.id);
     }
     setSection("chat");
-  }, [allExternalChannels, currentChannel, setChannelId, setSection]);
+  }, [allExternalChannels, currentChannel, setChannelId, setSection, setSettingsPage]);
   openExternalMessagesNavRef.current = openExternalMessagesNav;
 
   const openTasksNav = useCallback(() => {
@@ -8189,10 +8194,8 @@ export function AgentWorkspaceWindow({
               aria-label={attentionCounts ? tr("任务 · {counts}", "Tasks · {counts}", { counts: attentionCounts }) : undefined}
               aria-current={
                 !showFirstAgentOnboarding
-                && (
-                  (section === "tasks" && (taskProjectFilter === "all" || taskProjectFilter === "unassigned"))
-                  || (section === "chat" && !partnerConfigMode && allExternalChannels.length > 0)
-                )
+                && section === "tasks"
+                && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
                   ? "page"
                   : undefined
               }
@@ -8218,6 +8221,42 @@ export function AgentWorkspaceWindow({
                   {tr("{n} 待处理", "{n} pending", { n: tasksNavBadge.total })}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              data-tour-target="external"
+              title={allExternalChannels.length > 0
+                ? tr("外部消息 · {count} 个频道 ({shortcut}6)", "External Messages · {count} channels ({shortcut}6)", { count: allExternalChannels.length, shortcut: macShortcut })
+                : tr("外部消息（尚未接入频道，点击前往外部连接）", "External Messages (no channels connected yet — click to open Connections)")}
+              aria-current={!showFirstAgentOnboarding && section === "chat" && !partnerConfigMode ? "page" : undefined}
+              disabled={activeAgents.length === 0}
+              onClick={openExternalMessagesNav}
+            >
+              <NavIcon kind="chat" />
+              <span className="pp-nav-label">{tr("外部消息", "External")}</span>
+              {externalPendingApprovalsCount > 0 ? (
+                <span className="pp-tab-badge" data-tone="warn" aria-hidden="true">
+                  {tr("{n} 待批", "{n} pending", { n: externalPendingApprovalsCount })}
+                </span>
+              ) : hasExternalRunning ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={tr("运行中", "Running")}
+                />
+              ) : hasExternalUnread ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="unread"
+                  aria-label={tr("有未读外部消息", "Unread external messages")}
+                />
+              ) : allExternalChannels.length > 0 ? (
+                <span className="pp-tab-badge" aria-hidden="true">
+                  {allExternalChannels.length}
+                </span>
+              ) : null}
             </button>
 
             <button
@@ -9605,17 +9644,7 @@ export function AgentWorkspaceWindow({
                 header={(
                   <div className="pp-ext-rail-header">
                     <div className="pp-ext-rail-nav-row">
-                      <button
-                        type="button"
-                        className="pp-ext-rail-back-btn"
-                        onClick={() => setSection("tasks")}
-                      >
-                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M9.8 3.6 5.4 8l4.4 4.4" />
-                        </svg>
-                        <span>{tr("任务", "Tasks")}</span>
-                      </button>
-                      <span className="pp-ext-rail-heading">{tr("外部消息", "External")}</span>
+                      <span className="pp-ext-rail-heading" style={{ textAlign: "left" }}>{tr("外部消息", "External Messages")}</span>
                       <Tooltip content={tr("外部连接设置", "Connection Settings")} placement="down" renderAnchor={(props) => (
                         <button
                           {...props}

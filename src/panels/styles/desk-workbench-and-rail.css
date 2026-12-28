@@ -5016,7 +5016,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .pp-task-rail-tools-pane[data-has-items="true"] {
@@ -5024,6 +5024,8 @@
 }
 
 .pp-task-rail-tools-head {
+  position: relative;
+  z-index: 2;
   flex: none;
   box-sizing: border-box;
   display: flex;
@@ -5033,10 +5035,15 @@
   min-width: 0;
   height: 34px;
   min-height: 34px;
-  padding: 4px 10px 4px 17px;
+  padding: 4px 10px 4px 11px;
 }
 
 .pp-task-rail-tools-label {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 6px;
   flex: 1 1 auto;
   min-width: 0;
   display: inline-flex;
@@ -5048,6 +5055,14 @@
   font-weight: var(--keyline-font-weight-medium);
   letter-spacing: 0.01em;
   line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-task-rail-tools-label:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-primary);
 }
 
 .pp-task-rail-tools-label .pp-rail-section-count {
