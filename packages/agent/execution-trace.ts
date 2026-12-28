@@ -1229,7 +1229,7 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     const focus = typeof rec?.focusPoints === "string" && rec.focusPoints.trim()
       ? rec.focusPoints.trim()
       : (typeof rec?.objective === "string" ? rec.objective.trim() : "");
-    return focus ? `独立复核 · ${truncateText(focus, 48)}` : "独立复核";
+    return focus ? `检查成果 · ${truncateText(focus, 48)}` : "检查成果";
   }
 
   if (lower === "team_handoff" || lower.endsWith("__team_handoff")) {

@@ -93,7 +93,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     id: "review",
     name: "review",
     label: "/review",
-    title: "独立复核",
+    title: "检查成果",
     description: "对照原始要求和提供的材料检查成果，列出问题与依据",
     kind: "mode",
     manualOnly: true,

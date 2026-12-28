@@ -22,7 +22,6 @@ import {
   buildAutonomousWorkHeadline,
   formatAutonomousDurationLabel,
   formatAutonomousRoundTime,
-  isEngineRelayTriggerKind,
   type AutonomousRoundPlacement,
   type AutonomousRoundTrigger,
 } from "../shared/matter-autonomous-work";
@@ -185,7 +184,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const { tr } = useI18n();
   const { group, round, role } = placement;
   const [outcomeDetailOpen, setOutcomeDetailOpen] = useState(false);
-  const [relayDetailOpen, setRelayDetailOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const showPartnerHeader = (!collapsed && role === "head") || (collapsed && role === "tail");
@@ -214,7 +212,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const activeLiveStepText = useMemo(() => {
     if (!isRunningPhase) return undefined;
     if (tail.status === "queued") {
-      return tr("排队等待开始续跑…", "Queued to resume…");
+      return tr("排队等待开始…", "Queued to start…");
     }
     if (!tailRun) {
       return tr("正在推进…", "Working…");
@@ -369,9 +367,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const roundApprovals = showTimelineStep ? entryApprovalsById.get(round.entry.id) : undefined;
   const roundTime = showTimelineStep ? formatAutonomousRoundTime(round, { nowMs }) : "";
   const outcomeTrigger = round.outcomeTrigger;
-  const relayTrigger = round.wokenBy && isEngineRelayTriggerKind(round.wokenBy.kind)
-    ? round.wokenBy
-    : undefined;
   const stepProvider = group.hasEngineSwitch
     ? resolveTurnProvider(
         round.runtimeProviderId ?? round.runSummary?.runtimeProviderId ?? round.relay?.toProviderId,
@@ -382,9 +377,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
     : undefined;
   const stepModelId = round.runtimeModel ?? round.runSummary?.runtimeModel ?? round.relay?.toModel;
   const stepEngineLabel = group.hasEngineSwitch ? formatStepEngineLabel(stepProvider, stepModelId) : "";
-  const isCleanContextStep = Boolean(
-    round.relay?.contextMode === "clean" || round.runSummary?.sessionMode === "clean",
-  );
   const tailProvider = resolveTurnProvider(
     tail.runtimeProviderId ?? tail.runSummary?.runtimeProviderId ?? tail.relay?.toProviderId,
     providersById,
@@ -409,18 +401,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         <span className="pp-autowork-engine-pill" title={stepEngineLabel}>
           {stepProvider && <RuntimeEngineIcon provider={stepProvider} size={11} />}
           <span>{stepEngineLabel}</span>
-        </span>
-      )}
-      {relayTrigger && (
-        <StepOutcomeTriggerChip
-          trigger={relayTrigger}
-          detailOpen={relayDetailOpen}
-          onToggleDetail={() => setRelayDetailOpen((open) => !open)}
-        />
-      )}
-      {isCleanContextStep && (
-        <span className="pp-autowork-step-tag" data-tone="muted">
-          {tr("干净上下文", "Clean context")}
         </span>
       )}
       {outcomeTrigger && (
@@ -563,16 +543,10 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
                 {isTailRow && isRunningPhase && (
                   <span className="pp-autowork-step-status">
                     {round.status === "queued"
-                      ? (relayTrigger ? tr("排队等待开始…", "Queued to start…") : tr("排队等待续跑…", "Queued to resume…"))
-                      : (isCleanContextStep ? tr("正在独立上下文中执行…", "Running in isolated context…") : tr("正在推进…", "Working…"))}
+                      ? tr("排队等待开始…", "Queued to start…")
+                      : tr("正在推进…", "Working…")}
                   </span>
                 )}
-              </div>
-            )}
-
-            {relayTrigger && relayDetailOpen && relayTrigger.detail && (
-              <div className="pp-autowork-wake-detail" role="region" aria-label={tr("交接说明", "Handoff brief")}>
-                <div>{relayTrigger.detail}</div>
               </div>
             )}
 

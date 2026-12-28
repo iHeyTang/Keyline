@@ -2828,18 +2828,6 @@
   flex: none;
 }
 
-.pp-subagent-context-pill {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--keyline-accent, #0071e3) 26%, var(--pp-hairline));
-  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 8%, transparent);
-  color: var(--keyline-accent, #0071e3);
-  font-size: 10.5px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 .pp-subagent-preview {
   flex: 1;
   min-width: 0;

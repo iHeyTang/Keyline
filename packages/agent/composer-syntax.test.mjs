@@ -25,7 +25,7 @@ test("historical review commands keep their label and body while plain partner r
   const body = "@财务伙伴 帮我检查预算";
   const historical = parseUserBubbleContent(`[指令 /review：旧版指令]\n\n${body}`);
   assert.equal(historical.body, body);
-  assert.deepEqual(historical.directives.map(({ token, label }) => [token, label]), [["/review", "独立复核"]]);
+  assert.deepEqual(historical.directives.map(({ token, label }) => [token, label]), [["/review", "检查成果"]]);
   assert.deepEqual(parseUserBubbleContent(body).directives, []);
 });
 

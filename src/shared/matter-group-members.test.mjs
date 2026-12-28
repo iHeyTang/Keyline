@@ -209,3 +209,28 @@ test("MatterXrayView and MatterGroupMembersButton keep clean human-first UI with
   assert.match(cssSource, /\.pp-turn-avatar-wrap \.pp-mofli-avatar[\s\S]*?background:\s*transparent;\s*\n\s*border:\s*0;/);
   assert.doesNotMatch(cssSource, /data-turn-kind="review"\] \.pp-assistant-header/);
 });
+
+test("product UI surfaces keep engineering concepts (independent review, clean context, relay jargon) out of user-facing copy", () => {
+  const forbidden = /独立复核|干净上下文|干净只读|只读干净|只读隔离上下文|异构引擎|引擎接力|交回续跑|接力修改|正在独立上下文中执行|跨引擎子任务/;
+  const productFiles = [
+    "../panels/AutonomousWorkGroupRow.tsx",
+    "../panels/CrossEngineSubagentCard.tsx",
+    "../panels/MatterReviewAndLearningCards.tsx",
+    "./matter-autonomous-work.ts",
+    "./composer-syntax.ts",
+    "../web/mobile/MobileMatterReviewControls.tsx",
+    "../web/mobile/mobile-workspace-store.ts",
+    "../../packages/agent/composer-commands.ts",
+    "../../packages/agent/execution-trace.ts",
+  ];
+  for (const rel of productFiles) {
+    const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.doesNotMatch(src, forbidden, `${rel} must not expose low-level review/context/relay jargon in product copy`);
+  }
+  const mobileDetailSource = readFileSync(new URL("../web/mobile/MobileMatterDetail.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    mobileDetailSource,
+    /干净上下文|跨引擎子任务|独立复核通过|tr\("独立复核"/,
+    "MobileMatterDetail must not render clean-context or independent-review labels",
+  );
+});

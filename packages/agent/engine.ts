@@ -5964,7 +5964,7 @@ export class AgentEngine {
           readOnly: args.readOnly !== false,
           ...(focusPoints ? { focusPoints } : {}),
           ...(documentIds?.length ? { documentIds } : {}),
-          rawUserText: focusPoints ? `独立复核：${focusPoints}` : "发起独立复核（干净只读上下文）",
+          rawUserText: focusPoints ? `检查成果：${focusPoints}` : "检查当前成果",
           threadPage: matterReplyPage(args),
         });
         this.publish(this.snapshot(undefined, rootMatter.channelId));
@@ -5986,7 +5986,7 @@ export class AgentEngine {
         ];
         const review = this.store.workspace.listReviewsForTasks(reviewTaskIds)
           .find((r) => r.id === reviewId);
-        if (!review) throw new Error("找不到对应的独立复核记录。");
+        if (!review) throw new Error("找不到对应的核查记录。");
         if (action === "revise") {
           this.store.workspace.setReviewAcknowledgedAction(review.id, "revise");
           const issuesText = review.issues.length > 0
@@ -11892,7 +11892,7 @@ export class AgentEngine {
     input: IndependentVerifyRequest,
   ): Promise<IndependentVerifyResult> {
     if (this.closed) {
-      throw new Error("引擎已关闭，无法执行独立复核。");
+      throw new Error("引擎已关闭，无法执行成果检查。");
     }
 
     const channel = this.store.workspace.getChannel(grant.channelId);
@@ -12016,7 +12016,7 @@ export class AgentEngine {
     }
 
     if (!reviewerProvider) {
-      throw new Error("当前没有可用的执行引擎，无法发起独立复核。请先在「设置 → 执行引擎」接入至少一个引擎。");
+      throw new Error("当前没有可用的执行引擎，无法发起成果检查。请先在「设置 → 执行引擎」接入至少一个引擎。");
     }
 
     const loadedDocs = (input.documentIds ?? []).map((docId) => this.store.workspace.getDocument(docId));
@@ -12069,7 +12069,7 @@ export class AgentEngine {
 
     const parentSignal = this.activeByRunId(grant.runId)?.externalAbort?.signal;
     if (parentSignal?.aborted) {
-      throw new Error("当前任务或对话已停止，独立复核已取消。");
+      throw new Error("当前任务或对话已停止，成果检查已取消。");
     }
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
@@ -12118,15 +12118,15 @@ export class AgentEngine {
       });
 
       if (controller.signal.aborted) {
-        throw new Error(parentSignal?.aborted ? "当前任务或对话已停止，独立复核已取消。" : "独立复核执行超时，请缩小待检查范围后重试。");
+        throw new Error(parentSignal?.aborted ? "当前任务或对话已停止，成果检查已取消。" : "成果检查执行超时，请缩小待检查范围后重试。");
       }
       if (runtimeError) {
-        throw new Error(`独立复核执行失败：${runtimeError}`);
+        throw new Error(`成果检查执行失败：${runtimeError}`);
       }
 
       const report = (finalText.trim() || streamed.trim());
       if (!report) {
-        throw new Error("独立复核未返回有效内容，请检查对应执行引擎状态。");
+        throw new Error("成果检查未返回有效内容，请检查对应执行引擎状态。");
       }
       const durationMs = Date.now() - startedAt;
 

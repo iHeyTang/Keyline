@@ -895,7 +895,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       readOnly: params.readOnly !== false,
       threadPage: {},
     });
-    showToast(tr("已发起独立复核（干净只读上下文）", "Independent verification dispatched"), "ok");
+    showToast(tr("已发起成果检查", "Review started"), "ok");
     void refreshWorkspace({ silent: true });
     return res ?? {};
   }, [refreshWorkspace, showToast, tr]);

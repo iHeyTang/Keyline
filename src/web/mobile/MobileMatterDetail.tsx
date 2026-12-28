@@ -352,8 +352,8 @@ function MobileAutonomousWorkRow({
     if (tail.wokenBy && isEngineRelayTriggerKind(tail.wokenBy.kind)) {
       const engineLabel = resolveStepEngineLabel(tail);
       return engineLabel
-        ? tr("已切至 {engine} · {action}…", "Switched to {engine} · {action}…", { engine: engineLabel, action: tail.wokenBy.shortLabel })
-        : tr("正在执行{action}…", "Running {action}…", { action: tail.wokenBy.shortLabel });
+        ? tr("正在由 {engine} 推进…", "Working with {engine}…", { engine: engineLabel })
+        : tr("正在推进…", "Working…");
     }
     return tail.status === "queued"
       ? tr("排队等待开始推进…", "Queued to continue…")
@@ -484,12 +484,6 @@ function MobileAutonomousWorkRow({
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
               const stepEngine = group.hasEngineSwitch ? resolveStepEngineLabel(round) : "";
-              const relayTag = round.wokenBy && isEngineRelayTriggerKind(round.wokenBy.kind)
-                ? round.wokenBy.shortLabel
-                : undefined;
-              const cleanTag = (round.relay?.contextMode === "clean" || round.runSummary?.sessionMode === "clean")
-                ? tr("干净上下文", "Clean context")
-                : undefined;
               const metaTag = isTailRound && isWaitingPhase
                 ? (group.activeCommands.length === 1
                     ? tr("后台 · {label}", "Bg · {label}", { label: group.activeCommands[0]!.label })
@@ -523,8 +517,6 @@ function MobileAutonomousWorkRow({
                             <div className="m-autowork-step-head">
                               {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
                               {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
-                              {relayTag && <span className="m-autowork-meta-tag">{relayTag}</span>}
-                              {cleanTag && <span className="m-autowork-meta-tag">{cleanTag}</span>}
                               {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
                               {trigger}
                               {(roundDur || roundTok) && !trigger && (
@@ -543,8 +535,6 @@ function MobileAutonomousWorkRow({
                       <div className="m-autowork-step-head">
                         {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
                         {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
-                        {relayTag && <span className="m-autowork-meta-tag">{relayTag}</span>}
-                        {cleanTag && <span className="m-autowork-meta-tag">{cleanTag}</span>}
                         {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
                       </div>
                     )}
@@ -1225,7 +1215,6 @@ export function MobileMatterThread({
             if (isDelegatedCrossEngineTurn(item)) {
               const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
               const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
-              const isClean = item.metadata?.contextMode === "clean" || followupRun?.sessionMode === "clean";
               const statusNote = isFollowupActive
                 ? tr("执行中…", "Running…")
                 : isFollowupIncompleteTerminal
@@ -1242,7 +1231,7 @@ export function MobileMatterThread({
                 >
                   <summary className="m-sys-notice-trigger">
                     <span className="m-sys-notice-label">
-                      {[followupRuntimeBadge || tr("跨引擎子任务", "Sub-task"), isClean ? tr("干净上下文", "Clean context") : "", statusNote].filter(Boolean).join(" · ")}
+                      {[followupRuntimeBadge || tr("任务步骤", "Task step"), statusNote].filter(Boolean).join(" · ")}
                     </span>
                     <span className="m-sys-notice-chev" aria-hidden="true">›</span>
                   </summary>
@@ -1364,7 +1353,10 @@ export function MobileMatterThread({
           const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || (item.title ?? "").trim());
           const normalizedItemTitle = (item.title ?? "").trim();
           const isRelayTurn = typeof item.metadata?.relayIntent === "string" && item.metadata.relayIntent.length > 0;
-          const redundantReviewTitle = isReviewTurn && normalizedItemTitle === `独立复核：${matter?.task.title ?? ""}`.trim();
+          const redundantReviewTitle = isReviewTurn && (
+            normalizedItemTitle === `独立复核：${matter?.task.title ?? ""}`.trim()
+            || normalizedItemTitle === `检查成果：${matter?.task.title ?? ""}`.trim()
+          );
           const showItemTitle = Boolean(
             normalizedItemTitle
             && normalizedItemTitle !== bodyText
@@ -1424,9 +1416,9 @@ export function MobileMatterThread({
               : reviewVerdict === "escalated"
                 ? { label: tr("需拍板确认", "Needs Decision"), tone: "warn" as SystemNoticeTone }
                 : reviewVerdict === "approved"
-                  ? { label: tr("独立复核通过", "Verified"), tone: "ready" as SystemNoticeTone }
+                  ? { label: tr("核查通过", "Passed"), tone: "ready" as SystemNoticeTone }
                   : presentation.isIndependentReview
-                    ? { label: tr("独立复核", "Independent Verify"), tone: "purple" as SystemNoticeTone }
+                    ? { label: tr("成果核查", "Review"), tone: "purple" as SystemNoticeTone }
                     : undefined)
             : presentation.badge;
           const reviewBusyAction = reviewId && busyReview?.reviewId === reviewId ? busyReview.action : null;
@@ -1447,7 +1439,6 @@ export function MobileMatterThread({
           if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(item)) {
             const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
             const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
-            const isClean = item.metadata?.contextMode === "clean" || linkedRun?.sessionMode === "clean";
             const statusNote = isTurnActive
               ? tr("执行中…", "Running…")
               : isTurnIncompleteTerminal
@@ -1464,7 +1455,7 @@ export function MobileMatterThread({
               >
                 <summary className="m-sys-notice-trigger">
                   <span className="m-sys-notice-label">
-                    {[turnRuntimeBadge || tr("跨引擎子任务", "Sub-task"), isClean ? tr("干净上下文", "Clean context") : "", statusNote].filter(Boolean).join(" · ")}
+                    {[turnRuntimeBadge || tr("任务步骤", "Task step"), statusNote].filter(Boolean).join(" · ")}
                   </span>
                   <span className="m-sys-notice-chev" aria-hidden="true">›</span>
                 </summary>

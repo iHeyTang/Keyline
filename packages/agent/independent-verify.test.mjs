@@ -105,13 +105,13 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
   assert.match(userPrompt, /原始目标与要求/);
   assert.match(userPrompt, /用户特别关注的检查点/);
   assert.match(userPrompt, /Q4 续约方案/);
-  assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "独立复核 · 核查逻辑漏洞");
+  assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "检查成果 · 核查逻辑漏洞");
 });
 
 test("/review explicitly starts a fresh check while ordinary checks stay with the named partner", () => {
   const reviewCmd = BUILTIN_SLASH_COMMANDS.find((c) => c.id === "review");
   assert.ok(reviewCmd);
-  assert.equal(reviewCmd.title, "独立复核");
+  assert.equal(reviewCmd.title, "检查成果");
   assert.equal(reviewCmd.allowEmptyBody, true);
   assert.equal(matchSlashCommand(reviewCmd, "复核"), 0);
 
