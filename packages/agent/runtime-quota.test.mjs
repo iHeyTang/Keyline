@@ -11,10 +11,13 @@ import {
   matchQuotaWindowsForModel,
   parseAgyUsagePayload,
   parseClaudeAuthStatusPayload,
+  parseCodeBuddyQuotaPayload,
   parseCodexQuotaPayload,
   parseStreamRateLimitObject,
+  probeCodeBuddyBilling,
   RuntimeQuotaService,
 } from "./runtime-quota.ts";
+import { resolveCodeBuddyAuthFilePath } from "./codebuddy-control.ts";
 import { AgentStore } from "./store.ts";
 
 test("parseCodexQuotaPayload parses ChatGPT Pro live windows, credits, and masked email", () => {
@@ -749,4 +752,476 @@ test("RuntimeQuotaService evaluates quota window groups and rate-limit cooldowns
   assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "rate_limited");
   service.clearRateLimitAlert(agy.id);
   assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "ok");
+});
+
+test("parseCodeBuddyQuotaPayload parses personal multi-package credits, cycle reset, exhausted state, and enterprise usage", () => {
+  const now = Date.parse("2026-12-28T10:00:00Z");
+
+  // Personal Pro plan with base + bonus packages and CycleEndTime
+  const personal = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "personal",
+      summary: {
+        SubscriptionPackageCode: "TCACA_code_002_AkiJS3ZHF5",
+        SubscriptionPackageName: "专业版",
+        IsPaidUser: true,
+        Packages: [
+          { PackageCode: "TCACA_code_002_AkiJS3ZHF5", CycleTotalCapacity: "2000", CycleRemainCapacity: "1250", CycleUsedCapacity: "750" },
+          { PackageCode: "TCACA_code_028_NtpWi0jzXs", CycleTotalCapacity: 500, CycleRemainCapacity: 500, CycleUsedCapacity: 0 },
+        ],
+      },
+      packages: [
+        { PackageCode: "TCACA_code_002_AkiJS3ZHF5", CycleEndTime: "2027-01-25 00:00:00" },
+      ],
+    },
+    {
+      uid: "uid-secret-1",
+      nickname: "余闲",
+      phoneNumber: "13512344779",
+      domain: "www.codebuddy.cn",
+      tokenEncrypted: false,
+      accessExpired: false,
+      refreshUsable: true,
+      authenticated: true,
+    },
+    { now, isOversea: false, usagePageUrl: "https://www.codebuddy.cn/profile/plan" },
+  );
+  assert.equal(personal.coverage, "live_quota");
+  assert.equal(personal.billingMode, "subscription");
+  assert.equal(personal.planLabel, "专业版");
+  assert.equal(personal.accountLabel, "余闲");
+  assert.equal(personal.creditsBalance, "1,750 / 2,500");
+  assert.equal(personal.limitReached, undefined);
+  assert.equal(personal.windows.length, 1);
+  assert.equal(personal.windows[0]?.remaining, 1750);
+  assert.equal(personal.windows[0]?.limit, 2500);
+  assert.equal(personal.windows[0]?.remainingPercent, 70);
+  assert.equal(personal.windows[0]?.usedPercent, 30);
+  assert.equal(personal.windows[0]?.status, "ok");
+  assert.equal(personal.windows[0]?.resetsAt, Date.parse("2027-01-25T00:00:00+08:00"));
+  assert.doesNotMatch(JSON.stringify(personal), /uid-secret-1|13512344779/);
+
+  // Personal Free plan exhausted -> limitReached + danger window + phone fallback masked
+  const exhausted = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "personal",
+      summary: {
+        SubscriptionPackageCode: "TCACA_code_008_cfWoLwvjU4",
+        SubscriptionPackageName: "",
+        IsPaidUser: false,
+        Packages: [
+          { PackageCode: "TCACA_code_008_cfWoLwvjU4", CycleTotalCapacity: 500, CycleRemainCapacity: 0, CycleUsedCapacity: 500 },
+        ],
+      },
+    },
+    {
+      phoneNumber: "13812345678",
+      tokenEncrypted: false,
+      accessExpired: false,
+      refreshUsable: true,
+      authenticated: true,
+    },
+    { now },
+  );
+  assert.equal(exhausted.billingMode, "free");
+  assert.equal(exhausted.planLabel, "免费版");
+  assert.equal(exhausted.accountLabel, "138****5678");
+  assert.equal(exhausted.creditsBalance, "0 / 500");
+  assert.equal(exhausted.limitReached, true);
+  assert.equal(exhausted.windows[0]?.status, "limit_reached");
+  assert.equal(exhausted.windows[0]?.remainingPercent, 0);
+
+  // Enterprise finite quota vs unlimited (-1)
+  const enterpriseFinite = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "enterprise",
+      usage: { code: 0, data: { limitNum: 10000, credit: 8500, cycleResetTime: "2027-01-01T00:00:00Z" } },
+    },
+    {
+      enterpriseId: "ent-1",
+      enterpriseName: "Acme AI",
+      tokenEncrypted: false,
+      accessExpired: false,
+      refreshUsable: true,
+      authenticated: true,
+    },
+    { now },
+  );
+  assert.equal(enterpriseFinite.coverage, "live_quota");
+  assert.equal(enterpriseFinite.billingMode, "enterprise");
+  assert.equal(enterpriseFinite.planLabel, "企业版");
+  assert.equal(enterpriseFinite.accountLabel, "Acme AI");
+  assert.equal(enterpriseFinite.creditsBalance, "1,500 / 10,000");
+  assert.equal(enterpriseFinite.windows[0]?.status, "warning");
+  assert.equal(enterpriseFinite.windows[0]?.remainingPercent, 15);
+  assert.equal(enterpriseFinite.windows[0]?.resetsAt, Date.parse("2027-01-01T00:00:00Z"));
+
+  const enterpriseUnlimited = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "enterprise",
+      usage: { code: 0, data: { limit_num: -1, used_num: 1200 } },
+    },
+    {
+      enterpriseId: "ent-1",
+      enterpriseName: "Acme AI",
+      tokenEncrypted: false,
+      accessExpired: false,
+      refreshUsable: true,
+      authenticated: true,
+    },
+    { now },
+  );
+  assert.equal(enterpriseUnlimited.coverage, "live_quota");
+  assert.equal(enterpriseUnlimited.creditsBalance, "无限额");
+  assert.equal(enterpriseUnlimited.windows.length, 0);
+  assert.equal(enterpriseUnlimited.limitReached, undefined);
+});
+
+test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, private host, API key, and logged-out fallbacks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codebuddy-quota-"));
+  const now = Date.parse("2026-12-28T10:00:00Z");
+  const provider = {
+    id: "rt:codebuddy",
+    name: "WorkBuddy / CodeBuddy",
+    kind: "cli_process",
+    preset: "codebuddy",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  const authPath = resolveCodeBuddyAuthFilePath({ HOME: dir });
+  mkdirSync(join(authPath, ".."), { recursive: true });
+
+  try {
+    // 1. Live personal quota + quick health reflects exhausted credits
+    writeFileSync(authPath, JSON.stringify({
+      account: { uid: "u-live", nickname: "余闲", type: "personal" },
+      auth: {
+        accessToken: "secret-bearer-token-never-leak",
+        refreshToken: "secret-refresh",
+        domain: "www.codebuddy.cn",
+        expiresAt: now + 3600_000,
+      },
+    }));
+    let probeCalls = 0;
+    const liveService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+      codebuddyProbeOverride: async (_p, session, endpoint) => {
+        probeCalls += 1;
+        assert.equal(session.uid, "u-live");
+        assert.equal(endpoint.apiOrigin, "https://www.codebuddy.cn");
+        return {
+          ok: true,
+          kind: "personal",
+          summary: {
+            SubscriptionPackageCode: "TCACA_code_027_0FCGVA6vSa",
+            SubscriptionPackageName: "旗舰版",
+            IsPaidUser: true,
+            Packages: [
+              { PackageCode: "TCACA_code_027_0FCGVA6vSa", CycleTotalCapacity: 5000, CycleRemainCapacity: 0, CycleUsedCapacity: 5000 },
+            ],
+          },
+          packages: [{ PackageCode: "TCACA_code_027_0FCGVA6vSa", CycleEndTime: "2027-01-10 00:00:00" }],
+        };
+      },
+    });
+    const liveSnap = await liveService.getQuotaStatus(provider, { force: true });
+    assert.equal(probeCalls, 1);
+    assert.equal(liveSnap.coverage, "live_quota");
+    assert.equal(liveSnap.planLabel, "旗舰版");
+    assert.equal(liveSnap.accountLabel, "余闲");
+    assert.equal(liveSnap.creditsBalance, "0 / 5,000");
+    assert.equal(liveSnap.limitReached, true);
+    assert.equal(liveSnap.usagePageUrl, "https://www.codebuddy.cn/profile/plan");
+    assert.equal(liveService.getQuickHealth(provider, now).status, "rate_limited");
+    assert.doesNotMatch(JSON.stringify(liveSnap), /secret-bearer-token|secret-refresh|u-live/);
+
+    // 2. $wbEncrypted credentials gracefully degrade without calling remote probe
+    writeFileSync(authPath, JSON.stringify({
+      account: { uid: "u-enc", nickname: "加密用户", type: "personal" },
+      auth: {
+        accessToken: { $wbEncrypted: 1, scheme: "asym-v1", envelope: "enc-envelope" },
+        domain: "www.codebuddy.ai",
+        expiresAt: now + 3600_000,
+      },
+    }));
+    let encryptedProbed = false;
+    const encService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+      codebuddyProbeOverride: async () => {
+        encryptedProbed = true;
+        return null;
+      },
+    });
+    const encSnap = await encService.getQuotaStatus(provider, { force: true });
+    assert.equal(encryptedProbed, false);
+    assert.equal(encSnap.coverage, "official_plan");
+    assert.equal(encSnap.accountLabel, "加密用户");
+    assert.equal(encSnap.usagePageUrl, "https://www.codebuddy.ai/profile/plan");
+    assert.match(encSnap.note ?? "", /加密保护/);
+
+    // 3. HTTP 401 unauthorized gracefully degrades with re-login hint
+    writeFileSync(authPath, JSON.stringify({
+      account: { uid: "u-401", nickname: "失效账号", type: "personal" },
+      auth: { accessToken: "revoked-tok", domain: "www.codebuddy.cn", expiresAt: now + 3600_000 },
+    }));
+    const unauthService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+      codebuddyProbeOverride: async () => ({ ok: false, reason: "unauthorized", httpStatus: 401 }),
+    });
+    const unauthSnap = await unauthService.getQuotaStatus(provider, { force: true });
+    assert.equal(unauthSnap.coverage, "official_plan");
+    assert.equal(unauthSnap.accountLabel, "失效账号");
+    assert.match(unauthSnap.note ?? "", /已过期|已退出/);
+
+    // 4. Non-official self-hosted domain skips remote probe to avoid sending Bearer token to third-party host
+    writeFileSync(authPath, JSON.stringify({
+      account: { uid: "u-priv", enterpriseId: "ent-priv", enterpriseName: "Private Co", type: "enterprise" },
+      auth: { accessToken: "priv-tok", domain: "codebuddy.corp.internal", expiresAt: now + 3600_000 },
+    }));
+    let privProbed = false;
+    const privService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+      codebuddyProbeOverride: async () => {
+        privProbed = true;
+        return null;
+      },
+    });
+    const privSnap = await privService.getQuotaStatus(provider, { force: true });
+    assert.equal(privProbed, false);
+    assert.equal(privSnap.planLabel, "私有部署");
+    assert.equal(privSnap.accountLabel, "Private Co");
+    assert.match(privSnap.note ?? "", /自定义企业站点/);
+
+    // 5. API Key mode skips local file & remote probe
+    const apiKeyService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: { CODEBUDDY_API_KEY: "cb-api-key-test" },
+      nowFn: () => now,
+    });
+    const apiSnap = await apiKeyService.getQuotaStatus(provider, { force: true });
+    assert.equal(apiSnap.billingMode, "api_key");
+    assert.equal(apiSnap.planLabel, "API 按量");
+
+    // 6. Logout marker -> local_only + login hint
+    writeFileSync(`${authPath}.logged-out`, "logged-out");
+    const loggedOutService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+    });
+    const loggedOutSnap = await loggedOutService.getQuotaStatus(provider, { force: true });
+    assert.equal(loggedOutSnap.coverage, "local_only");
+    assert.equal(loggedOutSnap.planLabel, undefined);
+    assert.match(loggedOutSnap.note ?? "", /尚未登录/);
+    rmSync(`${authPath}.logged-out`, { force: true });
+
+    // 7. Missing / in_memory sessions must NEVER call getAuthState (which could spawn codebuddy CLI)
+    rmSync(authPath, { force: true });
+    let authStateCalls = 0;
+    const missingService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      getAuthState: async () => {
+        authStateCalls += 1;
+        return { providerId: provider.id, status: "authenticated", checkedAt: now };
+      },
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+    });
+    const missingSnap = await missingService.getQuotaStatus(provider, { force: true });
+    assert.equal(authStateCalls, 0);
+    assert.equal(missingSnap.coverage, "local_only");
+
+    const inMemService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      getAuthState: async () => {
+        authStateCalls += 1;
+        return { providerId: provider.id, status: "authenticated", checkedAt: now };
+      },
+      homeDir: dir,
+      env: { CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" },
+      nowFn: () => now,
+    });
+    const inMemSnap = await inMemService.getQuotaStatus(provider, { force: true });
+    assert.equal(authStateCalls, 0);
+    assert.equal(inMemSnap.coverage, "official_plan");
+    assert.match(inMemSnap.note ?? "", /内存/);
+
+    // 8. Encrypted private-domain enterprise session takes private-host fallback ahead of public encrypted hint
+    writeFileSync(authPath, JSON.stringify({
+      account: { uid: "u-enc-priv", enterpriseId: "ent-priv", enterpriseName: "Private Co", type: "enterprise" },
+      auth: {
+        accessToken: { $wbEncrypted: 1, scheme: "asym-v1", envelope: "enc-priv" },
+        domain: "codebuddy.corp.internal",
+        expiresAt: now + 3600_000,
+      },
+    }));
+    const encPrivService = new RuntimeQuotaService({
+      getLocalUsageByProvider: () => ({}),
+      homeDir: dir,
+      env: {},
+      nowFn: () => now,
+    });
+    const encPrivSnap = await encPrivService.getQuotaStatus(provider, { force: true });
+    assert.equal(encPrivSnap.planLabel, "私有部署");
+    assert.match(encPrivSnap.note ?? "", /自定义企业站点/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseCodeBuddyQuotaPayload masks raw PII in nickname, handles overage/tiny-positive credits, and prioritizes bonus reset over daily free", () => {
+  const now = Date.parse("2026-12-28T10:00:00Z");
+
+  // Raw email and phone inside nickname must be masked
+  const emailNick = parseCodeBuddyQuotaPayload(
+    { ok: true, kind: "personal", summary: { IsPaidUser: false, Packages: [] } },
+    { nickname: "alice@example.com", tokenEncrypted: false, accessExpired: false, refreshUsable: true, authenticated: true },
+    { now },
+  );
+  assert.equal(emailNick.accountLabel, "al***@example.com");
+
+  const phoneNick = parseCodeBuddyQuotaPayload(
+    { ok: true, kind: "personal", summary: { IsPaidUser: false, Packages: [] } },
+    { nickname: "+86 139-1234-5678", tokenEncrypted: false, accessExpired: false, refreshUsable: true, authenticated: true },
+    { now },
+  );
+  assert.equal(phoneNick.accountLabel, "+86****5678");
+
+  // Overage in one package + bonus remaining + malformed zero-total row + daily-free vs bonus reset priority + fractional seconds
+  const mixed = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "personal",
+      summary: {
+        SubscriptionPackageCode: "constructor",
+        IsPaidUser: true,
+        Packages: [
+          { PackageCode: "TCACA_code_002_AkiJS3ZHF5", CycleTotalCapacity: 1000, CycleRemainCapacity: 0, CycleUsedCapacity: 1500 },
+          { PackageCode: "TCACA_code_028_NtpWi0jzXs", CycleTotalCapacity: 500, CycleRemainCapacity: 500, CycleUsedCapacity: 0 },
+          { PackageCode: "malformed", CycleTotalCapacity: 0, CycleRemainCapacity: 999, CycleUsedCapacity: 0 },
+        ],
+      },
+      packages: [
+        { PackageCode: "TCACA_code_001_PqouKr6QWV", CycleEndTime: "2026-12-29 00:00:00.000" },
+        { PackageCode: "TCACA_code_028_NtpWi0jzXs", CycleEndTime: "2027-01-20 00:00:00.500" },
+      ],
+    },
+    undefined,
+    { now, isOversea: false },
+  );
+  assert.equal(mixed.limitReached, undefined);
+  assert.equal(mixed.creditsBalance, "500 / 1,500");
+  assert.equal(mixed.windows[0]?.remaining, 500);
+  assert.equal(mixed.windows[0]?.limit, 1500);
+  assert.equal(mixed.windows[0]?.used, 1000);
+  assert.equal(mixed.windows[0]?.remainingPercent, 33.3);
+  assert.equal(mixed.windows[0]?.usedPercent, 66.7);
+  assert.equal(mixed.windows[0]?.resetsAt, Date.parse("2027-01-20T00:00:00.500+08:00"));
+
+  // Tiny positive remaining (1 / 10000) stays warning, NOT limit_reached
+  const tiny = parseCodeBuddyQuotaPayload(
+    {
+      ok: true,
+      kind: "personal",
+      summary: {
+        IsPaidUser: true,
+        Packages: [{ PackageCode: "TCACA_code_002_AkiJS3ZHF5", CycleTotalCapacity: 10000, CycleRemainCapacity: 1 }],
+      },
+    },
+    undefined,
+    { now },
+  );
+  assert.equal(tiny.limitReached, undefined);
+  assert.equal(tiny.windows[0]?.status, "warning");
+});
+
+test("probeCodeBuddyBilling enforces redirect:manual, skips fallback on 401, and falls back to copilot.tencent.com on 3xx/5xx/network", async () => {
+  const session = {
+    uid: "u-1",
+    domain: "www.codebuddy.cn",
+    accessToken: "tok-1",
+    tokenEncrypted: false,
+    accessExpired: false,
+    refreshUsable: true,
+    authenticated: true,
+  };
+  const endpoint = {
+    apiOrigin: "https://www.codebuddy.cn",
+    fallbackApiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  };
+
+  // 401 must NOT retry fallback origin
+  const calls401 = [];
+  const res401 = await probeCodeBuddyBilling(session, endpoint, 2000, async (url, init) => {
+    calls401.push({ url: String(url), redirect: init?.redirect, auth: init?.headers?.Authorization });
+    return new Response("", { status: 401 });
+  });
+  assert.equal(res401.ok, false);
+  assert.equal(res401.reason, "unauthorized");
+  assert.equal(calls401.length, 1);
+  assert.equal(calls401[0]?.redirect, "manual");
+
+  // 302 redirect on primary must NOT follow redirect; falls back to copilot.tencent.com and tolerates package detail failure
+  const callsFallback = [];
+  const resFallback = await probeCodeBuddyBilling(session, endpoint, 2000, async (url, init) => {
+    const u = String(url);
+    callsFallback.push({ url: u, redirect: init?.redirect });
+    if (u.startsWith("https://www.codebuddy.cn/")) {
+      return new Response("", { status: 302, headers: { location: "https://evil.example/sso" } });
+    }
+    if (u.endsWith("/get-user-resource-summary")) {
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { SubscriptionPackageName: "专业版", IsPaidUser: true, Packages: [{ CycleTotalCapacity: 100, CycleRemainCapacity: 80 }] },
+      }), { status: 200 });
+    }
+    return new Response("upstream error", { status: 503 });
+  });
+  assert.equal(resFallback.ok, true);
+  assert.equal(resFallback.kind, "personal");
+  assert.ok(callsFallback.every((c) => c.redirect === "manual"));
+  assert.equal(callsFallback[0]?.url, "https://www.codebuddy.cn/billing/meter/get-user-resource-summary");
+  assert.equal(callsFallback[1]?.url, "https://copilot.tencent.com/billing/meter/get-user-resource-summary");
+
+  // Enterprise endpoint uses /v2/billing/meter/get-enterprise-user-usage with enterprise headers
+  let entHeaders = null;
+  let entUrl = "";
+  const resEnt = await probeCodeBuddyBilling(
+    { ...session, enterpriseId: "ent-42" },
+    endpoint,
+    2000,
+    async (url, init) => {
+      entUrl = String(url);
+      entHeaders = init?.headers;
+      return new Response(JSON.stringify({ code: 0, data: { limitNum: -1 } }), { status: 200 });
+    },
+  );
+  assert.equal(resEnt.ok, true);
+  assert.equal(resEnt.kind, "enterprise");
+  assert.equal(entUrl, "https://www.codebuddy.cn/v2/billing/meter/get-enterprise-user-usage");
+  assert.equal(entHeaders["X-Enterprise-Id"], "ent-42");
+  assert.equal(entHeaders["X-Tenant-Id"], "ent-42");
 });

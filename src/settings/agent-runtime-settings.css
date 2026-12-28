@@ -125,7 +125,8 @@
 .rt-installed-title-line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 4px 7px;
   min-width: 0;
 }
 
