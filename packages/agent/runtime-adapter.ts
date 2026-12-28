@@ -2212,9 +2212,7 @@ export function buildCliProcessArgs(params: {
     }
     if (effectiveReasoningEffort) {
       if (!args.includes("--effort") && !args.some((a) => a.startsWith("--effort="))) {
-        const agyEffort = quickMode && !reasoningEffort
-          ? "none"
-          : (effectiveReasoningEffort === "off" ? "none" : effectiveReasoningEffort);
+        const agyEffort = effectiveReasoningEffort === "off" ? "none" : effectiveReasoningEffort;
         args.push("--effort", agyEffort);
       }
     }

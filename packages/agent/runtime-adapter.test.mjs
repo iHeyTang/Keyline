@@ -3350,7 +3350,7 @@ test("buildCliProcessArgs applies stripped-down lightweight flags in quickMode f
   assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--tools") + 1], "Read");
   assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--allowedTools") + 1], "Read");
 
-  // 3. Agy quickMode: uses --effort none + --disable-slash-commands
+  // 3. Agy quickMode: uses --effort low + --disable-slash-commands
   const agyQuickArgs = buildCliProcessArgs({
     executable: "/Users/test/.local/bin/agy",
     provider: { preset: "agy", command: "agy" },
@@ -3359,7 +3359,7 @@ test("buildCliProcessArgs applies stripped-down lightweight flags in quickMode f
     useResume: false,
     quickMode: true,
   });
-  assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "none");
+  assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "low");
   assert.ok(agyQuickArgs.includes("--disable-slash-commands"));
 
   // 4. Codex exec quickMode: disables web search, reasoning summary, and persists nothing (--ephemeral)
