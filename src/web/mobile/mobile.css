@@ -1843,6 +1843,16 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   border-inline-start-color: var(--m-warn);
 }
 
+.m-cross-engine-step[data-planned-subtask="true"] {
+  border: 0;
+  gap: 0;
+  padding-inline-start: 0;
+}
+
+.m-cross-engine-step[data-planned-subtask="true"] .m-cross-engine-body {
+  padding: 3px 2px 8px;
+}
+
 .m-cross-engine-trigger {
   appearance: none;
   border: 0;
@@ -1881,6 +1891,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-cross-engine-step[data-planned-subtask="true"] .m-cross-engine-name {
+  font-weight: 500;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;

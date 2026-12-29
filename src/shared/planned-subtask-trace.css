@@ -1,0 +1,36 @@
+.planned-subtask-trace {
+  min-width: 0;
+  margin-block: 4px;
+  color: var(--keyline-text-primary, var(--m-text));
+  font-size: 12px;
+}
+.planned-subtask-trace > summary {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+}
+.planned-subtask-trace > summary::-webkit-details-marker { display: none; }
+.planned-subtask-trace > summary:focus-visible { outline: 2px solid var(--keyline-accent, var(--m-accent)); }
+.planned-subtask-trace-icon {
+  flex: none;
+  color: var(--keyline-text-secondary, var(--m-text-2));
+}
+.planned-subtask-trace[open] > summary > .planned-subtask-trace-icon { transform: rotate(90deg); }
+.planned-subtask-trace-count {
+  color: var(--keyline-text-secondary, var(--m-text-2));
+}
+.planned-subtask-trace-children {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  margin-inline-start: 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--pp-hairline, var(--m-hairline-strong));
+}
+.planned-subtask-trace-children > :is(.pp-subagent-card, .m-cross-engine-step)[data-planned-subtask] {
+  max-width: 100%;
+  margin: 0;
+}

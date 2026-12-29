@@ -112,6 +112,11 @@ export type MatterThreadEntry =
     segment: MatterRunTraceSegment;
   };
 
+export interface PlannedSubtaskTraceGroup {
+  fallback: boolean;
+  children: Array<{ entry: Extract<MatterThreadEntry, { kind: "timeline" }>; entryIndex: number }>;
+}
+
 export interface MatterThreadModel {
   entries: MatterThreadEntry[];
   rootReportAt: number;
@@ -120,6 +125,8 @@ export interface MatterThreadModel {
   hasFollowupAfterRoot: boolean;
   prevBeforeRootIsCollab: boolean;
   followupArtifactIds: Set<string>;
+  plannedSubtasksByEntryId: ReadonlyMap<string, PlannedSubtaskTraceGroup>;
+  foldedPlannedSubtaskEntryIds: ReadonlySet<string>;
 }
 
 function isInTurnInterveningEntry(entry: MatterThreadEntry, rootTaskId: string): boolean {
@@ -140,6 +147,82 @@ function hasVisibleSegmentSteps(
   return tools.some((t) => t.name !== INTERNAL_OVERVIEW_TOOL)
     || mediaTools.length > 0
     || thinking.some((s) => Boolean(s.detail?.trim()));
+}
+
+function groupPlannedSubtaskTraceEntries(
+  entries: readonly MatterThreadEntry[],
+  rootTaskId: string,
+  runsByTask: Readonly<Record<string, MatterRunSummary>>,
+): Pick<MatterThreadModel, "plannedSubtasksByEntryId" | "foldedPlannedSubtaskEntryIds"> {
+  const dispatches = new Map<string, MatterTimelineItem>();
+  const ownerTurns = new Map<string, MatterThreadEntry>();
+  const segmentsByOwner = new Map<string, Extract<MatterThreadEntry, { kind: "run_segment" }>[]>();
+  for (const entry of entries) {
+    if (entry.kind === "run_segment") {
+      const segments = segmentsByOwner.get(entry.taskId) ?? [];
+      segments.push(entry);
+      segmentsByOwner.set(entry.taskId, segments);
+    } else if (entry.kind !== "timeline") {
+      if (runsByTask[rootTaskId]) ownerTurns.set(rootTaskId, entry);
+    } else if (entry.item.taskId) {
+      if (entry.item.kind === "followup" && runsByTask[entry.item.taskId]) {
+        ownerTurns.set(entry.item.taskId, entry);
+      }
+      if (isPlannedSubtaskDispatch(entry.item)) dispatches.set(entry.item.taskId, entry.item);
+    }
+  }
+
+  const plannedSubtasksByEntryId = new Map<string, PlannedSubtaskTraceGroup>();
+  const foldedPlannedSubtaskEntryIds = new Set<string>();
+  const fallbackBySource = new Map<string, string>();
+  let legacyFallback: { entryId: string; fromAgentId?: string; at: number } | undefined;
+  for (const [entryIndex, entry] of entries.entries()) {
+    if (entry.kind !== "timeline" || entry.item.kind !== "subtask_event" || !entry.item.taskId) continue;
+    const item = entry.item;
+    const dispatch = dispatches.get(entry.item.taskId);
+    if (!dispatch && item.metadata?.plannedSubtask !== true) continue;
+
+    const explicitSource = item.metadata?.plannedSourceTaskId ?? dispatch?.metadata?.sourceTaskId;
+    const dispatchAt = dispatch?.at ?? (typeof item.metadata?.createdAt === "number" ? item.metadata.createdAt : undefined);
+    let sourceTaskId = typeof explicitSource === "string" ? explicitSource : undefined;
+    // Historical dispatches did not store a source. Match only a uniquely overlapping
+    // run by the sending partner so an unrelated turn never absorbs the children.
+    if (!sourceTaskId && dispatch?.fromAgentId && dispatchAt !== undefined) {
+      const possibleSources = [...ownerTurns.keys()].filter((id) => {
+        const run = runsByTask[id]!;
+        return run.agentId === dispatch.fromAgentId && run.startedAt <= dispatchAt
+          && dispatchAt <= (run.finishedAt ?? run.updatedAt);
+      });
+      if (possibleSources.length === 1) sourceTaskId = possibleSources[0];
+    }
+
+    const ownerEntry = sourceTaskId ? ownerTurns.get(sourceTaskId) : undefined;
+    const segment = sourceTaskId && dispatchAt !== undefined
+      ? segmentsByOwner.get(sourceTaskId)?.find(({ segment }) =>
+          dispatchAt > (segment.window?.afterAt ?? -Infinity) && dispatchAt <= (segment.window?.untilAt ?? -Infinity))
+      : undefined;
+    let ownerEntryId = segment?.id ?? ownerEntry?.id;
+    const fallback = !ownerEntryId;
+    if (!ownerEntryId) {
+      if (sourceTaskId) {
+        ownerEntryId = fallbackBySource.get(sourceTaskId) ?? entry.id;
+        fallbackBySource.set(sourceTaskId, ownerEntryId);
+      } else {
+        const at = dispatchAt ?? entry.at;
+        const fromAgentId = dispatch?.fromAgentId ?? item.fromAgentId;
+        const previous = legacyFallback;
+        ownerEntryId = previous && previous.fromAgentId === fromAgentId && Math.abs(at - previous.at) <= 1_000
+          ? previous.entryId : entry.id;
+        legacyFallback = { entryId: ownerEntryId, fromAgentId, at };
+      }
+    }
+
+    const group = plannedSubtasksByEntryId.get(ownerEntryId) ?? { fallback, children: [] };
+    group.children.push({ entry, entryIndex });
+    plannedSubtasksByEntryId.set(ownerEntryId, group);
+    if (ownerEntryId !== entry.id) foldedPlannedSubtaskEntryIds.add(entry.id);
+  }
+  return { plannedSubtasksByEntryId, foldedPlannedSubtaskEntryIds };
 }
 
 /**
@@ -506,5 +589,6 @@ export function buildMatterThreadModel(params: {
     hasFollowupAfterRoot,
     prevBeforeRootIsCollab,
     followupArtifactIds,
+    ...groupPlannedSubtaskTraceEntries(entries, matter.task.id, resolvedRunsByTask),
   };
 }

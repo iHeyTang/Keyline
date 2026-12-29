@@ -83,6 +83,7 @@ export interface MobileTraceProps {
   usage?: RunUsage;
   workstationOnline?: boolean;
   presentation?: "sheet" | "inline";
+  plannedSubtasks?: ReactNode;
   onPreviewArtifact?: (artifact: Artifact) => void;
   onPreviewToolImage?: (target: MobileToolImageTarget) => void;
 }
@@ -822,6 +823,7 @@ export function MobileExecutionTrace({
   usage,
   workstationOnline = true,
   presentation = "sheet",
+  plannedSubtasks,
   onPreviewArtifact,
   onPreviewToolImage,
   children,
@@ -1010,7 +1012,7 @@ export function MobileExecutionTrace({
     return items;
   }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, runtimeProviderId, runtimeKind, tr]);
 
-  if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0) {
+  if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0 && !plannedSubtasks) {
     return children ? children({}) : null;
   }
 
@@ -1087,6 +1089,7 @@ export function MobileExecutionTrace({
           onPreviewToolImage={onPreviewToolImage}
         />
       ))}
+      {plannedSubtasks}
       {effectiveCliLogCount > 0 && (
         <div className="m-trace-step">
           <span className="m-trace-glyph" aria-hidden="true">≡</span>
