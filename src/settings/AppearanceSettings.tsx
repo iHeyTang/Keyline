@@ -27,6 +27,7 @@ import {
   type ThemePalette,
 } from "../shared/theme-system";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect } from "./controls";
+import { useSidebarLayoutMode, type SidebarLayoutMode } from "../panels/sidebar-layout-mode";
 import "./appearance-settings.css";
 
 function resolvePreviewPrimary(palette: ThemePalette, mode: ResolvedAppearance): { bg: string; fg: string } {
@@ -700,6 +701,20 @@ export function AppearanceSettings({
     [starterBaseId, tr],
   );
 
+  const { mode: sidebarLayoutMode, setMode: setSidebarLayoutMode } = useSidebarLayoutMode();
+  const sidebarLayoutOptions: readonly { mode: SidebarLayoutMode; label: string; sub: string }[] = [
+    {
+      mode: "single",
+      label: tr("单侧栏（空间与任务合并）", "Single Sidebar (Unified)"),
+      sub: tr("空间与任务收进一栏，小屏与分屏下内容区更宽敞", "Spaces and tasks in one rail — ideal for smaller screens"),
+    },
+    {
+      mode: "dual",
+      label: tr("双侧栏（导航与任务分栏）", "Dual Sidebars (Classic)"),
+      sub: tr("左侧全局导航栏与独立任务列表栏并列展示", "Separate navigation rail and dedicated task list column"),
+    },
+  ];
+
   const modeOptions: readonly { mode: AppearanceMode; label: string; sub: string }[] = [
     {
       mode: "system",
@@ -768,6 +783,52 @@ export function AppearanceSettings({
                       </div>
                     </div>
                   )}
+                </div>
+                <div className="kl-mode-label-wrap">
+                  <span className="kl-mode-label">{item.label}</span>
+                  <span className="kl-mode-sub">{item.sub}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </SettingsGroup>
+
+      {/* 1.5 Sidebar Layout Mode */}
+      <SettingsGroup data-settings-target="sidebar-layout" title={tr("任务侧边栏布局", "Task Sidebar Layout")}>
+        <div className="kl-layout-mode-grid" role="group" aria-label={tr("任务侧边栏布局选择", "Task sidebar layout selection")}>
+          {sidebarLayoutOptions.map((item) => {
+            const selected = sidebarLayoutMode === item.mode;
+            return (
+              <button
+                key={item.mode}
+                type="button"
+                className="kl-appearance-mode-card kl-layout-mode-card"
+                aria-pressed={selected}
+                onClick={() => {
+                  setSidebarLayoutMode(item.mode);
+                  showNotice(tr("侧边栏布局已切换为「{label}」", "Switched sidebar layout to “{label}”", { label: item.label }));
+                }}
+              >
+                <div className="kl-layout-thumb" data-layout-kind={item.mode} aria-hidden="true">
+                  <div className="kl-layout-thumb-rail is-primary">
+                    <span className="kl-layout-thumb-dot" />
+                    <span className="kl-layout-thumb-bar" />
+                    <span className="kl-layout-thumb-bar is-short" />
+                    <span className="kl-layout-thumb-bar" />
+                  </div>
+                  {item.mode === "dual" && (
+                    <div className="kl-layout-thumb-rail is-secondary">
+                      <span className="kl-layout-thumb-bar" />
+                      <span className="kl-layout-thumb-bar is-short" />
+                      <span className="kl-layout-thumb-bar" />
+                    </div>
+                  )}
+                  <div className="kl-layout-thumb-stage">
+                    <span className="kl-layout-thumb-line" />
+                    <span className="kl-layout-thumb-line is-short" />
+                    <span className="kl-layout-thumb-accent" />
+                  </div>
                 </div>
                 <div className="kl-mode-label-wrap">
                   <span className="kl-mode-label">{item.label}</span>

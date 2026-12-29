@@ -45,6 +45,33 @@ interface ActiveTaskDragSession {
   rafId: number;
 }
 
+function clipRectToScrollAncestors(node: HTMLElement, rect: DOMRect): DOMRect | null {
+  let left = rect.left;
+  let right = rect.right;
+  let top = rect.top;
+  let bottom = rect.bottom;
+  let ancestor = node.parentElement;
+  while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+    const style = window.getComputedStyle(ancestor);
+    const clipsY = style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowY === "hidden" || style.overflowY === "clip";
+    const clipsX = style.overflowX === "auto" || style.overflowX === "scroll" || style.overflowX === "hidden" || style.overflowX === "clip";
+    if (clipsY || clipsX) {
+      const aRect = ancestor.getBoundingClientRect();
+      if (clipsX) {
+        left = Math.max(left, aRect.left);
+        right = Math.min(right, aRect.right);
+      }
+      if (clipsY) {
+        top = Math.max(top, aRect.top);
+        bottom = Math.min(bottom, aRect.bottom);
+      }
+      if (right <= left || bottom <= top) return null;
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return new DOMRect(left, top, right - left, bottom - top);
+}
+
 function collectProjectDropRects(): Array<{ projectId: string; rect: DOMRect }> {
   if (typeof document === "undefined") return [];
   const nodes = document.querySelectorAll<HTMLElement>(PROJECT_DROP_SELECTOR);
@@ -52,9 +79,11 @@ function collectProjectDropRects(): Array<{ projectId: string; rect: DOMRect }> 
   for (const node of nodes) {
     const projectId = node.dataset.projectDropId?.trim();
     if (!projectId) continue;
-    const rect = node.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    targets.push({ projectId, rect });
+    const rawRect = node.getBoundingClientRect();
+    if (rawRect.width <= 0 || rawRect.height <= 0) continue;
+    const clipped = clipRectToScrollAncestors(node, rawRect);
+    if (!clipped) continue;
+    targets.push({ projectId, rect: clipped });
   }
   return targets;
 }

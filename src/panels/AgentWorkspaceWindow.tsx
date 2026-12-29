@@ -17,7 +17,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
-  type CSSProperties, type FormEvent, type ReactNode,
+  type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -331,6 +331,19 @@ import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversa
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { useMobileWebViewport } from "../shared/mobile-web";
+import { SidebarLayoutModeToggle } from "./SidebarLayoutModeToggle";
+import {
+  clampUnifiedSidebarWidth,
+  computeUnifiedSidebarWidthBudget,
+  readUnifiedSidebarOpen,
+  readUnifiedSidebarWidth,
+  UNIFIED_SIDEBAR_DEFAULT_WIDTH,
+  UNIFIED_SIDEBAR_MIN_WIDTH,
+  useSidebarLayoutMode,
+  writeUnifiedSidebarOpen,
+  writeUnifiedSidebarWidth,
+} from "./sidebar-layout-mode";
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
 import { useDesktopPeerBundles } from "./use-desktop-peer-bundles";
@@ -508,7 +521,27 @@ export function AgentWorkspaceWindow({
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
+  const [unifiedSidebarTasksSlot, setUnifiedSidebarTasksSlot] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
+  const isMobileWeb = useMobileWebViewport();
+  const { mode: sidebarLayoutMode, toggleMode: toggleSidebarLayoutMode } = useSidebarLayoutMode();
+  const [unifiedSidebarWidth, setUnifiedSidebarWidthState] = useState<number>(() => readUnifiedSidebarWidth());
+  const [unifiedSidebarOpen, setUnifiedSidebarOpenState] = useState<boolean>(() => readUnifiedSidebarOpen());
+  const unifiedSidebarOpenRef = useRef<boolean>(unifiedSidebarOpen);
+  unifiedSidebarOpenRef.current = unifiedSidebarOpen;
+  const [unifiedSidebarResizing, setUnifiedSidebarResizing] = useState(false);
+  const [deskContainerRef, deskContainerWidth] = useContainerWidth<HTMLDivElement>();
+  const deskElRef = useRef<HTMLDivElement | null>(null);
+  const bindDeskRef = useCallback((node: HTMLDivElement | null) => {
+    deskElRef.current = node;
+    deskContainerRef(node);
+  }, [deskContainerRef]);
+  const unifiedResizeDragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+    rafId: number;
+  } | null>(null);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
   const resolvedSettingsLocation = useMemo(() => resolveSettingsLocation(settingsLocation), [settingsLocation]);
@@ -589,6 +622,113 @@ export function AgentWorkspaceWindow({
     if (section !== "tools") navigate({ type: "view", view: null });
   }, [section]);
   const toolView = section === "tools" ? workbench.view : null;
+  const isUnifiedDesktopShell = sidebarLayoutMode === "single" && !isMobileWeb && !winNav.compact;
+  const activeTaskIdForBudget = xrayMatterId ?? selectedTaskId;
+  const activeTaskRightSidebarOpen = section === "tasks"
+    && Boolean(activeTaskIdForBudget && workbench.taskSidebars.get(activeTaskIdForBudget)?.open);
+  const unifiedSidebarBudget = useMemo(
+    () => computeUnifiedSidebarWidthBudget({
+      containerWidth: deskContainerWidth,
+      desiredWidth: unifiedSidebarWidth,
+      rightSidebarOpen: activeTaskRightSidebarOpen,
+    }),
+    [deskContainerWidth, unifiedSidebarWidth, activeTaskRightSidebarOpen],
+  );
+  const effectivePrimarySidebarOpen = !isUnifiedDesktopShell || (unifiedSidebarOpen && !unifiedSidebarBudget.shouldAutoYield);
+
+  const setUnifiedSidebarWidth = useCallback((next: number) => {
+    const clamped = clampUnifiedSidebarWidth(next, UNIFIED_SIDEBAR_MIN_WIDTH, unifiedSidebarBudget.maxWidth);
+    setUnifiedSidebarWidthState(clamped);
+    writeUnifiedSidebarWidth(clamped);
+  }, [unifiedSidebarBudget.maxWidth]);
+
+  const resetUnifiedSidebarWidth = useCallback(() => {
+    setUnifiedSidebarWidth(UNIFIED_SIDEBAR_DEFAULT_WIDTH);
+  }, [setUnifiedSidebarWidth]);
+
+  const handleToggleUnifiedSidebar = useCallback(() => {
+    if (!isUnifiedDesktopShell) return;
+    if (unifiedSidebarBudget.shouldAutoYield && activeTaskIdForBudget) {
+      navigate({ type: "sidebar", matterId: activeTaskIdForBudget, patch: { open: false } });
+      unifiedSidebarOpenRef.current = true;
+      setUnifiedSidebarOpenState(true);
+      writeUnifiedSidebarOpen(true);
+      return;
+    }
+    const next = !unifiedSidebarOpenRef.current;
+    unifiedSidebarOpenRef.current = next;
+    setUnifiedSidebarOpenState(next);
+    writeUnifiedSidebarOpen(next);
+  }, [isUnifiedDesktopShell, unifiedSidebarBudget.shouldAutoYield, activeTaskIdForBudget]);
+
+  const cancelUnifiedSidebarResize = useCallback(() => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    unifiedResizeDragRef.current = null;
+    setUnifiedSidebarResizing(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  }, []);
+
+  const handleUnifiedSidebarResizeDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const current = unifiedSidebarBudget.width;
+    unifiedResizeDragRef.current = { startX: e.clientX, startWidth: current, currentWidth: current, rafId: 0 };
+    setUnifiedSidebarResizing(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }, [unifiedSidebarBudget.width]);
+
+  const handleUnifiedSidebarResizeMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    const ceiling = Math.max(UNIFIED_SIDEBAR_MIN_WIDTH, unifiedSidebarBudget.maxWidth);
+    const next = Math.round(Math.max(UNIFIED_SIDEBAR_MIN_WIDTH, Math.min(ceiling, drag.startWidth + (e.clientX - drag.startX))));
+    if (next === drag.currentWidth) return;
+    drag.currentWidth = next;
+    if (drag.rafId === 0) {
+      drag.rafId = requestAnimationFrame(() => {
+        if (!unifiedResizeDragRef.current) return;
+        unifiedResizeDragRef.current.rafId = 0;
+        deskElRef.current?.style.setProperty("--pp-unified-sidebar-width", `${unifiedResizeDragRef.current.currentWidth}px`);
+      });
+    }
+  }, [unifiedSidebarBudget.maxWidth]);
+
+  const finishUnifiedSidebarResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    const finalWidth = drag.currentWidth;
+    unifiedResizeDragRef.current = null;
+    deskElRef.current?.style.setProperty("--pp-unified-sidebar-width", `${finalWidth}px`);
+    setUnifiedSidebarWidth(finalWidth);
+    setUnifiedSidebarResizing(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, [setUnifiedSidebarWidth]);
+
+  useEffect(() => {
+    if (!unifiedSidebarResizing) return;
+    const onBlur = () => cancelUnifiedSidebarResize();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [unifiedSidebarResizing, cancelUnifiedSidebarResize]);
+
+  useEffect(() => {
+    if (!isUnifiedDesktopShell || section !== "tasks" || !effectivePrimarySidebarOpen) {
+      cancelUnifiedSidebarResize();
+    }
+  }, [isUnifiedDesktopShell, section, effectivePrimarySidebarOpen, cancelUnifiedSidebarResize]);
+
+  useEffect(() => () => {
+    cancelUnifiedSidebarResize();
+  }, [cancelUnifiedSidebarResize]);
   const toolCaptureRef = useRef<ToolContextCapture>(null);
   const toolSurface = useMemo(() => toolView
     ? toolSource(toolView.toolId, toolView.toolTitle, toolView.viewKey, toolCaptureRef) : null, [toolView]);
@@ -7850,6 +7990,11 @@ export function AgentWorkspaceWindow({
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
+      } else if (key === "\\" || event.code === "Backslash") {
+        if (isUnifiedDesktopShell) {
+          event.preventDefault();
+          handleToggleUnifiedSidebar();
+        }
       } else if (key === "/" || event.code === "Slash") {
         event.preventDefault();
         setGuideModalTab((tab) => (tab ? null : "shortcuts"));
@@ -7857,7 +8002,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, openExternalMessagesNav, allExternalChannels.length, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, openExternalMessagesNav, allExternalChannels.length, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection, isUnifiedDesktopShell, handleToggleUnifiedSidebar]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
 
@@ -7872,6 +8017,9 @@ export function AgentWorkspaceWindow({
   const startWorkspaceTour = () => {
     if (hideSidebar) return;
     if (winNav.compact && !winNav.open) winNav.setExpanded(true);
+    if (isUnifiedDesktopShell && !effectivePrimarySidebarOpen) {
+      handleToggleUnifiedSidebar();
+    }
     setSpotlightTourOpen(true);
   };
 
@@ -8298,6 +8446,13 @@ export function AgentWorkspaceWindow({
     />
   );
 
+  const showUnifiedTasksSlot = isUnifiedDesktopShell
+    && section === "tasks"
+    && !showFirstAgentOnboarding
+    && activeAgents.length > 0;
+  const isUnifiedWideSidebar = showUnifiedTasksSlot;
+  const isPrimarySidebarCollapsed = isUnifiedDesktopShell && !effectivePrimarySidebarOpen;
+
   return (
     <ProactiveActions.Provider value={{
       openTask: focusMatterById,
@@ -8371,15 +8526,31 @@ export function AgentWorkspaceWindow({
       } : undefined}
     >
     <div
+      ref={bindDeskRef}
       className="pp-desk"
       data-windows-layout={winNav.layout}
+      data-sidebar-layout={isUnifiedDesktopShell ? "single" : "dual"}
+      data-sidebar-wide={isUnifiedWideSidebar ? "true" : undefined}
+      data-sidebar-collapsed={isPrimarySidebarCollapsed ? "true" : undefined}
+      data-sidebar-resizing={unifiedSidebarResizing ? "true" : undefined}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
       data-workspace-loading={isWorkspaceLoading ? "true" : undefined}
+      style={isUnifiedWideSidebar ? ({ "--pp-unified-sidebar-width": `${unifiedSidebarBudget.width}px` } as CSSProperties) : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
-        <aside className="pp-sidebar" {...winNav.sidebarProps} aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}>
+        <aside
+          className="pp-sidebar"
+          data-layout-mode={isUnifiedDesktopShell ? "single" : "dual"}
+          data-wide={isUnifiedWideSidebar ? "true" : undefined}
+          data-unified-tasks={showUnifiedTasksSlot ? "true" : undefined}
+          data-collapsed={isPrimarySidebarCollapsed ? "true" : undefined}
+          aria-hidden={isPrimarySidebarCollapsed || undefined}
+          inert={isPrimarySidebarCollapsed || undefined}
+          {...winNav.sidebarProps}
+          aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}
+        >
           <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
             {platformCaps.isDev && (
               <Tooltip
@@ -8421,6 +8592,12 @@ export function AgentWorkspaceWindow({
               <span aria-hidden="true">+</span>
               <span>{tr("新建任务", "New Task")}</span>
             </button>
+            {!isMobileWeb && !winNav.compact && (
+              <SidebarLayoutModeToggle
+                mode={sidebarLayoutMode}
+                onToggle={toggleSidebarLayoutMode}
+              />
+            )}
           </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
@@ -8442,7 +8619,7 @@ export function AgentWorkspaceWindow({
                   aria-current={
                     !showFirstAgentOnboarding
                     && section === "tasks"
-                    && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
+                    && (isUnifiedDesktopShell || taskProjectFilter === "all" || taskProjectFilter === "unassigned")
                       ? "page"
                       : undefined
                   }
@@ -8573,6 +8750,12 @@ export function AgentWorkspaceWindow({
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
             <div className="pp-sidebar-sections-scroll">
+              <div
+                className="pp-unified-tasks-slot"
+                ref={setUnifiedSidebarTasksSlot}
+                hidden={!showUnifiedTasksSlot}
+              />
+              {!showUnifiedTasksSlot && (
               <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("工作空间", "Spaces")}>
               <div className="pp-sidebar-section-head">
                 <span className="pp-sidebar-section-title">{tr("空间", "Spaces")}</span>
@@ -8776,6 +8959,7 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
             </div>
+              )}
             </div>
           )}
 
@@ -8893,6 +9077,21 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
         </div>
+        {isUnifiedWideSidebar && !isPrimarySidebarCollapsed && (
+          <div
+            className="pp-sidebar-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={tr("拖拽调节侧边栏宽度", "Drag to resize sidebar")}
+            title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
+            data-dragging={unifiedSidebarResizing || undefined}
+            onPointerDown={handleUnifiedSidebarResizeDown}
+            onPointerMove={handleUnifiedSidebarResizeMove}
+            onPointerUp={finishUnifiedSidebarResize}
+            onPointerCancel={finishUnifiedSidebarResize}
+            onDoubleClick={resetUnifiedSidebarWidth}
+          />
+        )}
       </aside>
       )}
 
@@ -8915,8 +9114,17 @@ export function AgentWorkspaceWindow({
                 </svg>
               </button>
             )}
-            {hideSidebar && (
+            {(hideSidebar || isPrimarySidebarCollapsed) && (
               <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
+            )}
+            {isPrimarySidebarCollapsed && !hideSidebar && !showUnifiedTasksSlot && (
+              <div className="pp-shell-collapsed-toggle">
+                <DeskListSidebarToggle
+                  open={false}
+                  onToggle={handleToggleUnifiedSidebar}
+                  label={tr("侧边栏", "Sidebar")}
+                />
+              </div>
             )}
             {hideSidebar && computerMenu && workspaceSwitcher}
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
@@ -9049,6 +9257,12 @@ export function AgentWorkspaceWindow({
               />
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
+            sidebarLayoutMode={isUnifiedDesktopShell ? "single" : "dual"}
+            unifiedSidebarSlot={showUnifiedTasksSlot ? unifiedSidebarTasksSlot : null}
+            unifiedSidebarOpen={effectivePrimarySidebarOpen}
+            onToggleUnifiedSidebar={handleToggleUnifiedSidebar}
+            taskDropHoverProjectId={taskProjectDrag.hoverProjectId}
+            draggingTaskCurrentProjectId={taskProjectDrag.dragState?.currentProjectId ?? null}
             revealListSeq={tasksRailRevealSeq}
             renderMatterDetail={renderMatterDetailView}
             agentFilter={taskAgentFilter}
@@ -11598,6 +11812,8 @@ export function AgentWorkspaceWindow({
           schedules={bundle?.schedules ?? []}
           tools={bundle?.tools ?? []}
           petOpen={desktopPetVisible}
+          sidebarLayoutMode={sidebarLayoutMode}
+          onToggleSidebarLayoutMode={!isMobileWeb && !winNav.compact ? toggleSidebarLayoutMode : undefined}
           onOpenBrowser={() => openEmbeddedBrowser()}
           onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
           onOpenQuickStart={() => {

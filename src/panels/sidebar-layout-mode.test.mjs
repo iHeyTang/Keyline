@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { build } from "esbuild";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: [
+      'export * from "./sidebar-layout-mode.ts";',
+      'export { SidebarLayoutModeToggle } from "./SidebarLayoutModeToggle.tsx";',
+    ].join("\n"),
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  write: false,
+  format: "cjs",
+  platform: "node",
+  jsx: "automatic",
+  external: ["react", "react-dom"],
+  loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".woff2": "empty" },
+  logLevel: "silent",
+  define: { "import.meta.env.DEV": "false" },
+});
+
+const mod = { exports: {} };
+const require = createRequire(import.meta.url);
+new Function("require", "module", "exports", outputFiles[0].text)(require, mod, mod.exports);
+
+const {
+  DEFAULT_SIDEBAR_LAYOUT_MODE,
+  UNIFIED_SIDEBAR_DEFAULT_WIDTH,
+  UNIFIED_SIDEBAR_MIN_WIDTH,
+  UNIFIED_SIDEBAR_MAX_WIDTH,
+  parseSidebarLayoutMode,
+  clampUnifiedSidebarWidth,
+  computeUnifiedSidebarWidthBudget,
+  partitionMattersForUnifiedTree,
+  resolveUnifiedSpaceExpanded,
+  sliceVisibleSpaceMatters,
+  SidebarLayoutModeToggle,
+} = mod.exports;
+
+function fakeMatter(id, projectId = null) {
+  return {
+    task: {
+      id,
+      title: `Task ${id}`,
+      text: `Body ${id}`,
+      projectId,
+      updatedAt: 1000,
+    },
+    ownerAgentId: "agent:1",
+    collaboratorIds: [],
+    matterPhase: "running",
+    artifactCount: 0,
+  };
+}
+
+function fakeProject(id, name, archived = false) {
+  return { id, name, archived, color: "#3b82f6" };
+}
+
+test("sidebar layout mode defaults to single and validates persisted values", () => {
+  assert.equal(DEFAULT_SIDEBAR_LAYOUT_MODE, "single");
+  assert.equal(parseSidebarLayoutMode("single"), "single");
+  assert.equal(parseSidebarLayoutMode("dual"), "dual");
+  assert.equal(parseSidebarLayoutMode("invalid"), "single");
+  assert.equal(parseSidebarLayoutMode(null), "single");
+  assert.equal(clampUnifiedSidebarWidth(100), UNIFIED_SIDEBAR_MIN_WIDTH);
+  assert.equal(clampUnifiedSidebarWidth(999), UNIFIED_SIDEBAR_MAX_WIDTH);
+  assert.equal(clampUnifiedSidebarWidth(Number.NaN), UNIFIED_SIDEBAR_DEFAULT_WIDTH);
+});
+
+test("unified sidebar width budget protects conversation stream and auto-yields on narrow split", () => {
+  // Spacious 1280px window with right sidebar open fits all three cleanly.
+  const wide = computeUnifiedSidebarWidthBudget({
+    containerWidth: 1280,
+    desiredWidth: 268,
+    rightSidebarOpen: true,
+  });
+  assert.equal(wide.shouldAutoYield, false);
+  assert.equal(wide.width, 268);
+
+  // Small 960px window with right sidebar open clamps smoothly without yielding (220 + 320 + 280 = 820 <= 960).
+  const smallWithRight = computeUnifiedSidebarWidthBudget({
+    containerWidth: 960,
+    desiredWidth: 380,
+    rightSidebarOpen: true,
+  });
+  assert.equal(smallWithRight.shouldAutoYield, false);
+  assert.equal(smallWithRight.width, 360);
+  assert.equal(smallWithRight.maxWidth, 360);
+
+  // Very narrow 760px window without right sidebar keeps unified sidebar comfortably visible.
+  const narrowNoRight = computeUnifiedSidebarWidthBudget({
+    containerWidth: 760,
+    desiredWidth: 268,
+    rightSidebarOpen: false,
+  });
+  assert.equal(narrowNoRight.shouldAutoYield, false);
+  assert.equal(narrowNoRight.width, 268);
+
+  // Very narrow 760px window WITH right sidebar open triggers temporary auto-yield (760 - 320 - 280 = 160 < 220).
+  const narrowWithRight = computeUnifiedSidebarWidthBudget({
+    containerWidth: 760,
+    desiredWidth: 268,
+    rightSidebarOpen: true,
+  });
+  assert.equal(narrowWithRight.shouldAutoYield, true);
+});
+
+test("partitionMattersForUnifiedTree groups active, waiting, and closed matters per space and unassigned", () => {
+  const projects = [
+    fakeProject("proj:a", "Keyline"),
+    fakeProject("proj:b", "superun"),
+    fakeProject("proj:arch", "Old", true),
+  ];
+  const result = partitionMattersForUnifiedTree({
+    projects,
+    primaryActiveMatters: [
+      fakeMatter("m1", "proj:a"),
+      fakeMatter("m2", null),
+      fakeMatter("m3", "proj:deleted"),
+    ],
+    waitingMatters: [fakeMatter("m4", "proj:b")],
+    closedMatters: [fakeMatter("m5", "proj:a"), fakeMatter("m6", "proj:arch")],
+  });
+
+  assert.deepEqual(result.unassigned.active.map((m) => m.task.id), ["m2", "m3"]);
+  assert.deepEqual(result.byProjectId.get("proj:a").active.map((m) => m.task.id), ["m1"]);
+  assert.deepEqual(result.byProjectId.get("proj:a").closed.map((m) => m.task.id), ["m5"]);
+  assert.deepEqual(result.byProjectId.get("proj:b").waiting.map((m) => m.task.id), ["m4"]);
+  assert.deepEqual(result.byProjectId.get("proj:arch").closed.map((m) => m.task.id), ["m6"]);
+});
+
+test("resolveUnifiedSpaceExpanded respects search, manual overrides, selected matter, and default space", () => {
+  // Search auto-expands only spaces with matches regardless of overrides.
+  assert.equal(resolveUnifiedSpaceExpanded({
+    projectId: "proj:a",
+    overrideMap: { "proj:a": false },
+    isSearching: true,
+    totalMatchesInSpace: 2,
+    containsSelectedMatter: false,
+    isSelectedSpaceStage: false,
+    defaultExpandedProjectId: null,
+  }), true);
+  assert.equal(resolveUnifiedSpaceExpanded({
+    projectId: "proj:b",
+    overrideMap: { "proj:b": true },
+    isSearching: true,
+    totalMatchesInSpace: 0,
+    containsSelectedMatter: true,
+    isSelectedSpaceStage: false,
+    defaultExpandedProjectId: "proj:b",
+  }), false);
+
+  // Manual override wins when not searching.
+  assert.equal(resolveUnifiedSpaceExpanded({
+    projectId: "proj:a",
+    overrideMap: { "proj:a": false },
+    isSearching: false,
+    totalMatchesInSpace: 3,
+    containsSelectedMatter: false,
+    isSelectedSpaceStage: false,
+    defaultExpandedProjectId: "proj:a",
+  }), false);
+
+  // Without override, space containing selected matter or default space expands automatically.
+  assert.equal(resolveUnifiedSpaceExpanded({
+    projectId: "proj:b",
+    overrideMap: {},
+    isSearching: false,
+    totalMatchesInSpace: 1,
+    containsSelectedMatter: true,
+    isSelectedSpaceStage: false,
+    defaultExpandedProjectId: "proj:a",
+  }), true);
+});
+
+test("sliceVisibleSpaceMatters caps visible rows at 5 while keeping selected task visible", () => {
+  const list = [1, 2, 3, 4, 5, 6, 7].map((i) => fakeMatter(`m${i}`, "proj:a"));
+  const capped = sliceVisibleSpaceMatters(list, "m7", false, 5);
+  assert.equal(capped.visible.length, 5);
+  assert.equal(capped.hiddenCount, 2);
+  assert.ok(capped.visible.some((m) => m.task.id === "m7"), "Selected matter beyond cap must stay visible");
+
+  const full = sliceVisibleSpaceMatters(list, "m7", true, 5);
+  assert.equal(full.visible.length, 7);
+  assert.equal(full.hiddenCount, 0);
+});
+
+test("SidebarLayoutModeToggle renders accessible toggle states for single and dual modes", () => {
+  const singleHtml = renderToStaticMarkup(React.createElement(SidebarLayoutModeToggle, {
+    mode: "single",
+    onToggle: () => {},
+  }));
+  assert.match(singleHtml, /data-sidebar-layout-mode="single"/);
+  assert.match(singleHtml, /aria-pressed="true"/);
+
+  const dualHtml = renderToStaticMarkup(React.createElement(SidebarLayoutModeToggle, {
+    mode: "dual",
+    onToggle: () => {},
+  }));
+  assert.match(dualHtml, /data-sidebar-layout-mode="dual"/);
+  assert.match(dualHtml, /aria-pressed="false"/);
+});
+
+test("single-sidebar layout integrates cleanly across shell, PaperclipViews, CommandPalette, Settings, and CSS", () => {
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
+  const paletteSrc = fs.readFileSync(path.join(repoRoot, "src/panels/CommandPaletteModal.tsx"), "utf8");
+  const appearanceSrc = fs.readFileSync(path.join(repoRoot, "src/settings/AppearanceSettings.tsx"), "utf8");
+  const settingsNavSrc = fs.readFileSync(path.join(repoRoot, "src/settings/settings-navigation.ts"), "utf8");
+  const shellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const railCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
+
+  assert.match(workspaceSrc, /<SidebarLayoutModeToggle\b/);
+  assert.match(workspaceSrc, /data-sidebar-layout=\{isUnifiedDesktopShell \? "single" : "dual"\}/);
+  assert.match(workspaceSrc, /className="pp-unified-tasks-slot"/);
+  assert.match(workspaceSrc, /className="pp-sidebar-resize-handle"/);
+
+  assert.match(viewsSrc, /const useUnifiedSidebar = sidebarLayoutMode === "single"/);
+  assert.match(viewsSrc, /data-unified-sidebar=\{useUnifiedSidebar \|\| undefined\}/);
+  assert.match(viewsSrc, /\{!useUnifiedSidebar && \(\s*<DeskListSidebar/s);
+  assert.match(viewsSrc, /className="pp-unified-space-head"\s+data-project-drop-id=\{archived \? undefined : proj\.id\}/s);
+  assert.match(viewsSrc, /setInPlaceWikiProjectId\(\(curr\) => \(curr && curr === effectiveProjectFilter \? curr : null\)\)/);
+
+  assert.match(paletteSrc, /id: "cmd:toggle-sidebar-layout"/);
+  assert.match(appearanceSrc, /data-settings-target="sidebar-layout"/);
+  assert.match(settingsNavSrc, /"sidebar-layout"/);
+
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]/);
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]\[data-collapsed="true"\]/);
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary/);
+  assert.match(railCss, /\.pp-tasks-split-layout\[data-unified-sidebar="true"\]/);
+  assert.match(railCss, /\.pp-tasks-split-layout\[data-alternate-rails\]:has\(\.pp-ws-drawer\[data-open\]\)/);
+});
