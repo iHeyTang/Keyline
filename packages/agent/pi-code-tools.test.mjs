@@ -355,7 +355,7 @@ test("Pi policy expands budgets for coding and complex engineering while keeping
 test("Pi harness runs read-only code tools in parallel, reports context usage, persists sessions to disk, compacts long turns, and emits safe trace labels", async t => {
   const { root } = makeTempWorkspace(t);
   const sessionDir = join(root, "pi-sessions");
-  const endpoint = { token: "local-grant-ONLY", url: "http://127.0.0.1:40099/mcp" };
+  const { createServer } = await import("node:http");
 
   const sse = (parts, reason = "stop") => {
     const events = [...parts, {}].map((delta, i) => ({
@@ -391,19 +391,31 @@ test("Pi harness runs read-only code tools in parallel, reports context usage, p
     { name: "grep", description: "grep", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { pattern: { type: "string" } } } },
     { name: "update_plan", description: "plan", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { items: { type: "array" } } } },
   ];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const call = JSON.parse(init.body);
-    if (call.method === "tools/list") return Response.json({ result: { tools } });
-    if (call.params.name === "read_file" || call.params.name === "grep") {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      if (inFlight >= 2) releaseBoth();
-      await Promise.race([bothEntered, new Promise(r => setTimeout(r, 250))]);
-      inFlight -= 1;
-      return Response.json({ result: { content: [{ type: "text", text: JSON.stringify({ path: call.params.arguments?.path || "a.ts", content: "SECRET_BODY_DO_NOT_LEAK", totalLines: 10 }) }] } });
-    }
-    return Response.json({ result: { content: [{ type: "text", text: JSON.stringify({ ok: true, items: call.params.arguments?.items || [] }) }] } });
+  const mcpServer = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", async () => {
+      const call = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      res.setHeader("Content-Type", "application/json");
+      if (call.method === "tools/list") {
+        res.end(JSON.stringify({ result: { tools } }));
+        return;
+      }
+      if (call.params.name === "read_file" || call.params.name === "grep") {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight >= 2) releaseBoth();
+        await Promise.race([bothEntered, new Promise(r => setTimeout(r, 250))]);
+        inFlight -= 1;
+        res.end(JSON.stringify({ result: { content: [{ type: "text", text: JSON.stringify({ path: call.params.arguments?.path || "a.ts", content: "SECRET_BODY_DO_NOT_LEAK", totalLines: 10 }) }] } }));
+        return;
+      }
+      res.end(JSON.stringify({ result: { content: [{ type: "text", text: JSON.stringify({ ok: true, items: call.params.arguments?.items || [] }) }] } }));
+    });
   });
+  await new Promise(resolve => mcpServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => mcpServer.close(() => resolve())));
+  const endpoint = { token: "local-grant-ONLY", url: `http://127.0.0.1:${mcpServer.address().port}/mcp` };
 
   const events = [];
   const contextSamples = [];
@@ -536,32 +548,44 @@ test("Pi restores persisted disk session after cold memory cache and progressive
   clearPiSessions(copiedDir);
 
   // 2. Historical role:"tool" messages remain byte-immutable across a multi-step coding loop for KV cache stability
+  const { createServer } = await import("node:http");
   const readTool = [{
     name: "read_file", description: "read", annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: { path: { type: "string" } } },
   }];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const call = JSON.parse(init.body);
-    if (call.method === "tools/list") return Response.json({ result: { tools: readTool } });
-    return Response.json({
-      result: {
-        content: [{
-          type: "text",
-          text: JSON.stringify({
-            path: call.params.arguments.path,
-            totalLines: 300,
-            hash: "abc123",
-            content: "X".repeat(9_000),
-          }),
-        }],
-      },
+  const mcpServer2 = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      const call = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      res.setHeader("Content-Type", "application/json");
+      if (call.method === "tools/list") {
+        res.end(JSON.stringify({ result: { tools: readTool } }));
+        return;
+      }
+      res.end(JSON.stringify({
+        result: {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              path: call.params.arguments.path,
+              totalLines: 300,
+              hash: "abc123",
+              content: "X".repeat(9_000),
+            }),
+          }],
+        },
+      }));
     });
   });
+  await new Promise(resolve => mcpServer2.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => mcpServer2.close(() => resolve())));
+  const loopEndpoint = { token: "local-grant-ONLY", url: `http://127.0.0.1:${mcpServer2.address().port}/mcp` };
   const loopRequests = [];
   await runPiHarness({
     runId: "compact-1", agent: { id: "a1", orgId: "o1" }, channelId: "c1", cwd: "/work",
     systemContext: "sys", prompt: "帮我排查多文件代码 bug", attachments: [], taskDir: "/task",
-    mcpEndpoint: endpoint, timeoutMs: 5_000, signal: new AbortController().signal,
+    mcpEndpoint: loopEndpoint, timeoutMs: 5_000, signal: new AbortController().signal,
   }, () => {}, {
     accountId: "acc-compact",
     fetch: async (_input, init) => {

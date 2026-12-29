@@ -427,7 +427,7 @@ export function buildAutonomyProtocolLines(params: {
     return compactLines;
   }
   const lines = [
-    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。多步或异步长任务（≥3 步或耗时操作）在开干前与阶段切换时用计划工具（matter_plan_update / update_plan / TodoWrite）同步对话流实时执行进度（按已过目方案开工时传 linkedDocKey 互链）；matter_doc_write(kind:plan) 仅用于写给用户过目拍板的复杂方案，勿用来替代实时进度。",
+    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。多步或异步长任务（≥3 步或耗时操作）在开干前与阶段切换时用计划工具（matter_plan_update / update_plan / TodoWrite）同步实时进度（按已过目方案开工时传 linkedDocKey）；matter_doc_write(kind:plan) 仅用于待拍板复杂方案，勿当进度条。",
   ];
   if (!params.hasMatterTeamProtocol) {
     lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");
@@ -476,7 +476,7 @@ export function buildAutonomyProtocolLines(params: {
       );
       if (!params.hasMatterTeamProtocol) {
         lines.push(
-          `主对话保持当前模型与会话连续不换模。同生态内并发检索或上下文隔离直接用自身原生子代理；需要借用另一款本地执行引擎（如请 Codex 审核代码或交叉排查）时，调用 \`run_engine_subagent({ engine, prompt, readOnly: true })\`（支持按需传 \`tier: "light" | "balanced" | "heavy"\`，短任务当轮直接返回；大范围耗时审核或并行子代理可设 \`async: true\` 走独立时间轴节点，完成后自动唤醒当前主模型续跑，长同步调用也会在客户端超时前自动无损转后台）。${SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE}`,
+          `主对话保持当前模型与会话连续不换模。同生态并发检索或上下文隔离直接用原生子代理；需借用其他本地执行引擎时，调用 \`run_engine_subagent({ engine, prompt, readOnly: true })\`（可传 \`tier: "light" | "balanced" | "heavy"\`，短任务当轮返回；长审核或并行子代理设 \`async: true\` 完成后自动唤醒续跑，长同步调用也会在超时前无损转后台）。${SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE}`,
         );
       }
     }

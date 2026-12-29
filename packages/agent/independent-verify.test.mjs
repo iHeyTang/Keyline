@@ -109,18 +109,9 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
   assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "检查成果 · 核查逻辑漏洞");
 });
 
-test("/review explicitly starts a fresh check while ordinary checks stay with the named partner", () => {
+test("/review is retired from built-in slash commands while ordinary checks stay with the named partner", () => {
   const reviewCmd = BUILTIN_SLASH_COMMANDS.find((c) => c.id === "review");
-  assert.ok(reviewCmd);
-  assert.equal(reviewCmd.title, "检查成果");
-  assert.equal(reviewCmd.allowEmptyBody, true);
-  assert.equal(matchSlashCommand(reviewCmd, "复核"), 0);
-
-  const emptyComposed = composeComposerPrompt({ text: "", command: reviewCmd });
-  assert.match(emptyComposed, /independent_verify/);
-  assert.match(emptyComposed, /新会话/);
-  assert.match(emptyComposed, /只做检查.*不修改.*转派/);
-  assert.doesNotMatch(emptyComposed, /污染/);
+  assert.equal(reviewCmd, undefined);
 
   for (const mode of ["foreground_chat", "matter_owner", "matter_followup", "subtask"]) {
     const rules = buildAutonomyProtocolLines({ mode, trustScope: "owner" }).join("\n");
@@ -128,9 +119,6 @@ test("/review explicitly starts a fresh check while ordinary checks stay with th
     assert.match(rules, /普通检查.*沿用自己在本任务的会话/);
     assert.match(rules, /只要求检查时不改成果、不转派返工/);
     assert.doesNotMatch(rules, /无污染|优先调用 .independent_verify/);
-    if (mode !== "subtask") {
-      assert.match(rules, /仅在用户明确要求从头独立评估时.*independent_verify/);
-    }
   }
 
   const untrustedRules = buildAutonomyProtocolLines({

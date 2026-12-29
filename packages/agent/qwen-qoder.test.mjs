@@ -53,8 +53,8 @@ test("Qwen reads models for the selected protocol and does not infer free quota 
   const models = await discoverRuntimeModels(provider);
   assert.equal(models.configuredDefault, "custom-a");
   assert.deepEqual(models.models, [
-    { id: "custom-a", displayName: "A", isDefault: true },
-    { id: "custom-b", displayName: "custom-b" },
+    { id: "custom-a", displayName: "A", isDefault: true, availableForAutoSelection: true },
+    { id: "custom-b", displayName: "custom-b", availableForAutoSelection: true },
   ]);
 });
 

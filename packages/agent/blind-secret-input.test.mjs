@@ -84,7 +84,7 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
     mcpInjectMode: "codex_config",
     appendCodexMcpServerFlags: () => {},
   });
-  assert.ok(codexArgs.includes("mcp_servers.keyline.tool_timeout_sec=600"));
+  assert.ok(codexArgs.includes("mcp_servers.keyline.tool_timeout_sec=900"));
 
   // Ensure runtime permission classifier auto-allows boss_request_secret (no double prompt)
   assert.deepEqual(
