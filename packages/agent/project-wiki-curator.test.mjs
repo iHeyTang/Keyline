@@ -730,7 +730,7 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
 test("UI surfaces wire autoCurateProjectWiki toggle and live wikiRevision/wikiCurating reactivity", () => {
   const settingsSrc = readFileSync(join(REPO_ROOT, "src/settings/AgentRuntimeSettings.tsx"), "utf8");
   assert.match(settingsSrc, /label=(?:"自动增量维护项目资料库"|\{tr\("自动增量维护项目资料库",)/);
-  assert.match(settingsSrc, /autoCurateProjectWiki:\s*checked/);
+  assert.match(settingsSrc, /autoCurateProjectWiki:\s*(?:e\.target\.)?checked/);
 
   const wikiViewSrc = readFileSync(join(REPO_ROOT, "src/panels/ProjectWikiView.tsx"), "utf8");
   assert.match(wikiViewSrc, /project\.wikiRevision/);

@@ -671,10 +671,15 @@ export async function handleTeamMcpTool(
           : (argTask?.rootTaskId ?? argTask?.id ?? grantTask?.rootTaskId ?? grantTask?.id ?? grant.rootTaskId);
         // Models routinely pass the root Matter ID as `taskId` when invoking `engine_handoff`
         // inside a follow-up / review / subtask turn. Preserve the actual calling turn (`grant.taskId`)
-        // whenever it belongs to the same Matter so relay anchoring and causality stay exact.
+        // whenever it belongs to the same Matter (and any explicit `args.taskId` does not point
+        // outside that Matter) so relay anchoring stays exact without masking cross-Matter spoofing.
+        const argTaskOutsideMatter = Boolean(
+          argTaskId && (!argTask || (argTask.rootTaskId ?? argTask.id) !== rootTaskId),
+        );
         const grantBelongsToSameMatter = Boolean(
           grant.taskId
           && rootTaskId
+          && !argTaskOutsideMatter
           && ((grant.rootTaskId ?? grantTask?.rootTaskId ?? grantTask?.id) === rootTaskId),
         );
         const taskId = grantBelongsToSameMatter ? grant.taskId : (argTaskId ?? grant.taskId);
