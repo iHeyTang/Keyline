@@ -7,6 +7,7 @@ import { parseStructuredCliLine } from "./execution-trace.ts";
 import { extractAcpUsage } from "./runtime-adapter.ts";
 import {
   detectRateLimitFromErrorText,
+  emptyLocalUsageSummary,
   maskAccountEmail,
   matchQuotaWindowsForModel,
   parseAgyUsagePayload,
@@ -881,6 +882,58 @@ test("parseCodeBuddyQuotaPayload parses personal multi-package credits, cycle re
   assert.equal(enterpriseUnlimited.limitReached, undefined);
 });
 
+test("RuntimeQuotaService pauses WorkBuddy quota for both bulk and forced refreshes by default", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codebuddy-quota-paused-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.parse("2026-12-28T10:00:00Z");
+  const workBuddy = {
+    id: "rt:codebuddy",
+    name: "WorkBuddy / CodeBuddy",
+    kind: "cli_process",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  const codex = { ...workBuddy, id: "rt:codex", name: "Codex", preset: "codex" };
+  const authPath = resolveCodeBuddyAuthFilePath({ HOME: dir });
+  mkdirSync(join(authPath, ".."), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "local-user", nickname: "Local account" },
+    auth: { accessToken: "test-access-token", domain: "www.codebuddy.cn", expiresAt: now + 60_000 },
+  }));
+  const localUsage = { ...emptyLocalUsageSummary(workBuddy.id), todayRuns: 3, monthRuns: 3 };
+  let workBuddyProbes = 0;
+  const service = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({ [workBuddy.id]: localUsage }),
+    getAuthState: () => assert.fail("paused quota must not check WorkBuddy login"),
+    homeDir: dir,
+    env: {},
+    nowFn: () => now,
+    codebuddyProbeOverride: async () => {
+      workBuddyProbes += 1;
+      return { ok: false, reason: "unauthorized", httpStatus: 401 };
+    },
+    codexProbeOverride: async () => ({
+      account: { account: { type: "chatgpt", planType: "pro" } },
+      rateLimits: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } },
+    }),
+  });
+
+  const [bulk, codexQuota] = await service.getQuotaStatuses([workBuddy, codex]);
+  const [manual] = await service.getQuotaStatuses([workBuddy, codex], { providerId: workBuddy.id, force: true });
+  for (const snapshot of [bulk, manual]) {
+    assert.equal(snapshot.coverage, "local_only");
+    assert.equal(snapshot.localUsage, localUsage);
+    assert.deepEqual(snapshot.windows, []);
+    assert.equal(snapshot.accountLabel, undefined);
+    assert.match(snapshot.note ?? "", /已暂停/);
+  }
+  assert.equal(workBuddyProbes, 0);
+  assert.equal(codexQuota.coverage, "live_quota");
+  assert.equal(codexQuota.windows[0]?.remainingPercent, 75);
+});
+
 test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, private host, API key, and logged-out fallbacks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-codebuddy-quota-"));
   const now = Date.parse("2026-12-28T10:00:00Z");
@@ -896,6 +949,13 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
   };
   const authPath = resolveCodeBuddyAuthFilePath({ HOME: dir });
   mkdirSync(join(authPath, ".."), { recursive: true });
+  const enabled = {
+    enableCodeBuddyQuota: true,
+    getLocalUsageByProvider: () => ({}),
+    homeDir: dir,
+    env: {},
+    nowFn: () => now,
+  };
 
   try {
     // 1. Live personal quota + quick health reflects exhausted credits
@@ -910,10 +970,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
     }));
     let probeCalls = 0;
     const liveService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
+      ...enabled,
       codebuddyProbeOverride: async (_p, session, endpoint) => {
         probeCalls += 1;
         assert.equal(session.uid, "u-live");
@@ -955,10 +1012,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
     }));
     let encryptedProbed = false;
     const encService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
+      ...enabled,
       codebuddyProbeOverride: async () => {
         encryptedProbed = true;
         return null;
@@ -977,10 +1031,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
       auth: { accessToken: "revoked-tok", domain: "www.codebuddy.cn", expiresAt: now + 3600_000 },
     }));
     const unauthService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
+      ...enabled,
       codebuddyProbeOverride: async () => ({ ok: false, reason: "unauthorized", httpStatus: 401 }),
     });
     const unauthSnap = await unauthService.getQuotaStatus(provider, { force: true });
@@ -995,10 +1046,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
     }));
     let privProbed = false;
     const privService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
+      ...enabled,
       codebuddyProbeOverride: async () => {
         privProbed = true;
         return null;
@@ -1012,10 +1060,8 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
 
     // 5. API Key mode skips local file & remote probe
     const apiKeyService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
+      ...enabled,
       env: { CODEBUDDY_API_KEY: "cb-api-key-test" },
-      nowFn: () => now,
     });
     const apiSnap = await apiKeyService.getQuotaStatus(provider, { force: true });
     assert.equal(apiSnap.billingMode, "api_key");
@@ -1023,12 +1069,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
 
     // 6. Logout marker -> local_only + login hint
     writeFileSync(`${authPath}.logged-out`, "logged-out");
-    const loggedOutService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
-    });
+    const loggedOutService = new RuntimeQuotaService(enabled);
     const loggedOutSnap = await loggedOutService.getQuotaStatus(provider, { force: true });
     assert.equal(loggedOutSnap.coverage, "local_only");
     assert.equal(loggedOutSnap.planLabel, undefined);
@@ -1039,28 +1080,23 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
     rmSync(authPath, { force: true });
     let authStateCalls = 0;
     const missingService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
+      ...enabled,
       getAuthState: async () => {
         authStateCalls += 1;
         return { providerId: provider.id, status: "authenticated", checkedAt: now };
       },
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
     });
     const missingSnap = await missingService.getQuotaStatus(provider, { force: true });
     assert.equal(authStateCalls, 0);
     assert.equal(missingSnap.coverage, "local_only");
 
     const inMemService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
+      ...enabled,
       getAuthState: async () => {
         authStateCalls += 1;
         return { providerId: provider.id, status: "authenticated", checkedAt: now };
       },
-      homeDir: dir,
       env: { CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" },
-      nowFn: () => now,
     });
     const inMemSnap = await inMemService.getQuotaStatus(provider, { force: true });
     assert.equal(authStateCalls, 0);
@@ -1076,12 +1112,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
         expiresAt: now + 3600_000,
       },
     }));
-    const encPrivService = new RuntimeQuotaService({
-      getLocalUsageByProvider: () => ({}),
-      homeDir: dir,
-      env: {},
-      nowFn: () => now,
-    });
+    const encPrivService = new RuntimeQuotaService(enabled);
     const encPrivSnap = await encPrivService.getQuotaStatus(provider, { force: true });
     assert.equal(encPrivSnap.planLabel, "私有部署");
     assert.match(encPrivSnap.note ?? "", /自定义企业站点/);
