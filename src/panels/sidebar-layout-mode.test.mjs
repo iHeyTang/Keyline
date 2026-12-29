@@ -230,6 +230,13 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /\{!useUnifiedSidebar && \(\s*<DeskListSidebar/s);
   assert.match(viewsSrc, /className="pp-unified-space-head"\s+data-project-drop-id=\{archived \? undefined : proj\.id\}/s);
   assert.match(viewsSrc, /setInPlaceWikiProjectId\(\(curr\) => \(curr && curr === effectiveProjectFilter \? curr : null\)\)/);
+  assert.doesNotMatch(viewsSrc, /pp-unified-space-caps/, "Single sidebar must not render Wiki/Skills/Actions pills inside spaces");
+  assert.doesNotMatch(viewsSrc, /pp-unified-space-empty/, "Single sidebar must not render empty placeholder + New button inside empty spaces");
+  const spacesListIdx = viewsSrc.indexOf("activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))");
+  const unassignedNodeIdx = viewsSrc.indexOf('data-unassigned="true"');
+  assert.ok(spacesListIdx > 0 && unassignedNodeIdx > spacesListIdx, "Unassigned tasks node must appear below active spaces as a peer space node");
+  assert.match(viewsSrc, /onCreateTask\(activeFilterAgent\?\.id,\s*""\)/, "Unassigned quick-create button must explicitly pass empty projectId");
+  assert.match(viewsSrc, /<div\s+className="pp-unified-space-trigger"\s+data-empty="true"/s, "Empty active spaces must render non-interactive heading rather than dead button");
 
   assert.match(paletteSrc, /id: "cmd:toggle-sidebar-layout"/);
   assert.match(appearanceSrc, /data-settings-target="sidebar-layout"/);
