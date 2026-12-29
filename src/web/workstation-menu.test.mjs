@@ -341,3 +341,43 @@ test("freeRemoteAccess keeps peer computers and remote approval badges available
   menu.select(office.deviceId);
   assert.deepEqual(opened, [office]);
 });
+
+test("OrgSwitcher surfaces direct remote-access sign-in action when signed out and highlights expired sessions", () => {
+  const signedOut = { ...localStatus, signedIn: false, devices: [] };
+  const guestMenu = renderToStaticMarkup(React.createElement(OrgSwitcher, {
+    computerMenu: nativeComputerMenu(signedOut, () => {}),
+    onManageComputers: () => {},
+    onSignIn: () => {},
+    organizations: [legacy],
+    activeOrg: legacy,
+    open: true,
+  }));
+  assert.match(guestMenu, /pp-org-popover-signin/);
+  assert.match(guestMenu, /登录开启远程访问|Sign in for remote access/);
+  assert.doesNotMatch(guestMenu, /管理设备|Manage devices/);
+  assert.doesNotMatch(guestMenu, /data-expired="true"/);
+
+  const expiredMenu = renderToStaticMarkup(React.createElement(OrgSwitcher, {
+    computerMenu: nativeComputerMenu(signedOut, () => {}),
+    onManageComputers: () => {},
+    onSignIn: () => {},
+    sessionEndedReason: "登录凭据已失效",
+    organizations: [legacy],
+    activeOrg: legacy,
+    open: true,
+  }));
+  assert.match(expiredMenu, /data-expired="true"/);
+  assert.match(expiredMenu, /pp-org-popover-signin is-expired/);
+  assert.match(expiredMenu, /重新登录以恢复远程访问|Sign in again for remote access/);
+
+  const signedInMenu = renderToStaticMarkup(React.createElement(OrgSwitcher, {
+    computerMenu: nativeComputerMenu(localStatus, () => {}),
+    onManageComputers: () => {},
+    onSignIn: () => {},
+    organizations: [legacy],
+    activeOrg: legacy,
+    open: true,
+  }));
+  assert.doesNotMatch(signedInMenu, /pp-org-popover-signin/);
+  assert.match(signedInMenu, /管理设备|Manage devices/);
+});

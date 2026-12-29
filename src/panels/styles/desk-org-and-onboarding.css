@@ -1082,6 +1082,7 @@
 }
 
 .kl-workstation-dot[data-online="true"] { background: #26a269; }
+.kl-workstation-dot[data-expired="true"] { background: var(--keyline-status-warning, #f59e0b); }
 .kl-workstation-org { color: var(--keyline-text-secondary); font-weight: 400; }
 .kl-workstation-request { background: var(--keyline-status-warning, #d97706); }
 
@@ -1237,6 +1238,91 @@
 .pp-org-popover-action-create {
   color: var(--keyline-text-primary);
   font-weight: 500;
+}
+
+.pp-org-popover-signin {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--pp-sidebar-cta-bg);
+  color: var(--keyline-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.pp-org-popover-signin:hover {
+  background: var(--pp-sidebar-cta-hover);
+}
+
+.pp-org-popover-signin:focus-visible {
+  background-color: var(--keyline-state-focus);
+}
+
+.pp-org-popover-signin-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+}
+
+.pp-org-popover-signin-title {
+  font-size: 12.5px;
+  font-weight: 560;
+  line-height: 1.25;
+  color: var(--keyline-text-primary);
+}
+
+.pp-org-popover-signin-arrow {
+  flex: none;
+  color: var(--keyline-text-secondary);
+  opacity: 0.6;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.pp-org-popover-signin.is-expired {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 13%, transparent);
+}
+
+.pp-org-popover-signin.is-expired:hover {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 20%, transparent);
+}
+
+.pp-org-popover-signin.is-expired:focus-visible {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 24%, transparent);
+}
+
+.pp-org-popover-signin.is-expired .pp-org-popover-signin-icon {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 22%, transparent);
+  color: #b45309;
+}
+
+.pp-org-popover-signin.is-expired .pp-org-popover-signin-title {
+  color: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-popover-signin.is-expired .pp-org-popover-signin-icon,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-popover-signin.is-expired .pp-org-popover-signin-title {
+    color: #fbbf24;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-popover-signin.is-expired .pp-org-popover-signin-icon,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-org-popover-signin.is-expired .pp-org-popover-signin-title {
+  color: #fbbf24;
 }
 
 .pp-nav-item:disabled,

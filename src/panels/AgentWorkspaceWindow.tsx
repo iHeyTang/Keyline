@@ -820,8 +820,28 @@ export function AgentWorkspaceWindow({
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
-  const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus);
+  const isCloudSignedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus) && (isCloudSignedIn || isTauri());
+  const isCloudSessionExpired = Boolean(cloudStatus && !cloudStatus.signedIn && cloudStatus.sessionEndedReason?.trim());
   const [accountAuthModal, setAccountAuthModal] = useState<Omit<AccountAuthModalProps, "onClose">>({ open: false });
+  const openRemoteAccessSignIn = useCallback((customHint?: string) => {
+    const expiredReason = cloudStatus?.sessionEndedReason?.trim();
+    setAccountAuthModal({
+      open: true,
+      contextHint: customHint
+        || (expiredReason
+          ? tr(
+              "上次登录已失效（{reason}），重新登录后恢复远程访问与异机审批。",
+              "Previous sign-in ended ({reason}). Sign in again to restore remote access and approvals.",
+              { reason: expiredReason },
+            )
+          : tr(
+              "登录后可从手机或其他电脑远程访问本机、处理异机审批，并体验内置 AI。",
+              "Sign in to access this computer remotely from mobile or another device, handle approvals, and use built-in AI.",
+            )),
+      onSuccess: setCloudStatus,
+    });
+  }, [cloudStatus?.sessionEndedReason, tr]);
   const accountAuthRef = useRef(accountAuthModal);
   accountAuthRef.current = accountAuthModal;
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
@@ -8061,7 +8081,7 @@ export function AgentWorkspaceWindow({
     setTeamHub({ id: space.id });
     if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
   };
-  const settingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
+  const settingsActive = section === "settings" && (!isCloudSignedIn || settingsPage !== "account");
   const hasSwitcher = Boolean(sidebarComputerMenu);
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
@@ -8070,6 +8090,8 @@ export function AgentWorkspaceWindow({
     <OrgSwitcher
       computerMenu={sidebarComputerMenu}
       onManageComputers={() => { setSettingsPage("account"); setSection("settings"); }}
+      onSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
+      sessionEndedReason={cloudStatus?.sessionEndedReason}
       organizations={organizations}
       activeOrg={activeOrg}
       open={orgSwitcherOpen}
@@ -8996,8 +9018,9 @@ export function AgentWorkspaceWindow({
                   onOpenResources={() => { setSettingsPage("services", "personal-files"); setSection("settings"); }}
                   onOpenTeams={openTeams}
                   cloudStatus={cloudStatus}
-                  isAccountSettingsActive={section === "settings" && settingsPage === "account"}
+                  isAccountSettingsActive={isCloudSignedIn && section === "settings" && settingsPage === "account"}
                   onCloudStatusChange={setCloudStatus}
+                  onSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
                   onOpenAccountSettings={() => {
                     setSettingsPage("account");
                     setSection("settings");
@@ -9332,6 +9355,7 @@ export function AgentWorkspaceWindow({
             onOpenProjectSkills={(projectId) => openProjectNav(projectId, { openSkills: true })}
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
+            onOpenCloudSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
             primaryPartner={chiefAgent ?? activeAgents[0] ?? null}
             onPartnerUpdated={() => { void loadBundle(); }}
             onOpenChannel={(targetChannelId) => {
@@ -11812,6 +11836,9 @@ export function AgentWorkspaceWindow({
           schedules={bundle?.schedules ?? []}
           tools={bundle?.tools ?? []}
           petOpen={desktopPetVisible}
+          cloudSignedIn={isCloudSignedIn}
+          cloudSessionExpired={isCloudSessionExpired}
+          onOpenCloudSignIn={isTauri() && cloudStatus && !cloudStatus.signedIn ? () => openRemoteAccessSignIn() : undefined}
           sidebarLayoutMode={sidebarLayoutMode}
           onToggleSidebarLayoutMode={!isMobileWeb && !winNav.compact ? toggleSidebarLayoutMode : undefined}
           onOpenBrowser={() => openEmbeddedBrowser()}

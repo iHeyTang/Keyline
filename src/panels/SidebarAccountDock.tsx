@@ -8,6 +8,7 @@ import {
   type StagedUpdatePopoverPosition,
 } from "./staged-update-presentation";
 import { describeSidebarAccountDock } from "./sidebar-account-presentation";
+import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { useI18n } from "../shared/i18n";
 import "./sidebar-account-dock.css";
 
@@ -20,6 +21,7 @@ export interface SidebarAccountDockProps {
   cloudStatus: CloudStatusSnapshotView | null;
   isAccountSettingsActive: boolean;
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
+  onSignIn?: () => void;
   onOpenAccountSettings: () => void;
   onOpenServices: () => void;
   onOpenResources: () => void;
@@ -32,6 +34,7 @@ export function SidebarAccountDock({
   cloudStatus,
   isAccountSettingsActive,
   onCloudStatusChange,
+  onSignIn,
   onOpenAccountSettings,
   onOpenServices,
   onOpenResources,
@@ -58,7 +61,7 @@ export function SidebarAccountDock({
   const popoverId = useId();
 
   useEffect(() => {
-    if (!view) {
+    if (!view || !view.signedIn) {
       setOpen(false);
       setConfirmLogout(false);
     }
@@ -176,6 +179,64 @@ export function SidebarAccountDock({
 
   if (!view) {
     return null;
+  }
+
+  if (!view.signedIn) {
+    const triggerSignIn = () => {
+      if (onSignIn) {
+        onSignIn();
+        return;
+      }
+      openKeylineAccountAuthModal({
+        contextHint: view.expired
+          ? tr(
+              "上次登录已失效（{reason}），重新登录后恢复远程访问与异机审批。",
+              "Previous sign-in ended ({reason}). Sign in again to restore remote access and approvals.",
+              { reason: view.sessionEndedReason },
+            )
+          : tr(
+              "登录后可从手机或其他电脑远程访问本机、处理异机审批，并体验内置 AI。",
+              "Sign in to access this computer remotely from mobile or another device, handle approvals, and use built-in AI.",
+            ),
+        onSuccess: onCloudStatusChange,
+      });
+    };
+
+    return (
+      <Tooltip
+        content={view.tooltip}
+        placement="up"
+        className="pp-account-dock-anchor"
+        renderAnchor={(anchorProps) => (
+          <button
+            {...anchorProps}
+            type="button"
+            className={`pp-account-dock is-guest${view.expired ? " is-expired" : ""}`}
+            data-compact={compact || undefined}
+            data-expired={view.expired || undefined}
+            aria-label={view.title}
+            onClick={triggerSignIn}
+          >
+            <span className={`pp-account-dock-badge is-guest${view.expired ? " is-expired" : ""}`} aria-hidden="true">
+              <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="5.4" r="2.5" />
+                <path d="M3.4 13.3a4.6 4.6 0 0 1 9.2 0" />
+              </svg>
+              {view.expired && <span className="pp-account-dock-dot is-connecting" />}
+            </span>
+            <span className="pp-account-dock-copy">
+              <span className="pp-account-dock-title">
+                <span className="pp-account-dock-title-full">{view.title}</span>
+                <span className="pp-account-dock-title-short" aria-hidden="true">{view.shortTitle}</span>
+              </span>
+              {!compact && (
+                <span className={`pp-account-dock-sub is-${view.subtitleTone}`}>{view.subtitle}</span>
+              )}
+            </span>
+          </button>
+        )}
+      />
+    );
   }
 
   const popoverStyle = position.placement === "up"

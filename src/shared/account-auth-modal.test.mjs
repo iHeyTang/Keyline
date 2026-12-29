@@ -41,3 +41,10 @@ test("AccountSettings exposes a single unified sign-in / auto-register entry", (
   assert.doesNotMatch(accountSettingsSrc, /创建新账号/);
   assert.match(accountSettingsSrc, /openKeylineAccountAuthModal/);
 });
+
+test("Auth modal and web auth gate highlight free remote access and cross-device approvals", () => {
+  const webAuthGateSrc = readFileSync(new URL("../web/WebAuthGate.tsx", import.meta.url), "utf8");
+  assert.match(modalSrc, /远程访问在线电脑/);
+  assert.match(webAuthGateSrc, /登录后即可远程访问在线电脑/);
+  assert.doesNotMatch(webAuthGateSrc, /开通个人云服务，即可远程访问电脑和处理审批/);
+});

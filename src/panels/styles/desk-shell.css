@@ -2442,8 +2442,15 @@
 .pp-sidebar-account-slot {
   flex: 1 1 0;
   min-width: 0;
+  container-type: inline-size;
+  container-name: sidebar-account-slot;
   padding-top: 0;
   border-top: 0;
+}
+
+.pp-sidebar-account-slot:has(.keyline-tooltip-anchor[data-tooltip-visible]) {
+  position: relative;
+  z-index: 20;
 }
 
 .pp-sidebar-account-slot > .keyline-tooltip-anchor {
@@ -4272,6 +4279,194 @@ button.pp-list-row[aria-selected="true"],
   height: 1px;
   margin: 6px 10px 8px;
   background: var(--pp-hairline);
+}
+
+.pp-settings-account-divider {
+  margin: 0 10px;
+}
+
+.pp-settings-account-card {
+  --pp-account-card-bg: var(--pp-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0 4px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--pp-account-card-bg);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline);
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.pp-settings-account-card[data-active="true"] {
+  --pp-account-card-bg: var(--pp-row-selected);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline-strong);
+}
+
+.pp-settings-account-card[data-state="expired"] {
+  --pp-account-card-bg: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 10%, var(--pp-surface-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 28%, transparent);
+}
+
+.pp-settings-account-card[data-state="expired"][data-active="true"] {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 48%, transparent);
+}
+
+.pp-settings-account-main {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.pp-settings-account-main:hover {
+  background: var(--pp-row-hover);
+}
+
+.pp-settings-account-main:focus-visible {
+  background-color: var(--keyline-state-focus);
+}
+
+.pp-settings-account-avatar {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13.5px;
+  font-weight: 640;
+  line-height: 1;
+  background: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-settings-account-avatar.is-signed-in {
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 14%, transparent);
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-settings-account-avatar.is-expired {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
+  color: #b45309;
+}
+
+.pp-settings-account-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--pp-ink-faint);
+  box-shadow: 0 0 0 2px var(--pp-account-card-bg, var(--pp-surface-subtle));
+}
+
+.pp-settings-account-dot.is-online {
+  background: var(--keyline-status-success, #22c55e);
+}
+
+.pp-settings-account-dot.is-connecting {
+  background: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-settings-account-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-settings-account-title {
+  font-size: 13px;
+  font-weight: 580;
+  line-height: 1.25;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-settings-account-sub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-settings-account-sub.is-warn {
+  color: #b45309;
+  font-weight: 520;
+}
+
+.pp-settings-account-cta {
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+
+.pp-settings-account-cta:hover {
+  background: var(--pp-primary-hover);
+}
+
+.pp-settings-account-cta:focus-visible {
+  background: var(--pp-primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pp-settings-account-cta.is-expired {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 20%, transparent);
+  color: #92400e;
+}
+
+.pp-settings-account-cta.is-expired:hover {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 28%, transparent);
+}
+
+.pp-settings-account-cta.is-expired:focus-visible {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 30%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-settings-account-avatar.is-expired,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-settings-account-sub.is-warn,
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-settings-account-cta.is-expired {
+    color: #fbbf24;
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-settings-account-avatar.is-expired,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-settings-account-sub.is-warn,
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-settings-account-cta.is-expired {
+  color: #fbbf24;
 }
 
 .pp-settings-advanced-group {
