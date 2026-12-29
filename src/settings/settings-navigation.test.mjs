@@ -56,7 +56,7 @@ test("new and previous terms locate settings without changing the interface lang
     ["我的设备", "account", "profile"], ["近期记录", "account", "profile"],
     ["余额", "account", "benefits"], ["Balance", "account", "benefits"],
     ["用量", "account", "usage"], ["Usage", "account", "usage"], ["用量统计", "account", "usage"],
-    ["AI", "runtimes", undefined], ["系统辅助模型", "runtimes", "assistant-model"], ["执行引擎", "runtimes", undefined],
+    ["AI", "runtimes", undefined], ["系统辅助模型", "runtimes", "assistant-model"], ["System Assistant Model", "runtimes", "assistant-model"], ["后台辅助", "runtimes", "assistant-model"], ["后台辅助与自动维护（高级）", "runtimes", "assistant-model"], ["Background Assistant & Automation (Advanced)", "runtimes", "assistant-model"], ["执行引擎", "runtimes", undefined],
     ["伙伴", "partner", undefined], ["形象", "partner", "appearance"], ["avatar", "partner", "appearance"],
     ["提醒", "desktop", "notifications"], ["Alerts", "desktop", "notifications"],
     ["审批", "security", "approvals"], ["手机审批", "desktop", "mobile-approval"],

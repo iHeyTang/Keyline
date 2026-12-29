@@ -57,6 +57,73 @@
   text-align: center;
 }
 
+.rt-settings-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rt-primary-brain-card {
+  container: rt-primary-brain / inline-size;
+}
+
+.rt-primary-brain-intro {
+  padding: 12px 14px 2px;
+  font-size: var(--keyline-font-size-label);
+  color: var(--settings-muted, var(--keyline-text-secondary));
+  line-height: 1.5;
+}
+
+.rt-primary-brain-picker {
+  padding: 0 0 2px;
+  transition: opacity 120ms ease;
+}
+
+.rt-primary-brain-picker[data-saving="true"] {
+  opacity: 0.72;
+}
+
+.rt-primary-brain-aux {
+  min-width: 0;
+}
+
+.rt-primary-brain-aux[data-has-primary="true"] {
+  border-top: 1px solid var(--settings-separator);
+}
+
+.rt-aux-disclosure-trigger {
+  font: inherit;
+  padding: 10px 14px;
+  border-radius: 12px;
+  transition: background-color 120ms ease;
+}
+
+.rt-primary-brain-aux[data-has-primary="true"] .rt-aux-disclosure-trigger {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.rt-primary-brain-aux[data-open="true"] .rt-aux-disclosure-trigger {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.rt-aux-disclosure-trigger .settings-row-label {
+  white-space: normal;
+}
+
+.rt-primary-brain-aux-body {
+  min-width: 0;
+  padding-bottom: 4px;
+}
+
+.rt-primary-brain-aux-body .settings-row {
+  margin: 0 14px;
+  padding: 9px 0;
+}
+
+.rt-primary-brain-aux-body > .settings-row:first-child {
+  border-top: 1px solid var(--settings-separator);
+}
+
 .rt-aux-model-controls {
   display: flex;
   align-items: center;
@@ -73,6 +140,33 @@
 
 .rt-aux-custom-model-row .settings-control {
   width: 210px;
+}
+
+@container rt-primary-brain (max-width: 500px) {
+  .rt-primary-brain-aux-body .settings-row:has(.settings-select, .rt-aux-model-controls) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .rt-primary-brain-aux-body .settings-row:has(.settings-select, .rt-aux-model-controls) .settings-row-control {
+    justify-content: flex-start;
+  }
+
+  .rt-aux-model-controls,
+  .rt-aux-custom-model-row {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .rt-aux-custom-model-row {
+    flex-wrap: wrap;
+  }
+
+  .rt-aux-custom-model-row .settings-control {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 0;
+  }
 }
 
 /* Installed engine cards (one standalone card per engine) */

@@ -275,7 +275,7 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
   runtimes: [
     ["primary-brain", "全局主力大脑", "Global Primary Brain", "默认模型 默认引擎 default model"],
     ["engines", "已接入引擎", "Connected Runtimes", "模型 备用 切换 阈值 登录 cli acp codex claude fallback model"],
-    ["assistant-model", "系统辅助模型", "System Assistant Model", "自动标题 辅助模型 概览 资料库"],
+    ["assistant-model", "后台辅助与自动维护", "Background Assistant & Automation", "后台辅助与自动维护（高级） Background Assistant & Automation (Advanced) 系统辅助模型 System Assistant Model 自动标题 辅助模型 概览 资料库"],
   ],
   general: [
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],

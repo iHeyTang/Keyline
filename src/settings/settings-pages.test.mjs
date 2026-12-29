@@ -397,8 +397,16 @@ test("progressive disclosure collapses empty custom themes and runtime assistant
   assert.match(expandedThemes, />新建主题<|>New Theme</);
 
   const runtimeSrc = readFileSync(new URL("./AgentRuntimeSettings.tsx", import.meta.url), "utf8");
+  const runtimeCss = readFileSync(new URL("./agent-runtime-settings.css", import.meta.url), "utf8");
   assert.match(runtimeSrc, /const \[assistantOpen, setAssistantOpen\] = useState\(\(\) => destination\?\.target === "assistant-model"\);/);
   assert.match(runtimeSrc, /if \(destination\?\.target === "assistant-model"\) \{\s*setAssistantOpen\(true\);\s*\}\s*\}, \[destination\]\);/);
+  assert.match(runtimeSrc, /data-settings-target="primary-brain"[\s\S]*data-settings-target="assistant-model"[\s\S]*<section className="settings-section" data-settings-target="engines">/);
+  assert.doesNotMatch(runtimeSrc, /<SettingsGroup[^>]*data-settings-target="assistant-model"/);
+  assert.match(runtimeSrc, /workspaceRpc<AgentProfile\[\]>\("agents_list"\)\.catch\(\(\) => null\)/);
+  assert.match(runtimeSrc, /if \(orgAgents && partnerTicket > primaryPartnerAppliedRef\.current\)/);
+  assert.match(runtimeSrc, /if \(partnerTicket > primaryPartnerAppliedRef\.current\) \{\s*primaryPartnerAppliedRef\.current = partnerTicket;\s*setPrimaryPartner\(saved\);\s*\}\s*const auxResolvedTicket = \+\+auxResolvedTicketRef\.current;\s*const nextAux = await workspaceRpc<SystemAssistantState>\("system_assistant_settings_get"\)/);
+  assert.match(runtimeSrc, /if \(nextAux && auxResolvedTicket > auxResolvedAppliedRef\.current\) \{\s*auxResolvedAppliedRef\.current = auxResolvedTicket;\s*setSystemAssistant\(\(prev\) => \(prev \? \{ \.\.\.prev, resolved: nextAux\.resolved \} : nextAux\)\);/);
+  assert.match(runtimeCss, /@container settings-content \(max-width: 520px\)\s*\{\s*\.rt-quota-group\b/);
   assert.match(runtimeSrc, /autoGenerateTitle:\s*e\.target\.checked/);
   assert.match(runtimeSrc, /autoCurateOverview:\s*e\.target\.checked/);
   assert.match(runtimeSrc, /autoCurateProjectWiki:\s*e\.target\.checked/);
