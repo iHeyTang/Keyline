@@ -959,6 +959,7 @@ export function MobilePartnerChat({
         onSend={handleSend}
         onStop={isRunning ? () => { void store.stopDirectRun(target.channelId); } : undefined}
         onUploadFiles={store.uploadFiles}
+        onTranscribeAudio={store.transcribeAudio}
       />
 
       <MobileDocumentSheet

@@ -31,6 +31,28 @@ export interface CloudUser {
   region: string;
 }
 
+export interface CloudTranscriptionRequest {
+  audioBase64: string;
+  contentType: string;
+  durationSec?: number;
+  language?: string;
+  model?: string;
+  prompt?: string;
+}
+
+export interface CloudTranscriptionResult {
+  id: string;
+  model: string;
+  text: string;
+  language?: string;
+  durationSec?: number;
+  usage?: {
+    chargedTokens: number;
+    durationSec?: number;
+    durationMs?: number;
+  };
+}
+
 export interface RegistrationPolicy {
   allowPublicRegistration: boolean;
   inviteCodeRequired: boolean;
@@ -1171,6 +1193,50 @@ export class CloudWebBridge {
 
   readRunTrace(runId: string, scope: { taskId: string } | { channelId: string }) {
     return this.invokeCloudWorkspaceRpc<RunTrace | null>("run_trace", { runId, ...scope });
+  }
+
+  async transcribeAudio(req: CloudTranscriptionRequest): Promise<CloudTranscriptionResult> {
+    try {
+      return await this.authedJson<CloudTranscriptionResult>("/v1/media/transcriptions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+          "X-Keyline-Media-Source": "mobile-pwa",
+        },
+        body: JSON.stringify(req),
+        timeoutMs: 65_000,
+      });
+    } catch (err) {
+      if (err instanceof CloudApiError) {
+        const code = err.code ?? "";
+        if (err.status === 503 || code === "media_unavailable") {
+          throw new CloudApiError(
+            tr("云端语音识别尚未启用，请先在服务端配置转写模型。", "Cloud speech-to-text is not enabled on this server yet."),
+            { status: err.status, code: code || "media_unavailable" },
+          );
+        }
+        if (err.status === 402 || code === "insufficient_ai_balance") {
+          throw new CloudApiError(
+            tr("AI 余额不足，无法完成语音转写。", "Insufficient AI balance for voice transcription."),
+            { status: err.status, code: code || "insufficient_ai_balance" },
+          );
+        }
+        if (err.status === 429 || code === "media_busy") {
+          throw new CloudApiError(
+            tr("语音识别服务正忙，请稍后重试。", "Voice transcription is busy. Please try again."),
+            { status: err.status, code: code || "media_busy" },
+          );
+        }
+        if (err.status === 400 || code === "invalid_request") {
+          throw new CloudApiError(
+            tr("录音格式或时长不支持，请重新录制。", "Unsupported audio format or duration. Please try again."),
+            { status: err.status, code: code || "invalid_request" },
+          );
+        }
+      }
+      throw err;
+    }
   }
 
   registerBundleItems(deviceId: string, bundle: Record<string, unknown>): void {

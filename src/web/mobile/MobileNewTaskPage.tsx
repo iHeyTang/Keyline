@@ -7,11 +7,13 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ComputerIcon,
+  MicIcon,
   MobileBottomSheet,
   MobileNavBar,
   PaperclipIcon,
   SendArrowIcon,
 } from "./MobilePrimitives.tsx";
+import { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
 import { useMobileDraft } from "./mobile-draft.ts";
 import {
   findChiefOfStaffAgent,
@@ -113,6 +115,29 @@ function MobileNewTaskComposer({
   const [selectedRuntimeProviderId, setSelectedRuntimeProviderId] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  const voice = useMobileCloudVoice({
+    getCurrentText: () => textRef.current,
+    onTextChange: (nextText) => edit({ text: nextText }),
+    transcribeAudio: store.transcribeAudio,
+    onNotice: (message, tone) => store.showToast(message, tone === "error" ? "error" : "info"),
+    onTranscribed: () => {
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore
+        }
+      });
+    },
+    disabled: submitting,
+  });
 
   const selectableProviders = useMemo(() => {
     const list = (store.providers ?? []).filter((p) => p.available !== false);
@@ -169,7 +194,7 @@ function MobileNewTaskComposer({
     ? autoProjectShortLabel
     : (project?.name ?? noProjectLabel);
 
-  const canSend = Boolean(targetDevice && targetDeviceOnline && text.trim() && !submitting && !uploading);
+  const canSend = Boolean(targetDevice && targetDeviceOnline && text.trim() && !submitting && !uploading && !voice.isBusy);
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -497,63 +522,111 @@ function MobileNewTaskComposer({
         </div>
       )}
 
-      <footer className="m-compose-toolbar">
-        <div className="m-compose-toolbar-left">
-          <button
-            type="button"
-            className={`m-compose-icon-btn${attachments.length > 0 ? " has-badge" : ""}`}
-            aria-label={tr("添加附件", "Add File")}
-            disabled={uploading || submitting || !targetDeviceOnline}
-            onClick={() => fileRef.current?.click()}
-          >
-            {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
-            {attachments.length > 0 && <span className="m-compose-att-count">{attachments.length}</span>}
-          </button>
-
-          {activeProjects.length > 0 && (
+      <footer className={`m-compose-toolbar${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}>
+        {voice.isRecording ? (
+          <div className="m-composer-voice-bar" role="status" aria-live="polite">
             <button
               type="button"
-              className={`m-compose-project-pill${activePicker === "project" ? " is-open" : ""}${effectiveProjectId && effectiveProjectId !== "auto" ? " is-specific" : ""}`}
-              aria-haspopup="listbox"
-              aria-expanded={activePicker === "project"}
-              data-project-mode={effectiveProjectId || "none"}
-              disabled={submitting}
-              onClick={() => togglePicker("project")}
+              className="m-voice-cancel-btn"
+              aria-label={tr("取消录音", "Cancel recording")}
+              onClick={voice.cancel}
             >
-              <ProjectHashIcon />
-              <span data-project-mode={effectiveProjectId || "none"}>{resolvedProjectValue}</span>
-              <ChevronDownIcon />
+              ×
             </button>
-          )}
-
-          {selectableProviders.length > 0 && (
+            <div className="m-voice-status">
+              <span className="m-voice-dot" aria-hidden="true" />
+              <span className="m-voice-label">{tr("正在录音", "Recording")}</span>
+              <span className="m-voice-timer">{voice.formattedDuration}</span>
+            </div>
             <button
               type="button"
-              className={`m-compose-project-pill${activePicker === "runtime" ? " is-open" : ""}${selectedRuntimeProviderId ? " is-specific" : ""}`}
-              aria-haspopup="listbox"
-              aria-expanded={activePicker === "runtime"}
-              disabled={submitting}
-              onClick={() => togglePicker("runtime")}
+              className="m-voice-confirm-btn"
+              aria-label={tr("结束并转文字", "Stop and transcribe")}
+              onClick={voice.stop}
             >
-              <span>{selectedRuntimeProvider?.name ?? defaultRuntimeProvider?.name ?? tr("默认引擎", "Default Engine")}</span>
-              <ChevronDownIcon />
+              <CheckIcon />
+              <span>{tr("转文字", "Transcribe")}</span>
             </button>
-          )}
-        </div>
+          </div>
+        ) : voice.isTranscribing ? (
+          <div className="m-composer-voice-bar is-transcribing" role="status" aria-live="polite">
+            <span className="m-spinner is-sm" />
+            <span className="m-voice-label">{tr("正在转写语音…", "Transcribing voice…")}</span>
+          </div>
+        ) : (
+          <>
+            <div className="m-compose-toolbar-left">
+              <button
+                type="button"
+                className={`m-compose-icon-btn${attachments.length > 0 ? " has-badge" : ""}`}
+                aria-label={tr("添加附件", "Add File")}
+                disabled={uploading || submitting || !targetDeviceOnline}
+                onClick={() => fileRef.current?.click()}
+              >
+                {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
+                {attachments.length > 0 && <span className="m-compose-att-count">{attachments.length}</span>}
+              </button>
 
-        <button
-          type="submit"
-          className="m-compose-send-btn"
-          aria-label={
-            targetDeviceOnline
-              ? tr("派发给「{name}」", "Dispatch to {name}", { name: targetDeviceName })
-              : tr("「{name}」当前离线", "{name} is offline", { name: targetDeviceName })
-          }
-          disabled={!canSend}
-          aria-busy={submitting}
-        >
-          {submitting ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
-        </button>
+              {activeProjects.length > 0 && (
+                <button
+                  type="button"
+                  className={`m-compose-project-pill${activePicker === "project" ? " is-open" : ""}${effectiveProjectId && effectiveProjectId !== "auto" ? " is-specific" : ""}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={activePicker === "project"}
+                  data-project-mode={effectiveProjectId || "none"}
+                  disabled={submitting}
+                  onClick={() => togglePicker("project")}
+                >
+                  <ProjectHashIcon />
+                  <span data-project-mode={effectiveProjectId || "none"}>{resolvedProjectValue}</span>
+                  <ChevronDownIcon />
+                </button>
+              )}
+
+              {selectableProviders.length > 0 && (
+                <button
+                  type="button"
+                  className={`m-compose-project-pill${activePicker === "runtime" ? " is-open" : ""}${selectedRuntimeProviderId ? " is-specific" : ""}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={activePicker === "runtime"}
+                  disabled={submitting}
+                  onClick={() => togglePicker("runtime")}
+                >
+                  <span>{selectedRuntimeProvider?.name ?? defaultRuntimeProvider?.name ?? tr("默认引擎", "Default Engine")}</span>
+                  <ChevronDownIcon />
+                </button>
+              )}
+            </div>
+
+            <div className="m-compose-toolbar-right">
+              {voice.supported && (
+                <button
+                  type="button"
+                  className="m-compose-icon-btn m-compose-voice-btn"
+                  aria-label={tr("语音转文字", "Voice to text")}
+                  disabled={submitting || voice.isRequestingMic}
+                  onClick={() => { void voice.start(); }}
+                >
+                  {voice.isRequestingMic ? <span className="m-spinner is-sm" /> : <MicIcon />}
+                </button>
+              )}
+
+              <button
+                type="submit"
+                className="m-compose-send-btn"
+                aria-label={
+                  targetDeviceOnline
+                    ? tr("派发给「{name}」", "Dispatch to {name}", { name: targetDeviceName })
+                    : tr("「{name}」当前离线", "{name} is offline", { name: targetDeviceName })
+                }
+                disabled={!canSend}
+                aria-busy={submitting}
+              >
+                {submitting ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
+              </button>
+            </div>
+          </>
+        )}
       </footer>
     </form>
     </>

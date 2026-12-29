@@ -530,6 +530,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return out;
   }, []);
 
+  const transcribeAudio = useCallback(async (req: Parameters<typeof cloudBridge.transcribeAudio>[0]) => {
+    return cloudBridge.transcribeAudio(req);
+  }, []);
+
   const createMatter = useCallback(async (params: {
     text: string;
     ownerAgentId?: string;
@@ -1216,6 +1220,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     refreshWorkspace,
     switchOrganization,
     uploadFiles,
+    transcribeAudio,
     createMatter,
     fetchMatterXray,
     instructMatter,

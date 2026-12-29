@@ -51,7 +51,8 @@ import {
 import type { ConnectorPlatform } from "../../../packages/agent/protocol.ts";
 import { provider } from "../../plugins/provider-ui.ts";
 import type { ExternalOriginScopeKind } from "../../shared/external-message-origin.ts";
-import type { BridgeWsStatus } from "../cloud-bridge.ts";
+import type { BridgeWsStatus, CloudTranscriptionRequest, CloudTranscriptionResult } from "../cloud-bridge.ts";
+import { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
 import {
   computeMobileSheetStatusBarColor,
   sanitizeExternalHref,
@@ -279,6 +280,15 @@ export function PaperclipIcon() {
   return (
     <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M17.2 9.4 9.8 16.8a4.2 4.2 0 0 1-5.94-5.94l7.4-7.4a2.8 2.8 0 0 1 3.96 3.96l-7.4 7.4a1.4 1.4 0 1 1-1.98-1.98l6.6-6.6" />
+    </svg>
+  );
+}
+
+export function MicIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="7.2" y="2.8" width="5.6" height="9.4" rx="2.8" />
+      <path d="M4.6 9.8a5.4 5.4 0 0 0 10.8 0M10 15.2v2.4M7.4 17.6h5.2" />
     </svg>
   );
 }
@@ -1115,6 +1125,7 @@ export function MobileComposer({
   onSend,
   onStop,
   onUploadFiles,
+  onTranscribeAudio,
 }: {
   draftSlot: DraftSlot;
   prefillRef?: Ref<(prompt: string) => ComposerPrefillOutcome | void>;
@@ -1129,6 +1140,7 @@ export function MobileComposer({
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
   onStop?: () => void;
   onUploadFiles: (files: FileList | File[]) => Promise<MobileUploadedAttachment[]>;
+  onTranscribeAudio?: (req: CloudTranscriptionRequest) => Promise<CloudTranscriptionResult>;
 }) {
   const { tr } = useI18n();
   const showNotice = useNotice();
@@ -1137,6 +1149,29 @@ export function MobileComposer({
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  const voice = useMobileCloudVoice({
+    getCurrentText: () => textRef.current,
+    onTextChange: (nextText) => edit({ text: nextText }),
+    transcribeAudio: onTranscribeAudio,
+    onNotice: (message, tone) => showNotice(message, { tone: tone === "error" ? "error" : "info" }),
+    onTranscribed: () => {
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore
+        }
+      });
+    },
+    disabled: Boolean(disabled || sending),
+  });
 
   const lastPrefill = useRef<string | undefined>(undefined);
   useImperativeHandle(prefillRef, () => (prompt: string) => {
@@ -1184,7 +1219,7 @@ export function MobileComposer({
   };
 
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
-  const canSend = !disabled && !uploading && !sending && hasDraft;
+  const canSend = !disabled && !uploading && !sending && !voice.isBusy && hasDraft;
   const canStop = running && onStop;
 
   const handleSubmit = async (ev?: FormEvent) => {
@@ -1227,7 +1262,7 @@ export function MobileComposer({
         </div>
       )}
 
-      <div className="m-composer-box">
+      <div className={`m-composer-box${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}>
         <input
           ref={fileInputRef}
           type="file"
@@ -1235,81 +1270,128 @@ export function MobileComposer({
           hidden
           onChange={(e) => { void handleFileChange(e); }}
         />
-        <button
-          type="button"
-          className="m-composer-attach-btn"
-          aria-label={tr("上传图片或文件", "Upload photos or files")}
-          disabled={disabled || uploading}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
-        </button>
 
-        <div className="m-composer-input-wrap">
-          <textarea
-            ref={textareaRef}
-            className="m-composer-textarea"
-            rows={1}
-            placeholder={placeholder}
-            value={text}
-            disabled={disabled}
-            onChange={(e) => edit({ text: e.target.value })}
-            onPaste={(e) => {
-              if (disabled || uploading) return;
-              const pastedFiles = getClipboardFiles(e.clipboardData);
-              if (!pastedFiles.length) return;
-              e.preventDefault();
-              setUploading(true);
-              void onUploadFiles(pastedFiles)
-                .then((uploaded) => {
-                  if (uploaded.length > 0) {
-                    setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
-                  }
-                })
-                .catch((err) => {
-                  showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
-                })
-                .finally(() => {
-                  setUploading(false);
-                });
-            }}
-          />
-        </div>
+        {voice.isRecording ? (
+          <div className="m-composer-voice-bar" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="m-voice-cancel-btn"
+              aria-label={tr("取消录音", "Cancel recording")}
+              onClick={voice.cancel}
+            >
+              ×
+            </button>
+            <div className="m-voice-status">
+              <span className="m-voice-dot" aria-hidden="true" />
+              <span className="m-voice-label">{tr("正在录音", "Recording")}</span>
+              <span className="m-voice-timer">{voice.formattedDuration}</span>
+            </div>
+            <button
+              type="button"
+              className="m-voice-confirm-btn"
+              aria-label={tr("结束并转文字", "Stop and transcribe")}
+              onClick={voice.stop}
+            >
+              <CheckIcon />
+              <span>{tr("转文字", "Transcribe")}</span>
+            </button>
+          </div>
+        ) : voice.isTranscribing ? (
+          <div className="m-composer-voice-bar is-transcribing" role="status" aria-live="polite">
+            <span className="m-spinner is-sm" />
+            <span className="m-voice-label">{tr("正在转写语音…", "Transcribing voice…")}</span>
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="m-composer-attach-btn"
+              aria-label={tr("上传图片或文件", "Upload photos or files")}
+              disabled={disabled || uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
+            </button>
 
-        {running && runningSendMode && onToggleRunningSendMode && (
-          <button
-            type="button"
-            className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
-            data-send-mode={runningSendMode}
-            aria-label={runningSendMode === "insert"
-              ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
-              : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
-            onClick={onToggleRunningSendMode}
-          >
-            <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
-            <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
-          </button>
-        )}
+            <div className="m-composer-input-wrap">
+              <textarea
+                ref={textareaRef}
+                className="m-composer-textarea"
+                rows={1}
+                placeholder={placeholder}
+                value={text}
+                disabled={disabled}
+                onChange={(e) => edit({ text: e.target.value })}
+                onPaste={(e) => {
+                  if (disabled || uploading) return;
+                  const pastedFiles = getClipboardFiles(e.clipboardData);
+                  if (!pastedFiles.length) return;
+                  e.preventDefault();
+                  setUploading(true);
+                  void onUploadFiles(pastedFiles)
+                    .then((uploaded) => {
+                      if (uploaded.length > 0) {
+                        setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
+                      }
+                    })
+                    .catch((err) => {
+                      showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
+                    })
+                    .finally(() => {
+                      setUploading(false);
+                    });
+                }}
+              />
+            </div>
 
-        {canStop && (
-          <button
-            type="button"
-            className="m-composer-send-btn is-stop"
-            aria-label={tr("停止生成", "Stop")}
-            onClick={onStop}
-          >
-            <StopSquareIcon />
-          </button>
-        )}
-        {(!canStop || hasDraft) && (
-          <button
-            type="submit"
-            className="m-composer-send-btn"
-            aria-label={tr("发送", "Send")}
-            disabled={!canSend}
-          >
-            {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
-          </button>
+            {running && runningSendMode && onToggleRunningSendMode && (
+              <button
+                type="button"
+                className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
+                data-send-mode={runningSendMode}
+                aria-label={runningSendMode === "insert"
+                  ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
+                  : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
+                onClick={onToggleRunningSendMode}
+              >
+                <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
+                <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
+              </button>
+            )}
+
+            {voice.supported && (
+              <button
+                type="button"
+                className="m-composer-voice-btn"
+                aria-label={tr("语音转文字", "Voice to text")}
+                disabled={disabled || sending || voice.isRequestingMic}
+                onClick={() => { void voice.start(); }}
+              >
+                {voice.isRequestingMic ? <span className="m-spinner is-sm" /> : <MicIcon />}
+              </button>
+            )}
+
+            {canStop && (
+              <button
+                type="button"
+                className="m-composer-send-btn is-stop"
+                aria-label={tr("停止生成", "Stop")}
+                onClick={onStop}
+              >
+                <StopSquareIcon />
+              </button>
+            )}
+            {(!canStop || hasDraft) && (
+              <button
+                type="submit"
+                className="m-composer-send-btn"
+                aria-label={tr("发送", "Send")}
+                disabled={!canSend}
+              >
+                {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
+              </button>
+            )}
+          </>
         )}
       </div>
     </form>

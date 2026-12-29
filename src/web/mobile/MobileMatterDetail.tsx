@@ -3722,6 +3722,7 @@ export function MobileMatterDetail({
             onSend={handleInstruct}
             onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
             onUploadFiles={store.uploadFiles}
+            onTranscribeAudio={store.transcribeAudio}
           />
         </div>
       )}
