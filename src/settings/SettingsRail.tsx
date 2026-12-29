@@ -3,6 +3,9 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
 import { getPlatformLabels } from "../plugins/connector-catalog";
+import { describeSidebarAccountDock } from "../panels/sidebar-account-presentation";
+import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { trFor, useI18n } from "../shared/i18n";
 import {
   getSettingsGroups,
@@ -37,12 +40,15 @@ function catalogTargets(plugins: KeylinePluginRecord[]) {
   return { connections, extensions: installed };
 }
 
-export function SettingsRail({ page, onNavigate }: {
+export function SettingsRail({ page, cloudStatus, onSignIn, onNavigate }: {
   page: SettingsPageId;
+  cloudStatus?: CloudStatusSnapshotView | null;
+  onSignIn?: () => void;
   onNavigate: (page: SettingsPageId, target?: string) => void;
 }) {
   const { locale, tr } = useI18n();
   const activePage = resolveSettingsLocation({ page }).page;
+  const accountView = useMemo(() => describeSidebarAccountDock(cloudStatus), [cloudStatus, locale]);
   const groups = useMemo(() => getSettingsGroups(locale), [locale]);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
@@ -84,6 +90,34 @@ export function SettingsRail({ page, onNavigate }: {
     onNavigate(next, target);
   }
 
+  function triggerAccountSignIn() {
+    if (onSignIn) {
+      onSignIn();
+      return;
+    }
+    const expiredReason = accountView && !accountView.signedIn ? accountView.sessionEndedReason : "";
+    openKeylineAccountAuthModal({
+      contextHint: expiredReason
+        ? tr(
+            "上次登录已失效（{reason}），重新登录后恢复远程访问与异机审批。",
+            "Previous sign-in ended ({reason}). Sign in again to restore remote access and approvals.",
+            { reason: expiredReason },
+          )
+        : tr(
+            "登录后可从手机或其他电脑远程访问本机、处理异机审批，并体验内置 AI。",
+            "Sign in to access this computer remotely from mobile or another device, handle approvals, and use built-in AI.",
+          ),
+    });
+  }
+
+  const accountState = !accountView
+    ? "loading"
+    : accountView.signedIn
+      ? "signed-in"
+      : accountView.expired
+        ? "expired"
+        : "guest";
+
   return (
     <aside className="pp-settings-rail" aria-label={tr("系统设置分类", "Settings categories")}>
       <div className="pp-settings-search">
@@ -121,68 +155,156 @@ export function SettingsRail({ page, onNavigate }: {
               </button>
             ))}
           </div>
-        ) : groups.map(group => {
-          if (!group.collapsible) {
-            return (
-              <div key={group.id} className="pp-settings-nav-group">
-                {group.items.map(item => (
-                  <button key={item.id} type="button" className="pp-settings-nav-item"
-                    aria-current={activePage === item.id ? "page" : undefined}
-                    onClick={() => navigate(item.id)}>
-                    <SettingsNavIcon kind={item.id} />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
-            );
-          }
-
-          return (
-            <div key={group.id} className="pp-settings-nav-group pp-settings-advanced-group">
-              <div className="pp-settings-rail-divider" aria-hidden="true" />
+        ) : (
+          <>
+            <div
+              className="pp-settings-account-card"
+              data-state={accountState}
+              data-active={activePage === "account" || undefined}
+            >
               <button
                 type="button"
-                className="pp-settings-advanced-toggle"
-                aria-expanded={advancedOpen}
-                aria-controls={advancedListId}
-                onClick={() => setAdvancedOpen((open) => !open)}
+                className="pp-settings-account-main"
+                aria-current={activePage === "account" ? "page" : undefined}
+                onClick={() => navigate("account")}
               >
-                <svg
-                  className={`pp-settings-advanced-chevron${advancedOpen ? " is-open" : ""}`}
-                  width="11"
-                  height="11"
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                <span
+                  className={`pp-settings-account-avatar is-${accountState}`}
                   aria-hidden="true"
                 >
-                  <path d="m4.2 2.6 3.6 3.4-3.6 3.4" />
-                </svg>
-                <span className="pp-settings-advanced-label">{group.title}</span>
-                {!advancedOpen && (
-                  <span className="pp-settings-advanced-count" aria-hidden="true">
-                    {group.items.length}
+                  {accountView?.signedIn ? (
+                    <>
+                      {accountView.initial}
+                      <span className={`pp-settings-account-dot is-${accountView.presenceTone}`} />
+                    </>
+                  ) : (
+                    <>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="8" cy="5.4" r="2.6" />
+                        <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+                      </svg>
+                      {accountState === "expired" && (
+                        <span className="pp-settings-account-dot is-connecting" />
+                      )}
+                    </>
+                  )}
+                </span>
+                <span className="pp-settings-account-copy">
+                  <span className="pp-settings-account-title">
+                    {accountView?.signedIn
+                      ? accountView.displayName
+                      : accountState === "expired"
+                        ? tr("登录已失效", "Sign-in expired")
+                        : accountState === "guest"
+                          ? tr("登录 Keyline", "Sign in to Keyline")
+                          : tr("账号与余额", "Account & Balance")}
+                  </span>
+                  <span
+                    className={`pp-settings-account-sub${
+                      accountState === "expired" || (accountView?.signedIn && accountView.pendingApprovalCount > 0)
+                        ? " is-warn"
+                        : ""
+                    }`}
+                  >
+                    {accountView?.signedIn
+                      ? (accountView.pendingApprovalCount > 0
+                        ? accountView.subtitle
+                        : (accountView.email || accountView.presenceLabel))
+                      : accountState === "expired"
+                        ? tr("重新登录以恢复远程访问", "Sign in again for remote access")
+                        : accountState === "guest"
+                          ? tr("远程访问与异机审批", "Remote access & approvals")
+                          : tr("管理登录、设备与余额", "Account, devices & balance")}
+                  </span>
+                </span>
+                {accountView?.signedIn && accountView.pendingApprovalCount > 0 && (
+                  <span className="pp-tab-badge" data-tone="warn" aria-hidden="true">
+                    {accountView.pendingApprovalCount}
                   </span>
                 )}
               </button>
-              {advancedOpen && (
-                <div id={advancedListId} className="pp-settings-advanced-list">
-                  {group.items.map(item => (
-                    <button key={item.id} type="button" className="pp-settings-nav-item"
-                      aria-current={activePage === item.id ? "page" : undefined}
-                      onClick={() => navigate(item.id)}>
-                      <SettingsNavIcon kind={item.id} />
-                      <span>{item.label}</span>
-                    </button>
-                  ))}
-                </div>
+
+              {accountView && !accountView.signedIn && (onSignIn || isTauri()) && (
+                <button
+                  type="button"
+                  className={`pp-settings-account-cta${accountView.expired ? " is-expired" : ""}`}
+                  onClick={triggerAccountSignIn}
+                >
+                  {accountView.expired
+                    ? tr("重新登录", "Sign In Again")
+                    : tr("登录 / 注册", "Sign In / Sign Up")}
+                </button>
               )}
             </div>
-          );
-        })}
+
+            <div className="pp-settings-rail-divider pp-settings-account-divider" aria-hidden="true" />
+
+            {groups.map(group => {
+              if (!group.collapsible) {
+                return (
+                  <div key={group.id} className="pp-settings-nav-group">
+                    {group.items
+                      .filter(item => item.id !== "account")
+                      .map(item => (
+                        <button key={item.id} type="button" className="pp-settings-nav-item"
+                          aria-current={activePage === item.id ? "page" : undefined}
+                          onClick={() => navigate(item.id)}>
+                          <SettingsNavIcon kind={item.id} />
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                  </div>
+                );
+              }
+
+              return (
+                <div key={group.id} className="pp-settings-nav-group pp-settings-advanced-group">
+                  <div className="pp-settings-rail-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="pp-settings-advanced-toggle"
+                    aria-expanded={advancedOpen}
+                    aria-controls={advancedListId}
+                    onClick={() => setAdvancedOpen((open) => !open)}
+                  >
+                    <svg
+                      className={`pp-settings-advanced-chevron${advancedOpen ? " is-open" : ""}`}
+                      width="11"
+                      height="11"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m4.2 2.6 3.6 3.4-3.6 3.4" />
+                    </svg>
+                    <span className="pp-settings-advanced-label">{group.title}</span>
+                    {!advancedOpen && (
+                      <span className="pp-settings-advanced-count" aria-hidden="true">
+                        {group.items.length}
+                      </span>
+                    )}
+                  </button>
+                  {advancedOpen && (
+                    <div id={advancedListId} className="pp-settings-advanced-list">
+                      {group.items.map(item => (
+                        <button key={item.id} type="button" className="pp-settings-nav-item"
+                          aria-current={activePage === item.id ? "page" : undefined}
+                          onClick={() => navigate(item.id)}>
+                          <SettingsNavIcon kind={item.id} />
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
       </nav>
     </aside>
   );

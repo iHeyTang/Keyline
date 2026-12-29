@@ -6,47 +6,62 @@ import {
   shouldShowSidebarAccountDock,
 } from "./sidebar-account-presentation.ts";
 
-test("describeSidebarAccountDock hides guest/incomplete states and formats online solo, peer workstations, pending approvals, connecting, and offline states", () => {
+test("describeSidebarAccountDock suppresses null/incomplete states and formats guest, expired, online solo, peer workstations, pending approvals, connecting, and offline states", () => {
   assert.equal(shouldShowSidebarAccountDock(null), false);
   assert.equal(shouldShowSidebarAccountDock(undefined), false);
   assert.equal(describeSidebarAccountDock(null), null);
+
+  const baseSignedOut = {
+    serverUrl: "https://keyline.iheytang.com",
+    defaultServerUrl: "https://keyline.iheytang.com",
+    signedIn: false,
+    user: null,
+    deviceId: "dev-1",
+    deviceName: "Mac Studio",
+    platform: "darwin",
+    arch: "arm64",
+    regionRouting: null,
+    wsStatus: "disconnected",
+    latestSyncSeq: 0,
+    devices: [],
+    remotePendingApprovals: [],
+    activeRemoteRuns: [],
+    oauthProviders: [],
+  };
+
+  assert.equal(shouldShowSidebarAccountDock(baseSignedOut), true);
+  const guest = describeSidebarAccountDock(baseSignedOut);
+  assert.ok(guest);
+  assert.equal(guest.signedIn, false);
+  assert.equal(guest.expired, false);
+  assert.equal(guest.title, "登录 Keyline");
+  assert.equal(guest.subtitleTone, "muted");
+  assert.match(guest.tooltip, /远程访问/);
+
+  const expired = describeSidebarAccountDock({
+    ...baseSignedOut,
+    sessionEndedReason: "登录凭据已过期",
+  });
+  assert.ok(expired);
+  assert.equal(expired.signedIn, false);
+  assert.equal(expired.expired, true);
+  assert.equal(expired.title, "重新登录");
+  assert.equal(expired.subtitleTone, "warn");
+  assert.match(expired.tooltip, /登录凭据已过期/);
+
   assert.equal(
     shouldShowSidebarAccountDock({
-      serverUrl: "https://keyline.iheytang.com",
-      defaultServerUrl: "https://keyline.iheytang.com",
-      signedIn: false,
+      ...baseSignedOut,
+      signedIn: true,
       user: null,
-      deviceId: "dev-1",
-      deviceName: "Mac Studio",
-      platform: "darwin",
-      arch: "arm64",
-      regionRouting: null,
-      wsStatus: "disconnected",
-      latestSyncSeq: 0,
-      devices: [],
-      remotePendingApprovals: [],
-      activeRemoteRuns: [],
-      oauthProviders: [],
     }),
     false,
   );
   assert.equal(
     describeSidebarAccountDock({
-      serverUrl: "https://keyline.iheytang.com",
-      defaultServerUrl: "https://keyline.iheytang.com",
+      ...baseSignedOut,
       signedIn: true,
       user: null,
-      deviceId: "dev-1",
-      deviceName: "Mac Studio",
-      platform: "darwin",
-      arch: "arm64",
-      regionRouting: null,
-      wsStatus: "disconnected",
-      latestSyncSeq: 0,
-      devices: [],
-      remotePendingApprovals: [],
-      activeRemoteRuns: [],
-      oauthProviders: [],
     }),
     null,
   );
@@ -171,21 +186,28 @@ test("describeSidebarAccountDock hides guest/incomplete states and formats onlin
   assert.equal(offline.subtitle, "dehui1012@gmail.com");
 });
 
-test("SidebarAccountDock hides cleanly when signed out and renders signed-in popover with quick actions", () => {
+test("SidebarAccountDock renders persistent guest/expired sign-in entry and signed-in popover with quick actions", () => {
   const src = readFileSync(new URL("./SidebarAccountDock.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("./sidebar-account-dock.css", import.meta.url), "utf8");
   const shellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
   const windowSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  const paletteSrc = readFileSync(new URL("./CommandPaletteModal.tsx", import.meta.url), "utf8");
 
-  // Signed-out users must not see a bottom-left guest login card or orphan divider slot
-  assert.doesNotMatch(src, /is-guest/);
-  assert.doesNotMatch(src, /openKeylineAccountAuthModal/);
+  // Guest and expired sessions render a persistent one-click sign-in dock while null/incomplete snapshots return null
   assert.match(src, /if\s*\(!view\)\s*\{\s*return null;\s*\}/s);
+  assert.match(src, /if\s*\(!view\.signedIn\)/);
+  assert.match(src, /pp-account-dock is-guest/);
+  assert.match(src, /aria-label=\{view\.title\}/);
+  assert.match(src, /openKeylineAccountAuthModal/);
   assert.match(windowSrc, /\{showSidebarAccountDock && \(\s*<div className="pp-sidebar-account-slot">/s);
   assert.match(
     windowSrc,
-    /section === "settings" && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
+    /section === "settings" && \(!isCloudSignedIn \|\| settingsPage !== "account"\)/,
   );
+  assert.match(windowSrc, /onSignIn=\{isTauri\(\) \? \(\) => openRemoteAccessSignIn\(\) : undefined\}/);
+  assert.match(windowSrc, /onSuccess:\s*setCloudStatus/);
+  assert.match(paletteSrc, /id:\s*"cmd:cloud-sign-in"/);
+  assert.match(paletteSrc, /cloudSignedIn,\s*cloudSessionExpired,\s*onOpenCloudSignIn,/);
 
   // Signed-in popover and layout invariants remain intact
   assert.match(src, /className="pp-account-popover"/);

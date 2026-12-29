@@ -328,7 +328,7 @@ export function WebAuthGate({
           <div className="kl-web-auth-head">
             <img src="/icon.svg" alt="Keyline" className="kl-web-auth-emblem" />
             <h1>{tr("登录 Keyline 官方云工作台", "Sign in to Keyline Cloud Workspace")}</h1>
-            <p>{tr("登录后可免费接收团队分享。开通个人云服务，即可远程访问电脑和处理审批。", "Sign in to receive team shares for free. Activate personal cloud for remote access and approvals.")}</p>
+            <p>{tr("登录后即可远程访问在线电脑、处理异机审批与接收团队分享。跨设备附件与文件传输需开通个人云服务。", "Sign in for remote access to your online computers, cross-device approvals, and team shares. Cross-device file transfers require Personal Cloud.")}</p>
             {inviteRequired && (
               <span className="kl-web-beta-pill">{tr("官方云内测中 · 新用户需邀请码，已注册账号直接登录", "Cloud Beta · Invite code required for new accounts; existing users sign in directly")}</span>
             )}

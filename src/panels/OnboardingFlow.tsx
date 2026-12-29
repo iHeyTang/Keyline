@@ -1460,6 +1460,8 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
 export function OrgSwitcher({
   computerMenu,
   onManageComputers,
+  onSignIn,
+  sessionEndedReason,
   organizations,
   activeOrg,
   open,
@@ -1469,6 +1471,8 @@ export function OrgSwitcher({
 }: {
   computerMenu: WorkspaceComputerMenu;
   onManageComputers?: () => void;
+  onSignIn?: () => void;
+  sessionEndedReason?: string;
   organizations: Organization[];
   activeOrg?: Organization;
   open: boolean;
@@ -1481,6 +1485,8 @@ export function OrgSwitcher({
   const isAll = computerMenu.activeId === ALL_WORKSTATIONS_ID;
   const current = isAll ? undefined : computerMenu.options.find(d => d.deviceId === computerMenu.activeId);
   const local = Boolean(current && current.deviceId === computerMenu.localId);
+  const signedOutLocal = computerMenu.localStatus === "signed-out";
+  const expiredSignIn = signedOutLocal && Boolean(sessionEndedReason?.trim());
   const onlineCount = computerMenu.onlineCount ?? computerMenu.options.filter(d => d.online).length;
   const showWorkspaces = !isAll && organizations.length > 1 && (local || Boolean(current?.online));
   const hasOtherRequests = isAll
@@ -1493,9 +1499,11 @@ export function OrgSwitcher({
         total: computerMenu.options.length,
       })
     : current
-      ? computerMenu.options.length === 1
-        ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
-        : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
+      ? expiredSignIn
+        ? tr("当前电脑 · {name}（登录已失效）", "Current computer · {name} (Sign-in expired)", { name: deviceDisplayName(current) })
+        : computerMenu.options.length === 1
+          ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
+          : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
       : tr("选择电脑", "Choose a computer");
   const triggerText = isAll
     ? tr("全部设备", "All computers")
@@ -1537,7 +1545,14 @@ export function OrgSwitcher({
         title={computerLabel}
         onClick={() => onOpenChange(!open)}
       >
-        {(current || isAll) && <span className="kl-workstation-dot" data-online={triggerOnline} aria-hidden="true" />}
+        {(current || isAll) && (
+          <span
+            className="kl-workstation-dot"
+            data-online={triggerOnline}
+            data-expired={expiredSignIn || undefined}
+            aria-hidden="true"
+          />
+        )}
         <span className="pp-org-switcher-name">
           {triggerText}
           {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
@@ -1563,6 +1578,41 @@ export function OrgSwitcher({
       {open && (
         <div className="pp-org-popover" role="menu" aria-label={computerLabel}>
           <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />
+          {signedOutLocal && onSignIn && (
+            <>
+              <div className="pp-org-popover-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className={`pp-org-popover-signin${expiredSignIn ? " is-expired" : ""}`}
+                onClick={() => {
+                  onOpenChange(false);
+                  onSignIn();
+                }}
+              >
+                <span className="pp-org-popover-signin-icon" aria-hidden="true">
+                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.8 2.8h2.5A1.5 1.5 0 0 1 13.8 4.3v7.4a1.5 1.5 0 0 1-1.5 1.5H9.8" />
+                    <path d="M6.6 11.2 9.8 8 6.6 4.8" />
+                    <path d="M9.6 8H2.2" />
+                  </svg>
+                </span>
+                <span className="pp-org-popover-copy">
+                  <span className="pp-org-popover-signin-title">
+                    {expiredSignIn
+                      ? tr("重新登录以恢复远程访问", "Sign in again for remote access")
+                      : tr("登录开启远程访问", "Sign in for remote access")}
+                  </span>
+                  <span className="pp-org-popover-meta">
+                    {expiredSignIn
+                      ? tr("上次登录已失效，点击重新验证", "Previous sign-in ended · Click to reconnect")
+                      : tr("从手机或其他电脑访问本机并审批", "Access this computer from mobile or another device")}
+                  </span>
+                </span>
+                <span className="pp-org-popover-signin-arrow" aria-hidden="true">›</span>
+              </button>
+            </>
+          )}
           {showWorkspaces && <>
             <div className="pp-org-popover-sep" />
             <div className="pp-org-popover-head">{current && !local
@@ -1632,7 +1682,7 @@ export function OrgSwitcher({
             </button>
             {openError && <div role="alert" className="pp-org-popover-meta">{openError}</div>}
           </>}
-          {onManageComputers && <>
+          {onManageComputers && !(signedOutLocal && onSignIn) && <>
             <div className="pp-org-popover-sep" />
             <button type="button" role="menuitem" className="pp-org-popover-action"
               onClick={() => { onOpenChange(false); onManageComputers(); }}>

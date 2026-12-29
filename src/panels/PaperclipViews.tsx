@@ -3520,6 +3520,7 @@ export function SettingsView({
   onConsumePendingConnectorConnect,
   onRequestConnectorConnect,
   onOpenMarketplace,
+  onOpenCloudSignIn,
   projects = [],
   onOpenProjectSkills,
   focusResource,
@@ -3548,6 +3549,7 @@ export function SettingsView({
   onConsumePendingConnectorConnect?: () => void;
   onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: (kind?: string) => void;
+  onOpenCloudSignIn?: () => void;
   projects?: readonly TaskProject[];
   onOpenProjectSkills?: (projectId: string) => void;
   focusResource?: { kind: "skill" | "plugin"; id: string } | null;
@@ -3584,10 +3586,15 @@ export function SettingsView({
         ) : undefined}
       />
       <div className="pp-settings-layout" data-show-categories={categories.open || undefined}>
-        <SettingsRail page={activePage} onNavigate={(page, target) => {
-          categories.close();
-          onChangePage(page, target);
-        }} />
+        <SettingsRail
+          page={activePage}
+          cloudStatus={cloudStatus}
+          onSignIn={onOpenCloudSignIn}
+          onNavigate={(page, target) => {
+            categories.close();
+            onChangePage(page, target);
+          }}
+        />
         <section className="pp-settings-stage" aria-label={activeMeta.label}>
           {activePage === "partner" && partnerSettingsNode ? (
             <div className="pp-settings-partner-host">
