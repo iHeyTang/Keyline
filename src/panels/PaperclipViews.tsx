@@ -1470,10 +1470,26 @@ export const TasksView = memo(function TasksView({
       onClick: () => handleSelectMatterItem(matter.task.id),
     } : undefined;
 
+    const isCompactTree = Boolean(opts?.compactTree);
+    const compactStatusId = isCompactTree ? `${previewIdPrefix}-${matter.task.id}-status` : undefined;
+    const titleDescribedBy = [compactStatusId, previewId].filter(Boolean).join(" ") || undefined;
+    const trailingSlot = isCompactTree && state !== "closed"
+      ? (
+        <span
+          className="pp-unified-task-status"
+          data-tone={sidebarStatus.iconTone}
+          title={hasMenu ? undefined : sidebarStatus.statusLabel}
+          aria-hidden="true"
+        >
+          <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+        </span>
+      )
+      : timestamp;
+
     return (
       <div
         key={matter.task.id}
-        className={opts?.compactTree ? "pp-task-rail-item pp-unified-tree-task keyline-tooltip-anchor" : "pp-task-rail-item keyline-tooltip-anchor"}
+        className={isCompactTree ? "pp-task-rail-item pp-unified-tree-task keyline-tooltip-anchor" : "pp-task-rail-item keyline-tooltip-anchor"}
         data-placement="right"
         role="group"
         aria-label={matter.task.title}
@@ -1504,9 +1520,11 @@ export const TasksView = memo(function TasksView({
           setRailPopup({ kind: "menu", matterId: matter.task.id, anchorPoint: { x: e.clientX, y: e.clientY } });
         }}
       >
-        <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph kind={sidebarStatus.iconKind} />
-        </span>
+        {!isCompactTree && (
+          <span className="pp-task-rail-glyph" aria-hidden="true">
+            <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+          </span>
+        )}
 
         <div className="pp-task-rail-copy">
           <div className="pp-task-rail-top">
@@ -1548,7 +1566,7 @@ export const TasksView = memo(function TasksView({
                 className="pp-task-rail-title"
                 role="button"
                 tabIndex={0}
-                aria-describedby={previewId}
+                aria-describedby={titleDescribedBy}
                 aria-current={isSelected || undefined}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -1575,35 +1593,40 @@ export const TasksView = memo(function TasksView({
                     : { kind: "menu", matterId: matter.task.id, anchorEl });
                 }}
               >
-                {timestamp}
+                {trailingSlot}
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                   <circle cx="3.5" cy="8" r="1.2" />
                   <circle cx="8" cy="8" r="1.2" />
                   <circle cx="12.5" cy="8" r="1.2" />
                 </svg>
               </button>
-            ) : timestamp)}
+            ) : trailingSlot)}
           </div>
-          <span className="pp-task-rail-sub">
-            {(matter as { sourceDeviceName?: string; sourceDeviceOffline?: boolean }).sourceDeviceName && (
-              <span
-                className="pp-task-rail-tag"
-                data-tone={(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline ? "muted" : "neutral"}
-                data-device-tag="true"
-              >
-                {(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline
-                  ? tr("{name} · 离线缓存", "{name} · Cached", {
-                      name: (matter as { sourceDeviceName?: string }).sourceDeviceName!,
-                    })
-                  : (matter as { sourceDeviceName?: string }).sourceDeviceName}
-              </span>
-            )}
-            {rowProject && <TaskProjectLabel project={rowProject} />}
-            {statusTag && (
-              <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
-            )}
-            <span className="pp-task-rail-meta-text">{subtitleText}</span>
-          </span>
+          {isCompactTree && compactStatusId && (
+            <span id={compactStatusId} className="pp-sr-only">{sidebarStatus.statusLabel}</span>
+          )}
+          {!isCompactTree && (
+            <span className="pp-task-rail-sub">
+              {(matter as { sourceDeviceName?: string; sourceDeviceOffline?: boolean }).sourceDeviceName && (
+                <span
+                  className="pp-task-rail-tag"
+                  data-tone={(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline ? "muted" : "neutral"}
+                  data-device-tag="true"
+                >
+                  {(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline
+                    ? tr("{name} · 离线缓存", "{name} · Cached", {
+                        name: (matter as { sourceDeviceName?: string }).sourceDeviceName!,
+                      })
+                    : (matter as { sourceDeviceName?: string }).sourceDeviceName}
+                </span>
+              )}
+              {rowProject && <TaskProjectLabel project={rowProject} />}
+              {statusTag && (
+                <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
+              )}
+              <span className="pp-task-rail-meta-text">{subtitleText}</span>
+            </span>
+          )}
         </div>
         {previewId && (
           <TaskRailPreview
@@ -1695,6 +1718,7 @@ export const TasksView = memo(function TasksView({
       mattersById,
       agentsById,
     });
+    const decisionLabel = tr("待确认", "Needs Decision");
     return (
       <div
         key={item.id}
@@ -1702,8 +1726,10 @@ export const TasksView = memo(function TasksView({
         role="button"
         tabIndex={0}
         aria-selected={isSelected}
+        aria-label={`${item.title} · ${decisionLabel} · ${source.fullLabel}`}
         data-selected={isSelected || undefined}
         data-unseen="true"
+        title={`${item.title} · ${source.fullLabel}`}
         onClick={() => handleSelectExternalItem(item.id)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -1713,19 +1739,16 @@ export const TasksView = memo(function TasksView({
           }
         }}
       >
-        <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph kind="decision" />
-        </span>
         <div className="pp-task-rail-copy">
           <div className="pp-task-rail-top">
             <span className="pp-task-rail-title">{item.title}</span>
-            <span className="pp-task-rail-time">{formatShortTime(item.updatedAt)}</span>
-          </div>
-          <div className="pp-task-rail-sub">
-            <span className="pp-task-rail-tag" data-tone="warn">
-              {tr("待确认", "Needs Decision")}
+            <span
+              className="pp-unified-task-status"
+              data-tone="warn"
+              aria-hidden="true"
+            >
+              <MatterStatusGlyph kind="decision" />
             </span>
-            <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
           </div>
         </div>
       </div>
@@ -1763,10 +1786,17 @@ export const TasksView = memo(function TasksView({
 
     const activity = projectNavActivity?.get(proj.id);
     const dotStatus = activity?.tone ?? "idle";
+    const showSpaceStatusDot = dotStatus !== "idle" && dotStatus !== "done";
     const statusSummary = formatProjectNavStatusSummary(activity);
     const linkedCount = proj.contextScopeMode === "linked"
       ? (proj.linkedProjectIds?.length ?? 0) + (proj.linkedChannelIds?.length ?? 0)
       : 0;
+    const spaceMetaSummary = [
+      archived ? tr("已归档", "Archived") : "",
+      statusSummary,
+      linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
+    ].filter(Boolean).join(" · ");
+    const spaceStatusId = spaceMetaSummary ? `${previewIdPrefix}-space-${proj.id}-status` : undefined;
 
     const isTaskDropHovered = !archived && taskDropHoverProjectId === proj.id;
     const isTaskDropTarget = isTaskDropHovered
@@ -1793,6 +1823,7 @@ export const TasksView = memo(function TasksView({
       linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
     ].filter(Boolean).join(" · ");
 
+    const hasTrailingMeta = linkedCount > 0 || bucket.active.length > 0 || showSpaceStatusDot;
     const spaceTriggerContent = (
       <>
         <svg
@@ -1811,16 +1842,24 @@ export const TasksView = memo(function TasksView({
         >
           <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
         </svg>
-        <span className="pp-project-nav-dot" data-status={dotStatus} aria-hidden="true" />
         {proj.icon && proj.icon !== "📁" && proj.icon !== "folder" && (
           <span className="pp-unified-space-emoji" aria-hidden="true">{proj.icon}</span>
         )}
         <span className="pp-unified-space-name">{proj.name}</span>
-        {linkedCount > 0 && (
-          <span className="pp-unified-space-linked" aria-hidden="true">↗{linkedCount}</span>
-        )}
-        {bucket.active.length > 0 && (
-          <span className="pp-unified-space-count">{bucket.active.length}</span>
+        {hasTrailingMeta && (
+          <span className="pp-unified-space-trailing" aria-hidden="true">
+            {linkedCount > 0 && (
+              <span className="pp-unified-space-linked">↗{linkedCount}</span>
+            )}
+            {bucket.active.length > 0 && (
+              <span className="pp-unified-space-count">{bucket.active.length}</span>
+            )}
+            {showSpaceStatusDot && (
+              <span className="pp-unified-space-status" data-status={dotStatus}>
+                <span className="pp-project-nav-dot" data-status={dotStatus} />
+              </span>
+            )}
+          </span>
         )}
       </>
     );
@@ -1840,11 +1879,15 @@ export const TasksView = memo(function TasksView({
           data-drop-target={isTaskDropTarget || undefined}
           data-drop-current={isTaskDropCurrent || undefined}
         >
+          {spaceStatusId && (
+            <span id={spaceStatusId} className="pp-sr-only">{spaceMetaSummary}</span>
+          )}
           {hasExpandableChildren ? (
             <button
               type="button"
               className="pp-unified-space-trigger"
               aria-expanded={isExpanded}
+              aria-describedby={spaceStatusId}
               title={spaceTriggerTitle}
               onClick={() => toggleUnifiedSpaceExpanded(proj.id, isExpanded)}
             >
@@ -2115,9 +2158,12 @@ export const TasksView = memo(function TasksView({
             const unassignedExpanded = isSearching
               ? unassignedTotal > 0
               : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || unassignedContainsSelected));
-            const unassignedDotStatus = unassignedBucket.active.length > 0
-              ? resolveMatterSidebarStatus(unassignedBucket.active[0]).statusTone
-              : "idle";
+            const unassignedTopStatus = unassignedBucket.active.length > 0
+              ? resolveMatterSidebarStatus(unassignedBucket.active[0])
+              : null;
+            const unassignedDotStatus = unassignedTopStatus?.statusTone ?? "idle";
+            const showUnassignedStatusDot = unassignedDotStatus !== "idle" && unassignedDotStatus !== "done";
+            const unassignedStatusId = unassignedTopStatus ? `${previewIdPrefix}-space-unassigned-status` : undefined;
             const showAllUnassigned = isSearching || Boolean(expandedAllSpaceTasks["__unassigned__"]);
             const { visible: visibleUnassigned, hiddenCount: hiddenUnassigned } = sliceVisibleSpaceMatters(
               unassignedBucket.active,
@@ -2183,10 +2229,15 @@ export const TasksView = memo(function TasksView({
                           data-active-branch={unassignedContainsSelected || undefined}
                         >
                           <div className="pp-unified-space-head">
+                            {unassignedStatusId && unassignedTopStatus && (
+                              <span id={unassignedStatusId} className="pp-sr-only">{unassignedTopStatus.statusLabel}</span>
+                            )}
                             <button
                               type="button"
                               className="pp-unified-space-trigger"
                               aria-expanded={unassignedExpanded}
+                              aria-describedby={unassignedStatusId}
+                              title={unassignedTopStatus ? `${tr("未分类", "Unassigned")} · ${unassignedTopStatus.statusLabel}` : tr("未分类", "Unassigned")}
                               onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
                             >
                               <svg
@@ -2204,10 +2255,18 @@ export const TasksView = memo(function TasksView({
                               >
                                 <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                               </svg>
-                              <span className="pp-project-nav-dot" data-status={unassignedDotStatus} aria-hidden="true" />
                               <span className="pp-unified-space-name">{tr("未分类", "Unassigned")}</span>
-                              {unassignedBucket.active.length > 0 && (
-                                <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                              {(unassignedBucket.active.length > 0 || showUnassignedStatusDot) && (
+                                <span className="pp-unified-space-trailing" aria-hidden="true">
+                                  {unassignedBucket.active.length > 0 && (
+                                    <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                                  )}
+                                  {showUnassignedStatusDot && (
+                                    <span className="pp-unified-space-status" data-status={unassignedDotStatus}>
+                                      <span className="pp-project-nav-dot" data-status={unassignedDotStatus} />
+                                    </span>
+                                  )}
+                                </span>
                               )}
                             </button>
 

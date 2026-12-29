@@ -237,6 +237,9 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.ok(spacesListIdx > 0 && unassignedNodeIdx > spacesListIdx, "Unassigned tasks node must appear below active spaces as a peer space node");
   assert.match(viewsSrc, /onCreateTask\(activeFilterAgent\?\.id,\s*""\)/, "Unassigned quick-create button must explicitly pass empty projectId");
   assert.match(viewsSrc, /<div\s+className="pp-unified-space-trigger"\s+data-empty="true"/s, "Empty active spaces must render non-interactive heading rather than dead button");
+  assert.match(viewsSrc, /const trailingSlot = isCompactTree && state !== "closed"[\s\S]*?className="pp-unified-task-status"[\s\S]*?:\s*timestamp;/, "Single sidebar must place status glyph in trailing slot for active/waiting tasks and reserve timestamp for closed tasks");
+  assert.match(viewsSrc, /\{!isCompactTree && \(\s*<span className="pp-task-rail-glyph"/s, "Single sidebar task rows must omit redundant leading status glyph");
+  assert.match(viewsSrc, /\{!isCompactTree && \(\s*<span className="pp-task-rail-sub">/s, "Single sidebar task rows must omit second-line description and status badge");
 
   assert.match(paletteSrc, /id: "cmd:toggle-sidebar-layout"/);
   assert.match(appearanceSrc, /data-settings-target="sidebar-layout"/);
@@ -245,6 +248,16 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]/);
   assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]\[data-collapsed="true"\]/);
   assert.match(shellCss, /\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav/);
+  assert.match(viewsSrc, /const compactStatusId = isCompactTree \? `\$\{previewIdPrefix\}-\$\{matter\.task\.id\}-status` : undefined;/, "Single sidebar must expose accessible status description linked to focusable title");
+  assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
+  assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
+  assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
+  assert.match(shellCss, /\.pp-unified-space-trailing\s*\{/);
+  assert.match(shellCss, /\.pp-unified-space-status\s*\{/);
+  assert.match(shellCss, /\.pp-unified-space-head:hover\s+\.pp-unified-space-trailing,\s*\.pp-unified-space-head:focus-within\s+\.pp-unified-space-trailing\s*\{\s*display:\s*none;/s);
+  assert.match(shellCss, /\.pp-unified-task-status\s*\{/);
+  assert.match(shellCss, /\.pp-unified-task-status\s+\.pp-subtask-status-icon\[data-tone="warn"\]\s*\{[^}]*#b45309/);
+  assert.match(shellCss, /\.pp-task-rail-item\.pp-unified-tree-task:is\(:hover,\s*:has\(:focus-visible\),\s*\[data-menu-open="true"\]\)\s*\.pp-task-rail-more\s+\.pp-unified-task-status\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
   assert.doesNotMatch(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary\s*\{[^}]*grid-template-columns:\s*repeat\(6/s);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-unified-sidebar="true"\]/);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-alternate-rails\]:has\(\.pp-ws-drawer\[data-open\]\)/);
