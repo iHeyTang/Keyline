@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -600,4 +600,198 @@ test("Tier fallback clamps explicit and inherited efforts and skips unsupported 
   assert.equal(resolveExternalSubagentTierSelection({
     targetProvider: agy, defaultModel: "Gemini Flash", requestedTier: "heavy", defaultReasoningEffort: "xhigh",
   }).reasoningEffort, undefined);
+});
+
+async function openSubagentMcp(t, { cloud, parentModel, provider } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "kl-subagent-mcp-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {}, undefined, cloud && {
+    isolatedWorkspace: {
+      aiCloud: cloud,
+      connectorFetch: async () => { throw new Error("Unexpected connector access"); },
+      providerSearchPath: dir,
+      allowsNativeTool: () => true,
+    },
+  });
+  t.after(async () => {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const parentProviderId = cloud ? KEYLINE_RUNTIME_ID : store.workspace.upsertProvider({
+    id: "rt:claude", name: "Claude", preset: "claude", kind: "cli_process", command: process.execPath, available: true,
+  }).id;
+  if (provider) store.workspace.upsertProvider(provider);
+  const org = store.workspace.upsertOrganization({ name: "Subagent regression" });
+  const agent = store.workspace.upsertAgent({
+    name: "Parent", orgId: org.id, runtimeProviderId: parentProviderId, executionSafetyMode: "workspace_write",
+  });
+  const channel = store.workspace.ensureAgentDirectChannel(agent);
+  const run = store.begin({ requestId: "mcp-dispatch", channelId: channel.id, agentId: agent.id, text: "核查" }, "核查");
+  const progress = t.mock.method(store, "updateSubagentProgress");
+  const usage = t.mock.method(store.workspace, "recordUsageLedger");
+  const grant = await engine.mcp.issueToken({
+    runId: run.id, channelId: channel.id, agentId: agent.id, agent, role: "owner", externalTrustScope: "owner",
+    runtimeProviderId: parentProviderId, runtimeModel: parentModel, executionSafetyMode: "workspace_write",
+    cwd: dir, taskDir: dir, ...(cloud ? { piHostMode: "local" } : {}),
+  });
+  let id = 0;
+  async function call(name, args) {
+    const response = await fetch(grant.url, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${grant.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const envelope = await response.json();
+    if (envelope.error) throw new Error(envelope.error.message);
+    if (envelope.result.isError) throw new Error(envelope.result.content[0].text);
+    return JSON.parse(envelope.result.content[0].text);
+  }
+  const doc = store.workspace.upsertDocument({
+    channelId: channel.id, docKey: "handoff-fixture", title: 'client_secret="SyntheticDocTitle123"',
+    content: 'Authorization: Basic U3ludGhldGljVGVzdA==\n\n禁止部署。',
+  });
+  return { dir, engine, call, doc, progress, usage };
+}
+
+test("External MCP dispatch protects write tier and redacts live, final and wake surfaces while reading runtime model", async (t) => {
+  const weak = "gemini-flash_lite";
+  const safe = "gemini-standard";
+  const confirmed = "gemini-standard-v2";
+  const provider = {
+    id: "rt:agy", name: "Antigravity", preset: "agy", kind: "acp_local", command: process.execPath,
+    available: true, config: { model: weak },
+  };
+  const { dir, engine, call, doc, usage } = await openSubagentMcp(t, { provider });
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  t.after(() => release.resolve());
+  t.mock.method(engine, "handleAsyncSubagentFinished", (job) => finished.resolve(job));
+  let catalog = { providerId: provider.id, source: "live_cli", models: [
+    { id: weak, displayName: "Gemini Flash Lite", isDefault: true },
+    { id: safe, displayName: "Gemini Standard" },
+  ] };
+  engine.listRuntimeModels = async () => catalog;
+  let launched = 0;
+  let reportedModel = confirmed;
+  engine.adapterFor = () => ({
+    async run(request, emit) {
+      launched += 1;
+      emit({ type: "session_bound", externalSessionId: "child-session", model: reportedModel });
+      emit({ type: "thinking", detail: 'access_token="SyntheticProgress456"' });
+      entered.resolve(request);
+      await release.promise;
+      if (request.signal.aborted) return;
+      emit({ type: "usage", usage: { inputTokens: 7, outputTokens: 3 } });
+      emit({ type: "completed", finalText: 'password="SyntheticOutput789"\n禁止部署。' });
+    },
+  });
+  const path = "ghp_SyntheticPath123456.ts";
+  writeFileSync(join(dir, path), "fixture");
+  const args = { engine: provider.id, tier: "light", readOnly: false, prompt: 'api_key="SyntheticPrompt123"', paths: [path], documentIds: [doc.id] };
+  const result = await call("run_engine_subagent", {
+    ...args, async: true, wakeNote: 'refresh_token="SyntheticWake456"\n继续核查。',
+  });
+  const request = await entered.promise;
+  assert.equal(request.agent.runtimeOverride.model, safe);
+  assert.doesNotMatch(request.prompt, /SyntheticPrompt123|SyntheticPath123456|SyntheticDocTitle123|U3ludGhldGljVGVzdA/);
+  assert.match(request.prompt, /禁止部署/);
+  assert.equal(request.mcpEndpoint, undefined);
+  assert.equal(request.resumeSessionId, undefined);
+
+  const { job: running } = await call("engine_subagent_status", { jobId: result.jobId });
+  assert.equal(running.status, "running");
+  assert.equal(running.model, confirmed);
+  assert.equal(JSON.parse(running.compactPayloadJson).model, confirmed);
+  assert.doesNotMatch(JSON.stringify(running), /SyntheticProgress456|SyntheticWake456/);
+  release.resolve();
+  const complete = await finished.promise;
+  assert.equal(complete.model, confirmed);
+  assert.equal(usage.mock.calls[0].arguments[0].model, confirmed);
+  assert.doesNotMatch(JSON.stringify(complete), /SyntheticOutput789|SyntheticProgress456/);
+  assert.doesNotMatch(readFileSync(complete.outputPath, "utf8"), /SyntheticOutput789/);
+  assert.match(buildAsyncSubagentWakeupPrompt(complete), /gemini-standard-v2/);
+
+  reportedModel = weak;
+  await assert.rejects(call("run_engine_subagent", args), /可写/);
+  const explicit = await call("run_engine_subagent", { ...args, model: weak });
+  assert.equal(explicit.model, weak);
+  assert.doesNotMatch(explicit.output, /SyntheticOutput789/);
+  catalog = { ...catalog, models: catalog.models.slice(0, 1) };
+  await assert.rejects(call("run_engine_subagent", args), /可写/);
+  assert.equal(launched, 3, "weak-only catalog must block before dispatch");
+});
+
+test("Native MCP dispatch reads the selected model before usage and redacts cloud handoff and return", async (t) => {
+  const weak = { id: "cloud-light-slot", displayName: "Gemini Flash Lite", tier: "light", supportsReasoning: false, supportsImages: false };
+  const safe = { id: "gemini-standard", displayName: "Standard", tier: "balanced", supportsReasoning: false, supportsImages: false };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const cloud = {
+    getAiAccountId: () => "synthetic-account",
+    supports: () => true,
+    async requestAi(_account, _signal, body) {
+      if (!body) return Response.json({ enabled: true, model: weak.id, models: [weak, safe], usedTokens: 0, limitTokens: 999, remainingTokens: 999, resetsAt: Date.now() + 60000 });
+      const parsed = JSON.parse(body);
+      entered.resolve(parsed);
+      await release.promise;
+      const model = parsed.model;
+      const stream = [
+        { choices: [{ index: 0, delta: { role: "assistant", content: 'password="SyntheticNativeReturn123"\n禁止部署。' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } },
+      ].map(event => `data: ${JSON.stringify({ ...event, id: "synthetic-completion", created: 1, model, object: "chat.completion.chunk" })}\n\n`).join("");
+      return new Response(`${stream}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    },
+  };
+  const { call, doc, progress, usage } = await openSubagentMcp(t, { cloud, parentModel: weak.id });
+  const pending = call("subagent", {
+    prompt: 'password="SyntheticNativeInput123"', documentIds: [doc.id], tier: "light", readOnly: false,
+  });
+  const request = await Promise.race([entered.promise, pending.then(() => assert.fail("Expected a pending child request"))]);
+  assert.equal(request.model, safe.id);
+  assert.doesNotMatch(JSON.stringify(request.messages), /SyntheticNativeInput123|SyntheticDocTitle123|U3ludGhldGljVGVzdA/);
+  assert.match(JSON.stringify(request.messages), /禁止部署/);
+  const latest = JSON.parse(progress.mock.calls.at(-1).arguments[4]);
+  assert.equal(latest.status, "running");
+  assert.equal(latest.model, safe.id);
+  assert.equal(latest.usage, undefined);
+  release.resolve();
+  const result = await pending;
+  assert.equal(result.model, safe.id);
+  assert.equal(usage.mock.calls[0].arguments[0].model, safe.id);
+  assert.doesNotMatch(result.output, /SyntheticNativeReturn123/);
+  assert.match(result.output, /禁止部署/);
+});
+
+test("External MCP dispatch reads the model from the real JSONL CLI transport", async (t) => {
+  const provider = {
+    id: "rt:jsonl-fixture", name: "JSONL fixture", preset: "custom", kind: "cli_process", command: process.execPath,
+    available: true, config: {
+      model: "configured-alias", outputMode: "jsonl", promptMode: "stdin",
+      argsTemplate: ["-e", `
+        let prompt = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", chunk => { prompt += chunk; });
+        process.stdin.on("end", () => {
+          const send = frame => console.log(JSON.stringify({ session_id: "fixture", ...frame }));
+          send({ type: "system", subtype: "init", model: "runtime-confirmed" });
+          send({ type: "result", subtype: "success", result: prompt.includes("SyntheticCliSecret123") ? "泄露" : "已脱敏", usage: { input_tokens: 12, output_tokens: 4 } });
+        });
+      `],
+    },
+  };
+  const { call, progress, usage } = await openSubagentMcp(t, { provider });
+  const result = await call("run_engine_subagent", {
+    engine: provider.id, tier: "balanced", prompt: 'password="SyntheticCliSecret123"',
+  });
+  assert.equal(result.output, "已脱敏");
+  assert.equal(result.model, "runtime-confirmed");
+  assert.equal(result.usage.model, "runtime-confirmed");
+  assert.equal(usage.mock.calls[0].arguments[0].model, "runtime-confirmed");
+  assert.ok(progress.mock.calls.some(({ arguments: args }) => {
+    const payload = JSON.parse(args[4]);
+    return payload.status === "running" && payload.model === "runtime-confirmed";
+  }));
 });

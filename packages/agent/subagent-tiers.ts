@@ -106,8 +106,12 @@ export function parseSubagentModelArg(rawModel: string | undefined): {
   return { explicitModel: clean };
 }
 
-function isEligibleAutomaticModel(id: string, readOnly: boolean): boolean {
-  return Boolean(parseSubagentModelArg(id).explicitModel) && (readOnly || !isUltraWeakNanoModel(id));
+function isWeakNamedOption(model: { id: string; displayName?: string } | undefined): boolean {
+  return isUltraWeakNanoModel(model?.id) || isUltraWeakNanoModel(model?.displayName);
+}
+
+function isEligibleAutomaticModel(model: { id: string; displayName?: string }, readOnly: boolean): boolean {
+  return Boolean(parseSubagentModelArg(model.id).explicitModel) && (readOnly || !isWeakNamedOption(model));
 }
 
 const NO_WRITE_TIER_MODEL = "当前没有可用于自动派发可写子任务的模型，请指定合适的 model 或使用只读模式。";
@@ -286,7 +290,7 @@ export function resolveKeylineSubagentSelection(params: {
   }
 
   // Layer 2: Automatic catalog metadata -> generic family heuristics.
-  const eligible = models.filter((m) => isEligibleAutomaticModel(m.id, readOnly));
+  const eligible = models.filter((m) => isEligibleAutomaticModel(m, readOnly));
   const safeFallback = eligible.find((m) => m.id === fallbackModel.id)
     ?? eligible.find((m) => m.id === defaultModelId)
     ?? eligible[0];
@@ -433,10 +437,9 @@ export function resolveExternalSubagentTierSelection(params: {
   const nativeDefault = parseSubagentModelArg(targetCatalog?.configuredDefault
     ?? verifiedModels.find((option) => option.isDefault)?.id).explicitModel;
   const catalogDefaultId = configuredModel ?? nativeDefault;
-  const models = verifiedModels.filter((option) => (
-    isEligibleAutomaticModel(option.id, readOnly)
-    && (readOnly || !isUltraWeakNanoModel(option.displayName))
-  ));
+  const models = verifiedModels.filter((option) => isEligibleAutomaticModel(option, readOnly));
+  const isWeakDefault = (id: string | undefined) => isUltraWeakNanoModel(id)
+    || isWeakNamedOption(verifiedModels.find((option) => option.id === id));
   let bestOption: RuntimeModelOption | undefined;
   let bestScore = -1;
   for (const option of models) {
@@ -449,9 +452,9 @@ export function resolveExternalSubagentTierSelection(params: {
 
   let model = bestOption?.id.trim() ?? configuredModel;
   let selectedFromCatalog = Boolean(bestOption);
-  if (!selectedFromCatalog && !readOnly && isUltraWeakNanoModel(catalogDefaultId)) {
+  if (!selectedFromCatalog && !readOnly && isWeakDefault(catalogDefaultId)) {
     // A weak default is known. Recover with a configured or discovered writable model.
-    const safeNativeDefault = nativeDefault && !isUltraWeakNanoModel(nativeDefault) ? nativeDefault : undefined;
+    const safeNativeDefault = nativeDefault && !isWeakDefault(nativeDefault) ? nativeDefault : undefined;
     const safeOption = models.find((option) => option.isDefault) ?? models[0];
     model = safeNativeDefault ?? safeOption?.id.trim();
     if (!model) throw new Error(NO_WRITE_TIER_MODEL);

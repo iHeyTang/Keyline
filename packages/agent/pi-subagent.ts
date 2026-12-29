@@ -27,7 +27,6 @@ import {
   workspaceGrep,
   workspaceReadFile,
 } from "./pi-code-tools.ts";
-import { mergeUsage } from "./execution-trace.ts";
 import type { McpRunGrant } from "./mcp/types.ts";
 import {
   PI_SUBAGENT_DEFAULT_TIMEOUT_SEC,
@@ -37,12 +36,14 @@ import {
   inspectSubagentPaths,
   resolveSubagentPath,
   resolveSubagentWorkingDirectory,
+  sanitizeSubagentError,
   type PiSubagentInput,
   type RunEngineSubagentResult,
   type SubagentProgressPayload,
 } from "./subagent-runner.ts";
 import {
   parseSubagentModelArg,
+  redactSensitiveSubagentText,
   resolveKeylineSubagentSelection,
   type KeylineSubagentCloudModel,
   type SubagentModelTier,
@@ -428,8 +429,6 @@ export async function runInProcessPiSubagent(
     let streamed = "";
     let finalText = "";
     let runtimeError: string | undefined;
-    let usage: RunUsage | undefined;
-    let resolvedModelId: string | undefined;
 
     // Cache-stable key shared by sibling subagents with identical profile, tier & workspace.
     const promptCacheKeySeed = [
@@ -471,15 +470,9 @@ export async function runInProcessPiSubagent(
         emit: (event) => {
           touchRunTimeout();
           timeout.touch();
-          if (event.type === "usage" && event.usage?.model) {
-            resolvedModelId = event.usage.model;
-            tracker.setModel(resolvedModelId);
-          }
           tracker.onEvent(event);
           if (event.type === "text_delta" && event.text) {
             streamed += event.text;
-          } else if (event.type === "usage") {
-            usage = mergeUsage(usage, event.usage);
           } else if (event.type === "completed") {
             if (event.finalText) finalText = event.finalText;
           } else if (event.type === "failed") {
@@ -487,38 +480,32 @@ export async function runInProcessPiSubagent(
           }
         },
       });
-      resolvedModelId = modelId;
-      tracker.setModel(resolvedModelId);
+      tracker.setFallbackModel(modelId);
 
       if (controller.signal.aborted) {
         const msg = parentSignal?.aborted
           ? "当前任务或对话已停止，子任务已取消。"
           : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
-        tracker.finish({ error: msg, usage });
         throw new Error(msg);
       }
       if (runtimeError) {
-        const msg = `子任务执行失败：${runtimeError}`;
-        tracker.finish({ error: msg, usage });
-        throw new Error(msg);
+        throw new Error(`子任务执行失败：${runtimeError}`);
       }
 
-      const output = finalText.trim() || streamed.trim();
+      const output = redactSensitiveSubagentText(finalText.trim() || streamed.trim());
       if (!output) {
-        const msg = "子任务未返回有效结果，请检查 Keyline AI 状态。";
-        tracker.finish({ error: msg, usage });
-        throw new Error(msg);
+        throw new Error("子任务未返回有效结果，请检查 Keyline AI 状态。");
       }
 
       const durationMs = Math.max(0, Date.now() - startedAt);
-      tracker.finish({ output, usage });
+      const { model, usage } = tracker.finish({ output });
 
       return {
         ok: true,
         executionPath: "in_process_pi",
         providerId: KEYLINE_RUNTIME_ID,
         providerName: "Keyline AI",
-        ...(resolvedModelId ? { model: resolvedModelId } : {}),
+        ...(model ? { model } : {}),
         ...(effectiveTier ? { tier: effectiveTier } : {}),
         readOnly,
         durationMs,
@@ -526,19 +513,16 @@ export async function runInProcessPiSubagent(
         ...(usage ? { usage } : {}),
       };
     } catch (err) {
-      if (tracker.snapshot().status === "running") {
-        tracker.finish({
-          error: err instanceof Error ? err.message : String(err),
-          usage,
-        });
-      }
-      throw err;
+      const error = sanitizeSubagentError(err);
+      tracker.finish({ error: error.message });
+      throw error;
     } finally {
+      const { currentUsage: usage, currentModel: model } = tracker;
       if (usage && onRecordUsage) {
         try {
           onRecordUsage({
             providerId: KEYLINE_RUNTIME_ID,
-            model: resolvedModelId ?? usage.model,
+            model,
             usage,
             durationMs: Math.max(0, Date.now() - startedAt),
           });

@@ -24,6 +24,7 @@ import {
 import {
   RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC,
   runIsolatedEngineSubagent,
+  sanitizeSubagentError,
   type RunEngineSubagentAsyncResult,
   type RunEngineSubagentCallResult,
   type RunEngineSubagentInput,
@@ -530,7 +531,7 @@ export class AsyncSubagentManager {
         onRecordUsage,
       }).then(
         (result) => ({ ok: true as const, result }),
-        (error) => ({ ok: false as const, error }),
+        (error) => ({ ok: false as const, error: sanitizeSubagentError(error) }),
       );
 
     // Finalization handler for async / detached jobs.
@@ -768,7 +769,7 @@ export class AsyncSubagentManager {
     }
     job.status = "cancelled";
     job.finishedAt = Date.now();
-    job.error = opts?.reason?.trim() || "子任务已取消。";
+    job.error = redactSensitiveSubagentText(opts?.reason ?? "").trim() || "子任务已取消。";
     job.suppressWakeup = opts?.suppressWakeup !== false;
     job.finalized = true;
     job.tracker?.finish({ error: job.error, usage: job.usage });
@@ -822,14 +823,15 @@ export class AsyncSubagentManager {
   close(reason = "应用或后台服务已重启，后台子代理已中断。") {
     this.closed = true;
     const at = Date.now();
+    const message = redactSensitiveSubagentText(reason);
     for (const job of this.jobs.values()) {
       if (job.status === "running") {
         job.status = "cancelled";
         job.finishedAt = at;
-        job.error = reason;
+        job.error = message;
         job.suppressWakeup = true;
         job.finalized = true;
-        job.tracker?.finish({ error: reason, usage: job.usage });
+        job.tracker?.finish({ error: message, usage: job.usage });
         job.controller.abort();
       }
     }

@@ -234,7 +234,7 @@ test("Phase 1 isolated external subagent: streams live steps, isolates mcp/sessi
         emit({ type: "tool_start", id: "t1", name: "read_file", input: JSON.stringify({ path: "sample.ts" }) });
         emit({ type: "tool_end", id: "t1", name: "read_file", status: "completed", output: "export const x = 1;" });
         emit({ type: "text_delta", text: "检查通过：无风险。" });
-        emit({ type: "usage", usage: { inputTokens: 1200, outputTokens: 280, model: "gpt-5.4" } });
+        emit({ type: "usage", usage: { inputTokens: 1200, outputTokens: 280, model: "gpt-5.4-runtime" } });
         emit({ type: "completed", finalText: "检查通过：sample.ts 仅导出常量 x = 1，无异常。" });
       },
     };
@@ -263,7 +263,7 @@ test("Phase 1 isolated external subagent: streams live steps, isolates mcp/sessi
     assert.equal(result.ok, true);
     assert.equal(result.executionPath, "external_adapter");
     assert.equal(result.providerId, "rt:codex");
-    assert.equal(result.model, "gpt-5.4");
+    assert.equal(result.model, "gpt-5.4-runtime");
     assert.match(result.output, /检查通过/);
     assert.ok(touchCount >= 5, "each child event must renew parent run timeout");
     assert.equal(capturedLaunch.mcpEndpoint, undefined, "isolated child must not receive mcpEndpoint (prevents recursion)");
@@ -272,9 +272,11 @@ test("Phase 1 isolated external subagent: streams live steps, isolates mcp/sessi
     assert.equal(capturedLaunch.agent.mcpPolicy.team, false);
     assert.equal(recordedUsages.length, 1);
     assert.equal(recordedUsages[0].providerId, "rt:codex");
+    assert.equal(recordedUsages[0].model, "gpt-5.4-runtime");
     assert.equal(recordedUsages[0].usage.inputTokens, 1200);
     const finalSnapshot = progressEvents.at(-1)?.payload;
     assert.equal(finalSnapshot?.status, "completed");
+    assert.equal(finalSnapshot?.model, "gpt-5.4-runtime");
     assert.ok(finalSnapshot?.steps.some((s) => s.name === "read_file" && s.status === "completed"));
 
     // 2. Parent abort cancels child immediately
@@ -1208,9 +1210,11 @@ test("AsyncSubagentManager supports fast sync, lossless timeout auto-detach, exp
     assert.equal(asyncRes.mode, "async");
     assert.equal(manager.listActiveForMatter("matter-1").length, 1);
 
-    const cancelRes = manager.cancel(asyncRes.jobId, { reason: "不再需要", suppressWakeup: true });
+    const cancelRes = manager.cancel(asyncRes.jobId, { reason: '不再需要 password="SyntheticCancel123"', suppressWakeup: true });
     assert.equal(cancelRes.ok, true);
     assert.equal(cancelRes.job?.status, "cancelled");
+    assert.match(cancelRes.job?.error ?? "", /不再需要/);
+    assert.doesNotMatch(JSON.stringify(cancelRes.job), /SyntheticCancel123/);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(cancelAdapterAborted, true);
     assert.equal(manager.listActiveForMatter("matter-1").length, 0);

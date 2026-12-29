@@ -27,6 +27,7 @@ import {
 } from "./subagent-protocol.ts";
 import {
   appendOutsideMarkdownFence,
+  isUltraWeakNanoModel,
   normalizeSubagentTierArg,
   parseSubagentModelArg,
   redactSensitiveSubagentText,
@@ -450,11 +451,17 @@ function compactEngineLabel(providerName: string, preset?: string): string {
 }
 
 function sanitizeSubagentStepLabel(name: string, label?: string, input?: string): string {
-  const cleanLabel = (label ?? "").trim();
+  const cleanLabel = redactSensitiveSubagentText(label ?? "").trim();
   if (cleanLabel && cleanLabel.toLowerCase() !== name.trim().toLowerCase()) {
     return boundText(cleanLabel, 96);
   }
-  return boundText(summarizeToolCallLabel(name, input), 96);
+  return boundText(summarizeToolCallLabel(name, redactSensitiveSubagentText(input ?? "")), 96);
+}
+
+export function sanitizeSubagentError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const safe = redactSensitiveSubagentText(message);
+  return error instanceof Error && safe === message ? error : new Error(safe);
 }
 
 export class SubagentProgressTracker {
@@ -463,6 +470,7 @@ export class SubagentProgressTracker {
   private readonly providerName: string;
   private readonly providerPreset?: string;
   private model?: string;
+  private observedModel?: string;
   private readonly tier?: SubagentModelTier;
   private readonly title?: string;
   private readonly readOnly: boolean;
@@ -555,13 +563,15 @@ export class SubagentProgressTracker {
 
   snapshot(): SubagentProgressPayload {
     const now = this.finishedAt ?? Date.now();
+    const model = this.currentModel;
+    const usage = this.currentUsage;
     return {
       __keylineSubagent: 1,
       executionPath: this.executionPath,
       providerId: this.providerId,
       providerName: this.providerName,
       ...(this.providerPreset ? { providerPreset: this.providerPreset } : {}),
-      ...(this.model ? { model: this.model } : {}),
+      ...(model ? { model } : {}),
       ...(this.tier ? { tier: this.tier } : {}),
       ...(this.title ? { title: this.title } : {}),
       readOnly: this.readOnly,
@@ -573,7 +583,7 @@ export class SubagentProgressTracker {
       steps: this.steps.map((s) => ({ ...s })),
       ...(this.output !== undefined ? { output: boundText(this.output, SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES) } : {}),
       ...(this.error ? { error: boundText(this.error, 800) } : {}),
-      ...(this.usage ? { usage: this.usage } : {}),
+      ...(usage ? { usage } : {}),
       ...(this.jobId ? { jobId: this.jobId } : {}),
       ...(this.asyncMode ? { asyncMode: this.asyncMode } : {}),
     };
@@ -624,9 +634,29 @@ export class SubagentProgressTracker {
     this.schedulePublish(true);
   }
 
-  setModel(model?: string) {
-    const clean = model?.trim();
-    if (clean) this.model = clean;
+  get currentModel(): string | undefined {
+    return this.observedModel ?? this.model;
+  }
+
+  get runtimeModel(): string | undefined {
+    return this.observedModel;
+  }
+
+  get currentUsage(): RunUsage | undefined {
+    const model = this.currentModel;
+    return this.usage && model ? { ...this.usage, model } : this.usage;
+  }
+
+  setFallbackModel(model?: string) {
+    if (model?.trim()) this.model = model.trim();
+  }
+
+  private observeModel(raw?: string) {
+    const model = redactSensitiveSubagentText(raw ?? "").trim();
+    if (!model) return;
+    const changed = model !== this.currentModel;
+    this.observedModel = model;
+    if (changed) this.schedulePublish(true);
   }
 
   setAsyncMeta(meta: { jobId?: string; asyncMode?: "sync" | "async" | "detached" }, publish = true) {
@@ -641,8 +671,12 @@ export class SubagentProgressTracker {
     if (this.status !== "running") return;
     const now = Date.now();
     switch (event.type) {
+      case "session_bound": {
+        this.observeModel(event.model);
+        break;
+      }
       case "thinking": {
-        const clean = event.detail.trim();
+        const clean = redactSensitiveSubagentText(event.detail).trim();
         if (!clean) break;
         if (!this.activeThinkingId) {
           this.thinkingSeq += 1;
@@ -704,7 +738,7 @@ export class SubagentProgressTracker {
           status,
           startedAt: existing?.startedAt ?? now,
           finishedAt: now,
-          ...(event.error ? { detail: boundText(event.error, 200) } : {}),
+          ...(event.error ? { detail: boundText(redactSensitiveSubagentText(event.error), 200) } : {}),
         });
         this.schedulePublish(false);
         break;
@@ -719,6 +753,7 @@ export class SubagentProgressTracker {
       }
       case "usage": {
         this.usage = mergeUsage(this.usage, event.usage);
+        this.observeModel(event.usage.model);
         break;
       }
       default:
@@ -939,7 +974,8 @@ export async function runIsolatedEngineSubagent(
   let streamed = "";
   let finalText = "";
   let runtimeError: string | undefined;
-  let usage: RunUsage | undefined;
+  let blockedModelError: Error | undefined;
+  const protectAutomaticWrite = !readOnly && Boolean(effectiveTier) && !input.model;
 
   try {
     await adapter.run(
@@ -965,10 +1001,13 @@ export async function runIsolatedEngineSubagent(
         touchRunTimeout();
         timeout.touch();
         tracker.onEvent(event);
+        if (protectAutomaticWrite && isUltraWeakNanoModel(tracker.runtimeModel)) {
+          blockedModelError ??= new Error("目标引擎报告使用了极弱档模型，已停止自动派发的可写子任务。");
+          controller.abort();
+          return;
+        }
         if (event.type === "text_delta" && event.text) {
           streamed += event.text;
-        } else if (event.type === "usage") {
-          usage = mergeUsage(usage, event.usage);
         } else if (event.type === "completed") {
           if (event.finalText) finalText = event.finalText;
         } else if (event.type === "failed") {
@@ -977,6 +1016,7 @@ export async function runIsolatedEngineSubagent(
       },
     );
 
+    if (blockedModelError) throw blockedModelError;
     if (controller.signal.aborted) {
       const msg = abortReason === "cancelled"
         ? "子任务已取消。"
@@ -985,31 +1025,26 @@ export async function runIsolatedEngineSubagent(
           : abortReason === "parent_aborted" || (parentSignal?.aborted && !shouldIgnoreParentAbort?.())
             ? "当前任务或对话已停止，子任务已取消。"
             : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
-      tracker.finish({ error: msg, usage });
       throw new Error(msg);
     }
     if (runtimeError) {
-      const msg = `子任务执行失败：${runtimeError}`;
-      tracker.finish({ error: msg, usage });
-      throw new Error(msg);
+      throw new Error(`子任务执行失败：${runtimeError}`);
     }
 
-    const output = (finalText.trim() || streamed.trim());
+    const output = redactSensitiveSubagentText(finalText.trim() || streamed.trim());
     if (!output) {
-      const msg = "子任务未返回有效结果，请检查目标执行引擎状态。";
-      tracker.finish({ error: msg, usage });
-      throw new Error(msg);
+      throw new Error("子任务未返回有效结果，请检查目标执行引擎状态。");
     }
 
     const durationMs = Math.max(0, Date.now() - startedAt);
-    tracker.finish({ output, usage });
+    const { model, usage } = tracker.finish({ output });
 
     return {
       ok: true,
       executionPath: "external_adapter",
       providerId: targetProvider.id,
       providerName: findRuntimeCatalogEntry(targetProvider)?.shortName ?? targetProvider.name,
-      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(model ? { model } : {}),
       ...(effectiveTier ? { tier: effectiveTier } : {}),
       readOnly,
       durationMs,
@@ -1017,19 +1052,16 @@ export async function runIsolatedEngineSubagent(
       ...(usage ? { usage } : {}),
     };
   } catch (err) {
-    if (tracker.snapshot().status === "running") {
-      tracker.finish({
-        error: err instanceof Error ? err.message : String(err),
-        usage,
-      });
-    }
-    throw err;
+    const error = sanitizeSubagentError(blockedModelError ?? err);
+    tracker.finish({ error: error.message });
+    throw error;
   } finally {
+    const { currentUsage: usage, currentModel: model } = tracker;
     if (usage && onRecordUsage) {
       try {
         onRecordUsage({
           providerId: targetProvider.id,
-          model: resolvedModel,
+          model,
           usage,
           durationMs: Math.max(0, Date.now() - startedAt),
         });
