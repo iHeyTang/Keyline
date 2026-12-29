@@ -258,6 +258,9 @@ export class RuntimeBrokerServer {
       const srv = createHttpServer((req, res) => {
         void this.handleMcpProxyRequest(req, res);
       });
+      // Disable Node 22's default 300s requestTimeout for long-running proxied MCP tool calls.
+      srv.requestTimeout = 0;
+      srv.headersTimeout = 0;
       srv.once("error", rejectHttp);
       srv.listen(0, "127.0.0.1", () => {
         srv.off("error", rejectHttp);

@@ -332,7 +332,7 @@ export function buildCodexAppServerSpawnArgs(params: {
       "-c",
       'mcp_servers.keyline.default_tools_approval_mode="approve"',
       "-c",
-      "mcp_servers.keyline.tool_timeout_sec=" + (params.mcpEndpoint.toolTimeoutSeconds ?? 600),
+      "mcp_servers.keyline.tool_timeout_sec=" + (params.mcpEndpoint.toolTimeoutSeconds ?? 900),
     );
   }
   if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {

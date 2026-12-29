@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, UserMessage } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
@@ -129,6 +129,14 @@ interface PiTransport {
     maxTokens?: number;
   };
   sessionStoreDir?: string;
+  /** Skip reading/writing persisted pi-session-store (used for ephemeral in-process subagents). */
+  ephemeralSession?: boolean;
+  /** Fixed static system prompt override (for cache-stable in-process subagents). */
+  staticSystemPrompt?: string;
+  /** Direct in-process tools bypassing MCP HTTP roundtrips (must be deterministically sorted). */
+  directTools?: readonly AgentTool[];
+  /** Optional stable promptCacheKey seed so sibling readonly subagents share prefix cache. */
+  promptCacheKeySeed?: string;
 }
 
 /**
@@ -527,6 +535,8 @@ const KNOWN_TRACE_LABELS: Readonly<Record<string, string>> = {
   apply_patch: "应用补丁",
   glob: "查找文件",
   grep: "搜索代码",
+  subagent: "子任务协助",
+  run_engine_subagent: "协同引擎处理",
   update_plan: "更新执行计划",
   shell: "运行命令",
   async_command_start: "启动后台命令",
@@ -761,6 +771,22 @@ function safeToolTraceMeta(
       ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}),
     };
   }
+  if (toolName === "subagent" || toolName === "run_engine_subagent") {
+    const title = typeof args?.title === "string" ? boundText(scrub(args.title.trim()), 80) : "";
+    const engine = typeof args?.engine === "string" ? boundText(scrub(args.engine.trim()), 48) : "";
+    const model = typeof args?.model === "string" ? boundText(scrub(args.model.trim()), 80) : "";
+    const prompt = typeof args?.prompt === "string" ? boundText(scrub(args.prompt.trim()), 240) : "";
+    const meta: Record<string, unknown> = {};
+    if (title) meta.title = title;
+    if (engine) meta.engine = engine;
+    if (model) meta.model = model;
+    if (typeof args?.readOnly === "boolean") meta.readOnly = args.readOnly;
+    if (prompt) meta.prompt = prompt;
+    const label = title
+      ? (engine ? `${engine} · ${title}` : `Keyline AI · ${title}`)
+      : (engine ? `${engine} · ${baseLabel}` : baseLabel);
+    return { label, ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}) };
+  }
   if (toolName === "update_plan") {
     const rawItems = Array.isArray(args?.items) ? args.items : [];
     const items = rawItems
@@ -825,8 +851,9 @@ export async function runPiHarness(
     request.sessionTaskScope, request.cwd, model.id,
   ])).digest("hex");
   const prefix = "pi_" + scope + "_";
-  const sameScope = !!request.resumeSessionId?.startsWith(prefix) && !request.quickMode;
-  if (options.sessionStoreDir) sessionDirs.add(options.sessionStoreDir);
+  const ephemeral = options.ephemeralSession === true;
+  const sameScope = !ephemeral && !!request.resumeSessionId?.startsWith(prefix) && !request.quickMode;
+  if (!ephemeral && options.sessionStoreDir) sessionDirs.add(options.sessionStoreDir);
   let previous = sameScope ? sessions.get(request.resumeSessionId!) : undefined;
   if (!previous && sameScope && options.sessionStoreDir) {
     const restored = loadPersistedPiSession(options.sessionStoreDir, request.resumeSessionId!, scope);
@@ -837,7 +864,7 @@ export async function runPiHarness(
   }
   const resumed = previous?.scope === scope;
   const sessionId = resumed ? request.resumeSessionId! : prefix + randomUUID();
-  const promptCacheKey = "kl_" + createHash("sha256").update(sessionId).digest("hex").slice(0, 32);
+  const promptCacheKey = "kl_" + createHash("sha256").update(options.promptCacheKeySeed || sessionId).digest("hex").slice(0, 32);
   const history = resumed && previous ? previous.turns : [];
   const softTextBudgetBytes = resolveSoftTextBudgetBytes(model.contextWindow);
   const controller = new AbortController();
@@ -907,14 +934,20 @@ export async function runPiHarness(
     const recent = request.includePiDeliveries && referenced && previousOutput
       ? history.flatMap(turn => turn.outputs).slice(-6) : [];
     if (recent.length) request.includePiDeliveries!(recent.map(([id]) => id));
-    await Promise.race([tools.load({
-      hasRecentFiles: recent.length > 0,
-      resumed,
-      pinnedTools: resumed ? previous?.discoveredTools : undefined,
-    }), cancelled]);
+    const hasDirectTools = Array.isArray(options.directTools);
+    const directToolNames = hasDirectTools ? new Set(options.directTools!.map((t) => t.name)) : undefined;
+    let directToolCalls = 0;
+    const directToolLimit = piBudget(request).tools;
+    if (!hasDirectTools) {
+      await Promise.race([tools.load({
+        hasRecentFiles: recent.length > 0,
+        resumed,
+        pinnedTools: resumed ? previous?.discoveredTools : undefined,
+      }), cancelled]);
+    }
     signal.throwIfAborted();
     const budget = piBudget(request);
-    const contextFiles = recent.length && tools.hasNative("read_document")
+    const contextFiles = !hasDirectTools && recent.length && tools.hasNative("read_document")
       ? "同一会话已校验文件 [id, 文件名]，按需查看或编辑副本 " + JSON.stringify(recent) + "\n" : "";
     let repaired = false;
     const transport: typeof fetch = async (input, init) => {
@@ -951,20 +984,37 @@ export async function runPiHarness(
       : (piRequestedLevel ?? (budget.thinking ? "high" : "off"));
     agent = new Agent({
       initialState: {
-        systemPrompt: systemPrompt(request, tools),
-        model, tools: tools.current(), thinkingLevel: resolvedThinkingLevel,
+        systemPrompt: options.staticSystemPrompt ?? systemPrompt(request, tools),
+        model,
+        tools: hasDirectTools ? [...options.directTools!] : tools.current(),
+        thinkingLevel: resolvedThinkingLevel,
         messages: resumed && previous ? buildSessionMessages(previous, model) : [],
       },
       sessionId: promptCacheKey,
       identity: { attribution: null },
       toolExecution: "parallel",
-      beforeToolCall: ({ toolCall, args }) => tools.before(toolCall.name, args),
+      beforeToolCall: async ({ toolCall, args }) => {
+        if (hasDirectTools) {
+          signal.throwIfAborted();
+          if (!directToolNames!.has(toolCall.name)) {
+            return { block: true, reason: `当前子任务未授权工具「${toolCall.name}」。` };
+          }
+          if (++directToolCalls > directToolLimit) {
+            return { block: true, terminate: true, reason: "子任务工具调用次数已达上限，请直接汇总当前证据并返回。" };
+          }
+          return undefined;
+        }
+        return tools.before(toolCall.name, args);
+      },
       afterToolCall: async ({ result }) => {
         if (!imageError || !result.content.some(block => block.type === "image")) return;
         tools.stopped = imageError;
         return { content: [{ type: "text", text: imageError }], isError: true, terminate: true };
       },
       prepareNextTurnWithContext: ({ context }) => {
+        if (hasDirectTools) {
+          return { context: { ...context, tools: [...options.directTools!] } };
+        }
         tools.resetBatchDenial();
         return { context: { ...context, tools: tools.current() } };
       },
@@ -1047,7 +1097,8 @@ export async function runPiHarness(
           break;
         }
         case "tool_execution_start": {
-          const meta = safeToolTraceMeta(event.toolName, event.args, tools.hasNative(event.toolName), request.mcpEndpoint?.token);
+          const isKnownTool = tools.hasNative(event.toolName) || Boolean(directToolNames?.has(event.toolName));
+          const meta = safeToolTraceMeta(event.toolName, event.args, isKnownTool, request.mcpEndpoint?.token);
           if (meta.label || meta.input || meta.isMedia) traceMetaByCallId.set(event.toolCallId, meta);
           emit({
             type: "tool_start",
@@ -1158,7 +1209,7 @@ export async function runPiHarness(
       emit({ type: "failed", error: tools.stopped ?? failure ?? "内置 AI 未返回完整答复，请检查网络与云服务状态。" });
       return;
     }
-    if (!request.quickMode) {
+    if (!request.quickMode && !ephemeral) {
       const nextDiscovered = request.mcpEndpoint ? tools.discoveredNames() : (previous?.discoveredTools ?? []);
       saveTurn(
         sessionId,

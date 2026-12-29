@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -39,6 +40,7 @@ const CORE_BASE_NATIVE_TOOLS = new Set([
   "edit_file",
   "apply_patch",
   "shell",
+  "subagent",
   "update_plan",
   "project_list_files",
   "project_read_file",
@@ -60,6 +62,7 @@ const PARALLEL_SAFE_NATIVE_TOOLS = new Set([
   "read_file",
   "glob",
   "grep",
+  "subagent",
   "update_plan",
   "project_list_files",
   "project_read_file",
@@ -113,17 +116,77 @@ function textResult(text: string, isError = false): AgentToolResult {
 
 // Only a run-scoped LocalMcpBridge (or its local broker) can see the host grant.
 // Neither the cloud fetch function nor a model-supplied address participates here.
+// Uses node:http directly instead of global fetch() to avoid Node 22 Undici's 300s headersTimeout
+// on long-running tools such as run_engine_subagent / subagent.
 async function rpc<T>(endpoint: RuntimeMcpEndpoint, signal: AbortSignal, method: string, params = {}): Promise<T> {
   if (!/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(endpoint.url) || !endpoint.token) {
     throw new Error("本机工具授权地址无效。");
   }
-  const response = await fetch(endpoint.url, {
-    method: "POST", signal, redirect: "error",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + endpoint.token },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  if (signal.aborted) {
+    throw new Error("本机工具请求已取消。");
+  }
+  const target = new URL(endpoint.url);
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const timeoutMs = Math.max(60_000, ((endpoint.toolTimeoutSeconds ?? 900) + 60) * 1000);
+  const packet = await new Promise<{ error?: { message?: string }; result?: T }>((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error, value?: { error?: { message?: string }; result?: T }) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      if (err) reject(err);
+      else resolve(value!);
+    };
+    const req = httpRequest(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: "POST",
+        timeout: timeoutMs,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Authorization: "Bearer " + endpoint.token,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+        });
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          if (status < 200 || status >= 300) {
+            finish(new Error("本机工具连接或授权已失效。"));
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+              error?: { message?: string };
+              result?: T;
+            };
+            finish(undefined, parsed);
+          } catch {
+            finish(new Error("本机工具返回格式异常。"));
+          }
+        });
+        res.on("error", (err) => finish(err instanceof Error ? err : new Error(String(err))));
+      },
+    );
+    const onAbort = () => {
+      req.destroy(new Error("本机工具请求已取消。"));
+      finish(new Error("本机工具请求已取消。"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("timeout", () => {
+      const err = new Error(`本机工具请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒）。`);
+      req.destroy(err);
+      finish(err);
+    });
+    req.on("error", (err) => finish(err instanceof Error ? err : new Error(String(err))));
+    req.end(body);
   });
-  if (!response.ok) throw new Error("本机工具连接或授权已失效。");
-  const packet = await response.json() as { error?: { message?: string }; result?: T };
   if (packet.error || !packet.result) throw new Error(packet.error?.message || "本机工具未返回结果。");
   return packet.result;
 }
@@ -136,6 +199,8 @@ const INTENTS = new Map<string, RegExp>([
   ["apply_patch", /修改|编辑|修复|实现|重构|补丁|多文件|代码|源码|patch|apply_patch|refactor/i],
   ["glob", /文件|目录|查找|列出|源码|代码|仓库|项目|结构|glob|find/i],
   ["grep", /搜索|检索|查找|定位|引用|调用|源码|代码|仓库|报错|grep|search/i],
+  ["subagent", /并行|子任务|子代理|分开查|同时查|核查|检索|分析|subagent/i],
+  ["run_engine_subagent", /codex|claude|antigravity|agy|gemini|跨引擎|换引擎|另一.?引擎|审.?代码|审核|复核/i],
   ["update_plan", /计划|步骤|重构|实现|排查|多文件|方案|plan/i],
   ["project_list_files", /文件|修复|代码|仓库|项目|issue/],
   ["project_read_file", /文件|修复|代码|仓库|项目|issue/],
@@ -520,7 +585,8 @@ export class PiTools {
   }
 
   private wrap(tool: McpToolDescriptor): AgentTool {
-    const parallelSafe = Boolean(tool.annotations?.readOnlyHint) && PARALLEL_SAFE_NATIVE_TOOLS.has(tool.name);
+    const parallelSafe = tool.name === "subagent"
+      || (Boolean(tool.annotations?.readOnlyHint) && PARALLEL_SAFE_NATIVE_TOOLS.has(tool.name));
     return {
       name: tool.name, label: tool.name, description: boundText(tool.description, 750),
       parameters: tool.inputSchema,
@@ -659,8 +725,12 @@ export class PiTools {
         ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`
         : `当前安全策略已拒绝工具「${name}」，未执行。请勿重复该调用，自行决定改用替代方案或向用户说明限制。`);
     }
-    const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
-      && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
+    const read = tool.annotations
+      ? (tool.annotations.readOnlyHint
+        || (name === "subagent" && (args as Record<string, unknown>)?.readOnly !== false)
+        || (name === "run_engine_subagent" && (args as Record<string, unknown>)?.readOnly !== false)
+        || (name === "analyze_data" && (args as Record<string,unknown>).export === undefined))
+      : this.request.resolvePluginToolRisk?.(name) === "read";
     const mediaReplay = (
       name === "keyline_generate_image"
       || name === "keyline_generate_video"

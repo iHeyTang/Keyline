@@ -558,17 +558,8 @@ export async function handleTeamMcpTool(
           const rawReviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
             ? step.reviewerAgentId.trim() : undefined;
           const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
-          const rawStepProvider = typeof step.runtimeProviderId === "string" && step.runtimeProviderId.trim()
-            ? step.runtimeProviderId.trim()
-            : (typeof step.targetEngine === "string" && step.targetEngine.trim() ? step.targetEngine.trim() : undefined);
-          const resolvedStepProvider = rawStepProvider ? resolveTargetRuntimeProvider(ws, rawStepProvider) : undefined;
-          if (rawStepProvider && !resolvedStepProvider) {
-            throw new Error(`找不到步骤「${title}」指定的执行引擎「${rawStepProvider}」。`);
-          }
-          const stepModel = typeof step.runtimeModel === "string" && step.runtimeModel.trim()
-            ? step.runtimeModel.trim()
-            : (typeof step.model === "string" && step.model.trim() ? step.model.trim() : undefined);
-          const stepEffort = normalizeReasoningEffort(step.reasoningEffort);
+          // Locked primary model: task_plan_steps no longer switches main-line execution engines.
+          // Steps inherit the Matter's locked primary model; cross-engine help uses run_engine_subagent.
           const sub = ctx.store.createBackgroundTask({
             ...(matter.orgId ? { orgId: matter.orgId } : {}),
             ...(matter.projectId ? { projectId: matter.projectId } : {}),
@@ -581,18 +572,6 @@ export async function handleTeamMcpTool(
             taskKind: "subtask",
             workspaceMode: matter.workspacePath ? (matter.workspaceMode ?? "shared") : "shared",
             ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
-            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-            ...(stepModel ? { runtimeModel: stepModel } : {}),
-            ...(stepEffort ? { reasoningEffort: stepEffort } : {}),
-            ...(resolvedStepProvider || stepModel || stepEffort
-              ? {
-                  runtimeRoutingMeta: {
-                    source: "handoff",
-                    ...(grant.runtimeProviderId ? { fromProviderId: grant.runtimeProviderId } : {}),
-                    decidedAt: Date.now(),
-                  },
-                }
-              : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
             priority: typeof step.priority === "number" ? step.priority : 0,
           });
@@ -609,8 +588,6 @@ export async function handleTeamMcpTool(
             metadata: {
               stepKey: key,
               reviewerAgentId,
-              ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-              ...(stepModel ? { runtimeModel: stepModel } : {}),
             },
           });
           created.push({
@@ -618,8 +595,6 @@ export async function handleTeamMcpTool(
             taskId: sub.id,
             title,
             assigneeAgentId,
-            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-            ...(stepModel ? { runtimeModel: stepModel } : {}),
             dependsOn: [],
           });
         }

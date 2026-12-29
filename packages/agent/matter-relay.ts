@@ -534,13 +534,13 @@ export function formatRelayHopGuidance(params: {
     );
   } else {
     lines.push(
-      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序引擎/伙伴转述。仅当用户要求协作或确需换用另一款引擎/专长时用 `engine_handoff`，写清授权范围、材料和待办。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
+      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序引擎/伙伴转述。需要借用另一款本地执行引擎协助时，调用 `run_engine_subagent({ engine, prompt, readOnly: true })` 直接在当前轮次获取结果。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
     );
   }
 
   if (remaining === 0) {
     lines.push(
-      `- 【最后一跳收敛硬约束】本轮自动协同已到上限（${params.hop}/${params.maxHops} 跳），不可再继续调用 team_handoff / independent_verify 传球。若已达成一致请直接完整收口交付；若双方仍有核心分歧无法互相说服，请立即调用 \`team_escalate_to_boss\` 并列呈现双方观点与推荐方案，交给老板拍板。`,
+      `- 【最后一跳收敛硬约束】本轮自动协同已到上限（${params.hop}/${params.maxHops} 跳），不可再继续对外传球。若已达成一致请直接完整收口交付；若双方仍有核心分歧无法互相说服，请立即调用 \`team_escalate_to_boss\` 并列呈现双方观点与推荐方案，交给老板拍板。`,
     );
   } else if (remaining === 1) {
     lines.push(

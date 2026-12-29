@@ -104,6 +104,11 @@ import type {
   IndependentVerifyResult,
 } from "../independent-verify.ts";
 import type {
+  PiSubagentInput,
+  RunEngineSubagentInput,
+  RunEngineSubagentResult,
+} from "../subagent-runner.ts";
+import type {
   KeylinePluginImportPreview,
   KeylinePluginRecord,
 } from "../plugins/types.ts";
@@ -193,6 +198,8 @@ export interface McpRunGrant {
   mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** Nesting depth for in-process Keyline AI subagents (0 = top-level run; >0 forbids recursive subagent calls). */
+  piSubagentDepth?: number;
   /** True when the current run was triggered by an automation/schedule/watcher rather than direct human interaction. */
   automated?: boolean;
   /** Effective execution safety mode for this turn (may narrow agent default, e.g. readonly review/subtask). */
@@ -388,6 +395,14 @@ export interface McpBridgeCallbacks {
     grant: McpRunGrant,
     input: IndependentVerifyRequest,
   ) => Promise<IndependentVerifyResult>;
+  onRunEngineSubagent?: (
+    grant: McpRunGrant,
+    input: RunEngineSubagentInput,
+  ) => Promise<RunEngineSubagentResult>;
+  onRunPiSubagent?: (
+    grant: McpRunGrant,
+    input: PiSubagentInput,
+  ) => Promise<RunEngineSubagentResult>;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;

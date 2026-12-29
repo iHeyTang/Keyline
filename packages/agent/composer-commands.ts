@@ -16,7 +16,6 @@ export interface ActiveComposerTrigger {
 export type SlashCommandId =
   | "new"
   | "plan"
-  | "review"
   | "summarize"
   | "task"
   | "schedule"
@@ -88,19 +87,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     placeholderHint: "描述想规划的目标，确认方案后再执行…",
     aliases: ["方案", "计划"],
     keywords: ["规划", "拆解", "设计", "步骤"],
-  },
-  {
-    id: "review",
-    name: "review",
-    label: "/review",
-    title: "检查成果",
-    description: "对照原始要求和提供的材料检查成果，列出问题与依据",
-    kind: "mode",
-    manualOnly: true,
-    allowEmptyBody: true,
-    placeholderHint: "可补充要检查的内容和重点…",
-    aliases: ["audit", "复核", "审查", "检查", "复盘"],
-    keywords: ["检查", "复核", "核验", "排查", "挑刺", "审查"],
   },
   {
     id: "summarize",
@@ -412,9 +398,6 @@ export function composeComposerPrompt(input: {
       case "plan":
         headers.push("[指令 /plan：请先调研分析并输出清晰的分步实施计划，待我确认后再执行修改或操作]");
         break;
-      case "review":
-        headers.push("[指令 /review：请调用 `independent_verify` 在新会话中对照原始要求和所给材料检查当前成果，优先核实用户指定的重点，按影响列出问题、依据和建议。只做检查，不修改成果或转派修改任务。]");
-        break;
       case "summarize":
         if (!body) {
           headers.push("请总结本轮对话的关键结论、已达成决策与后续待办事项。");
@@ -475,17 +458,11 @@ const COMPOSED_REVIEW_HEADER_RE = /^\[指令\s+\/review[：:][^\]]*\]\s*/u;
 export function parseMatterReviewInstruction(rawText: string): { isReview: boolean; focusText: string } {
   const trimmed = rawText.trim();
   if (!trimmed) return { isReview: false, focusText: "" };
+  // Read-only backward compatibility for historical messages formatted with legacy `/review` header.
   if (COMPOSED_REVIEW_HEADER_RE.test(trimmed)) {
     return {
       isReview: true,
       focusText: trimmed.replace(COMPOSED_REVIEW_HEADER_RE, "").trim(),
-    };
-  }
-  const leading = parseLeadingSlashInput(trimmed, [], BUILTIN_SLASH_COMMANDS);
-  if (leading?.kind === "builtin" && leading.command.id === "review") {
-    return {
-      isReview: true,
-      focusText: leading.body.trim(),
     };
   }
   return { isReview: false, focusText: trimmed };

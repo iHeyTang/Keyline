@@ -948,8 +948,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
   assert.match(xraySrc, /matchReviewForTimelineItem\(/);
   assert.match(xraySrc, /liveParallelSubtasks\.length >= 2/);
-  assert.match(reviewCardsSrc, /role="radio"/);
-  assert.match(reviewCardsSrc, /aria-checked=/);
+  assert.doesNotMatch(reviewCardsSrc, /IndependentVerifyButton/);
   assert.match(reviewCardsSrc, /canActOnReviewVerdict/);
 });
 

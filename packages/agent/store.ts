@@ -42,6 +42,11 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { buildRunTraceDigest, mergeUsage, type TraceDigestToolRow } from "./execution-trace.ts";
+import {
+  compactSubagentProgressPayload,
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+} from "./subagent-protocol.ts";
 import { extractExecutionPlanFromTool, mergeMatterExecutionPlan } from "./execution-plan.ts";
 import {
   boundMediaAwareToolPayload,
@@ -3358,11 +3363,16 @@ export class AgentStore {
           const list = toolsByRun.get(tr.runId) ?? [];
           const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
           const isMedia = isMediaToolName(tr.name, tr.input ?? undefined);
+          const compactSubagent = isSubagentToolName(tr.name)
+            ? compactSubagentProgressPayload(tr.output)
+            : null;
           const boundedInput = tr.input ? boundMediaAwareToolPayload(tr.name, tr.input, 1_600) : undefined;
-          const boundedOutput = tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined;
-          const mediaDeferred = Boolean(
-            isMedia
-            && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output)),
+          const boundedOutput = compactSubagent
+            ? compactSubagent.compactJson
+            : (tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined);
+          const outputDeferred = Boolean(
+            compactSubagent?.deferred
+            || (isMedia && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output))),
           );
           list.push({
             id: tr.id,
@@ -3373,7 +3383,7 @@ export class AgentStore {
             ...(tr.error ? { error: tr.error } : {}),
             ...(boundedInput ? { input: boundedInput } : {}),
             ...(boundedOutput ? { output: boundedOutput } : {}),
-            ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+            ...(outputDeferred ? { outputDeferred: true as const } : {}),
           });
           toolsByRun.set(tr.runId, list);
         }
@@ -5950,6 +5960,21 @@ export class AgentStore {
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
       let mergedInput = opts?.input ?? null;
+      let mergedOutput = output ?? null;
+      let mergedLabel = opts?.label ?? null;
+      if (isSubagentToolName(name)) {
+        const existing = this.db.prepare(
+          "SELECT label, output FROM tool_executions WHERE run_id = ? AND id = ?",
+        ).get(runId, id) as { label?: string | null; output?: string | null } | undefined;
+        const existingProgress = parseSubagentProgressPayload(existing?.output);
+        const incomingProgress = parseSubagentProgressPayload(mergedOutput);
+        if (existingProgress && !incomingProgress) {
+          // Preserve structured subagent step trace & output written by the host runner
+          // instead of letting the outer CLI's truncated raw tool result clobber it.
+          mergedOutput = existing?.output ?? mergedOutput;
+          if (!mergedLabel && existing?.label) mergedLabel = existing.label;
+        }
+      }
       if (mergedInput && isMediaToolName(name, mergedInput)) {
         const existing = this.db.prepare(
           "SELECT input FROM tool_executions WHERE run_id = ? AND id = ?",
@@ -5977,20 +6002,83 @@ export class AgentStore {
           label = COALESCE(excluded.label, tool_executions.label),
           input = COALESCE(excluded.input, tool_executions.input),
           output = COALESCE(excluded.output, tool_executions.output)`)
-        .run(runId, id, name, opts?.label ?? null, status, error ?? null, mergedInput, output ?? null);
+        .run(runId, id, name, mergedLabel, status, error ?? null, mergedInput, mergedOutput);
       this.event(runId, "tool_finished", { id, name, status, error });
+    });
+  }
+
+  findRunningSubagentToolCall(
+    runId: string,
+    canonicalTool: "run_engine_subagent" | "subagent",
+    hint: { engine?: string; title?: string; prompt?: string },
+    claimedIds?: ReadonlySet<string>,
+  ): { id: string; name: string } | undefined {
+    const rows = this.db.prepare(
+      "SELECT id, name, input FROM tool_executions WHERE run_id = ? AND status = 'running' ORDER BY rowid DESC",
+    ).all(runId) as unknown as { id: string; name: string; input: string | null }[];
+    const matching = rows.filter((row) => {
+      if (claimedIds?.has(row.id)) return false;
+      if (!isSubagentToolName(row.name)) return false;
+      const lower = row.name.trim().toLowerCase();
+      return canonicalTool === "run_engine_subagent"
+        ? lower.endsWith("run_engine_subagent")
+        : lower === "subagent" || lower.endsWith("__subagent") || lower.endsWith("_subagent");
+    });
+    if (matching.length === 0) return undefined;
+    if (matching.length === 1) return { id: matching[0]!.id, name: matching[0]!.name };
+    const titleNeedle = hint.title?.trim();
+    const promptNeedle = hint.prompt?.trim().slice(0, 80);
+    const engineNeedle = hint.engine?.trim().toLowerCase();
+    for (const row of matching) {
+      if (!row.input) continue;
+      if (titleNeedle && row.input.includes(titleNeedle)) return { id: row.id, name: row.name };
+      if (promptNeedle && row.input.includes(promptNeedle)) return { id: row.id, name: row.name };
+    }
+    if (engineNeedle) {
+      const byEngine = matching.find((row) => row.input?.toLowerCase().includes(engineNeedle));
+      if (byEngine) return { id: byEngine.id, name: byEngine.name };
+    }
+    return { id: matching[0]!.id, name: matching[0]!.name };
+  }
+
+  updateSubagentProgress(
+    runId: string,
+    id: string,
+    name: string,
+    label: string,
+    payloadJson: string,
+    opts?: { status?: "running" | "completed" | "failed"; error?: string; createIfMissing?: boolean },
+  ) {
+    this.invalidateRunCache(runId);
+    this.transaction(() => {
+      const existing = this.db.prepare(
+        "SELECT status FROM tool_executions WHERE run_id = ? AND id = ?",
+      ).get(runId, id) as { status?: string | null } | undefined;
+      if (!existing && opts?.createIfMissing === false) return;
+      const nextStatus = opts?.status ?? existing?.status ?? "running";
+      this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, output)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          label = excluded.label,
+          status = CASE WHEN tool_executions.status IN ('completed', 'failed') AND excluded.status = 'running' THEN tool_executions.status ELSE excluded.status END,
+          error = COALESCE(excluded.error, tool_executions.error),
+          output = excluded.output`)
+        .run(runId, id, name, label, nextStatus, opts?.error ?? null, payloadJson);
+      if (!existing) {
+        this.event(runId, "tool_started", { id, name, label });
+      }
     });
   }
 
   toolExecutionDetail(runId: string, toolCallId: string): { input?: string; output: string } {
     const row = this.db.prepare(`SELECT name, input, output FROM tool_executions
       WHERE run_id = ? AND id = ?`).get(runId, toolCallId) as { name?: string; input?: string | null; output?: string | null } | undefined;
-    if (!row?.name) throw new Error("找不到这次搜索的结果。");
+    if (!row?.name) throw new Error("找不到这次执行的结果。");
     if ((WEB_SEARCH_HISTORY_NAMES as readonly string[]).includes(row.name)) {
       if (typeof row.output !== "string") throw new Error("找不到这次搜索的结果。");
       return { output: row.output };
     }
-    if (isMediaToolName(row.name, row.input ?? undefined)) {
+    if (isMediaToolName(row.name, row.input ?? undefined) || isSubagentToolName(row.name)) {
       return {
         ...(typeof row.input === "string" ? { input: row.input } : {}),
         output: typeof row.output === "string" ? row.output : "",
@@ -6816,17 +6904,22 @@ export class AgentStore {
     return {
       tools: taskId ? tools.map((tool) => {
         const isMedia = isMediaToolName(tool.name, tool.input);
+        const compactSubagent = isSubagentToolName(tool.name)
+          ? compactSubagentProgressPayload(tool.output)
+          : null;
         const boundedInput = tool.input ? boundMediaAwareToolPayload(tool.name, tool.input, 1_600) : undefined;
-        const boundedOutput = tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined;
-        const mediaDeferred = Boolean(
-          isMedia
-          && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output)),
+        const boundedOutput = compactSubagent
+          ? compactSubagent.compactJson
+          : (tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined);
+        const outputDeferred = Boolean(
+          compactSubagent?.deferred
+          || (isMedia && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output))),
         );
         return {
           ...tool,
           ...(boundedInput ? { input: boundedInput } : {}),
           ...(boundedOutput ? { output: boundedOutput } : {}),
-          ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+          ...(outputDeferred ? { outputDeferred: true as const } : {}),
         };
       }) : tools,
       ...(visibleThinking?.length ? { thinking: visibleThinking } : {}),
@@ -7168,16 +7261,23 @@ export class AgentStore {
           } = timeline(activitiesByRun.get(run.id) ?? []);
           const cliLogCount = cliLogCountsByRun.get(run.id) ?? 0;
           const tools = (toolsByRun.get(run.id) ?? [])
-            .map(({ error: toolErr, label, input, output, deferred, ...tool }) => ({
-              ...tool,
-              name: canonicalToolName(tool.name),
-              ...toolTiming.get(tool.id),
-              ...(label ? { label } : {}),
-              ...(toolErr ? { error: toolErr } : {}),
-              ...(input ? { input } : {}),
-              ...(output ? { output } : {}),
-              ...(deferred ? { outputDeferred: true as const } : {}),
-            }));
+            .map(({ error: toolErr, label, input, output, deferred, ...tool }) => {
+              const compactSubagent = isSubagentToolName(tool.name)
+                ? compactSubagentProgressPayload(output)
+                : null;
+              const nextOutput = compactSubagent ? compactSubagent.compactJson : output;
+              const nextDeferred = Boolean(deferred || compactSubagent?.deferred);
+              return {
+                ...tool,
+                name: canonicalToolName(tool.name),
+                ...toolTiming.get(tool.id),
+                ...(label ? { label } : {}),
+                ...(toolErr ? { error: toolErr } : {}),
+                ...(input ? { input } : {}),
+                ...(nextOutput ? { output: nextOutput } : {}),
+                ...(nextDeferred ? { outputDeferred: true as const } : {}),
+              };
+            });
           const thinking = run.status === "running" ? activity
             : activity.filter(({ detail }) => detail?.trim() && detail !== error);
           const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));

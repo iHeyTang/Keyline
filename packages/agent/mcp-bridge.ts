@@ -408,6 +408,10 @@ export class LocalMcpBridge {
       const server = createServer((req, res) => {
         void this.handleHttp(req, res);
       });
+      // Disable Node 22's default 300s requestTimeout so long-running MCP tools
+      // (e.g. run_engine_subagent up to 900s) never drop mid-flight.
+      server.requestTimeout = 0;
+      server.headersTimeout = 0;
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => {
         const address = server.address();

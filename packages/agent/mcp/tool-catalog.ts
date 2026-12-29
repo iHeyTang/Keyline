@@ -56,7 +56,7 @@ const DEFER_ON_GREETING = new Set([
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "independent_verify", "skill_read",
+  "team_list_agents", "run_engine_subagent", "skill_read",
   "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
@@ -70,7 +70,7 @@ const DEFER_ON_FOCUSED_CODING = new Set([
   "project_wiki_list", "project_wiki_read", "space_list_linked", "space_read_digest", "space_read_wiki", "channel_read_digest",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "independent_verify",
+  "team_list_agents",
   "partner_list_channel_threads", "partner_search_channel_history",
   "workspace_create_temp_file", "workspace_cleanup_temp_file",
 ]);
@@ -1157,27 +1157,91 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     );
   }
 
-  if (isOwner) {
+  const readyEngineSummary = (() => {
+    try {
+      const seen = new Set<string>();
+      const labels: string[] = [];
+      const currentProvId = grant.runtimeProviderId ?? grant.agent.runtimeProviderId;
+      for (const p of ctx.store.workspace.listProviders()) {
+        if (!p.available) continue;
+        if (p.kind !== "cli_process" && p.kind !== "acp_local" && p.id !== KEYLINE_RUNTIME_ID) continue;
+        const key = runtimeEngineKey(p);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const shortName = findRuntimeCatalogEntry(p)?.shortName ?? p.name;
+        const isCurrent = p.id === currentProvId || (currentProvId && (() => {
+          const cur = ctx.store.workspace.findProvider(currentProvId);
+          return Boolean(cur && runtimeEngineKey(cur) === key);
+        })());
+        labels.push(`\`${key}\` (${shortName}, id: ${p.id}${isCurrent ? ", current" : ""})`);
+      }
+      return labels.length > 0 ? ` Ready local engines: ${labels.join(", ")}.` : "";
+    } catch {
+      return "";
+    }
+  })();
+
+  if (isOwner && !(grant.piSubagentDepth && grant.piSubagentDepth > 0)) {
     register(
       {
-        name: "independent_verify",
-        description: "Use only for an explicit fresh assessment. Supply original goals and sources and set `reviewerAgentId` for a named reviewer. Handle ordinary checks yourself. In a Matter, inform the user and end your turn after dispatch. Outside a Matter or with `synchronous: true`, wait for the report.",
+        name: "run_engine_subagent",
+        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Defaults to \`readOnly: true\`; returns the subagent's full output directly in this turn.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
-            objective: { type: "string" },
-            deliverable: { type: "string" },
-            focusPoints: { type: "string" },
-            targetPaths: { type: "array", items: { type: "string" } },
-            documentIds: { type: "array", items: { type: "string" } },
-            reviewerAgentId: { type: "string" },
-            reviewerProviderId: { type: "string" },
-            returnToAgentId: { type: "string" },
-            readOnly: { type: "boolean" },
-            synchronous: { type: "boolean" },
+            engine: {
+              type: "string",
+              description: "Required target local engine key/name or provider ID (e.g. 'codex', 'claude-code', 'antigravity', 'keyline-ai').",
+            },
+            prompt: {
+              type: "string",
+              description: "Required self-contained task brief with goal, scope, constraints, and expected output format.",
+            },
+            title: {
+              type: "string",
+              description: "Optional short natural-language title for live progress display (e.g. '核查认证模块改动').",
+            },
+            model: {
+              type: "string",
+              description: "Optional model ID override for the target engine.",
+            },
+            reasoningEffort: {
+              type: "string",
+              enum: ["low", "medium", "high", "max", "xhigh"],
+              description: "Optional reasoning effort level for the target engine.",
+            },
+            readOnly: {
+              type: "boolean",
+              description: "Defaults to true (read-only inspection/research/review). Set false only when scoped workspace writes are explicitly required (subject to task safety mode & approvals).",
+            },
+            cwd: {
+              type: "string",
+              description: "Optional subdirectory inside the authorized workspace.",
+            },
+            paths: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional file or directory paths to highlight for the subagent.",
+            },
+            documentIds: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional Matter document IDs whose contents should be included.",
+            },
+            timeoutSec: {
+              type: "integer",
+              minimum: 15,
+              maximum: 900,
+              description: "Optional timeout in seconds (default 600, max 900).",
+            },
           },
-          required: ["objective"],
+          required: ["engine", "prompt"],
           additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: false,
         },
       },
       { expose: true },
@@ -1190,102 +1254,11 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   if (policy.team) {
     const exposeMatterTeam = inMatter;
     const teamToolset: McpToolsetId | undefined = exposeMatterTeam ? undefined : "team_advanced";
-    const readyEngineSummary = (() => {
-      try {
-        const seen = new Set<string>();
-        const labels: string[] = [];
-        const currentProvId = grant.runtimeProviderId ?? grant.agent.runtimeProviderId;
-        for (const p of ctx.store.workspace.listProviders()) {
-          if (!p.available) continue;
-          if (p.kind !== "cli_process" && p.kind !== "acp_local" && p.id !== KEYLINE_RUNTIME_ID) continue;
-          const key = runtimeEngineKey(p);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const shortName = findRuntimeCatalogEntry(p)?.shortName ?? p.name;
-          const isCurrent = p.id === currentProvId || (currentProvId && (() => {
-            const cur = ctx.store.workspace.findProvider(currentProvId);
-            return Boolean(cur && runtimeEngineKey(cur) === key);
-          })());
-          labels.push(`\`${key}\` (${shortName}, id: ${p.id}${isCurrent ? ", current" : ""})`);
-        }
-        return labels.length > 0 ? ` Ready local engines: ${labels.join(", ")}.` : "";
-      } catch {
-        return "";
-      }
-    })();
-
-    register(
-      {
-        name: "engine_handoff",
-        description: `Hand off this Matter turn to another locally ready execution engine (each engine preserves its own independent session & prompt cache; \`autoWake\` defaults true). Set \`targetEngine\` (or \`runtimeProviderId\`) and optional \`model\` / \`reasoningEffort\`. Set \`autoReturn: true\` whenever you need the target engine's output returned back to your current engine to continue, apply changes, or finalize with your preserved session. Set \`contextMode: "clean"\` when an unbiased fresh session without prior discussion is needed. Omit \`autoReturn\` only when handing off final delivery directly to the target engine. End your turn after dispatch.${readyEngineSummary}`,
-        inputSchema: {
-          type: "object",
-          properties: {
-            targetEngine: {
-              type: "string",
-              description: "Logical target engine key or name (e.g. 'codex', 'antigravity', 'claude-code', 'opencode', 'keyline-ai').",
-            },
-            runtimeProviderId: {
-              type: "string",
-              description: "Optional exact runtime provider/slot ID (takes precedence over targetEngine if specified).",
-            },
-            model: {
-              type: "string",
-              description: "Optional model ID override for the target engine (e.g. 'gpt-5.4', 'claude-opus-4-6').",
-            },
-            reasoningEffort: {
-              type: "string",
-              enum: ["low", "medium", "high", "max", "xhigh"],
-              description: "Optional reasoning effort override for the target engine.",
-            },
-            autoReturn: {
-              type: "boolean",
-              description: "Set true to automatically return the target engine's result back to your current engine and resume your preserved session.",
-            },
-            returnToProviderId: {
-              type: "string",
-              description: "Optional explicit provider ID to return to when the target engine finishes.",
-            },
-            returnToEngine: {
-              type: "string",
-              description: "Optional logical engine key to return to when the target engine finishes.",
-            },
-            toAgentId: { type: "string" },
-            taskId: { type: "string" },
-            rootTaskId: { type: "string" },
-            projectId: {
-              type: "string",
-              description: "For the current unassigned Matter, provide the ID of an active project in its space only when the work clearly belongs to it. Use the task and project context as evidence. Omit if uncertain or already assigned.",
-            },
-            transferOwnership: {
-              type: "boolean",
-              description: "Legacy multi-partner ownership transfer flag. Omit for cross-engine handoff.",
-            },
-            subject: { type: "string" },
-            summary: { type: "string" },
-            nextAction: { type: "string" },
-            contextMode: {
-              type: "string",
-              enum: ["clean", "continue"],
-              description: "Each engine keeps its own independent Matter session by default. Choose 'clean' only for an explicitly requested fresh session.",
-            },
-            intent: { type: "string", enum: ["collaborate", "review", "revision", "report_back"] },
-            freshContext: { type: "boolean" },
-            returnToAgentId: { type: "string" },
-            artifactIds: { type: "array", items: { type: "string" } },
-            autoWake: { type: "boolean" },
-          },
-          required: ["subject", "summary"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeMatterTeam, ...(teamToolset ? { toolset: teamToolset } : {}) },
-    );
 
     register(
       {
         name: "task_plan_steps",
-        description: `Split this Matter into ordered/parallel steps with DAG dependencies (\`dependsOnKeys\`), optionally assigning each step to a specific local execution engine (\`targetEngine\` / \`runtimeProviderId\`), \`model\`, and \`reasoningEffort\`.${readyEngineSummary}`,
+        description: "Split this Matter into ordered/parallel steps with DAG dependencies (`dependsOnKeys`) on the locked primary model. When a step needs another local engine's help, invoke `run_engine_subagent` directly inside your turn instead of switching the main conversation model.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1301,11 +1274,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                   key: { type: "string" },
                   title: { type: "string" },
                   text: { type: "string" },
-                  targetEngine: { type: "string" },
-                  runtimeProviderId: { type: "string" },
-                  model: { type: "string" },
-                  runtimeModel: { type: "string" },
-                  reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max", "xhigh"] },
                   assigneeAgentId: { type: "string" },
                   reviewerAgentId: { type: "string" },
                   dependsOnKeys: { type: "array", items: { type: "string" } },
