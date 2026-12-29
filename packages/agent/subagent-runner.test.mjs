@@ -1324,3 +1324,362 @@ test("LocalMcpBridge.restoreRunGrant preserves runtimeProviderId, runtimeModel, 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("AsyncSubagentManager close() and cancel() finalize progress tracker synchronously and expose live steps on summaries", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-sub-close-work-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-close-data-"));
+  const logDir = join(dataDir, "async-subagents");
+  const manager = new AsyncSubagentManager({ logDir });
+  const targetProvider = {
+    id: "rt:codex",
+    name: "Codex CLI",
+    preset: "codex",
+    kind: "cli_process",
+    command: "codex",
+    available: true,
+  };
+  const grant = makeMockGrant({ cwd: workDir, taskDir: workDir, runtimeProviderId: "rt:agy", piHostMode: false });
+  const seenPayloads = [];
+  const slowAdapter = {
+    async run(req, onEvent) {
+      onEvent({ type: "tool_start", id: "tool-1", name: "shell", label: "rg -n asyncSubagents packages/agent" });
+      onEvent({ type: "tool_end", id: "tool-1", name: "shell", status: "completed" });
+      onEvent({ type: "tool_start", id: "tool-2", name: "shell", label: "nl -ba packages/agent/engine.ts" });
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 10_000);
+        req.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    },
+  };
+
+  try {
+    const res = await manager.startOrWait({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({
+        engine: "codex",
+        prompt: "inspect async subagent lifecycle",
+        title: "检查重启终态",
+        async: true,
+      }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "auto_approve",
+      adapter: slowAdapter,
+      documents: [],
+      touchRunTimeout: () => {},
+      onProgress: (payload) => {
+        seenPayloads.push(structuredClone(payload));
+      },
+    });
+    assert.equal(res.mode, "async");
+    await new Promise((r) => setTimeout(r, 40));
+
+    const active = manager.listActiveSummaries({ rootTaskId: grant.rootTaskId });
+    assert.equal(active.length, 1);
+    assert.equal(active[0].steps?.length, 2, "active async subagent summary must expose compact live steps");
+    assert.equal(active[0].steps[0].status, "completed");
+    assert.equal(active[0].steps[1].status, "running");
+
+    // Closing the manager (daemon shutdown) must synchronously invoke tracker.finish so
+    // tool_executions persists a terminal failed state before DB closes.
+    manager.close("应用或后台服务已重启，后台子代理已中断。");
+    const lastPayload = seenPayloads.at(-1);
+    assert.ok(lastPayload);
+    assert.equal(lastPayload.status, "failed");
+    assert.match(lastPayload.error ?? "", /重启|中断/);
+    assert.equal(manager.listActiveSummaries().length, 0);
+
+    // Late events or duplicate finish() after terminal state must not overwrite reason or steps.
+    const countAfterClose = seenPayloads.length;
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(seenPayloads.length, countAfterClose, "no late payload must overwrite terminal close state");
+    assert.equal(seenPayloads.at(-1)?.error, "应用或后台服务已重启，后台子代理已中断。");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("AgentStore startup recovery heals orphaned running subagent tool rows on already-completed runs", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-startup-heal-"));
+  try {
+    const store1 = new AgentStore(dataDir);
+    const channels = store1.workspace.listChannels();
+    const channelId = channels[0]?.id ?? DEFAULT_CHANNEL_ID;
+    const agent = store1.workspace.listAgents()[0];
+    const run = store1.begin({
+      requestId: "req-zombie-heal",
+      channelId,
+      agentId: agent.id,
+      text: "launch async subagent",
+    }, "launch async subagent");
+
+    const runningPayload = (jobId, { pretty = false, error } = {}) => JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "僵尸实测",
+      readOnly: true,
+      status: "running",
+      startedAt: Date.now() - 60_000,
+      durationMs: 0,
+      activeLabel: "rg -n engine.ts",
+      ...(error ? { error } : {}),
+      steps: [
+        { id: "s1", kind: "tool", name: "shell", label: "rg -n engine.ts", status: "running", startedAt: Date.now() - 30_000 },
+      ],
+      jobId,
+      asyncMode: "async",
+    }, null, pretty ? 2 : 0);
+
+    // Case 1: SQL status still 'running' on a completed parent run
+    store1.updateSubagentProgress(run.id, "tc-zombie-running", "run_engine_subagent", "Codex · 僵尸1", runningPayload("sub_z1"), {
+      status: "running",
+      createIfMissing: true,
+    });
+    // Case 2: SQL status already 'completed' (dispatch returned) but JSON payload stuck at status='running'
+    store1.toolStart(run.id, "tc-zombie-payload", "run_engine_subagent", "Codex · 僵尸2", "{}");
+    store1.toolEnd(run.id, "tc-zombie-payload", "run_engine_subagent", undefined, runningPayload("sub_z2"), { status: "completed" });
+    // Case 3: Pretty-printed (spaced) JSON payload stuck at status='running' (must also be preserved by finish() and healed on startup)
+    store1.updateSubagentProgress(run.id, "tc-zombie-spaced", "run_engine_subagent", "Codex · 僵尸3", runningPayload("sub_z3", { pretty: true }), {
+      status: "running",
+      createIfMissing: true,
+    });
+
+    // Case 3b: Async subagent that already failed before parent run finished must NOT become SQL 'completed'
+    const earlyFailedAsyncPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "提前失败异步子代理",
+      readOnly: true,
+      status: "failed",
+      startedAt: Date.now() - 55_000,
+      finishedAt: Date.now() - 40_000,
+      durationMs: 15_000,
+      error: "命令执行超时",
+      steps: [],
+      jobId: "sub_early_fail",
+      asyncMode: "async",
+    });
+    store1.updateSubagentProgress(run.id, "tc-early-failed-async", "run_engine_subagent", "Codex · 提前失败", earlyFailedAsyncPayload, {
+      status: "running",
+      createIfMissing: true,
+    });
+
+    store1.finish(run.id, "completed");
+
+    // Verify finish() preserved spaced JSON async dispatch row as 'completed' AND kept early-failed async as 'failed'.
+    const spacedAfterFinish = store1.db
+      .prepare("SELECT status FROM tool_executions WHERE run_id = ? AND id = ?")
+      .get(run.id, "tc-zombie-spaced");
+    assert.equal(spacedAfterFinish.status, "completed", "finish() must recognize spaced JSON asyncMode payloads");
+    const earlyFailAfterFinish = store1.db
+      .prepare("SELECT status, error FROM tool_executions WHERE run_id = ? AND id = ?")
+      .get(run.id, "tc-early-failed-async");
+    assert.equal(earlyFailAfterFinish.status, "failed", "finish('completed') must preserve already-failed async subagent status");
+    assert.equal(earlyFailAfterFinish.error, "命令执行超时");
+
+    // Case 4: SQL status still 'running' after a partial crash, while structured payload already reached 'completed' (with stale placeholder error inside payload)
+    const completedPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "已完成子代理",
+      readOnly: true,
+      status: "completed",
+      startedAt: Date.now() - 45_000,
+      finishedAt: Date.now() - 5_000,
+      durationMs: 40_000,
+      error: "执行结果未知。",
+      output: "审核通过，无风险。",
+      steps: [
+        { id: "s1", kind: "tool", name: "shell", label: "git diff", status: "completed", startedAt: Date.now() - 40_000, finishedAt: Date.now() - 10_000 },
+      ],
+      jobId: "sub_done_lag",
+      asyncMode: "async",
+    });
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(run.id, "tc-completed-lag", "run_engine_subagent", "Codex · 完成滞后", completedPayload);
+
+    // Case 5a: Legacy failed row with SQL error '执行结果未知。' and no payload.error while payload status is still 'running'
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output) VALUES (?, ?, ?, ?, 'failed', '执行结果未知。', '{}', ?)",
+    ).run(run.id, "tc-legacy-unknown-sql-err", "run_engine_subagent", "Codex · 旧SQL占位错误", runningPayload("sub_z5a"));
+
+    // Case 5b: Legacy failed row where both SQL error and payload.error carry '执行结果未知。'
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output) VALUES (?, ?, ?, ?, 'failed', '执行结果未知。', '{}', ?)",
+    ).run(run.id, "tc-legacy-unknown-err", "run_engine_subagent", "Codex · 旧占位错误", runningPayload("sub_z5b", { error: "执行结果未知。" }));
+
+    // Case 5c: SQL status lagging at 'running' while payload already reached terminal 'failed' with a real reason
+    const cancelledPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "手动停止子代理",
+      readOnly: true,
+      status: "failed",
+      startedAt: Date.now() - 40_000,
+      finishedAt: Date.now() - 10_000,
+      durationMs: 30_000,
+      error: "已手动停止",
+      steps: [],
+      jobId: "sub_cancel_lag",
+      asyncMode: "async",
+    });
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(run.id, "tc-failed-lag", "run_engine_subagent", "Codex · 失败滞后", cancelledPayload);
+
+    // Case 5d: SQL failed + payload failed where BOTH still hold legacy '执行结果未知。'
+    const bothFailedUnknownPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "双侧旧占位错误",
+      readOnly: true,
+      status: "failed",
+      startedAt: Date.now() - 42_000,
+      finishedAt: Date.now() - 12_000,
+      durationMs: 30_000,
+      error: "执行结果未知。",
+      steps: [],
+      jobId: "sub_both_unknown",
+      asyncMode: "async",
+    });
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output) VALUES (?, ?, ?, ?, 'failed', '执行结果未知。', '{}', ?)",
+    ).run(run.id, "tc-both-failed-unknown", "run_engine_subagent", "Codex · 双侧旧占位", bothFailedUnknownPayload);
+
+    // Case 5e: Unicode-escaped "running" inside JSON payload ("r\u0075nning")
+    const escapedRunningPayload = runningPayload("sub_z5e").replace('"status":"running"', '"status":"r\\u0075nning"');
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'completed', '{}', ?)",
+    ).run(run.id, "tc-unicode-escaped-running", "run_engine_subagent", "Codex · 转义状态", escapedRunningPayload);
+
+    // Case 6: Already-completed subagent whose output text happens to contain the word "running" must remain untouched
+    const completedMentioningRunning = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "正文含 running 字样",
+      readOnly: true,
+      status: "completed",
+      startedAt: Date.now() - 30_000,
+      finishedAt: Date.now() - 2_000,
+      durationMs: 28_000,
+      output: "All services are running smoothly.",
+      steps: [],
+      jobId: "sub_benign_text",
+      asyncMode: "async",
+    });
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'completed', '{}', ?)",
+    ).run(run.id, "tc-benign-completed", "run_engine_subagent", "Codex · 正常完成", completedMentioningRunning);
+
+    // Case 7: Parent run ITSELF was still 'running' at crash time, with one completed subagent and one running subagent
+    const crashedRun = store1.begin({
+      requestId: "req-crashed-parent",
+      channelId,
+      agentId: agent.id,
+      text: "crashed parent run",
+    }, "crashed parent run");
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(crashedRun.id, "tc-crash-completed-sub", "run_engine_subagent", "Codex · 崩溃前已完成", completedPayload);
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(crashedRun.id, "tc-crash-running-sub", "run_engine_subagent", "Codex · 崩溃时运行中", runningPayload("sub_crash_run"));
+
+    store1.close();
+
+    // Simulate daemon restart: opening a fresh AgentStore must heal orphan rows and preserve completed ones.
+    const store2 = new AgentStore(dataDir);
+    try {
+      for (const toolId of [
+        "tc-zombie-running",
+        "tc-zombie-payload",
+        "tc-zombie-spaced",
+        "tc-legacy-unknown-sql-err",
+        "tc-legacy-unknown-err",
+        "tc-unicode-escaped-running",
+      ]) {
+        const row = store2.db
+          .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+          .get(run.id, toolId);
+        assert.equal(row.status, "failed", `${toolId} must be finalized to failed on startup`);
+        assert.match(String(row.error ?? ""), /重启|中断/, `${toolId} SQL error must reflect restart interruption`);
+        assert.notEqual(row.error, "执行结果未知。", `${toolId} SQL error must not keep legacy placeholder`);
+        const parsed = JSON.parse(String(row.output));
+        assert.equal(parsed.status, "failed", `${toolId} payload status must no longer be running`);
+        assert.match(String(parsed.error ?? ""), /重启|中断/, `${toolId} payload.error must reflect restart interruption`);
+        assert.notEqual(parsed.error, "执行结果未知。", `${toolId} payload.error must not keep legacy placeholder`);
+        assert.equal(parsed.activeLabel, undefined);
+        assert.equal(parsed.steps[0].status, "failed");
+        assert.ok(typeof parsed.finishedAt === "number" && parsed.finishedAt > 0);
+      }
+
+      const bothFailedRow = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(run.id, "tc-both-failed-unknown");
+      assert.equal(bothFailedRow.status, "failed");
+      assert.match(String(bothFailedRow.error ?? ""), /重启|中断/, "failed+failed placeholder SQL error must be cleaned");
+      assert.match(String(JSON.parse(String(bothFailedRow.output)).error ?? ""), /重启|中断/, "failed+failed placeholder payload error must be cleaned");
+
+      const failedLagRow = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(run.id, "tc-failed-lag");
+      assert.equal(failedLagRow.status, "failed");
+      assert.equal(failedLagRow.error, "已手动停止", "terminal failed payload reason must be preserved");
+      assert.equal(JSON.parse(String(failedLagRow.output)).error, "已手动停止");
+
+      const completedLagRow = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(run.id, "tc-completed-lag");
+      assert.equal(completedLagRow.status, "completed", "completed payload with lagging SQL status must promote to completed");
+      assert.equal(completedLagRow.error, null);
+      const parsedCompletedLag = JSON.parse(String(completedLagRow.output));
+      assert.equal(parsedCompletedLag.status, "completed");
+      assert.equal(parsedCompletedLag.error, undefined, "completed payload must strip stale placeholder error");
+      assert.equal(parsedCompletedLag.output, "审核通过，无风险。");
+
+      const benignRow = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(run.id, "tc-benign-completed");
+      assert.equal(benignRow.status, "completed", "completed subagent mentioning 'running' in output must stay untouched");
+      assert.equal(benignRow.error, null);
+      assert.equal(JSON.parse(String(benignRow.output)).status, "completed");
+
+      // Crashed parent run recovery must preserve already-completed subagent and properly mark running subagent interrupted.
+      const crashCompletedSub = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(crashedRun.id, "tc-crash-completed-sub");
+      assert.equal(crashCompletedSub.status, "completed", "completed subagent on crashed parent run must not be clobbered to failed");
+      assert.equal(crashCompletedSub.error, null);
+      assert.equal(JSON.parse(String(crashCompletedSub.output)).error, undefined);
+
+      const crashRunningSub = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(crashedRun.id, "tc-crash-running-sub");
+      assert.equal(crashRunningSub.status, "failed");
+      assert.match(String(crashRunningSub.error ?? ""), /重启|中断/);
+      assert.match(String(JSON.parse(String(crashRunningSub.output)).error ?? ""), /重启|中断/);
+    } finally {
+      store2.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

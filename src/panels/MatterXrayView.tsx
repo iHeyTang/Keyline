@@ -80,8 +80,10 @@ import { addAgentDraftQuote, addBrowserReference, type AgentDraft, type AgentDra
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveAsyncSubagentDock } from "./ActiveAsyncSubagentDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { AsyncSubagentInspectSnapshot } from "../shared/async-subagent-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { AgentArtifactList, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
@@ -620,6 +622,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn,
   onCancelAsyncCommand,
   onFetchAsyncCommandStatus,
+  onCancelAsyncSubagent,
+  onFetchAsyncSubagentStatus,
   onCancelWakeupWatch,
   onCheckWakeupWatchNow,
   onTriggerWakeupWatchNow,
@@ -737,6 +741,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn?: (rootTaskId: string) => Promise<void> | void;
   onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  onCancelAsyncSubagent?: (jobId: string, rootTaskId: string) => Promise<void> | void;
+  onFetchAsyncSubagentStatus?: (jobId: string) => Promise<AsyncSubagentInspectSnapshot | null>;
   onCancelWakeupWatch?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<void> | void;
   onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<void> | void;
@@ -1898,6 +1904,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     onResolveApproval,
     onCancelAsyncCommand: onCancelAsyncCommand && matterId ? (jobId) => onCancelAsyncCommand(jobId, matterId) : undefined,
     onFetchAsyncCommandStatus,
+    onCancelAsyncSubagent: onCancelAsyncSubagent && matterId ? (jobId) => onCancelAsyncSubagent(jobId, matterId) : undefined,
+    onFetchAsyncSubagentStatus,
     onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId, triggerId) => onCancelWakeupWatch(watchId, matterId, triggerId) : undefined,
     onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId, triggerId) => onCheckWakeupWatchNow(watchId, matterId, triggerId) : undefined,
     onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
@@ -4212,7 +4220,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             if (autonomousPlacement) {
               const { group, role } = autonomousPlacement;
               const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
-              if (isCollapsed && role !== "tail") return null;
+              if (isCollapsed && role !== "tail" && role !== "single") return null;
               const groupAgent = agentsById.get(group.agentId) ?? owner;
               return wrapShareSelectable(
                 <AutonomousWorkStepRow
@@ -4250,6 +4258,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                   renderInlineMatterDocs={renderInlineMatterDocs}
                   onCopyText={(id, text) => { void handleCopyText(id, text); }}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
+                  onCancelAsyncSubagent={async (jobId) => {
+                    if (onCancelAsyncSubagent) {
+                      await onCancelAsyncSubagent(jobId, matter.task.id);
+                    } else {
+                      await invoke("agent_workspace_rpc", { method: "async_subagent_cancel", args: { jobId } });
+                      onRefresh(matter.task.id);
+                    }
+                  }}
                   onRetryTask={onRetryTask}
                   onRetryWithRuntime={onRetryWithRuntime}
                   onLoadLogs={onLoadLogs}
@@ -5615,6 +5631,25 @@ export const MatterXrayView = memo(function MatterXrayView({
             onOpenLink={onOpenLink}
             contextTitle={matter.task.title}
             showAgentBadge
+          />
+        )}
+        {activeAsyncSubagents.length > 0 && (
+          <ActiveAsyncSubagentDock
+            className="pp-matter-async-dock"
+            subagents={activeAsyncSubagents}
+            onCancelSubagent={async (jobId) => {
+              if (onCancelAsyncSubagent) {
+                await onCancelAsyncSubagent(jobId, matter.task.id);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "async_subagent_cancel", args: { jobId } });
+                onRefresh(matter.task.id);
+              }
+            }}
+            onFetchStatus={onFetchAsyncSubagentStatus
+              ?? ((jobId) => invoke<AsyncSubagentInspectSnapshot | null>("agent_workspace_rpc", {
+                method: "async_subagent_status",
+                args: { jobId },
+              }))}
           />
         )}
         {activeAsyncCommands.length > 0 && (

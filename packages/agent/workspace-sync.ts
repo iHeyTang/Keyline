@@ -30,6 +30,7 @@ import {
   importMicroToolPackage,
   MICRO_TOOL_PACKAGES_DIR_NAME,
 } from "./micro-tool-runner.ts";
+import { buildSkillMarkdown } from "./skills.ts";
 import type {
   AgentProfile,
   McpServerRecord,
@@ -1352,6 +1353,25 @@ export function resolveWorkspaceSyncConflict(
       });
     } else if (conflict.entityType === "skill") {
       const skillId = String(p.id ?? conflict.entityId);
+      const remoteSpaceKey = typeof p.spaceKey === "string" && p.spaceKey.trim()
+        ? p.spaceKey.trim().toLowerCase()
+        : undefined;
+      const remoteProjectId = typeof p.projectId === "string" && p.projectId.trim()
+        ? p.projectId.trim()
+        : undefined;
+      const isRemotelySpaceOwned = Boolean(remoteSpaceKey || remoteProjectId);
+      let resolvedProjectId: string | null = null;
+      if (remoteSpaceKey) {
+        resolvedProjectId = store.workspace
+          .listProjects(true)
+          .find((proj) => proj.spaceKey?.trim().toLowerCase() === remoteSpaceKey)?.id ?? null;
+      }
+      if (!resolvedProjectId && remoteProjectId && store.workspace.findProject(remoteProjectId)) {
+        resolvedProjectId = remoteProjectId;
+      }
+      if (isRemotelySpaceOwned && !resolvedProjectId) {
+        throw new Error(`该远端技能归属的空间（${remoteSpaceKey || remoteProjectId}）在本机不存在，请先同步对应空间后再采用远端。`);
+      }
       if (conflict.remoteFiles && store.skills.skillsDir && Object.keys(conflict.remoteFiles).length > 0) {
         const destDir = join(store.skills.skillsDir, skillId);
         mkdirSync(destDir, { recursive: true, mode: 0o700 });
@@ -1363,11 +1383,20 @@ export function resolveWorkspaceSyncConflict(
         }
         store.skills.reloadFromDisk();
       } else {
-        const md = `---\nname: ${String(p.name ?? skillId)}\ndescription: ${String(p.description ?? "")}\n---\n\n${String(p.instructions ?? "")}\n`;
+        const md = buildSkillMarkdown({
+          id: skillId,
+          name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : undefined,
+          description: String(p.description ?? ""),
+          instructions: String(p.instructions ?? ""),
+        });
         store.skills.import(md, true);
       }
       try {
         store.skills.setEnabled(skillId, Boolean(p.enabled ?? true));
+      } catch { /* ignore */ }
+      try {
+        store.skills.setProject(skillId, resolvedProjectId);
+        store.workspace.scrubLegacyProjectSkillId(skillId);
       } catch { /* ignore */ }
     } else if (conflict.entityType === "micro_tool") {
       const slug = String(p.slug ?? conflict.entityId);

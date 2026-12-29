@@ -2130,6 +2130,7 @@ export class AgentEngine {
       editTrigger: (kind,id,save) => editTrigger(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",kind,id,undefined,save),
       updateSchedule: (id, input) => this.editSchedule(id, input),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
+      onWorkspaceSyncDirty: () => this.markWorkspaceSyncDirty(),
       onMatterDocumentWritten: (doc, meta) => {
         this.scheduleProjectWikiSignalForDocument(doc, "doc_written", meta.taskId);
       },
@@ -3615,18 +3616,22 @@ export class AgentEngine {
         if (args.forComposer !== true) {
           const capSnapshot = this.deviceCapabilities.getSnapshot();
           const projectIdArg = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+          const allOrgProjects = this.store.workspace.listProjects(false, this.store.workspace.getActiveOrganizationId() ?? undefined);
+          const isProjectBound = (proj: TaskProject | undefined): boolean => Boolean(
+            proj && (
+              (proj.spaceKey ? this.store.workspace.getSpaceDeviceBinding(proj.spaceKey)?.localCwd : undefined)
+              || proj.defaultCwd
+            ),
+          );
           const targetProject = projectIdArg ? this.store.workspace.findProject(projectIdArg) : undefined;
-          const spaceBound = targetProject
-            ? Boolean(
-              (targetProject.spaceKey ? this.store.workspace.getSpaceDeviceBinding(targetProject.spaceKey)?.localCwd : undefined)
-              || targetProject.defaultCwd,
-            )
-            : this.store.workspace.listProjects(false, this.store.workspace.getActiveOrganizationId() ?? undefined).some((p) => Boolean(p.defaultCwd));
-          return all.map((skill) => (
-            skill.requires
-              ? { ...skill, availability: evaluateSkillAvailability(skill, capSnapshot, { spaceBound }) }
-              : skill
-          ));
+          const anyOrgSpaceBound = allOrgProjects.some((p) => isProjectBound(p));
+          return all.map((skill) => {
+            if (!skill.requires) return skill;
+            const effectiveProj = targetProject
+              ?? (skill.projectId ? this.store.workspace.findProject(skill.projectId) : undefined);
+            const spaceBound = effectiveProj ? isProjectBound(effectiveProj) : anyOrgSpaceBound;
+            return { ...skill, availability: evaluateSkillAvailability(skill, capSnapshot, { spaceBound }) };
+          });
         }
         const agent = this.store.workspace.findAgent(String(args.agentId ?? ""));
         const channelId = typeof args.channelId === "string" ? args.channelId : "";
@@ -3634,11 +3639,15 @@ export class AgentEngine {
         const scope = {agentId: agent.id, channelId};
         const readOnly = agent.executionSafetyMode === "readonly" || parseOptionalSafetyMode(args.executionSafetyMode) === "readonly";
         const {hidden} = this.capabilities.legacyContext(scope);
-        const draftProject = typeof args.draftProjectId === "string" ? args.draftProjectId : undefined;
+        const draftProject = typeof args.draftProjectId === "string" && args.draftProjectId.trim()
+          ? args.draftProjectId.trim()
+          : undefined;
         const plugins = this.capabilities.listSkills(scope,readOnly,draftProject);
         return [
-          ...all.filter(s=>!hidden.has(s.id)).map(({id, name, description, enabled, source}) =>
-            ({id, name, description, enabled, source})),
+          ...all
+            .filter((s) => !hidden.has(s.id) && (!s.projectId || (Boolean(draftProject) && s.projectId === draftProject)))
+            .map(({id, name, description, enabled, source, projectId}) =>
+              ({id, name, description, enabled, source, ...(projectId ? { projectId } : {})})),
           ...plugins.map(s=>({id:s.qualifiedId, name:s.title, source:"plugin", enabled:true,
             pluginName:s.pluginName, summary:s.summary, description:s.description})),
         ];
@@ -3655,13 +3664,56 @@ export class AgentEngine {
         const id = validation(args.id, "技能标识", 64);
         const updated = this.store.skills.setEnabled(id, args.enabled);
         this.syncAllAgentsForSkill(id);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot());
         return updated;
       }
+      case "skill_set_project": {
+        const id = validation(args.id, "技能标识", 64);
+        const rawProjectId = args.projectId;
+        let targetProjectId: string | null = null;
+        if (rawProjectId !== null && rawProjectId !== undefined && rawProjectId !== "") {
+          const cleanId = validation(rawProjectId, "所属空间标识", 64);
+          const proj = this.store.workspace.findProject(cleanId)
+            ?? this.store.workspace.listProjects(true).find((p) => p.spaceKey?.trim().toLowerCase() === cleanId.toLowerCase());
+          if (!proj) throw new Error("找不到目标空间。");
+          targetProjectId = proj.id;
+        }
+        const updated = this.store.skills.setProject(id, targetProjectId);
+        this.store.workspace.scrubLegacyProjectSkillId(id);
+        this.syncAllAgentsForSkill(id);
+        this.markWorkspaceSyncDirty();
+        this.publish(this.snapshot());
+        if (updated.requires) {
+          const capSnapshot = this.deviceCapabilities.getSnapshot();
+          const ownerProj = updated.projectId ? this.store.workspace.findProject(updated.projectId) : undefined;
+          const spaceBound = ownerProj
+            ? Boolean(
+              (ownerProj.spaceKey ? this.store.workspace.getSpaceDeviceBinding(ownerProj.spaceKey)?.localCwd : undefined)
+              || ownerProj.defaultCwd,
+            )
+            : this.store.workspace.listProjects(false, this.store.workspace.getActiveOrganizationId() ?? undefined).some((p) => Boolean(p.defaultCwd));
+          return { ...updated, availability: evaluateSkillAvailability(updated, capSnapshot, { spaceBound }) };
+        }
+        return updated;
+      }
       case "skill_import": {
-        const imported = this.store.skills.import(args.markdown, args.replace);
+        let projectOpt: { projectId?: string | null } | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            projectOpt = { projectId: null };
+          } else if (typeof args.projectId === "string") {
+            const cleanId = validation(args.projectId, "所属空间标识", 64);
+            const proj = this.store.workspace.findProject(cleanId);
+            if (!proj) throw new Error("找不到目标空间。");
+            projectOpt = { projectId: proj.id };
+          }
+        }
+        const imported = this.store.skills.import(args.markdown, args.replace, projectOpt);
         if (!("conflict" in imported)) {
+          if (projectOpt) this.store.workspace.scrubLegacyProjectSkillId(imported.id);
           this.syncAllAgentsForSkill(imported.id);
+          this.markWorkspaceSyncDirty();
           this.deviceCapabilities.invalidate();
           void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
@@ -3670,11 +3722,24 @@ export class AgentEngine {
       }
       case "skill_import_dir": {
         const dirPath = validation(args.dirPath, "技能文件夹路径", 2_048);
-        const imported = this.store.skills.importDirectory(dirPath, args.replace === true);
+        let projectOpt: { projectId?: string | null } | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            projectOpt = { projectId: null };
+          } else if (typeof args.projectId === "string") {
+            const cleanId = validation(args.projectId, "所属空间标识", 64);
+            const proj = this.store.workspace.findProject(cleanId);
+            if (!proj) throw new Error("找不到目标空间。");
+            projectOpt = { projectId: proj.id };
+          }
+        }
+        const imported = this.store.skills.importDirectory(dirPath, args.replace === true, projectOpt);
         if ("conflict" in imported) return imported;
+        if (projectOpt) this.store.workspace.scrubLegacyProjectSkillId(imported.id);
         return this.store.skillSync.attachDetectedLocalProvenance(imported.id, dirPath).then((finalSkill) => {
           const saved = finalSkill ?? imported;
           this.syncAllAgentsForSkill(saved.id);
+          this.markWorkspaceSyncDirty();
           this.deviceCapabilities.invalidate();
           void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
@@ -3691,6 +3756,17 @@ export class AgentEngine {
           ? args.includeDirs.filter((item): item is "scripts" | "references" | "assets" | "examples" =>
               typeof item === "string" && allowedDirs.has(item as "scripts" | "references" | "assets" | "examples"))
           : undefined;
+        let projectId: string | null | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            projectId = null;
+          } else if (typeof args.projectId === "string") {
+            const cleanId = validation(args.projectId, "所属空间标识", 64);
+            const proj = this.store.workspace.findProject(cleanId);
+            if (!proj) throw new Error("找不到目标空间。");
+            projectId = proj.id;
+          }
+        }
         const created = this.store.skills.scaffold({
           id,
           name,
@@ -3698,9 +3774,12 @@ export class AgentEngine {
           instructions,
           includeDirs,
           replace: args.replace !== false,
+          ...(projectId !== undefined ? { projectId } : {}),
         });
         if (!("conflict" in created)) {
+          if (projectId !== undefined) this.store.workspace.scrubLegacyProjectSkillId(created.id);
           this.syncAllAgentsForSkill(created.id);
+          this.markWorkspaceSyncDirty();
           this.publish(this.snapshot());
         }
         return created;
@@ -3710,10 +3789,23 @@ export class AgentEngine {
         const description = validation(args.description, "技能简介", 1_024);
         const instructions = validation(args.instructions, "技能说明", 60_000);
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+        let projectOpt: { projectId?: string | null } | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            projectOpt = { projectId: null };
+          } else if (typeof args.projectId === "string") {
+            const cleanId = validation(args.projectId, "所属空间标识", 64);
+            const proj = this.store.workspace.findProject(cleanId);
+            if (!proj) throw new Error("找不到目标空间。");
+            projectOpt = { projectId: proj.id };
+          }
+        }
         const markdown = buildSkillMarkdown({ id, name, description, instructions });
-        const saved = this.store.skills.import(markdown, args.replace !== false);
+        const saved = this.store.skills.import(markdown, args.replace !== false, projectOpt);
         if (!("conflict" in saved)) {
+          if (projectOpt) this.store.workspace.scrubLegacyProjectSkillId(saved.id);
           this.syncAllAgentsForSkill(saved.id);
+          this.markWorkspaceSyncDirty();
           this.publish(this.snapshot());
         }
         return saved;
@@ -3740,6 +3832,7 @@ export class AgentEngine {
         if (typeof args.content !== "string") throw new Error("文件内容无效。");
         const updated = this.store.skills.writePackageFile(id, relativePath, args.content, args.executable === true);
         this.syncAllAgentsForSkill(id);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot());
         return updated;
       }
@@ -3748,6 +3841,7 @@ export class AgentEngine {
         const relativePath = validation(args.relativePath, "文件路径", 512);
         const updated = this.store.skills.deletePackageFile(id, relativePath);
         this.syncAllAgentsForSkill(id);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot());
         return updated;
       }
@@ -3759,6 +3853,7 @@ export class AgentEngine {
         const id = validation(args.id, "技能标识", 64);
         const removed = this.store.skills.remove(id);
         this.syncAllAgentsForSkill(id);
+        this.markWorkspaceSyncDirty();
         this.deviceCapabilities.invalidate();
         void this.deviceCapabilities.refresh().catch(() => {});
         this.publish(this.snapshot());
@@ -3781,6 +3876,17 @@ export class AgentEngine {
         const ref = validation(args.ref, "分支或标签", 128, true) || undefined;
         const subpath = validation(args.subpath, "子目录路径", 512, true) || undefined;
         const license = validation(args.license, "开源协议", 128, true) || undefined;
+        let explicitProjectId: string | null | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            explicitProjectId = null;
+          } else if (typeof args.projectId === "string") {
+            const cleanId = validation(args.projectId, "所属空间标识", 64);
+            const proj = this.store.workspace.findProject(cleanId);
+            if (!proj) throw new Error("找不到目标空间。");
+            explicitProjectId = proj.id;
+          }
+        }
         const source = args.source === "skillhub" || args.source === "git" || args.source === "local"
           ? args.source
           : (ref === "skillhub" ? "skillhub" : "auto");
@@ -3793,8 +3899,15 @@ export class AgentEngine {
           license,
         }).then((imported) => {
           if (!("conflict" in imported)) {
-            this.syncAllAgentsForSkill(imported.id);
+            let finalSkill = imported;
+            if (explicitProjectId !== undefined) {
+              finalSkill = this.store.skills.setProject(imported.id, explicitProjectId);
+              this.store.workspace.scrubLegacyProjectSkillId(imported.id);
+            }
+            this.syncAllAgentsForSkill(finalSkill.id);
+            this.markWorkspaceSyncDirty();
             this.publish(this.snapshot());
+            return finalSkill;
           }
           return imported;
         });
@@ -5093,6 +5206,9 @@ export class AgentEngine {
         const projectId = validation(args.projectId ?? args.id, "项目标识", 64);
         this.cancelProjectWikiCurationForProject(projectId);
         const res = this.store.workspace.deleteProject(projectId);
+        if (res.unlinkedSkills > 0) {
+          this.syncAllAgentsForSkill();
+        }
         recordSyncTombstone(this.store, "project", projectId);
         this.markWorkspaceSyncDirty();
         this.store.removeProjectWikiFts(projectId);
@@ -5550,6 +5666,7 @@ export class AgentEngine {
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands,
+          activeAsyncSubagents,
           legacyMigratableChannelIds,
           legacyChatCount: legacyMigratableChannelIds.length,
         };
@@ -20622,7 +20739,13 @@ export class AgentEngine {
           ));
         }
         const allEnabledStoreSkills = owner
-          ? this.store.skills.list().filter((skill) => skill.enabled && !legacy.hidden.has(skill.id))
+          ? this.store.skills
+            .list()
+            .filter((skill) => (
+              skill.enabled
+              && !legacy.hidden.has(skill.id)
+              && (!skill.projectId || (Boolean(activeTaskProject?.id) && skill.projectId === activeTaskProject!.id))
+            ))
           : [];
         const explicitSkillCandidates = [
           ...syncedSkills,
@@ -26118,6 +26241,9 @@ export class AgentEngine {
     for (const runId of [...this.deferredMatterAsyncWakeups.keys()]) {
       this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
     }
+    // Persist interrupted terminal status for any running async subagents before flipping
+    // `this.closed = true`, so restarted sessions never show zombie ticking subagent rows.
+    this.asyncSubagents.close();
     this.closed = true;
     this.spacePeerQueue.stop();
     this.spacePeerExecutor.emergencyStop({ disableRemoteExec: false });
@@ -26132,7 +26258,6 @@ export class AgentEngine {
     this.asyncCommands.close({
       preserveRunning: opts?.preserveAsyncCommands === true || this.plannedRestartPrepared,
     });
-    this.asyncSubagents.close();
     for (const controller of this.quickRunControllers.values()) {
       controller.abort();
     }

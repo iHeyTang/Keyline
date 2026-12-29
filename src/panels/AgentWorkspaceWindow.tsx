@@ -252,6 +252,7 @@ import {
   chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
   reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveActiveAsyncSubagents,
   reconcileEffectiveActiveWakeupWatches,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
@@ -259,6 +260,7 @@ import {
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveAsyncSubagentDock } from "./ActiveAsyncSubagentDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   deviceDisplayName,
@@ -272,6 +274,7 @@ import {
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { AsyncSubagentInspectSnapshot } from "../shared/async-subagent-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } from "./browser-links";
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
@@ -318,7 +321,11 @@ import {
   resolveExternalChannelPreviewText,
   type ExternalPlatformFilter,
 } from "./external-messages-model";
-import { ExternalMessagesReaderBar, type ExternalReaderInputMode } from "./ExternalMessagesReaderBar";
+import {
+  ExternalMessagesReaderBar,
+  type ExternalLocalComposerOverrides,
+  type ExternalReaderInputMode,
+} from "./ExternalMessagesReaderBar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
@@ -535,6 +542,8 @@ export function AgentWorkspaceWindow({
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
+  const [projectSkillsActive, setProjectSkillsActive] = useState(false);
+  const [spaceSkillCountByProject, setSpaceSkillCountByProject] = useState<Record<string, number>>({});
   const [companionToolRequest, setCompanionToolRequest] = useState<MatterCompanionToolRequest | null>(null);
   const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
@@ -2360,6 +2369,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -2396,6 +2406,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -3504,6 +3515,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(created.task.id);
@@ -3533,6 +3545,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(taskId);
@@ -3597,6 +3610,7 @@ export function AgentWorkspaceWindow({
     setXrayMatterId(rootTaskId);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterFile(opts?.documentId || opts?.artifactId
       ? { matterId: rootTaskId, documentId: opts.documentId, artifactId: opts.artifactId }
@@ -4280,11 +4294,14 @@ export function AgentWorkspaceWindow({
           }
         }
         if (sectionRef.current === "tasks") {
+          setTaskProjectFilter(internal.projectId);
           setWikiRevealRequest({
             projectId: internal.projectId,
             relativePath: internal.relativePath,
             nonce: Date.now(),
           });
+          setProjectShortcutsActive(false);
+          setProjectSkillsActive(false);
           setProjectWikiActive(true);
           return;
         }
@@ -4301,7 +4318,7 @@ export function AgentWorkspaceWindow({
 
   const openProjectNavRef = useRef<(
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
@@ -4763,6 +4780,24 @@ export function AgentWorkspaceWindow({
     return workspaceRpc<AsyncCommandInspectSnapshot | null>("async_command_status", {
       jobId,
       tailChars: 4_000,
+    });
+  }, []);
+
+  const handleCancelAsyncSubagent = useCallback(async (jobId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("async_subagent_cancel", { jobId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleFetchAsyncSubagentStatus = useCallback(async (jobId: string) => {
+    return workspaceRpc<AsyncSubagentInspectSnapshot | null>("async_subagent_status", {
+      jobId,
     });
   }, []);
 
@@ -5242,6 +5277,7 @@ export function AgentWorkspaceWindow({
       setTaskAgentFilter("all");
       setProjectWikiActive(false);
       setProjectShortcutsActive(false);
+      setProjectSkillsActive(false);
       if (created?.task?.id) {
         setSelectedTaskId(created.task.id);
         setXrayMatterId(created.task.id);
@@ -5289,6 +5325,7 @@ export function AgentWorkspaceWindow({
             setTaskAgentFilter("all");
             setProjectWikiActive(false);
             setProjectShortcutsActive(false);
+            setProjectSkillsActive(false);
             if (created?.task?.id) {
               setSelectedTaskId(created.task.id);
               setXrayMatterId(created.task.id);
@@ -5314,6 +5351,7 @@ export function AgentWorkspaceWindow({
         setTaskAgentFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         if (assignedExistingMatter && assignMatterId) {
           setSelectedTaskId(assignMatterId);
           setXrayMatterId(assignMatterId);
@@ -5413,6 +5451,7 @@ export function AgentWorkspaceWindow({
         setTaskProjectFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         setWikiRevealRequest(null);
       }
       await loadBundle();
@@ -6641,6 +6680,20 @@ export function AgentWorkspaceWindow({
       : []),
     [currentChannel, effectiveActiveAsyncCommands],
   );
+  const effectiveActiveAsyncSubagents = useMemo(
+    () => reconcileEffectiveActiveAsyncSubagents({
+      bundleSubagents: bundle?.activeAsyncSubagents,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotSubagents: bundle?.snapshot.activeAsyncSubagents,
+    }),
+    [bundle?.activeAsyncSubagents, bundle?.snapshot.activeAsyncSubagents, bundle?.snapshot.channelId, currentChannel?.id],
+  );
+  const currentChannelDirectAsyncSubagents = useMemo(
+    () => (currentChannel
+      ? effectiveActiveAsyncSubagents.filter((s) => !s.rootTaskId && s.channelId === currentChannel.id)
+      : []),
+    [currentChannel, effectiveActiveAsyncSubagents],
+  );
   const effectiveActiveWakeupWatches = useMemo(
     () => reconcileEffectiveActiveWakeupWatches({
       bundleWatches: bundle?.activeWakeupWatches,
@@ -6668,9 +6721,10 @@ export function AgentWorkspaceWindow({
     () => summarizePartnersNavActivity({
       liveRuns: effectiveLiveRuns,
       activeAsyncCommands: effectiveActiveAsyncCommands,
+      activeAsyncSubagents: effectiveActiveAsyncSubagents,
       pendingChatApprovalCount: totalPendingChatApprovals,
     }),
-    [effectiveActiveAsyncCommands, effectiveLiveRuns, locale, totalPendingChatApprovals],
+    [effectiveActiveAsyncCommands, effectiveActiveAsyncSubagents, effectiveLiveRuns, locale, totalPendingChatApprovals],
   );
   const effectiveActiveRunCounts = useMemo(() => {
     const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
@@ -7077,14 +7131,40 @@ export function AgentWorkspaceWindow({
     ],
   );
 
+  const syncSpaceSkillCounts = useCallback((rows: readonly { source?: string; projectId?: string | null }[]) => {
+    const counts: Record<string, number> = {};
+    for (const s of rows) {
+      if (s && s.source === "custom" && typeof s.projectId === "string" && s.projectId.trim()) {
+        const pid = s.projectId.trim();
+        counts[pid] = (counts[pid] ?? 0) + 1;
+      }
+    }
+    setSpaceSkillCountByProject(counts);
+  }, []);
+
+  useEffect(() => {
+    if (section !== "tasks" || taskProjectFilter === "all" || taskProjectFilter === "unassigned") return;
+    let cancelled = false;
+    void invoke<Array<{ source?: string; projectId?: string | null }>>("agent_workspace_rpc", {
+      method: "skills_list",
+      args: { projectId: taskProjectFilter },
+    })
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) syncSpaceSkillCounts(rows);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [section, taskProjectFilter, syncSpaceSkillCounts]);
+
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
     setProjectWikiActive(Boolean(opts?.openWiki));
     setProjectShortcutsActive(Boolean(opts?.openShortcuts));
+    setProjectSkillsActive(Boolean(opts?.openSkills));
     if (opts?.wikiPath) {
       setWikiRevealRequest({
         projectId,
@@ -7403,6 +7483,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     if (section !== "tasks") {
       if (tasksNavBadge.total > 0) {
         setXrayMatterId(null);
@@ -7614,6 +7695,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
     setTasksRailRevealSeq((n) => n + 1);
@@ -7926,6 +8008,8 @@ export function AgentWorkspaceWindow({
         onStopTurn={handleStopMatterTurn}
         onCancelAsyncCommand={handleCancelAsyncCommand}
         onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
+        onCancelAsyncSubagent={handleCancelAsyncSubagent}
+        onFetchAsyncSubagentStatus={handleFetchAsyncSubagentStatus}
         onCancelWakeupWatch={handleCancelWakeupWatch}
         onCheckWakeupWatchNow={handleCheckWakeupWatchNow}
         onTriggerWakeupWatchNow={handleTriggerWakeupWatchNow}
@@ -8905,6 +8989,10 @@ export function AgentWorkspaceWindow({
             onShowWikiChange={(show) => setProjectWikiActive(show)}
             showShortcuts={projectShortcutsActive}
             onShowShortcutsChange={setProjectShortcutsActive}
+            showSpaceSkills={projectSkillsActive}
+            onShowSpaceSkillsChange={setProjectSkillsActive}
+            spaceSkillCountByProject={spaceSkillCountByProject}
+            onSkillsCatalogChanged={syncSpaceSkillCounts}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
             onOpenLink={openExternalLink}
@@ -9008,6 +9096,8 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            projects={projects}
+            onOpenProjectSkills={(projectId) => openProjectNav(projectId, { openSkills: true })}
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             primaryPartner={chiefAgent ?? activeAgents[0] ?? null}
@@ -10110,6 +10200,7 @@ export function AgentWorkspaceWindow({
                       })}
                       {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
                         && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
+                        && !currentChannelDirectAsyncSubagents.some(s => s.wakeOnComplete)
                         && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
                           <ProactiveHelp key={lastSnapshotRun.id} draftKey={chatDraftPersistenceKey} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
                         )}
@@ -10195,8 +10286,11 @@ export function AgentWorkspaceWindow({
             </>
           );
 
-          const renderChatComposer = () => (
+          const renderChatComposer = (extOverrides?: ExternalLocalComposerOverrides) => (
             <IsolatedAgentComposer
+              className={extOverrides?.className}
+              statusBanner={extOverrides?.statusBanner}
+              onEscape={extOverrides?.onEscape}
               composer={composerRef}
               draftStore={chatDraftStore}
               workbenchContext={chatContext.menu}
@@ -10235,9 +10329,11 @@ export function AgentWorkspaceWindow({
                 ? tr("就这段{platform}记录在本地问 AI（不会发回{platform}）…", "Ask AI locally about this {platform} thread (won't post back to {platform})…", {
                     platform: currentExternalHeaderBadge.platformLabel,
                   })
-                : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
-                  ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
-                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
+                : !runningRun && currentChannelDirectAsyncSubagents.some((s) => s.wakeOnComplete)
+                  ? tr("跨引擎子代理运行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Sub-agent running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                  : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
+                    ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                    : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
               pending={sending}
               available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
               notice={embedded ? undefined : error || undefined}
@@ -10310,6 +10406,16 @@ export function AgentWorkspaceWindow({
                       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
                     }}
                     onOpenLink={openExternalLink}
+                  />
+                </div>
+              )}
+
+              {currentChannelDirectAsyncSubagents.length > 0 && (
+                <div className="pp-chat-async-dock-wrap">
+                  <ActiveAsyncSubagentDock
+                    subagents={currentChannelDirectAsyncSubagents}
+                    onCancelSubagent={(jobId) => handleCancelAsyncSubagent(jobId)}
+                    onFetchStatus={handleFetchAsyncSubagentStatus}
                   />
                 </div>
               )}
@@ -12005,6 +12111,7 @@ export function AgentWorkspaceWindow({
           externalChannelsByAgentId={externalChannelsByAgentId}
           liveRuns={effectiveLiveRuns}
           activeAsyncCommands={effectiveActiveAsyncCommands}
+          activeAsyncSubagents={effectiveActiveAsyncSubagents}
           activeRunCountByAgent={effectiveActiveRunCounts.byAgent}
           pendingApprovalsByChannel={pendingChatApprovalsByChannel}
           legacyChatCount={effectiveLegacyChatCount}

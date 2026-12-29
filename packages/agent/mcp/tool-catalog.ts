@@ -2751,6 +2751,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               additionalProperties: false,
             },
             files: { type: "object", additionalProperties: { type: "string" } },
+            projectId: {
+              type: ["string", "null"],
+              description: "Optional Space ownership (`projectId` or `spaceKey`) for a Space-internal skill; pass `null` to make it global; omit on update to preserve existing ownership.",
+            },
             replace: { type: "boolean" },
           },
           additionalProperties: false,
@@ -2763,12 +2767,16 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "skill_manage",
-          description: "Enable, disable, or remove a skill from Keyline's shared catalog (remove requires approval).",
+          description: "Enable, disable, move between Spaces / global (`set_project`), or remove a skill from Keyline's catalog (remove requires approval).",
           inputSchema: {
             type: "object",
             properties: {
               id: { type: "string" },
-              action: { type: "string", enum: ["enable", "disable", "remove"] },
+              action: { type: "string", enum: ["enable", "disable", "set_project", "remove"] },
+              projectId: {
+                type: ["string", "null"],
+                description: "For `action=\"set_project\"`: target Space `projectId` or `spaceKey`, or `null` to move back to global skills.",
+              },
             },
             required: ["id", "action"],
             additionalProperties: false,

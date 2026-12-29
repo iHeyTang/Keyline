@@ -39,6 +39,8 @@ export interface SkillPackageInfo {
   requires?: SkillRequires;
   warnings?: string[];
   availability?: SkillAvailabilityResult;
+  projectId?: string | null;
+  spaceLocal?: boolean;
 }
 
 export function formatSkillFileSize(bytes: number): string {

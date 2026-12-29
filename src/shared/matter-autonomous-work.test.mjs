@@ -12,6 +12,7 @@ import {
   getAutonomousRecentRounds,
 } from "./matter-autonomous-work.ts";
 import { matterThreadRows } from "../panels/matter-thread-rows.ts";
+import { buildAsyncSubagentDockSummary } from "./async-subagent-presentation.ts";
 
 function makeMatter(overrides = {}) {
   const baseTask = {
@@ -1347,4 +1348,103 @@ test("promotes a single completed round waiting on an active async subagent into
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.match(headline.secondary ?? "", /等待 Codex 子代理：复核认证边界/);
+
+  // Guard MatterXrayView so collapsing a single-round waiting chain never drops the row.
+  const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  assert.match(xraySrc, /if \(isCollapsed && role !== "tail" && role !== "single"\) return null;/);
+  assert.match(xraySrc, /<ActiveAsyncSubagentDock\b/);
+});
+
+test("buildAsyncSubagentDockSummary formats single and multi-subagent outer dock headlines cleanly", () => {
+  const one = buildAsyncSubagentDockSummary([
+    {
+      jobId: "sub_1",
+      engine: "codex",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "审核鉴权改动",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 2_000,
+      timeoutSec: 300,
+      stepCount: 6,
+      wakeOnComplete: true,
+    },
+  ]);
+  assert.match(one.headline, /Codex 子代理运行中 · 审核鉴权改动/);
+  assert.equal(one.wakeBadge, "完成后自动续跑");
+  assert.equal(one.totalSteps, 6);
+  assert.equal(one.oldestStartedAt, 2_000);
+
+  const two = buildAsyncSubagentDockSummary([
+    {
+      jobId: "sub_1",
+      engine: "codex",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "任务一",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 5_000,
+      timeoutSec: 300,
+      stepCount: 3,
+      wakeOnComplete: true,
+    },
+    {
+      jobId: "sub_2",
+      engine: "claude-code",
+      providerId: "rt:claude",
+      providerName: "Claude Code",
+      title: "任务二",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 1_500,
+      timeoutSec: 300,
+      stepCount: 4,
+      wakeOnComplete: true,
+    },
+  ]);
+  assert.match(two.headline, /跨引擎子代理运行中（2 项）· Codex \/ Claude Code/);
+  assert.equal(two.totalSteps, 7);
+  assert.equal(two.oldestStartedAt, 1_500);
+});
+
+test("async dock drawer enforces bounded vertical scrolling so multiple expanded subagents never collapse message panes", () => {
+  const workbenchCss = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
+  const sideChatCss = readFileSync(new URL("../panels/styles/task-side-chat.css", import.meta.url), "utf8");
+  const sideChatTsx = readFileSync(new URL("../panels/TaskSideChatExtension.tsx", import.meta.url), "utf8");
+
+  const drawerMatch = workbenchCss.match(/\.pp-async-cmd-drawer\s*\{([^}]*)\}/);
+  assert.ok(drawerMatch, ".pp-async-cmd-drawer rule must exist");
+  assert.match(drawerMatch[1], /box-sizing:\s*border-box\b/);
+  assert.match(drawerMatch[1], /max-height:\s*min\(360px,\s*38vh\)/);
+  assert.match(drawerMatch[1], /overflow-y:\s*auto\b/);
+  assert.match(drawerMatch[1], /overscroll-behavior:\s*contain\b/);
+
+  const itemMatch = workbenchCss.match(/\.pp-async-cmd-item\s*\{([^}]*)\}/);
+  assert.ok(itemMatch, ".pp-async-cmd-item rule must exist");
+  assert.match(itemMatch[1], /flex:\s*none\b/);
+
+  const barMatch = workbenchCss.match(/\.pp-async-cmd-bar\s*\{([^}]*)\}/);
+  assert.ok(barMatch, ".pp-async-cmd-bar rule must exist");
+  assert.match(barMatch[1], /flex:\s*none\b/);
+
+  const sideChatStackMatch = sideChatCss.match(/\.pp-sidechat-pane\s+\.pp-sidechat-async-docks-stack\s*\{([^}]*)\}/);
+  assert.ok(sideChatStackMatch, "side chat must cap combined height of simultaneous async docks");
+  assert.match(sideChatStackMatch[1], /max-height:\s*min\(400px,\s*44vh\)/);
+  assert.match(sideChatStackMatch[1], /overflow-y:\s*auto\b/);
+  assert.match(sideChatTsx, /className="pp-sidechat-async-docks-stack"/);
+
+  const sideChatDrawerMatch = sideChatCss.match(/\.pp-sidechat-pane\s+\.pp-async-cmd-drawer\s*\{([^}]*)\}/);
+  assert.ok(sideChatDrawerMatch, "side chat must apply a tighter vertical cap to .pp-async-cmd-drawer");
+  assert.match(sideChatDrawerMatch[1], /max-height:\s*min\(320px,\s*34vh\)/);
 });

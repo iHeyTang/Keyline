@@ -380,6 +380,7 @@ export interface McpBridgeCallbacks {
   editTrigger?: <T extends import("../trigger-evidence.ts").TriggerRule>(kind:"watcher"|"signal_flow",id:string|undefined,save:()=>T)=>T;
   updateSchedule?: (id: string, input: TaskScheduleInput) => TaskSchedule;
   onMatterChanged?: (channelId: string) => void;
+  onWorkspaceSyncDirty?: () => void;
   onMatterDocumentWritten?: (doc: MatterDocument, meta: { agentId: string; runId?: string; taskId?: string }) => void;
   onProjectWikiWritten?: (params: {
     projectId: string;

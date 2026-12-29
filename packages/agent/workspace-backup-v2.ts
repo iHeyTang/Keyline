@@ -54,7 +54,7 @@ import type {
   ToolRegistryRecord,
 } from "./protocol.ts";
 import { DEFAULT_AGENT_ID, normalizeReasoningEffort } from "./protocol.ts";
-import { validateCrossPlatformSkillRelPath } from "./skills.ts";
+import { buildSkillMarkdown, validateCrossPlatformSkillRelPath } from "./skills.ts";
 
 export function buildSyncedAgentRuntimeOverride(
   remote: {
@@ -259,6 +259,8 @@ interface BackupV2WorkspacePayload {
     description: string;
     instructions: string;
     enabled: boolean;
+    projectId?: string;
+    spaceKey?: string;
     hasPackageFiles: boolean;
     upstream?: {
       kind: "github" | "git" | "skillhub";
@@ -756,10 +758,15 @@ export async function collectWorkspaceBackupV2Entries(
   counts.memories = memories.length;
 
   // 5. Non-builtin Skills + multi-file skill packages
+  // Only export skills that are Global or owned by an active (exported) Space so we never emit
+  // unresolvable `spaceKey` references for archived Spaces omitted from `workspace.projects`.
+  const exportedProjectSpaceKeyById = new Map(
+    allProjects.map((p) => [p.id, p.spaceKey?.trim().toLowerCase() || undefined] as const),
+  );
   const upstreamMap = store.skills.listUpstreamSources();
   const skills = store.skills
     .list()
-    .filter((s) => s.source !== "builtin")
+    .filter((s) => s.source !== "builtin" && (!s.projectId || exportedProjectSpaceKeyById.has(s.projectId)))
     .map((s) => {
       const skillDir = store.skills.skillDirPath(s.id);
       let hasPackageFiles = false;
@@ -771,12 +778,15 @@ export async function collectWorkspaceBackupV2Entries(
         hasPackageFiles = added.count > 0;
       }
       const up = upstreamMap.get(s.id);
+      const ownerSpaceKey = s.projectId ? exportedProjectSpaceKeyById.get(s.projectId) : undefined;
       return {
         id: s.id,
         name: s.name,
         description: s.description,
         instructions: s.instructions,
         enabled: s.enabled,
+        ...(s.projectId ? { projectId: s.projectId } : {}),
+        ...(ownerSpaceKey ? { spaceKey: ownerSpaceKey } : {}),
         hasPackageFiles,
         ...(up
           ? {
@@ -1598,27 +1608,70 @@ async function restoreParsedWorkspaceBackupV2(
 
   // 2. Skills (including multi-file skill directories)
   const existingSkills = new Map(store.skills.list().map((s) => [s.id, s]));
+  const localProjectsAtStart = store.workspace.listProjects(true);
+  const localProjectSpaceKeyById = new Map(
+    localProjectsAtStart.map((p) => [p.id, p.spaceKey?.trim().toLowerCase() || undefined] as const),
+  );
+  const availableSpaceKeys = new Set<string>();
+  const availableProjectIds = new Set<string>();
+  for (const p of localProjectsAtStart) {
+    availableProjectIds.add(p.id);
+    const key = p.spaceKey?.trim().toLowerCase();
+    if (key) availableSpaceKeys.add(key);
+  }
+  for (const p of workspace.projects ?? []) {
+    if (p.id) availableProjectIds.add(p.id);
+    const key = typeof p.spaceKey === "string" && p.spaceKey.trim() ? p.spaceKey.trim().toLowerCase() : "";
+    if (key) availableSpaceKeys.add(key);
+  }
+  const pendingSkillProjectBindings: Array<{
+    skillId: string;
+    logicalKey: string;
+    existedBefore: boolean;
+    remoteProjectId?: string;
+    remoteSpaceKey?: string;
+  }> = [];
   for (const sk of workspace.skills ?? []) {
     const exists = existingSkills.get(sk.id);
     const prefix = `skills/${sk.id}/`;
     const remotePkgHashes = collectRemotePrefixFileHashes(prefix);
+    const remoteSpaceKey = typeof sk.spaceKey === "string" && sk.spaceKey.trim()
+      ? sk.spaceKey.trim().toLowerCase()
+      : undefined;
+    const remoteProjectId = typeof sk.projectId === "string" && sk.projectId.trim()
+      ? sk.projectId.trim()
+      : undefined;
+    const isRemotelySpaceOwned = Boolean(remoteSpaceKey || remoteProjectId);
+    // Never silently promote an unresolvable Space-owned skill to Global or poison 3-way sync baselines.
+    if (isRemotelySpaceOwned) {
+      const spaceKeyResolvable = Boolean(remoteSpaceKey && availableSpaceKeys.has(remoteSpaceKey));
+      const projIdResolvable = Boolean(!remoteSpaceKey && remoteProjectId && availableProjectIds.has(remoteProjectId));
+      if (!spaceKeyResolvable && !projIdResolvable) {
+        warnings.push(`跳过空间技能「${sk.name || sk.id}」：所属空间（${remoteSpaceKey || remoteProjectId}）在当前设备与同步清单中均不存在。`);
+        skipped += 1;
+        continue;
+      }
+    }
     const remoteSkillProj = canonicalSkillProjection({
       id: sk.id,
       name: sk.name,
       description: sk.description,
       instructions: sk.instructions,
       enabled: sk.enabled,
+      ...(remoteSpaceKey ? { spaceKey: remoteSpaceKey } : {}),
       packageFileHashes: remotePkgHashes,
     });
     const skillLogicalKey = logicalKeyForSkill(sk.id);
     if (exists) {
       const localSkillDir = store.skills.skillsDir ? join(store.skills.skillsDir, exists.id) : "";
+      const localSpaceKey = exists.projectId ? localProjectSpaceKeyById.get(exists.projectId) : undefined;
       const localSkillProj = canonicalSkillProjection({
         id: exists.id,
         name: exists.name,
         description: exists.description,
         instructions: exists.instructions,
         enabled: exists.enabled,
+        ...(localSpaceKey ? { spaceKey: localSpaceKey } : {}),
         packageFileHashes: collectLocalDirFileHashes(localSkillDir),
       });
       const action = decideThreeWayForMatch({
@@ -1656,7 +1709,12 @@ async function restoreParsedWorkspaceBackupV2(
         }
         store.skills.reloadFromDisk();
       } else {
-        const md = `---\nname: ${sk.name}\ndescription: ${sk.description}\n---\n\n${sk.instructions}\n`;
+        const md = buildSkillMarkdown({
+          id: sk.id,
+          name: sk.name,
+          description: sk.description,
+          instructions: sk.instructions,
+        });
         store.skills.import(md, Boolean(exists));
       }
       if (sk.upstream) {
@@ -1676,6 +1734,13 @@ async function restoreParsedWorkspaceBackupV2(
       try {
         store.skills.setEnabled(sk.id, sk.enabled);
       } catch { /* ignore */ }
+      pendingSkillProjectBindings.push({
+        skillId: sk.id,
+        logicalKey: skillLogicalKey,
+        existedBefore: Boolean(exists),
+        ...(remoteProjectId ? { remoteProjectId } : {}),
+        ...(remoteSpaceKey ? { remoteSpaceKey } : {}),
+      });
       if (!exists) recordBaselineForNew(skillLogicalKey, remoteSkillProj);
       if (exists) updated.skills += 1;
       else restored.skills += 1;
@@ -2134,6 +2199,50 @@ async function restoreParsedWorkspaceBackupV2(
           });
         }
       } catch { /* ignore */ }
+    }
+  }
+
+  // 5b. Bind Space-owned skills after projects have been restored (resolve by cross-device spaceKey first, fallback projectIdMap)
+  if (pendingSkillProjectBindings.length > 0) {
+    const refreshedProjects = store.workspace.listProjects(true);
+    const projectBySpaceKey = new Map<string, TaskProject>();
+    for (const p of refreshedProjects) {
+      const key = p.spaceKey?.trim().toLowerCase();
+      if (key && !projectBySpaceKey.has(key)) {
+        projectBySpaceKey.set(key, p);
+      }
+    }
+    for (const binding of pendingSkillProjectBindings) {
+      try {
+        const isRemotelySpaceOwned = Boolean(binding.remoteSpaceKey || binding.remoteProjectId);
+        let targetProjectId: string | null = null;
+        if (binding.remoteSpaceKey) {
+          targetProjectId = projectBySpaceKey.get(binding.remoteSpaceKey)?.id ?? null;
+        }
+        if (!targetProjectId && binding.remoteProjectId) {
+          const mapped = projectIdMap.get(binding.remoteProjectId);
+          if (mapped && store.workspace.findProject(mapped)) {
+            targetProjectId = mapped;
+          } else if (store.workspace.findProject(binding.remoteProjectId)) {
+            targetProjectId = binding.remoteProjectId;
+          }
+        }
+        if (isRemotelySpaceOwned && !targetProjectId) {
+          // Target Space failed/skipped restore in Step 5: never leak into Global or advance baseline.
+          if (threeWay) {
+            delete threeWay.baselines[binding.logicalKey];
+            threeWay.convergedLogicalKeys.delete(binding.logicalKey);
+          }
+          if (!binding.existedBefore) {
+            try { store.skills.remove(binding.skillId); } catch { /* ignore */ }
+          }
+          warnings.push(`空间技能「${binding.skillId}」的目标空间未完成恢复，已取消提升为全局技能。`);
+          continue;
+        }
+        store.skills.setProject(binding.skillId, targetProjectId);
+        // Unconditionally scrub stale legacy `task_projects.skill_ids_json` (including when moving back to Global!)
+        store.workspace.scrubLegacyProjectSkillId(binding.skillId);
+      } catch { /* non-fatal skill project binding */ }
     }
   }
 
