@@ -122,8 +122,7 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   assert.equal(created.task.runtimeModel, "gemini-2.5-pro");
   assert.equal(created.task.reasoningEffort, "high");
 
-  // Complete root turn: primary model is now locked for routine switching,
-  // while explicit recoveryOverride allows switching via the anomaly recovery card.
+  // Complete root turn, then verify matter_set_runtime switches Matter + queued follow-ups mid-conversation
   const rootRun = store.begin({
     requestId: "run-root-gemini",
     text: created.task.text,
@@ -132,43 +131,17 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   }, created.task.text, created.task.id);
   store.finish(rootRun.id, "completed");
 
-  assert.throws(
-    () => engine.handle("matter_set_runtime", {
-      taskId: created.task.id,
-      runtimeProviderId: codex.id,
-      runtimeModel: "gpt-5.4-mini",
-      reasoningEffort: "medium",
-    }),
-    /主对话已锁定/,
-  );
-
-  // Spoofed recoveryOverride on a healthy completed task is rejected; only abnormal state allows recovery switch
-  assert.throws(
-    () => engine.handle("matter_set_runtime", {
-      taskId: created.task.id,
-      runtimeProviderId: codex.id,
-      runtimeModel: "gpt-5.4-mini",
-      reasoningEffort: "medium",
-      recoveryOverride: true,
-    }),
-    /主对话已锁定/,
-  );
-
-  // Explicit recoveryOverride switches Matter + queued follow-ups once in abnormal recovery state
-  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
   const switched = engine.handle("matter_set_runtime", {
     taskId: created.task.id,
     runtimeProviderId: codex.id,
     runtimeModel: "gpt-5.4-mini",
     reasoningEffort: "medium",
-    recoveryOverride: true,
   });
-  store.db.prepare("UPDATE background_tasks SET status = 'completed' WHERE id = ?").run(created.task.id);
   assert.equal(switched.task.runtimeProviderId, codex.id);
   assert.equal(switched.task.runtimeModel, "gpt-5.4-mini");
   assert.equal(switched.task.reasoningEffort, "medium");
 
-  // Follow-up inherits the Matter runtime automatically
+  // Follow-up inherits the switched Matter runtime automatically
   engine.handle("matter_instruct", {
     taskId: created.task.id,
     instruction: "现在按方案写代码",
@@ -179,39 +152,26 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   assert.equal(f1?.runtimeModel, "gpt-5.4-mini");
   assert.equal(f1?.reasoningEffort, "medium");
 
-  // Routine matter_instruct attempting to switch runtime without recoveryOverride is rejected
-  assert.throws(
-    () => engine.handle("matter_instruct", {
-      taskId: created.task.id,
-      instruction: "改用 Claude 深度审校",
-      deliveryMode: "queue",
-      runtimeProviderId: claude.id,
-      runtimeModel: "claude-opus-4-6",
-      reasoningEffort: "high",
-    }),
-    /主对话已锁定/,
-  );
+  // Inline override via matter_instruct switches root & queued follow-up together for subsequent turns
+  engine.handle("matter_instruct", {
+    taskId: created.task.id,
+    instruction: "改用 Claude 深度审校",
+    deliveryMode: "queue",
+    runtimeProviderId: claude.id,
+    runtimeModel: "claude-opus-4-6",
+    reasoningEffort: "high",
+  });
+  const updatedRoot = store.background.task(created.task.id);
+  assert.equal(updatedRoot.runtimeProviderId, claude.id);
+  assert.equal(updatedRoot.runtimeModel, "claude-opus-4-6");
+  assert.equal(updatedRoot.reasoningEffort, "high");
 
-  // Spoofed recoveryOverride on a healthy completed task is still rejected
-  assert.throws(
-    () => engine.handle("matter_set_runtime", {
-      taskId: created.task.id,
-      runtimeProviderId: null,
-      runtimeModel: null,
-      reasoningEffort: null,
-      recoveryOverride: true,
-    }),
-    /主对话已锁定/,
-  );
-
-  // Only when the task enters an abnormal state (failed/interrupted/stopped) does recoveryOverride clear/switch runtime
-  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
+  // Resetting Matter runtime back to null clears explicit override (falls back to Space default)
   const reset = engine.handle("matter_set_runtime", {
     taskId: created.task.id,
     runtimeProviderId: null,
     runtimeModel: null,
     reasoningEffort: null,
-    recoveryOverride: true,
   });
   assert.equal(reset.task.runtimeProviderId, undefined);
   assert.equal(reset.task.runtimeModel, undefined);
@@ -575,33 +535,11 @@ test("Stage 1: matter_retry_with_runtime (re-answer), watcher and signal flow ru
   }, created.task.text, created.task.id);
   completeTaskForTest(store, created.task.id, rootRun, "Codex 原版回答：采用双删 + TTL。");
 
-  assert.throws(
-    () => engine.handle("matter_retry_with_runtime", {
-      taskId: created.task.id,
-      runtimeProviderId: claude.id,
-      runtimeModel: "claude-opus-4-6",
-    }),
-    /主对话已锁定/,
-  );
-
-  assert.throws(
-    () => engine.handle("matter_retry_with_runtime", {
-      taskId: created.task.id,
-      runtimeProviderId: claude.id,
-      runtimeModel: "claude-opus-4-6",
-      recoveryOverride: true,
-    }),
-    /主对话已锁定|未处于运行异常/,
-  );
-
-  // Simulate abnormal failure state so the recovery card can switch to backup model
-  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
   engine.handle("matter_retry_with_runtime", {
     taskId: created.task.id,
     runtimeProviderId: claude.id,
     runtimeModel: "claude-opus-4-6",
     reasoningEffort: "high",
-    recoveryOverride: true,
     sourceTurnText: "给出分布式缓存失效设计建议",
     sourceProviderId: codex.id,
     sourceModel: "gpt-5.4",
@@ -772,17 +710,17 @@ test("matter_xray engineSessions, clean-context followup, one-shot autoReturn, a
     "ext-agy-warm-01",
   );
 
-  // 3. Remote workspace allowlist permits recoveryOverride on matter_retry_with_runtime & matter_set_runtime
+  // 3. Remote workspace allowlist permits runtimeModel on matter_retry_with_runtime and omits deprecated oneShotRuntime
   const remoteRetry = remoteWorkspaceArgs("matter_retry_with_runtime", {
     taskId: matter.id,
     runtimeProviderId: astra.id,
-    recoveryOverride: true,
+    runtimeModel: "astra-1",
     ignoredField: "drop-me",
   });
   assert.deepEqual(remoteRetry, {
     taskId: matter.id,
     runtimeProviderId: astra.id,
-    recoveryOverride: true,
+    runtimeModel: "astra-1",
   });
 });
 

@@ -5433,14 +5433,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   font-weight: 620;
 }
 
-.m-action-item.is-readonly {
-  cursor: default;
-}
-
-.m-action-item.is-readonly:active {
-  background: var(--m-surface-subtle);
-}
-
 /* Native dialogs are in the top layer, outside the fixed page's geometry. */
 :is(.m-teams, .m-services) .keyline-modal {
   top: var(--m-vv-top, 0px);

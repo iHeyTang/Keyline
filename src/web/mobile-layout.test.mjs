@@ -885,13 +885,12 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
   assert.doesNotMatch(newTaskSrc, /总管家/);
 
-  // MobileMatterDetail decomposition + inert + independent verify initiation removed + primary model locked (abnormal recovery card still available)
+  // MobileMatterDetail decomposition + inert + independent verify initiation removed (historical read-only preserved) + runtime switching
   assert.doesNotMatch(detailSrc, /verifySheetOpen/);
   assert.doesNotMatch(detailSrc, /requestIndependentVerify/);
   assert.doesNotMatch(detailSrc, /MobileIndependentVerifySheet/);
-  assert.doesNotMatch(detailSrc, /setMatterRuntime/);
-  assert.match(detailSrc, /主模型（已锁定）/);
-  assert.match(detailSrc, /retryMatterWithProvider/);
+  assert.match(detailSrc, /setMatterRuntime/);
+  assert.match(detailSrc, /retryMatterWithRuntime/);
   assert.match(detailSrc, /handleReviewAction/);
   assert.match(detailSrc, /undoLearningReceipt/);
   assert.match(detailSrc, /MobileParallelCollabRow/);

@@ -4946,7 +4946,6 @@ export function AgentWorkspaceWindow({
       sourceTurnText?: string;
       sourceProviderId?: string;
       sourceModel?: string;
-      recoveryOverride?: boolean;
     },
   ) => {
     try {
@@ -4954,7 +4953,6 @@ export function AgentWorkspaceWindow({
         threadPage: {},
         taskId: rootTaskId,
         runtimeProviderId,
-        ...(opts?.recoveryOverride ? { recoveryOverride: true } : {}),
         ...(opts?.runtimeModel ? { runtimeModel: opts.runtimeModel } : {}),
         ...(opts?.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
         ...(opts?.sourceTurnText ? { sourceTurnText: opts.sourceTurnText } : {}),

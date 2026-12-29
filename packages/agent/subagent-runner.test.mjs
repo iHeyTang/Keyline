@@ -620,7 +620,7 @@ test("mcp-stdio-bridge.mjs forwards JSON-RPC over node:http without undici fetch
   }
 });
 
-test("Backend primary model lock rejects routine runtime switches while allowing explicit recoveryOverride", async () => {
+test("User manual model switch applies to subsequent turns without altering in-flight runs, while silent oneShotRuntime swap is rejected", async () => {
   const { AgentEngine } = await import("./engine.ts");
   const dir = mkdtempSync(join(tmpdir(), "keyline-lock-engine-"));
   const store = new AgentStore(dir);
@@ -647,78 +647,68 @@ test("Backend primary model lock rejects routine runtime switches while allowing
     const agent = store.workspace.listAgents()[0];
     const task = store.createBackgroundTask({
       requestId: "req-lock-1",
-      title: "主模型锁定测试任务",
+      title: "手动切模与静默切模边界测试",
       text: "实现功能 A",
       channelId: channel.id,
       assigneeAgentId: agent.id,
       taskKind: "matter",
       runtimeProviderId: pClaude.id,
     });
-    // Mark as already executed (completed) so primary model is locked
-    store.db.prepare("UPDATE background_tasks SET status = 'completed' WHERE id = ?").run(task.id);
+    // Create an already-running followup turn on Claude + a queued followup turn
+    const runningFollowup = store.createBackgroundTask({
+      requestId: "req-running-1",
+      title: "进行中的轮次",
+      text: "正在执行当前改动",
+      channelId: channel.id,
+      assigneeAgentId: agent.id,
+      taskKind: "followup",
+      rootTaskId: task.id,
+      parentTaskId: task.id,
+      runtimeProviderId: pClaude.id,
+    });
+    store.db.prepare("UPDATE background_tasks SET status = 'running' WHERE id = ?").run(runningFollowup.id);
 
-    // 1. Routine matter_set_runtime change is rejected
-    await assert.rejects(
-      async () => engine.handle("matter_set_runtime", {
-        taskId: task.id,
-        runtimeProviderId: pCodex.id,
-      }),
-      /主对话已锁定/,
-    );
+    const queuedFollowup = store.createBackgroundTask({
+      requestId: "req-queued-1",
+      title: "后续排队轮次",
+      text: "下一轮内容",
+      channelId: channel.id,
+      assigneeAgentId: agent.id,
+      taskKind: "followup",
+      rootTaskId: task.id,
+      parentTaskId: task.id,
+      runtimeProviderId: pClaude.id,
+    });
 
-    // 2. Routine matter_instruct with oneShotRuntime is rejected
+    // 1. User manual matter_set_runtime succeeds even while a turn is running:
+    //    applies to root + queued subsequent turns, leaving the already-running turn on Claude intact.
+    const switched = await engine.handle("matter_set_runtime", {
+      taskId: task.id,
+      runtimeProviderId: pCodex.id,
+    });
+    assert.equal(switched.task.runtimeProviderId, pCodex.id);
+    assert.equal(store.background.task(runningFollowup.id).runtimeProviderId, pClaude.id, "in-flight running turn must keep its original model");
+    assert.equal(store.background.task(queuedFollowup.id).runtimeProviderId, pCodex.id, "queued subsequent turn must adopt newly selected model");
+
+    // 2. Silent oneShotRuntime single-turn swap is still rejected
     await assert.rejects(
       async () => engine.handle("matter_instruct", {
         taskId: task.id,
         instruction: "帮我检查一下",
-        oneShotRuntime: { runtimeProviderId: pCodex.id },
+        oneShotRuntime: { runtimeProviderId: pClaude.id },
       }),
       /不支持静默单轮换模/,
     );
 
-    // 3. Routine matter_instruct changing runtimeProviderId is rejected
-    await assert.rejects(
-      async () => engine.handle("matter_instruct", {
-        taskId: task.id,
-        instruction: "帮我继续改",
-        runtimeProviderId: pCodex.id,
-      }),
-      /主对话已锁定/,
-    );
-
-    // 4. Normal completed task calling matter_retry_with_runtime (even with spoofed recoveryOverride) is rejected
-    await assert.rejects(
-      async () => engine.handle("matter_retry_with_runtime", {
-        taskId: task.id,
-        runtimeProviderId: pCodex.id,
-      }),
-      /主对话已锁定/,
-    );
-    await assert.rejects(
-      async () => engine.handle("matter_retry_with_runtime", {
-        taskId: task.id,
-        runtimeProviderId: pCodex.id,
-        recoveryOverride: true,
-      }),
-      /主对话已锁定|未处于运行异常/,
-    );
-    await assert.rejects(
-      async () => engine.handle("matter_set_runtime", {
-        taskId: task.id,
-        runtimeProviderId: pCodex.id,
-        recoveryOverride: true,
-      }),
-      /主对话已锁定/,
-    );
-
-    // 5. Explicit recoveryOverride succeeds once the task enters an abnormal state (failed/interrupted/stopped)
-    store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(task.id);
-    const recovered = await engine.handle("matter_set_runtime", {
+    // 3. Explicit user model switch on subsequent matter_instruct succeeds
+    await engine.handle("matter_instruct", {
       taskId: task.id,
-      runtimeProviderId: pCodex.id,
-      recoveryOverride: true,
+      instruction: "后续内容改回 Claude",
+      deliveryMode: "queue",
+      runtimeProviderId: pClaude.id,
     });
-    assert.equal(recovered.task.runtimeProviderId, pCodex.id);
+    assert.equal(store.background.task(task.id).runtimeProviderId, pClaude.id);
+    assert.equal(store.background.task(runningFollowup.id).runtimeProviderId, pClaude.id);
   } finally {
     await engine.close();
     store.close();

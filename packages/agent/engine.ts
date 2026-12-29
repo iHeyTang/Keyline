@@ -5852,7 +5852,6 @@ export class AgentEngine {
       }
       case "matter_set_runtime": {
         const taskId = validation(args.taskId, "任务标识", 64);
-        const recoveryOverride = args.recoveryOverride === true;
         const rawProvider = args.runtimeProviderId;
         let runtimeProviderId: string | null | undefined;
         if (rawProvider !== undefined) {
@@ -5881,19 +5880,6 @@ export class AgentEngine {
           reasoningEffort = rawEffort === null || rawEffort === ""
             ? null
             : parseOptionalReasoningEffort(rawEffort) ?? null;
-        }
-        if (runtimeProviderId !== undefined || runtimeModel !== undefined) {
-          const targetTask = this.store.background.task(taskId);
-          const rootId = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
-          const rootMatter = this.store.background.task(rootId);
-          const providerChanged = runtimeProviderId !== undefined && (runtimeProviderId ?? undefined) !== (rootMatter.runtimeProviderId ?? undefined);
-          const modelChanged = runtimeModel !== undefined && (runtimeModel ?? undefined) !== (rootMatter.runtimeModel ?? undefined);
-          if ((providerChanged || modelChanged) && this.isMatterPrimaryModelLocked(rootMatter)) {
-            const allowRecovery = recoveryOverride && this.isMatterInAbnormalRecovery(rootMatter, targetTask);
-            if (!allowRecovery) {
-              throw new Error("主对话已锁定当前模型，常规进行中不允许切换主模型；如需其他引擎协助请直接让主对话调用子任务，或仅在运行异常时通过恢复卡切换备用模型。");
-            }
-          }
         }
         const hasExplicitRuntime = Boolean(runtimeProviderId || runtimeModel || reasoningEffort);
         const clearedAll = runtimeProviderId === null && runtimeModel === null && reasoningEffort === null;
@@ -6710,7 +6696,6 @@ export class AgentEngine {
           : undefined;
         const contextMode = normalizeMatterContextMode(args.contextMode);
         const autoReturn = args.autoReturn === true;
-        const recoveryOverride = args.recoveryOverride === true;
         const rawOneShot = args.oneShotRuntime && typeof args.oneShotRuntime === "object" && !Array.isArray(args.oneShotRuntime)
           ? args.oneShotRuntime as Record<string, unknown>
           : undefined;
@@ -6718,7 +6703,7 @@ export class AgentEngine {
           ? rawOneShot.runtimeProviderId
           : (autoReturn ? args.runtimeProviderId : undefined);
         if (typeof rawOneShotProvider === "string" && rawOneShotProvider.trim()) {
-          throw new Error("主对话已锁定单模型，不支持静默单轮换模；如需其他引擎协助，请直接让主对话调用子任务处理。");
+          throw new Error("不支持静默单轮换模；如需在当前轮次借用其他引擎协助，请让主对话调用子任务，或在输入栏切换后续消息使用的模型。");
         }
 
         if (args.executionSafetyMode !== undefined) {
@@ -6750,17 +6735,6 @@ export class AgentEngine {
             : (args.reasoningEffort === null || args.reasoningEffort === ""
               ? null
               : parseOptionalReasoningEffort(args.reasoningEffort) ?? null);
-          const targetTask = this.store.background.task(matterTaskId);
-          const rootIdForLock = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
-          const rootMatter = this.store.background.task(rootIdForLock);
-          const providerChanged = nextProviderId !== undefined && (nextProviderId ?? undefined) !== (rootMatter.runtimeProviderId ?? undefined);
-          const modelChanged = nextModel !== undefined && (nextModel ?? undefined) !== (rootMatter.runtimeModel ?? undefined);
-          if ((providerChanged || modelChanged) && this.isMatterPrimaryModelLocked(rootMatter)) {
-            const allowRecovery = recoveryOverride && this.isMatterInAbnormalRecovery(rootMatter, targetTask);
-            if (!allowRecovery) {
-              throw new Error("主对话已锁定当前模型，常规追问不允许切换主模型；如需其他引擎协助请直接让主对话调用子任务处理。");
-            }
-          }
           const hasExplicitRuntime = Boolean(nextProviderId || nextModel || nextEffort);
           const clearedAll = nextProviderId === null && nextModel === null && nextEffort === null;
           this.store.setMatterRuntime(matterTaskId, {
@@ -7120,21 +7094,8 @@ export class AgentEngine {
           ? validation(args.sourceModel, "原模型标识", 160).trim()
           : undefined;
         const requestedReasoningEffort = parseOptionalReasoningEffort(args.reasoningEffort);
-        const recoveryOverride = args.recoveryOverride === true;
         if (!runtimeProviderId && !runtimeModel && !agentId) {
           throw new Error("请至少指定一个备选执行引擎、模型或伙伴。");
-        }
-        {
-          const targetTask = this.store.background.task(id);
-          const rootIdForRetry = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
-          const rootMatter = this.store.background.task(rootIdForRetry);
-          if (!this.isMatterInAbnormalRecovery(rootMatter, targetTask)) {
-            throw new Error(
-              recoveryOverride
-                ? "当前任务未处于运行异常或中断状态，主对话已锁定当前模型，不允许通过恢复入口切换主模型。"
-                : "主对话已锁定当前模型，仅在运行异常/额度受限时允许通过恢复卡显式切换备用模型。",
-            );
-          }
         }
         const created = this.orchestrator.retryMatterWithRuntime({
           rootTaskId: id,
@@ -12232,36 +12193,6 @@ export class AgentEngine {
     }
   }
 
-  private isMatterPrimaryModelLocked(rootMatter: BackgroundTask): boolean {
-    if (rootMatter.status !== "queued") return true;
-    if (rootMatter.result?.text?.trim()) return true;
-    try {
-      const xray = this.store.getMatterXray(rootMatter.id);
-      return Object.keys(xray.runsByTask ?? {}).length > 0;
-    } catch {
-      return false;
-    }
-  }
-
-  private isMatterInAbnormalRecovery(rootMatter: BackgroundTask, targetTask?: BackgroundTask): boolean {
-    const isAbnormalStatus = (status?: string) =>
-      status === "failed" || status === "interrupted" || status === "stopped";
-    if (isAbnormalStatus(targetTask?.status) || isAbnormalStatus(rootMatter.status)) {
-      return true;
-    }
-    try {
-      const xray = this.store.getMatterXray(rootMatter.id);
-      const runsList = Object.values(xray.runsByTask ?? {});
-      const latestRun = runsList.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0];
-      if (isAbnormalStatus(latestRun?.status)) return true;
-      const latestSubtask = [...(xray.subtasks ?? [])].sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0))[0];
-      if (isAbnormalStatus(latestSubtask?.status)) return true;
-    } catch {
-      // Ignore lookup failures and fall through to conservative false.
-    }
-    return false;
-  }
-
   private loadAuthorizedSubagentDocuments(grant: McpRunGrant, documentIds?: readonly string[]): MatterDocument[] {
     if (!documentIds?.length) return [];
     const docs: MatterDocument[] = [];
@@ -15386,11 +15317,19 @@ export class AgentEngine {
     }
 
     // deliveryMode === "steer" | "auto": try native in-turn steering (e.g. Codex turn/steer)
-    // ONLY when the active run belongs to the target partner and neither clean context nor
-    // a one-shot engine switch was requested.
+    // ONLY when the active run belongs to the target partner, matches the Matter's current
+    // selected runtime/model (so mid-run model switches take effect on subsequent turns rather
+    // than silently steering into the previous model), and clean context was not requested.
+    const desiredProviderId = matter.runtimeProviderId;
+    const desiredModel = matter.runtimeModel;
     const steerRun = (composer?.contextMode === "clean" || composer?.oneShotRuntime)
       ? undefined
-      : activeLeadRuns.find((run) => Boolean(run.steer) && run.agentId === targetAgentId);
+      : activeLeadRuns.find((run) => {
+          if (!run.steer || run.agentId !== targetAgentId) return false;
+          if (desiredProviderId && run.runtimeProviderId && run.runtimeProviderId !== desiredProviderId) return false;
+          if (desiredModel && run.runtimeModel && run.runtimeModel !== desiredModel) return false;
+          return true;
+        });
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
     const canSteerAttachments = safeAttachments.every((att) => {
       if (typeof att !== "object" || att === null || "artifactId" in att || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
@@ -21017,7 +20956,7 @@ export class AgentEngine {
             ? `【任务群聊介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，负责人：${rootOwnerName}）群聊中介入协助的伙伴，你的实时工作过程与完整回复都会直接呈现在任务对话流中。`
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           "1. 用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
-          "2. 主对话已锁定唯一主模型，会话与缓存全程连续不换模。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`，结果会直接返回到你当前轮次中继续处理或收口。",
+          "2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`，结果会直接返回到你当前轮次中继续处理或收口。",
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
           "4. 正式计划、核查报告和长明细用 matter_doc_write 保存，不重复导出同名附件。二进制或 ZIP 用 artifact_materialize 落盘读取。",
