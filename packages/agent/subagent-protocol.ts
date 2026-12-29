@@ -1,4 +1,5 @@
 import type { RunUsage } from "./protocol.ts";
+import type { SubagentModelTier } from "./subagent-tiers.ts";
 
 export const SUBAGENT_MAX_STEPS = 40;
 
@@ -20,6 +21,7 @@ export interface SubagentProgressPayload {
   providerName: string;
   providerPreset?: string;
   model?: string;
+  tier?: SubagentModelTier;
   title?: string;
   readOnly: boolean;
   status: "running" | "completed" | "failed";
@@ -84,6 +86,7 @@ export function parseSubagentProgressPayload(raw: string | undefined | null): Su
       providerName: parsed.providerName,
       ...(typeof parsed.providerPreset === "string" && parsed.providerPreset.trim() ? { providerPreset: parsed.providerPreset.trim() } : {}),
       ...(typeof parsed.model === "string" && parsed.model.trim() ? { model: parsed.model.trim() } : {}),
+      ...(parsed.tier === "light" || parsed.tier === "balanced" || parsed.tier === "heavy" ? { tier: parsed.tier } : {}),
       ...(typeof parsed.title === "string" && parsed.title.trim() ? { title: parsed.title.trim() } : {}),
       readOnly: parsed.readOnly !== false,
       status,
@@ -144,6 +147,7 @@ export function compactSubagentProgressPayload(
     providerName: payload.providerName,
     ...(payload.providerPreset ? { providerPreset: payload.providerPreset } : {}),
     ...(payload.model ? { model: payload.model } : {}),
+    ...(payload.tier ? { tier: payload.tier } : {}),
     ...(payload.title ? { title: payload.title } : {}),
     readOnly: payload.readOnly,
     status: payload.status,

@@ -25,6 +25,13 @@ import {
   type SubagentLiveStep,
   type SubagentProgressPayload,
 } from "./subagent-protocol.ts";
+import {
+  appendOutsideMarkdownFence,
+  normalizeSubagentTierArg,
+  parseSubagentModelArg,
+  redactSensitiveSubagentText,
+  type SubagentModelTier,
+} from "./subagent-tiers.ts";
 export {
   SUBAGENT_MAX_STEPS,
   extractCanonicalSubagentToolName,
@@ -33,6 +40,7 @@ export {
   type SubagentLiveStep,
   type SubagentProgressPayload,
 };
+export type { SubagentModelTier };
 
 export const RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC = 600;
 export const RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC = 900;
@@ -51,6 +59,7 @@ export interface RunEngineSubagentInput {
   engine: string;
   prompt: string;
   title?: string;
+  tier?: SubagentModelTier;
   model?: string;
   reasoningEffort?: ReasoningEffortLevel;
   readOnly?: boolean;
@@ -69,6 +78,7 @@ export interface RunEngineSubagentResult {
   providerId: string;
   providerName: string;
   model?: string;
+  tier?: SubagentModelTier;
   readOnly: boolean;
   durationMs: number;
   output: string;
@@ -86,6 +96,7 @@ export interface RunEngineSubagentAsyncResult {
   providerName: string;
   providerPreset?: string;
   model?: string;
+  tier?: SubagentModelTier;
   title?: string;
   readOnly: boolean;
   wakeOnComplete: boolean;
@@ -112,6 +123,7 @@ export function defaultSyncWaitSecForCaller(
 export interface PiSubagentInput {
   prompt: string;
   title?: string;
+  tier?: SubagentModelTier;
   model?: string;
   reasoningEffort?: ReasoningEffortLevel;
   readOnly?: boolean;
@@ -201,7 +213,12 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
   }
   const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
-  const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
+  const rawModel = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
+  const parsedModel = parseSubagentModelArg(rawModel);
+  const explicitTier = normalizeSubagentTierArg(args.tier);
+  // Prevent pure tier keywords ("light"/"balanced"/"heavy"/"fast"/"inherit") from being forwarded as literal CLI model IDs.
+  const model = parsedModel.explicitModel;
+  const tier = explicitTier ?? parsedModel.tier;
   const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
   const readOnly = args.readOnly === false ? false : true;
   const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim().slice(0, 512) : undefined;
@@ -213,12 +230,13 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     ? Math.max(SUBAGENT_MIN_SYNC_WAIT_SEC, Math.min(RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC, Math.floor(args.syncWaitSec)))
     : undefined;
   const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim()
-    ? boundText(args.wakeNote.trim(), 500)
+    ? boundText(redactSensitiveSubagentText(args.wakeNote.trim()), 500)
     : undefined;
   return {
     engine,
     prompt,
     ...(title ? { title } : {}),
+    ...(tier ? { tier } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     readOnly,
@@ -239,6 +257,7 @@ export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubag
   }
   const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
   const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
+  const tier = normalizeSubagentTierArg(args.tier);
   const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
   const readOnly = args.readOnly === false ? false : true;
   const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim().slice(0, 512) : undefined;
@@ -248,6 +267,7 @@ export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubag
   return {
     prompt,
     ...(title ? { title } : {}),
+    ...(tier ? { tier } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     readOnly,
@@ -371,6 +391,7 @@ export function resolveSubagentWorkingDirectory(grant: McpRunGrant, requestedCwd
 export function buildSubagentSystemPrompt(params: {
   readOnly: boolean;
   executionPath: "external_adapter" | "in_process_pi";
+  tier?: SubagentModelTier;
 }): string {
   const lines = [
     "你正在 Keyline 宿主的隔离执行上下文中完成主对话委派的单个自包含子任务。",
@@ -380,6 +401,11 @@ export function buildSubagentSystemPrompt(params: {
       : "【受限执行边界】本次执行允许在授权工作区内进行必要操作，涉及敏感或高风险动作将由宿主审批门禁把关；请严格限定在子任务目标范围内。",
     "【隔离约束】禁止嵌套发起新的跨引擎/内部子代理，禁止修改长期记忆或对外发送消息。",
   ];
+  if (params.tier === "light") {
+    lines.push("【轻装交付】严格提炼结论与精确文件/行号证据返回，禁止将大段原始日志或冗余全文原样回灌主对话。");
+  } else if (params.tier === "heavy") {
+    lines.push("【深度攻坚】聚焦根因验证、关键边界条件、潜在回归风险与可直接落地的裁决或修复方案。");
+  }
   if (params.executionPath === "in_process_pi") {
     lines.push("优先使用只读代码与文档检索工具快速定位事实，收集完关键证据后立即整理返回。");
   }
@@ -391,13 +417,13 @@ export function buildSubagentUserPrompt(params: {
   checkedPaths?: readonly CheckedSubagentPath[];
   documents?: readonly MatterDocument[];
 }): string {
-  const sections: string[] = [params.prompt.trim()];
+  let out = redactSensitiveSubagentText(params.prompt.trim());
   if (params.checkedPaths && params.checkedPaths.length > 0) {
     const pathLines = params.checkedPaths.map((item) => {
       const status = item.exists ? item.kind : "missing";
       return `- ${item.raw} -> ${item.resolved} (${status})`;
     });
-    sections.push(`## 重点关注路径\n${pathLines.join("\n")}`);
+    out = appendOutsideMarkdownFence(out, `## 重点关注路径\n${pathLines.join("\n")}`);
   }
   if (params.documents && params.documents.length > 0) {
     let remaining = SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES;
@@ -405,15 +431,15 @@ export function buildSubagentUserPrompt(params: {
     for (const doc of params.documents.slice(0, SUBAGENT_MAX_DOCUMENTS)) {
       if (remaining <= 0) break;
       const budget = Math.min(SUBAGENT_MAX_DOCUMENT_BYTES, remaining);
-      const excerpt = boundText(doc.content ?? "", budget);
+      const excerpt = redactSensitiveSubagentText(boundText(doc.content ?? "", budget));
       remaining -= Buffer.byteLength(excerpt, "utf8");
       docBlocks.push(`### ${doc.title} (${doc.id}, v${doc.currentRevision})\n${excerpt}`);
     }
     if (docBlocks.length > 0) {
-      sections.push(`## 附带任务文档\n${docBlocks.join("\n\n")}`);
+      out = appendOutsideMarkdownFence(out, `## 附带任务文档\n${docBlocks.join("\n\n")}`);
     }
   }
-  return sections.join("\n\n");
+  return out;
 }
 
 function compactEngineLabel(providerName: string, preset?: string): string {
@@ -438,6 +464,7 @@ export class SubagentProgressTracker {
   private readonly providerName: string;
   private readonly providerPreset?: string;
   private model?: string;
+  private readonly tier?: SubagentModelTier;
   private readonly title?: string;
   private readonly readOnly: boolean;
   private readonly startedAt: number;
@@ -463,6 +490,7 @@ export class SubagentProgressTracker {
     providerName: string;
     providerPreset?: string;
     model?: string;
+    tier?: SubagentModelTier;
     title?: string;
     readOnly: boolean;
     startedAt?: number;
@@ -475,6 +503,7 @@ export class SubagentProgressTracker {
     this.providerName = params.providerName;
     this.providerPreset = params.providerPreset;
     this.model = params.model;
+    this.tier = params.tier;
     this.title = params.title;
     this.readOnly = params.readOnly;
     this.startedAt = params.startedAt ?? Date.now();
@@ -534,6 +563,7 @@ export class SubagentProgressTracker {
       providerName: this.providerName,
       ...(this.providerPreset ? { providerPreset: this.providerPreset } : {}),
       ...(this.model ? { model: this.model } : {}),
+      ...(this.tier ? { tier: this.tier } : {}),
       ...(this.title ? { title: this.title } : {}),
       readOnly: this.readOnly,
       status: this.status,
@@ -740,6 +770,7 @@ export interface RunIsolatedSubagentDeps {
   targetProvider: RuntimeProviderRecord;
   resolvedAgent: AgentProfile;
   resolvedModel?: string;
+  resolvedTier?: SubagentModelTier;
   resolvedReasoningEffort?: ReasoningEffortLevel;
   effectiveSafetyMode: ExecutionSafetyMode;
   adapter: AgentRuntimeAdapter;
@@ -773,6 +804,7 @@ export async function runIsolatedEngineSubagent(
     targetProvider,
     resolvedAgent,
     resolvedModel,
+    resolvedTier,
     resolvedReasoningEffort,
     effectiveSafetyMode,
     adapter,
@@ -808,9 +840,11 @@ export async function runIsolatedEngineSubagent(
   const resolvedCwd = resolveSubagentWorkingDirectory(grant, input.cwd);
   const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveSubagentPath(grant, resolvedCwd, raw));
 
+  const effectiveTier = resolvedTier ?? input.tier;
   const systemPrompt = buildSubagentSystemPrompt({
     readOnly,
     executionPath: "external_adapter",
+    ...(effectiveTier ? { tier: effectiveTier } : {}),
   });
   const userPrompt = buildSubagentUserPrompt({
     prompt: input.prompt,
@@ -888,6 +922,7 @@ export async function runIsolatedEngineSubagent(
     providerName: findRuntimeCatalogEntry(targetProvider)?.shortName ?? targetProvider.name,
     providerPreset: targetProvider.preset,
     model: resolvedModel,
+    ...(effectiveTier ? { tier: effectiveTier } : {}),
     title: input.title,
     readOnly,
     startedAt,
@@ -972,6 +1007,7 @@ export async function runIsolatedEngineSubagent(
       providerId: targetProvider.id,
       providerName: findRuntimeCatalogEntry(targetProvider)?.shortName ?? targetProvider.name,
       ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(effectiveTier ? { tier: effectiveTier } : {}),
       readOnly,
       durationMs,
       output,

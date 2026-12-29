@@ -28,6 +28,7 @@ import {
   type RunEngineSubagentCallResult,
   type RunEngineSubagentInput,
   type RunEngineSubagentResult,
+  type SubagentModelTier,
   type SubagentProgressTracker,
 } from "./subagent-runner.ts";
 
@@ -45,6 +46,7 @@ export interface AsyncSubagentJobSnapshot {
   providerName: string;
   providerPreset?: string;
   model?: string;
+  tier?: SubagentModelTier;
   title: string;
   readOnly: boolean;
   status: AsyncSubagentStatus;
@@ -79,6 +81,7 @@ interface AsyncSubagentJobInternal {
   providerName: string;
   providerPreset?: string;
   model?: string;
+  tier?: SubagentModelTier;
   title: string;
   readOnly: boolean;
   status: AsyncSubagentStatus;
@@ -125,6 +128,7 @@ export interface StartOrWaitSubagentParams {
   targetProvider: RuntimeProviderRecord;
   resolvedAgent: AgentProfile;
   resolvedModel?: string;
+  resolvedTier?: SubagentModelTier;
   resolvedReasoningEffort?: ReasoningEffortLevel;
   effectiveSafetyMode: ExecutionSafetyMode;
   adapter: AgentRuntimeAdapter;
@@ -313,6 +317,7 @@ export class AsyncSubagentManager {
       providerName: job.providerName,
       ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
       ...(job.model ? { model: job.model } : {}),
+      ...(job.tier ? { tier: job.tier } : {}),
       title: job.title,
       readOnly: job.readOnly,
       status: job.status,
@@ -349,6 +354,7 @@ export class AsyncSubagentManager {
       providerName: job.providerName,
       ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
       ...(job.model ? { model: job.model } : {}),
+      ...(job.tier ? { tier: job.tier } : {}),
       title: job.title,
       readOnly: job.readOnly,
       status: "running",
@@ -387,6 +393,7 @@ export class AsyncSubagentManager {
       targetProvider,
       resolvedAgent,
       resolvedModel,
+      resolvedTier,
       resolvedReasoningEffort,
       effectiveSafetyMode,
       adapter,
@@ -430,6 +437,7 @@ export class AsyncSubagentManager {
       providerName,
       providerPreset: targetProvider.preset,
       model: resolvedModel,
+      tier: resolvedTier ?? input.tier,
       title,
       readOnly: input.readOnly !== false,
       status: "running",
@@ -472,6 +480,7 @@ export class AsyncSubagentManager {
         targetProvider,
         resolvedAgent,
         resolvedModel,
+        resolvedTier: job.tier,
         resolvedReasoningEffort,
         effectiveSafetyMode,
         adapter,
@@ -556,6 +565,7 @@ export class AsyncSubagentManager {
         providerName: job.providerName,
         ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
         ...(job.model ? { model: job.model } : {}),
+        ...(job.tier ? { tier: job.tier } : {}),
         title: job.title,
         readOnly: job.readOnly,
         wakeOnComplete: true,
@@ -655,6 +665,7 @@ export class AsyncSubagentManager {
       providerName: job.providerName,
       ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
       ...(job.model ? { model: job.model } : {}),
+      ...(job.tier ? { tier: job.tier } : {}),
       title: job.title,
       readOnly: job.readOnly,
       wakeOnComplete: true,

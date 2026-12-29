@@ -41,76 +41,37 @@ import {
   type RunEngineSubagentResult,
   type SubagentProgressPayload,
 } from "./subagent-runner.ts";
+import {
+  parseSubagentModelArg,
+  resolveKeylineSubagentSelection,
+  type KeylineSubagentCloudModel,
+  type SubagentModelTier,
+} from "./subagent-tiers.ts";
+
+export { resolveKeylineSubagentSelection, type KeylineSubagentCloudModel, type SubagentModelTier };
 
 export const PI_SUBAGENT_MAX_CONCURRENCY = 4;
 const MAX_DIRECT_TOOL_RESULT_BYTES = 10_240;
 
-export interface KeylineSubagentCloudModel {
-  id: string;
-  displayName: string;
-  supportsImages: boolean;
-  supportsReasoning: boolean;
-  contextWindow?: number;
-  maxTokens?: number;
-}
-
-const FAST_MODEL_TIER_PATTERNS: readonly RegExp[] = [
-  /(?:^|[-_./])(?:flash-lite|flash|mini|nano|haiku|fast|lite)(?:$|[-_./])/i,
-  /(?:^|[-_./])(?:sonnet|chat|turbo)(?:$|[-_./])/i,
-];
-
-function modelVendorPrefix(modelId: string): string {
-  const lower = modelId.trim().toLowerCase();
-  if (lower.includes("/")) return lower.split("/", 1)[0]!;
-  if (/^gemini/.test(lower)) return "google";
-  if (/^claude/.test(lower)) return "anthropic";
-  if (/^(?:gpt|o[134]|codex)/.test(lower)) return "openai";
-  if (/^deepseek/.test(lower)) return "deepseek";
-  if (/^qwen/.test(lower)) return "qwen";
-  if (/^kimi/.test(lower)) return "moonshot";
-  if (/^glm/.test(lower)) return "zhipu";
-  return "";
-}
-
 /**
- * Resolves `model: "inherit" | "fast" | "<explicit-id>"` against the active Keyline-Cloud catalog.
+ * Resolves `model: "inherit" | "fast" | "light" | "balanced" | "heavy" | "<explicit-id>"`
+ * and/or `tier: "light" | "balanced" | "heavy"` against the active Keyline-Cloud catalog.
  */
 export function resolveKeylineSubagentModel(
   models: readonly KeylineSubagentCloudModel[],
   requestedModel: string | undefined,
   parentModelId: string | undefined,
   defaultModelId: string,
+  opts?: { tier?: SubagentModelTier; readOnly?: boolean },
 ): KeylineSubagentCloudModel {
-  if (models.length === 0) {
-    throw new Error("当前 Keyline AI 目录没有可用模型，请检查账号状态。");
-  }
-  const clean = requestedModel?.trim();
-  const findById = (id?: string) => (id ? models.find((m) => m.id === id) : undefined);
-  const fallbackModel = findById(parentModelId) ?? findById(defaultModelId) ?? models[0]!;
-
-  if (!clean || clean.toLowerCase() === "inherit") {
-    return fallbackModel;
-  }
-
-  if (clean.toLowerCase() === "fast") {
-    const parentVendor = modelVendorPrefix(fallbackModel.id);
-    for (const pattern of FAST_MODEL_TIER_PATTERNS) {
-      if (parentVendor) {
-        const sameVendorHit = models.find((m) => modelVendorPrefix(m.id) === parentVendor && pattern.test(m.id));
-        if (sameVendorHit) return sameVendorHit;
-      }
-      const anyVendorHit = models.find((m) => pattern.test(m.id));
-      if (anyVendorHit) return anyVendorHit;
-    }
-    return fallbackModel;
-  }
-
-  const exact = findById(clean);
-  if (!exact) {
-    const available = models.map((m) => m.id).slice(0, 12).join("、");
-    throw new Error(`指定的 Keyline AI 模型「${clean}」不在当前可用目录中。可用模型：${available}`);
-  }
-  return exact;
+  return resolveKeylineSubagentSelection({
+    models,
+    requestedModel,
+    requestedTier: opts?.tier,
+    parentModelId,
+    defaultModelId,
+    readOnly: opts?.readOnly,
+  }).model;
 }
 
 /**
@@ -329,6 +290,8 @@ export interface RunInProcessPiSubagentDeps {
   runHarness: (params: {
     request: RuntimeLaunchRequest;
     requestedModel?: string;
+    requestedTier?: SubagentModelTier;
+    readOnly?: boolean;
     parentModelId?: string;
     staticSystemPrompt: string;
     directTools: readonly AgentTool[];
@@ -401,9 +364,12 @@ export async function runInProcessPiSubagent(
       : undefined;
 
     const startedAt = Date.now();
+    const parsedModelArg = parseSubagentModelArg(input.model);
+    const effectiveTier = input.tier ?? parsedModelArg.tier;
     const staticSystemPrompt = buildSubagentSystemPrompt({
       readOnly,
       executionPath: "in_process_pi",
+      ...(effectiveTier ? { tier: effectiveTier } : {}),
     });
     const userPrompt = buildSubagentUserPrompt({
       prompt: input.prompt,
@@ -443,15 +409,15 @@ export async function runInProcessPiSubagent(
       available: true,
     } as RuntimeProviderRecord;
 
-    const initialTrackerModel = input.model === "fast"
-      ? undefined
-      : (input.model && input.model !== "inherit" ? input.model : parentModelId);
+    const initialTrackerModel = parsedModelArg.explicitModel
+      ?? (!effectiveTier ? parentModelId : undefined);
     const tracker = new SubagentProgressTracker({
       executionPath: "in_process_pi",
       providerId: KEYLINE_RUNTIME_ID,
       providerName: "Keyline AI",
       providerPreset: "keyline",
       model: initialTrackerModel,
+      ...(effectiveTier ? { tier: effectiveTier } : {}),
       title: input.title,
       readOnly,
       startedAt,
@@ -465,14 +431,14 @@ export async function runInProcessPiSubagent(
     let usage: RunUsage | undefined;
     let resolvedModelId: string | undefined;
 
-    // Cache-stable key shared by sibling subagents with identical profile & workspace.
+    // Cache-stable key shared by sibling subagents with identical profile, tier & workspace.
     const promptCacheKeySeed = [
       "pi_subagent",
       grant.agentId,
       grant.channelId,
       resolvedCwd,
       readOnly ? "ro" : "rw",
-      input.model ?? "inherit",
+      parsedModelArg.explicitModel ?? effectiveTier ?? "inherit",
     ].join("|");
 
     try {
@@ -496,6 +462,8 @@ export async function runInProcessPiSubagent(
           },
         },
         requestedModel: input.model,
+        ...(effectiveTier ? { requestedTier: effectiveTier } : {}),
+        readOnly,
         parentModelId,
         staticSystemPrompt,
         directTools,
@@ -551,6 +519,7 @@ export async function runInProcessPiSubagent(
         providerId: KEYLINE_RUNTIME_ID,
         providerName: "Keyline AI",
         ...(resolvedModelId ? { model: resolvedModelId } : {}),
+        ...(effectiveTier ? { tier: effectiveTier } : {}),
         readOnly,
         durationMs,
         output,

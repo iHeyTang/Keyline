@@ -1187,7 +1187,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "run_engine_subagent",
-        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
+        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Keep 1–2 turn hot-cache wrap-ups on the main thread; pass \`tier: "light"\` for 3-15-2 dirty-log search or cold-cache mechanical steps, and \`tier: "heavy"\` for high-stakes architecture/migration/security review, fail-once root-cause debugging, or pre-release deep audit (feed only a 2K–8K distilled problem brief, never raw logs). Zero-config 3-layer tier resolution applies automatically (explicit \`model\` overrides \`tier\`, with \`reasoningEffort\` fallback when no distinct tier model is discovered). Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
@@ -1197,15 +1197,20 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             },
             prompt: {
               type: "string",
-              description: "Required self-contained task brief with goal, scope, constraints, and expected output format.",
+              description: "Required self-contained task brief with goal, scope, constraints, and expected output format (for tier: 'heavy', provide a distilled 2K–8K brief + exact file slices).",
             },
             title: {
               type: "string",
               description: "Optional short natural-language title for live progress display (e.g. '核查认证模块改动').",
             },
+            tier: {
+              type: "string",
+              enum: ["light", "balanced", "heavy"],
+              description: "Optional semantic capability tier ('light' for dirty-log/read-only offload or mechanical steps, 'balanced' for standard work, 'heavy' for deep reasoning/root-cause/audit). Zero-config auto-resolved per target engine; explicit `model` takes precedence.",
+            },
             model: {
               type: "string",
-              description: "Optional model ID override for the target engine.",
+              description: "Optional explicit model ID override for the target engine (takes precedence over `tier`; use when honoring user, memory, or space wiki model preferences).",
             },
             reasoningEffort: {
               type: "string",

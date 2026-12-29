@@ -351,6 +351,10 @@ import {
   resolveEffectiveReasoningEffort,
 } from "./reasoning-effort.ts";
 import {
+  SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE,
+  resolveExternalSubagentTierSelection,
+} from "./subagent-tiers.ts";
+import {
   buildFailoverHandoffPrompt,
   describeFailoverReason,
   formatFailoverTargetLabel,
@@ -12810,6 +12814,7 @@ export class AgentEngine {
       return await this.executeRunPiSubagent(grant, {
         prompt: input.prompt,
         ...(input.title ? { title: input.title } : {}),
+        ...(input.tier ? { tier: input.tier } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
         readOnly: input.readOnly,
@@ -12841,12 +12846,26 @@ export class AgentEngine {
       this.store.workspace.findProvider(grant.agent.runtimeProviderId),
       this.readRuntimePoolSettings(),
     );
-    const resolvedModel = input.model?.trim()
-      || (typeof attempt.agent.runtimeOverride?.model === "string" && attempt.agent.runtimeOverride.model.trim()
-        ? attempt.agent.runtimeOverride.model.trim()
-        : undefined);
-    const resolvedReasoningEffort = input.reasoningEffort
-      ?? parseOptionalReasoningEffort(attempt.agent.runtimeOverride?.reasoningEffort);
+    const attemptModel = typeof attempt.agent.runtimeOverride?.model === "string" && attempt.agent.runtimeOverride.model.trim()
+      ? attempt.agent.runtimeOverride.model.trim()
+      : undefined;
+    const attemptReasoningEffort = parseOptionalReasoningEffort(attempt.agent.runtimeOverride?.reasoningEffort);
+    const targetCatalog = input.tier
+      ? await this.listRuntimeModels(targetProvider.id, false).catch(() => null)
+      : null;
+    const tierSelection = resolveExternalSubagentTierSelection({
+      targetProvider,
+      explicitModel: input.model,
+      requestedTier: input.tier,
+      explicitReasoningEffort: input.reasoningEffort,
+      defaultModel: attemptModel,
+      defaultReasoningEffort: attemptReasoningEffort,
+      catalog: targetCatalog,
+      readOnly: input.readOnly !== false,
+    });
+    const resolvedModel = tierSelection.model;
+    const resolvedTier = tierSelection.tier;
+    const resolvedReasoningEffort = tierSelection.reasoningEffort;
 
     const callerDefaultSyncWaitSec = defaultSyncWaitSecForCaller(callerProvider);
     const effectiveSyncWaitSec = input.async
@@ -12897,6 +12916,7 @@ export class AgentEngine {
         targetProvider,
         resolvedAgent: attempt.agent,
         resolvedModel,
+        resolvedTier,
         resolvedReasoningEffort,
         effectiveSafetyMode,
         adapter: this.adapterFor(targetProvider),
@@ -12948,6 +12968,7 @@ export class AgentEngine {
             providerId: result.providerId,
             providerName: result.providerName,
             ...(result.model ? { model: result.model } : {}),
+            ...(result.tier ? { tier: result.tier } : {}),
             readOnly: result.readOnly,
             durationMs: result.durationMs,
           }, result.readOnly);
@@ -12960,6 +12981,7 @@ export class AgentEngine {
             providerId: snapshot.providerId,
             providerName: snapshot.providerName,
             ...(snapshot.model ? { model: snapshot.model } : {}),
+            ...(snapshot.tier ? { tier: snapshot.tier } : {}),
             readOnly: snapshot.readOnly,
             durationMs: snapshot.durationMs,
             stepCount: snapshot.stepCount,
@@ -13086,6 +13108,7 @@ export class AgentEngine {
           providerId: result.providerId,
           providerName: result.providerName,
           ...(result.model ? { model: result.model } : {}),
+          ...(result.tier ? { tier: result.tier } : {}),
           readOnly: result.readOnly,
           durationMs: result.durationMs,
         },
@@ -21920,7 +21943,7 @@ export class AgentEngine {
             ? `【任务群聊介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，负责人：${rootOwnerName}）群聊中介入协助的伙伴，你的实时工作过程与完整回复都会直接呈现在任务对话流中。`
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           "1. 用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
-          "2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`（短任务当轮同步返回；大范围耗时审核或需并行多个跨引擎子代理时可传 `async: true` 走独立时间轴节点并在完成后自动唤醒当前主模型续跑；在短超时客户端下长同步任务也会自动无损转后台）。",
+          `2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 \`subagent\` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 \`run_engine_subagent({ engine, prompt, readOnly: true })\`（支持按需传 \`tier: "light" | "balanced" | "heavy"\`，短任务当轮同步返回；大范围耗时审核或需并行多个跨引擎子代理时可传 \`async: true\` 走独立时间轴节点并在完成后自动唤醒当前主模型续跑；在短超时客户端下长同步任务也会自动无损转后台）。${SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE}`,
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
           "4. 正式计划、核查报告和长明细用 matter_doc_write 保存，不重复导出同名附件。二进制或 ZIP 用 artifact_materialize 落盘读取。",
