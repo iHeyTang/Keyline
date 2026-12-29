@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
+import { AgentComposer } from "./AgentComposer";
+import { emptyAgentDraft, type AgentDraft } from "./agent-draft";
 
 export type ExternalReaderInputMode = "collapsed" | "external_reply" | "local_followup";
+
+export interface ExternalLocalComposerOverrides {
+  className?: string;
+  statusBanner?: ReactNode;
+  onEscape?: () => void;
+}
 
 export interface ExternalMessagesReaderBarProps {
   mode: ExternalReaderInputMode;
@@ -15,7 +23,32 @@ export interface ExternalMessagesReaderBarProps {
   stopping: boolean;
   onStopRun: () => void;
   onSendExternalReply: (text: string) => Promise<void>;
-  renderLocalComposer: () => ReactNode;
+  renderLocalComposer: (overrides?: ExternalLocalComposerOverrides) => ReactNode;
+}
+
+function ExternalReplyGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14.2 2.2 7.3 9.1" />
+      <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
+    </svg>
+  );
+}
+
+function LocalFollowupGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.6 4.2A1.7 1.7 0 0 1 4.3 2.5h7.4a1.7 1.7 0 0 1 1.7 1.7v5.2a1.7 1.7 0 0 1-1.7 1.7H6.8l-2.9 2.4V11.1h-.2a1.7 1.7 0 0 1-1.1-1.6V4.2Z" />
+    </svg>
+  );
+}
+
+function ComposerStripCloseGlyph() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+      <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" />
+    </svg>
+  );
 }
 
 export function ExternalMessagesReaderBar({
@@ -32,16 +65,12 @@ export function ExternalMessagesReaderBar({
   renderLocalComposer,
 }: ExternalMessagesReaderBarProps) {
   const { tr } = useI18n();
-  const [replyText, setReplyText] = useState("");
+  const [replyDraft, setReplyDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState("");
   const replyTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    if (mode !== "external_reply") {
-      setSendError("");
-      return;
-    }
+    if (mode !== "external_reply") return;
     const raf = window.requestAnimationFrame(() => {
       replyTextareaRef.current?.focus({ preventScroll: true });
     });
@@ -54,141 +83,139 @@ export function ExternalMessagesReaderBar({
     }
   }, [canReplyExternally, mode, onModeChange]);
 
-  const handleSend = async () => {
-    const clean = replyText.trim();
+  const handleSend = async (draftToSend: AgentDraft) => {
+    const clean = draftToSend.text.trim();
     if (!clean || sending) return;
     setSending(true);
-    setSendError("");
     try {
       await onSendExternalReply(clean);
-      setReplyText("");
+      setReplyDraft(emptyAgentDraft());
       onModeChange("collapsed");
-    } catch (failure) {
-      const message = failure instanceof Error && failure.message
-        ? failure.message
-        : (typeof failure === "string" && failure.trim()
-          ? failure.trim()
-          : tr("发送失败，请稍后重试。", "Failed to send message. Please try again."));
-      setSendError(message);
     } finally {
       setSending(false);
     }
   };
 
-  const handleReplyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape" && !sending) {
-      event.preventDefault();
-      onModeChange("collapsed");
-      return;
-    }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-      event.preventDefault();
-      void handleSend();
-    }
-  };
-
-  const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
-  const sendShortcutLabel = isMac ? "⌘↵" : "Ctrl+Enter";
-
   if (mode === "external_reply" && canReplyExternally) {
+    const replyTargetCopy = tr(
+      "以机器人「{bot}」身份回复到「{chat}」",
+      "Replying as bot “{bot}” to “{chat}”",
+      { bot: botLabel, chat: chatTitle },
+    );
+    const replyStatusBanner = (
+      <div className="pp-ext-composer-strip" data-ext-mode="external_reply" role="status">
+        <span className="pp-ext-composer-strip-copy" title={replyTargetCopy}>
+          <ExternalReplyGlyph size={12.5} />
+          <span>{replyTargetCopy}</span>
+        </span>
+        <div className="pp-ext-composer-strip-actions">
+          <button
+            type="button"
+            className="pp-ext-composer-strip-switch"
+            disabled={sending}
+            onClick={() => onModeChange("local_followup")}
+          >
+            {tr("本地追问", "Ask Locally")}
+          </button>
+          <button
+            type="button"
+            className="pp-ext-composer-strip-close"
+            disabled={sending}
+            aria-label={tr("收起回复框", "Collapse reply box")}
+            onClick={() => onModeChange("collapsed")}
+          >
+            <ComposerStripCloseGlyph />
+          </button>
+        </div>
+      </div>
+    );
+
     return (
-      <div className="pp-ext-reader-bar-wrap" data-mode="reply">
-        <div
-          className="pp-ext-reply-box"
-          role="region"
-          aria-label={tr("回复到{platform}", "Reply to {platform}", { platform: platformLabel })}
-        >
-          <div className="pp-ext-reply-head">
-            <span className="pp-ext-reply-head-copy">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M14.2 2.2 7.3 9.1" />
-                <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
-              </svg>
-              <span>
-                {tr(
-                  "以机器人「{bot}」身份回复到「{chat}」",
-                  "Replying as bot “{bot}” to “{chat}”",
-                  { bot: botLabel, chat: chatTitle },
-                )}
-              </span>
-            </span>
-            <button
-              type="button"
-              className="pp-ext-reply-close"
+      <div className="pp-ext-composer-host" data-mode="reply">
+        <AgentComposer
+          className="pp-ext-composer pp-ext-reply-composer"
+          composer={replyTextareaRef}
+          draft={replyDraft}
+          onDraftChange={setReplyDraft}
+          allowAttachments={false}
+          showReviewQueue={false}
+          showCommandButtons={false}
+          label={tr("回复到{platform}", "Reply to {platform}", { platform: platformLabel })}
+          placeholder={tr("输入要发送到{platform}的消息…", "Write a reply to send to {platform}…", { platform: platformLabel })}
+          pending={sending}
+          available={canReplyExternally && !sending}
+          showStop={false}
+          submitMode="enter"
+          submitLabel={sending
+            ? tr("发送中…", "Sending…")
+            : tr("发送到{platform}", "Send to {platform}", { platform: platformLabel })}
+          submitTooltip={tr(
+            "回车发送到{platform} · Shift+回车换行 · Esc 收起",
+            "Enter to send to {platform} · Shift+Enter for new line · Esc to close",
+            { platform: platformLabel },
+          )}
+          submitKeyShortcuts="Enter"
+          statusBanner={replyStatusBanner}
+          secondarySubmitAction={(
+            <Button
+              variant="text"
+              size="small"
               disabled={sending}
-              aria-label={tr("收起回复框", "Collapse reply box")}
               onClick={() => onModeChange("collapsed")}
             >
-              ×
-            </button>
-          </div>
-          <textarea
-            ref={replyTextareaRef}
-            className="pp-ext-reply-textarea"
-            rows={3}
-            disabled={sending}
-            value={replyText}
-            placeholder={tr("输入要发送到{platform}的消息…", "Write a reply to send to {platform}…", { platform: platformLabel })}
-            onChange={(e) => {
-              setReplyText(e.target.value);
-              if (sendError) setSendError("");
-            }}
-            onKeyDown={handleReplyKeyDown}
-          />
-          {sendError && (
-            <div className="pp-ext-reply-error" role="alert">{sendError}</div>
+              {tr("取消", "Cancel")}
+            </Button>
           )}
-          <div className="pp-ext-reply-foot">
-            <span className="pp-ext-reply-hint">
-              {tr("{shortcut} 发送 · Esc 收起", "{shortcut} Send · Esc to close", { shortcut: sendShortcutLabel })}
-            </span>
-            <div className="pp-ext-reply-actions">
-              <Button
-                variant="text"
-                size="small"
-                disabled={sending}
-                onClick={() => onModeChange("collapsed")}
-              >
-                {tr("取消", "Cancel")}
-              </Button>
-              <Button
-                variant="filled"
-                size="small"
-                disabled={sending || !replyText.trim()}
-                onClick={() => { void handleSend(); }}
-              >
-                {sending
-                  ? tr("发送中…", "Sending…")
-                  : tr("发送到{platform}", "Send to {platform}", { platform: platformLabel })}
-              </Button>
-            </div>
-          </div>
-        </div>
+          onEscape={() => {
+            if (!sending) onModeChange("collapsed");
+          }}
+          onSubmit={handleSend}
+        />
       </div>
     );
   }
 
   if (mode === "local_followup") {
-    return (
-      <div className="pp-ext-followup-wrap">
-        <div className="pp-ext-followup-head">
-          <span className="pp-ext-followup-note">
-            {tr(
-              "仅本地向 AI 追问这段记录，不会发回{platform}",
-              "Local follow-up with AI only — won't post back to {platform}",
-              { platform: platformLabel },
-            )}
-          </span>
+    const localFollowupCopy = tr(
+      "仅本地向 AI 追问这段记录，不会发回{platform}",
+      "Local follow-up with AI only — won't post back to {platform}",
+      { platform: platformLabel },
+    );
+    const localStatusBanner = (
+      <div className="pp-ext-composer-strip" data-ext-mode="local_followup" role="status">
+        <span className="pp-ext-composer-strip-copy" title={localFollowupCopy}>
+          <LocalFollowupGlyph size={12.5} />
+          <span>{localFollowupCopy}</span>
+        </span>
+        <div className="pp-ext-composer-strip-actions">
+          {canReplyExternally && (
+            <button
+              type="button"
+              className="pp-ext-composer-strip-switch"
+              onClick={() => onModeChange("external_reply")}
+            >
+              {tr("回复到{platform}", "Reply to {platform}", { platform: platformLabel })}
+            </button>
+          )}
           <button
             type="button"
-            className="pp-ext-followup-collapse"
+            className="pp-ext-composer-strip-close"
+            aria-label={tr("收起追问框", "Collapse follow-up box")}
             onClick={() => onModeChange("collapsed")}
           >
-            {tr("收起", "Collapse")}
+            <ComposerStripCloseGlyph />
           </button>
         </div>
-        {renderLocalComposer()}
+      </div>
+    );
+
+    return (
+      <div className="pp-ext-composer-host" data-mode="followup">
+        {renderLocalComposer({
+          className: "pp-ext-composer pp-ext-followup-composer",
+          statusBanner: localStatusBanner,
+          onEscape: () => onModeChange("collapsed"),
+        })}
       </div>
     );
   }
@@ -229,10 +256,7 @@ export function ExternalMessagesReaderBar({
                 className="pp-ext-reader-action is-primary"
                 onClick={() => onModeChange("external_reply")}
               >
-                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M14.2 2.2 7.3 9.1" />
-                  <path d="M14.2 2.2 9.8 14.1 7.3 9.1 2.3 6.6 14.2 2.2Z" />
-                </svg>
+                <ExternalReplyGlyph size={13.5} />
                 <span>{tr("回复到{platform}", "Reply to {platform}", { platform: platformLabel })}</span>
               </button>
             )}
@@ -241,9 +265,7 @@ export function ExternalMessagesReaderBar({
               className="pp-ext-reader-action"
               onClick={() => onModeChange("local_followup")}
             >
-              <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2.6 4.2A1.7 1.7 0 0 1 4.3 2.5h7.4a1.7 1.7 0 0 1 1.7 1.7v5.2a1.7 1.7 0 0 1-1.7 1.7H6.8l-2.9 2.4V11.1h-.2a1.7 1.7 0 0 1-1.1-1.6V4.2Z" />
-              </svg>
+              <LocalFollowupGlyph size={13.5} />
               <span>{tr("本地追问", "Ask Locally")}</span>
             </button>
           </>

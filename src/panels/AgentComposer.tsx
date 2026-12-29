@@ -600,6 +600,7 @@ export const AgentComposer = memo(function AgentComposer({
   onOpenMessage,
   leadingAction,
   runActions,
+  secondarySubmitAction,
   showStop,
   notice,
   onDismissNotice,
@@ -618,6 +619,11 @@ export const AgentComposer = memo(function AgentComposer({
   onOpenLink,
   onPreviewOpenChange,
   showCommandButtons = false,
+  allowAttachments = true,
+  allowVoice = true,
+  showReviewQueue = true,
+  submitMode = "enter",
+  onEscape,
   popoverPlacement = "up",
   submitLabel,
   submitTooltip,
@@ -639,10 +645,11 @@ export const AgentComposer = memo(function AgentComposer({
   pending: boolean;
   available: boolean;
   onSubmit(draft: AgentDraft, options?: AgentComposerSubmitOptions): Promise<void>;
-  onOpenTask(id: string): void;
-  onOpenMessage(id: string): void;
+  onOpenTask?: (id: string) => void;
+  onOpenMessage?: (id: string) => void;
   leadingAction?: ReactNode;
   runActions?: ReactNode;
+  secondarySubmitAction?: ReactNode;
   showStop: boolean;
   notice?: string;
   onDismissNotice?: () => void;
@@ -661,6 +668,11 @@ export const AgentComposer = memo(function AgentComposer({
   onOpenLink?: (href: string) => void;
   onPreviewOpenChange?: (open: boolean) => void;
   showCommandButtons?: boolean;
+  allowAttachments?: boolean;
+  allowVoice?: boolean;
+  showReviewQueue?: boolean;
+  submitMode?: "enter" | "mod_enter";
+  onEscape?: () => void;
   popoverPlacement?: "up" | "down";
   submitLabel?: string;
   submitTooltip?: string;
@@ -759,7 +771,7 @@ export const AgentComposer = memo(function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
-  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId || workbenchContext));
+  const hasPlusResourcePicker = allowAttachments && showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId || workbenchContext));
 
   const canSend =
     available
@@ -891,6 +903,7 @@ export const AgentComposer = memo(function AgentComposer({
         if (!isBrowserReference(ref)) return;
         onDraftChange((current) => addBrowserReference(current, ref));
       } else {
+        if (!allowAttachments) return;
         const file = detail.image;
         if (!file || !detail.snippet) return;
         if (draft.attachments.length >= MAX_ATTACHMENTS) {
@@ -908,7 +921,7 @@ export const AgentComposer = memo(function AgentComposer({
     };
     window.addEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
     return () => window.removeEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
-  }, [composer, onDraftChange, browserScopeId, draft.attachments.length, pending, picking, tr]);
+  }, [composer, onDraftChange, browserScopeId, draft.attachments.length, pending, picking, allowAttachments, tr]);
 
   // Load the live system clipboard and open browser tabs whenever `+` or `@` resource palette is open
   const shouldLoadExtResources = paletteMode === "plus" || paletteMode === "@";
@@ -1435,6 +1448,7 @@ export const AgentComposer = memo(function AgentComposer({
         return;
       }
       if (item.clip.kind === "files") {
+        if (!allowAttachments) return;
         const { nextText, nextCaret } = applyTextInsertion("");
         setCaret(nextCaret);
         onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
@@ -1571,7 +1585,7 @@ export const AgentComposer = memo(function AgentComposer({
   }
 
   function addFiles(files: File[]) {
-    if (!files.length || pending || picking) return;
+    if (!allowAttachments || !files.length || pending || picking) return;
     if (files.some((file) => file.size <= 0)) {
       setError(tr("不能添加空文件。", "Cannot add empty files."));
       return;
@@ -1598,7 +1612,7 @@ export const AgentComposer = memo(function AgentComposer({
 
   async function pickFiles() {
     const limit = MAX_ATTACHMENTS - draft.attachments.length;
-    if (pending || picking || limit < 1) return;
+    if (!allowAttachments || pending || picking || limit < 1) return;
     setPicking(true);
     setError("");
     try {
@@ -1663,10 +1677,10 @@ export const AgentComposer = memo(function AgentComposer({
         send();
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        if (allowAttachments && event.dataTransfer.types.includes("Files")) event.preventDefault();
       }}
       onDrop={(event) => {
-        if (!event.dataTransfer.files.length) return;
+        if (!allowAttachments || !event.dataTransfer.files.length) return;
         event.preventDefault();
         addFiles(Array.from(event.dataTransfer.files));
       }}
@@ -2143,35 +2157,37 @@ export const AgentComposer = memo(function AgentComposer({
 
         {statusBanner}
 
-        <ReviewQueueDock
-          disabled={pending}
-          onInsertPrompt={(formattedPrompt) => {
-            onDraftChange((current) => {
-              const prefix = current.text.trimEnd();
-              const nextText = prefix ? `${prefix}\n\n${formattedPrompt}\n` : `${formattedPrompt}\n`;
-              return { ...current, text: nextText, requestId: crypto.randomUUID() };
-            });
-            requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
-          }}
-          onSendPrompt={async (formattedPrompt) => {
-            if (pending) return;
-            if (voice.listening) voice.stop();
-            setError("");
-            const prefix = draft.text.trimEnd();
-            const nextText = prefix ? `${prefix}\n\n${formattedPrompt}` : formattedPrompt;
-            const submission: AgentDraft = {
-              ...draft,
-              text: nextText,
-              requestId: crypto.randomUUID(),
-            };
-            try {
-              await onSubmit(submission);
-            } catch (failure) {
-              setError(displayError(failure));
-              throw failure;
-            }
-          }}
-        />
+        {showReviewQueue && (
+          <ReviewQueueDock
+            disabled={pending}
+            onInsertPrompt={(formattedPrompt) => {
+              onDraftChange((current) => {
+                const prefix = current.text.trimEnd();
+                const nextText = prefix ? `${prefix}\n\n${formattedPrompt}\n` : `${formattedPrompt}\n`;
+                return { ...current, text: nextText, requestId: crypto.randomUUID() };
+              });
+              requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
+            }}
+            onSendPrompt={async (formattedPrompt) => {
+              if (pending) return;
+              if (voice.listening) voice.stop();
+              setError("");
+              const prefix = draft.text.trimEnd();
+              const nextText = prefix ? `${prefix}\n\n${formattedPrompt}` : formattedPrompt;
+              const submission: AgentDraft = {
+                ...draft,
+                text: nextText,
+                requestId: crypto.randomUUID(),
+              };
+              try {
+                await onSubmit(submission);
+              } catch (failure) {
+                setError(displayError(failure));
+                throw failure;
+              }
+            }}
+          />
+        )}
 
         {recipient && (
           <div className="agent-composer-recipient" title={recipient}>
@@ -2191,7 +2207,7 @@ export const AgentComposer = memo(function AgentComposer({
                 <button
                   className="agent-draft-reference-link"
                   type="button"
-                  onClick={() => draft.task && onOpenTask(draft.task.id)}
+                  onClick={() => draft.task && onOpenTask?.(draft.task.id)}
                 >
                   <strong>{tr("继续任务", "Continue Task")}</strong>
                   <span>{draft.task.title}</span>
@@ -2218,7 +2234,7 @@ export const AgentComposer = memo(function AgentComposer({
                 <button
                   className="agent-draft-reference-link"
                   type="button"
-                  onClick={() => draft.replyTo && onOpenMessage(draft.replyTo.id)}
+                  onClick={() => draft.replyTo && onOpenMessage?.(draft.replyTo.id)}
                 >
                   <strong>
                     {draft.replyTo.role === "user"
@@ -2531,13 +2547,14 @@ export const AgentComposer = memo(function AgentComposer({
               setCaret(event.target.selectionStart ?? text.length);
               setDismissedKey(null);
               setPlusPickerOpen(false);
+              if (error) setError("");
               onDraftChange((current) => ({ ...current, text, requestId: crypto.randomUUID() }));
             }}
             onSelect={(event) => {
               setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
             }}
             onPaste={(event) => {
-              if (pending || picking) return;
+              if (!allowAttachments || pending || picking) return;
               const domFiles = getClipboardFiles(event.clipboardData);
               if (!isTauri()) {
                 if (domFiles.length > 0) {
@@ -2630,6 +2647,14 @@ export const AgentComposer = memo(function AgentComposer({
                 }
               }
 
+              if (event.key === "Escape" && onEscape && !pending && !plusPickerOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (voice.listening) voice.stop();
+                onEscape();
+                return;
+              }
+
               if (
                 event.key === "Backspace"
                 && draft.text === ""
@@ -2667,6 +2692,12 @@ export const AgentComposer = memo(function AgentComposer({
               }
 
               if (event.key !== "Enter" || event.shiftKey || event.altKey || event.defaultPrevented) return;
+              if (submitMode === "mod_enter") {
+                if (!event.metaKey && !event.ctrlKey) return;
+                event.preventDefault();
+                if (!event.repeat) void send();
+                return;
+              }
               event.preventDefault();
               const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
               const alternateSubmit = isAlternateSubmitKeyEvent(event, isMac);
@@ -2710,7 +2741,7 @@ export const AgentComposer = memo(function AgentComposer({
                 </Button>
               )} />
             </div>
-          ) : (
+          ) : allowAttachments ? (
             <Tooltip content={tr("添加附件", "Add attachment")} placement="up" renderAnchor={(props) => (
               <Button
                 {...props}
@@ -2726,13 +2757,13 @@ export const AgentComposer = memo(function AgentComposer({
                 </svg>
               </Button>
             )} />
-          )}
+          ) : null}
           {leadingAction}
           <div className="agent-composer-submit">
             {runActions}
             {!showStop && (
               <>
-                {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
+                {allowVoice && voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
                   <Button
                     {...props}
                     variant="text"
@@ -2751,30 +2782,43 @@ export const AgentComposer = memo(function AgentComposer({
                     </svg>
                   </Button>
                 )} />}
+                {secondarySubmitAction}
                 {submitLabel ? (
-                  <Tooltip content={submitTooltip ?? tr("回车提交 · Shift+回车换行", "Enter to submit · Shift+Enter for new line")} placement="up" delay="slow" renderAnchor={(props) => (
-                    <Button
-                      {...props}
-                      variant="filled"
-                      type="submit"
-                      className="agent-composer-submit-label"
-                      disabled={!canSend}
-                      aria-keyshortcuts={submitKeyShortcuts ?? "Enter"}
-                    >
-                      {submitLabel}
-                    </Button>
-                  )} />
+                  <Tooltip
+                    content={submitMode === "mod_enter"
+                      ? (submitTooltip ?? tr("⌘↩ / Ctrl+Enter 提交", "⌘↩ / Ctrl+Enter to submit"))
+                      : (submitTooltip ?? tr("回车提交 · Shift+回车换行", "Enter to submit · Shift+Enter for new line"))}
+                    placement="up"
+                    delay="slow"
+                    renderAnchor={(props) => (
+                      <Button
+                        {...props}
+                        variant="filled"
+                        type="submit"
+                        className="agent-composer-submit-label"
+                        disabled={!canSend}
+                        aria-keyshortcuts={submitKeyShortcuts ?? (submitMode === "mod_enter" ? "Meta+Enter Control+Enter" : "Enter")}
+                      >
+                        {submitLabel}
+                      </Button>
+                    )}
+                  />
                 ) : (
-                  <Tooltip content={submitTooltip ?? tr("回车发送 · Shift+回车换行", "Enter to send · Shift+Enter for new line")} placement="up" renderAnchor={(props) => (
-                    <Button
-                      {...props}
-                      variant="filled"
-                      iconOnly
-                      type="submit"
-                      disabled={!canSend}
-                      aria-label={tr("发送", "Send")}
-                      aria-keyshortcuts={submitKeyShortcuts ?? "Enter"}
-                    >
+                  <Tooltip
+                    content={submitMode === "mod_enter"
+                      ? (submitTooltip ?? tr("⌘↩ / Ctrl+Enter 发送", "⌘↩ / Ctrl+Enter to send"))
+                      : (submitTooltip ?? tr("回车发送 · Shift+回车换行", "Enter to send · Shift+Enter for new line"))}
+                    placement="up"
+                    renderAnchor={(props) => (
+                      <Button
+                        {...props}
+                        variant="filled"
+                        iconOnly
+                        type="submit"
+                        disabled={!canSend}
+                        aria-label={tr("发送", "Send")}
+                        aria-keyshortcuts={submitKeyShortcuts ?? (submitMode === "mod_enter" ? "Meta+Enter Control+Enter" : "Enter")}
+                      >
                       <svg
                         aria-hidden="true"
                         width="16"
@@ -2816,7 +2860,8 @@ export const AgentComposer = memo(function AgentComposer({
 });
 
 function displayError(error: unknown) {
-  return typeof error === "string" ? error : error instanceof Error ? error.message : tr("操作失败，请重试。", "Operation failed. Please try again.");
+  const raw = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  return raw.trim() || tr("操作失败，请重试。", "Operation failed. Please try again.");
 }
 
 export interface IsolatedAgentDraftStore {
