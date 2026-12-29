@@ -1,11 +1,13 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
+import { keylineFontScalePlugin } from "./scripts/vite-font-scale-plugin.mjs";
 
 export default defineConfig({
   base: "/app/",
   clearScreen: false,
   publicDir: false,
   plugins: [
+    keylineFontScalePlugin(),
     {
       name: "rename-web-html-to-index",
       enforce: "post",

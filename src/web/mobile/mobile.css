@@ -49,11 +49,11 @@
   --m-radius-md: 10px;
   --m-radius-card: 12px;
   --m-radius-sheet: 18px;
-  --m-font-title: 18px;
-  --m-font-row: 17px;
-  --m-font-body: 15.5px;
-  --m-font-summary: 13.5px;
-  --m-font-meta: 12px;
+  --m-font-title: calc(18px * var(--keyline-font-scale, 1));
+  --m-font-row: calc(17px * var(--keyline-font-scale, 1));
+  --m-font-body: calc(15.5px * var(--keyline-font-scale, 1));
+  --m-font-summary: calc(13.5px * var(--keyline-font-scale, 1));
+  --m-font-meta: calc(12px * var(--keyline-font-scale, 1));
   --m-navbar-h: 44px;
   --m-navbar-total: calc(var(--m-navbar-h) + env(safe-area-inset-top, 0px));
   --m-tabbar-h: 54px;
@@ -692,7 +692,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   top: -3px;
   left: 16px;
   min-width: 15px;
-  height: 15px;
+  min-height: calc(15px * var(--keyline-font-scale, 1));
   padding: 0 4px;
   border-radius: 999px;
   background: var(--m-badge-bg);
@@ -1008,7 +1008,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-seg-badge {
   font-size: 12px;
   padding: 0 5px;
-  height: 16px;
+  min-height: calc(16px * var(--keyline-font-scale, 1));
   line-height: 16px;
   border-radius: 999px;
   background: var(--m-surface-control);

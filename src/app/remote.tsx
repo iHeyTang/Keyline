@@ -14,7 +14,7 @@ import { NoticeProvider } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
-import { initThemeRuntime } from "../shared/theme-runtime";
+import { initThemeRuntime, installFontScaleShortcuts } from "../shared/theme-runtime";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 
 const session = (window.frameElement as RemoteFrame).workbench!;
@@ -22,6 +22,7 @@ selectWebDraftScope(...session.scope);
 if (/^win/i.test(navigator.platform)) document.documentElement.dataset.desktopPlatform = "windows";
 initI18nSync();
 initThemeRuntime();
+installFontScaleShortcuts();
 installImePinyinSpaceFix(document);
 
 function RemoteWorkspace() {

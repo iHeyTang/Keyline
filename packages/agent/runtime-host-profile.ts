@@ -31,15 +31,24 @@ export interface RuntimeHostProfile {
   supportsSessionFork: boolean;
 }
 
-const NATIVE_SANDBOX_PRESETS = new Set(["codex", "claude", "gemini"]);
+// Doubao CLI ships its own macOS Seatbelt sbox (`sbox/audit/bin/libsandbox.dylib`) and
+// spawns a detached shared `js-service` daemon (`doubao --type=service`); wrapping it in
+// Keyline's host Seatbelt causes `mkdir ~/Doubao/chats` EPERM (surfacing as `auth_unavailable`)
+// and breaks nested `sandbox_init` / cross-workspace daemon reuse.
+// DeepSeek Harness (`dsh`) enforces fail-closed macOS Seatbelt internally via
+// `@deepseek-ai/dsh-sandbox-local` (`PLATFORM_CHAINS.darwin = ["seatbelt"]`); nesting it
+// inside Keyline's host Seatbelt causes inner `sandbox-exec` calls to fail with EPERM.
+const NATIVE_SANDBOX_PRESETS = new Set(["codex", "claude", "gemini", "doubao", "dsh"]);
 const SESSION_FORK_PRESETS = new Set(["codex"]);
 
 function normalizeProviderKey(provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null): string {
   if (!provider) return "custom";
   if (provider.id === KEYLINE_RUNTIME_ID || provider.preset === "keyline") return "keyline";
+  const explicitPreset = (provider.preset ?? "").trim().toLowerCase();
+  if (explicitPreset && explicitPreset !== "custom" && explicitPreset !== "acp") return explicitPreset;
   const catalogPreset = findRuntimeCatalogEntry(provider)?.preset;
-  const raw = (provider.preset ?? catalogPreset ?? "").trim().toLowerCase();
-  if (raw) return raw;
+  if (catalogPreset) return catalogPreset;
+  if (explicitPreset) return explicitPreset;
   const cmd = provider.command?.trim();
   if (cmd) {
     const exe = basename(cmd).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");

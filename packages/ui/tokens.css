@@ -28,14 +28,15 @@
 
     --keyline-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     --keyline-font-mono: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
-    --keyline-font-size-micro: 10px;
-    --keyline-font-size-caption: 11px;
-    --keyline-font-size-label: 12px;
-    --keyline-font-size-body: 13px;
-    --keyline-font-size-reading: 14px;
-    --keyline-font-size-subtitle: 15px;
-    --keyline-font-size-title: 16px;
-    --keyline-font-size-heading: 20px;
+    --keyline-font-scale: 1;
+    --keyline-font-size-micro: calc(10px * var(--keyline-font-scale, 1));
+    --keyline-font-size-caption: calc(11px * var(--keyline-font-scale, 1));
+    --keyline-font-size-label: calc(12px * var(--keyline-font-scale, 1));
+    --keyline-font-size-body: calc(13px * var(--keyline-font-scale, 1));
+    --keyline-font-size-reading: calc(14px * var(--keyline-font-scale, 1));
+    --keyline-font-size-subtitle: calc(15px * var(--keyline-font-scale, 1));
+    --keyline-font-size-title: calc(16px * var(--keyline-font-scale, 1));
+    --keyline-font-size-heading: calc(20px * var(--keyline-font-scale, 1));
     --keyline-font-weight-regular: 400;
     --keyline-font-weight-medium: 500;
     --keyline-font-weight-semibold: 600;
@@ -204,5 +205,18 @@
     --keyline-status-info-dot: var(--keyline-dark-status-info-dot);
     --keyline-status-purple-dot: var(--keyline-dark-status-purple-dot);
     --keyline-shadow-popover: var(--keyline-dark-shadow-popover);
+  }
+
+  /* Opt-out subtree helper for fixed-geometry mockups, previews, and font specimens. */
+  .kl-font-scale-fixed {
+    --keyline-font-scale: 1;
+    --keyline-font-size-micro: 10px;
+    --keyline-font-size-caption: 11px;
+    --keyline-font-size-label: 12px;
+    --keyline-font-size-body: 13px;
+    --keyline-font-size-reading: 14px;
+    --keyline-font-size-subtitle: 15px;
+    --keyline-font-size-title: 16px;
+    --keyline-font-size-heading: 20px;
   }
 }

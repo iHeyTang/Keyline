@@ -221,6 +221,254 @@
   color: var(--keyline-text-secondary);
 }
 
+/* ── Interface Font Size Control ──────────────────────────────────────────── */
+
+.kl-font-scale-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 14px 14px;
+}
+
+.kl-font-scale-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kl-font-scale-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.kl-font-scale-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kl-font-scale-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
+  color: var(--keyline-accent);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-font-scale-shortcut-hint {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-font-scale-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-font-scale-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kl-font-scale-stepper {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--pp-surface-subtle, var(--keyline-surface-control));
+  overflow: hidden;
+}
+
+.kl-font-scale-step-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 27px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold);
+  cursor: pointer;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+
+.kl-font-scale-step-btn + .kl-font-scale-step-btn {
+  border-left: 1px solid var(--keyline-surface-border);
+}
+
+.kl-font-scale-step-btn:hover:not(:disabled) {
+  background: var(--keyline-state-hover);
+}
+
+.kl-font-scale-step-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.kl-font-scale-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.kl-font-scale-glyph {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  color: var(--keyline-text-secondary);
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 1;
+  user-select: none;
+}
+
+.kl-font-scale-glyph.is-small {
+  /* font-scale-ignore */
+  font-size: 11px;
+}
+
+.kl-font-scale-glyph.is-large {
+  /* font-scale-ignore */
+  font-size: 17px;
+}
+
+.kl-font-scale-slider-track-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.kl-font-scale-slider {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--keyline-accent);
+  cursor: pointer;
+}
+
+.kl-font-scale-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.kl-font-scale-preset {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 44px;
+  padding: 6px 6px;
+  border: 1.5px solid var(--keyline-surface-border);
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, var(--keyline-surface-control));
+  color: var(--keyline-text-primary);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
+}
+
+.kl-font-scale-preset:hover {
+  border-color: var(--pp-hairline-strong, var(--keyline-dialog-border));
+}
+
+.kl-font-scale-preset[aria-pressed="true"] {
+  border-color: var(--keyline-accent);
+  background: color-mix(in srgb, var(--keyline-accent) 9%, var(--pp-surface-subtle, var(--keyline-surface-control)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--keyline-accent) 24%, transparent);
+}
+
+.kl-font-scale-preset-label {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.kl-font-scale-preset-pct {
+  font-size: 10.5px;
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.kl-font-scale-preset[aria-pressed="true"] .kl-font-scale-preset-pct {
+  color: var(--keyline-accent);
+}
+
+.kl-font-scale-specimen {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--pp-surface-subtle, var(--keyline-surface-control));
+}
+
+.kl-font-scale-specimen-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kl-font-scale-specimen-title {
+  font-size: var(--keyline-font-size-subtitle);
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-primary);
+  line-height: 1.3;
+}
+
+.kl-font-scale-specimen-meta {
+  font-size: var(--keyline-font-size-caption);
+  color: var(--keyline-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kl-font-scale-specimen-body {
+  margin: 0;
+  font-size: var(--keyline-font-size-reading);
+  line-height: var(--keyline-line-height-reading);
+  color: var(--keyline-text-primary);
+}
+
+.kl-font-scale-specimen-code {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--keyline-state-hover);
+  font-family: var(--keyline-font-mono);
+  font-size: var(--keyline-font-size-label);
+  color: var(--keyline-text-primary);
+}
+
+/* ── Task Sidebar Layout Selector ─────────────────────────────────────────── */
+
 .kl-layout-mode-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -316,6 +564,9 @@
 }
 
 @media (max-width: 520px) {
+  .kl-font-scale-presets {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .kl-layout-mode-grid {
     grid-template-columns: 1fr;
   }

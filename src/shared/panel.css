@@ -42,6 +42,13 @@
   color-scheme: light;
 }
 
+:root[data-window="dynamic-island"],
+:root[data-window="desktop-pet"],
+:root[data-window="screenshot"],
+:root[data-window="pinned-shot"] {
+  --keyline-font-scale: 1 !important;
+}
+
 :root[data-desktop-platform="windows"] {
   --keyline-font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --keyline-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;

@@ -755,7 +755,7 @@ export function ShareViewerContent({
               ) : previewAsset.inlineText !== undefined ? (
                 <pre>{previewAsset.inlineText}</pre>
               ) : (
-                <p style={{ margin: 0, fontSize: 13.5 }}>
+                <p style={{ margin: 0, fontSize: "calc(13.5px * var(--keyline-font-scale, 1))" }}>
                   {tr("点击上方「下载」以查看完整文件。", "Click Download above to view the full file.")}
                 </p>
               )}

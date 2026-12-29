@@ -360,7 +360,7 @@
 .pp-ov-item-flag {
   flex: none;
   padding: 0 5px;
-  height: 16px;
+  min-height: calc(16px * var(--keyline-font-scale, 1));
   line-height: 16px;
   border-radius: 4px;
   font-size: 10px;
@@ -603,7 +603,7 @@
 .pp-ov-link-scope {
   flex: none;
   padding: 0 5px;
-  height: 16px;
+  min-height: calc(16px * var(--keyline-font-scale, 1));
   line-height: 16px;
   border-radius: 4px;
   background: var(--pp-surface-subtle);

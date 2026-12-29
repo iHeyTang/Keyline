@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { keylineFontScalePlugin } from "./scripts/vite-font-scale-plugin.mjs";
 
 export default defineConfig({
   clearScreen: false,
+  plugins: [keylineFontScalePlugin()],
   // Both documents share the same workbench chunk. Only the embedded document
   // uses the selected computer's RPC and event handlers.
   resolve: {
