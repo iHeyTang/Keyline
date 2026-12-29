@@ -106,6 +106,7 @@ import {
 } from "../workspace-isolation.ts";
 import {
   MAX_KTOOL_ARCHIVE_BYTES,
+  McpToolDenial,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
@@ -270,6 +271,7 @@ export async function handleTeamMcpTool(
 
           return {
             id: provider.id,
+            engineKey: runtimeEngineKey(provider),
             name: provider.name,
             ...(provider.preset ? { preset: provider.preset } : {}),
             kind: provider.kind,
@@ -292,6 +294,30 @@ export async function handleTeamMcpTool(
           availableCount: allProviders.filter((p) => p.available).length,
           usageHint: "Use provider.id as runtimeProviderId and models[].id as model in team_upsert_agent (pass model: '' to use the CLI default).",
         };
+      }
+
+      case "runtime_failover_get": {
+        if (!ctx.callbacks.getRuntimeFailover) return UNHANDLED_MCP_TOOL;
+        return ctx.callbacks.getRuntimeFailover(args);
+      }
+
+      case "runtime_failover_update": {
+        if (!ctx.callbacks.configureRuntimeFailover) return UNHANDLED_MCP_TOOL;
+        ctx.assertActiveGrant(grant);
+        return ctx.callbacks.configureRuntimeFailover(args, async ({ engineName, targets, reservePercent }) => {
+          const result = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "budget_override",
+            title: "确认可能计费的备用模型",
+            summary: `「${engineName}」的备用规则包括 ${targets.join("、")}，接力执行可能从余额扣费或产生 API 费用。`,
+            detail: { engineName, targets, reservePercent, toolName: name },
+          });
+          if (result !== "approved") throw new McpToolDenial("user_denied", "用户未批准可能计费的备用模型，规则保持原值。");
+          ctx.assertActiveGrant(grant);
+        });
       }
 
       case "team_list_agents": {
