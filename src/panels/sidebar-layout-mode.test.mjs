@@ -252,6 +252,15 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
   assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
   assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
+  const spaceNodeStart = viewsSrc.indexOf("const renderUnifiedSpaceNode =");
+  const spaceNodeEnd = viewsSrc.indexOf("const unifiedSidebarTreePortal =", spaceNodeStart);
+  assert.ok(spaceNodeStart > 0 && spaceNodeEnd > spaceNodeStart, "renderUnifiedSpaceNode must exist before unifiedSidebarTreePortal");
+  const spaceNodeSrc = viewsSrc.slice(spaceNodeStart, spaceNodeEnd);
+  const spaceActionsBlock = spaceNodeSrc.match(/<div className="pp-unified-space-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  const spaceActionButtons = Array.from(spaceActionsBlock.matchAll(/<button\b[\s\S]*?<\/button>/g), (m) => m[0]);
+  assert.equal(spaceActionButtons.length, 2, "Single sidebar space row actions must contain exactly settings and add buttons");
+  assert.match(spaceActionButtons[0], /onEditProject\(proj\)/, "First single-sidebar space action must be space settings");
+  assert.match(spaceActionButtons[1], /onCreateTask\(activeFilterAgent\?\.id,\s*proj\.id\)/, "Last (rightmost) single-sidebar space action must be add task (+)");
   const spaceTriggerRule = shellCss.match(/\.pp-unified-space-trigger\s*\{([^}]*)\}/s)?.[1] ?? "";
   assert.doesNotMatch(spaceTriggerRule, /padding-right/, "Space trigger must not transition padding-right, which slides trailing count/status horizontally on hover leave");
   const spaceActionsRule = shellCss.match(/\.pp-unified-space-actions\s*\{([^}]*)\}/s)?.[1] ?? "";
