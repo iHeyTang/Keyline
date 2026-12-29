@@ -292,4 +292,45 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(sideChatSrc, /引用回主任务/);
   assert.match(sideChatSrc, /转为新任务/);
   assert.match(chatChannelModelSrc, /export function isSideChatChannel\(/);
+
+  // Side chat stream, docks, and composer share the centered --agent-column-width reading column
+  // with higher specificity than .pp-chat-main .agent-history-inner / .agent-composer / .kl-cap-dock.
+  const sideChatCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/task-side-chat.css"), "utf8");
+  const deskShellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const lastMatchBody = (css, regex) => {
+    const matches = [...css.matchAll(regex)];
+    return matches.length > 0 ? matches[matches.length - 1][1] : null;
+  };
+
+  const streamInnerBody = lastMatchBody(
+    sideChatCss,
+    /\.pp-sidechat-pane\s+\.pp-sidechat-stream-inner\.agent-history-inner\s*\{([^}]*)\}/g,
+  );
+  assert.ok(streamInnerBody, "side chat stream inner must scope under .pp-sidechat-pane to beat .pp-chat-main .agent-history-inner");
+  assert.match(streamInnerBody, /width:\s*min\(100%,\s*var\(--agent-column-width/);
+  assert.match(streamInnerBody, /margin:\s*0\s+auto\b/);
+  assert.doesNotMatch(sideChatCss, /\.pp-sidechat-stream-inner[^{]*\{[^}]*margin:\s*0\s*;/);
+
+  const capDockBody = lastMatchBody(sideChatCss, /\.pp-sidechat-pane\s*>\s*\.kl-cap-dock\s*\{([^}]*)\}/g);
+  assert.ok(capDockBody, "side chat CapabilityDock must align with the centered reading column");
+  assert.match(capDockBody, /margin:\s*6px\s+auto\s+8px\b/);
+  assert.doesNotMatch(sideChatCss, /\.kl-cap-dock[^{]*\{[^}]*width:\s*100%\s*;/);
+
+  const dockWrapBody = lastMatchBody(sideChatCss, /\.pp-sidechat-pane\s+\.pp-sidechat-dock-wrap\s*\{([^}]*)\}/g);
+  assert.ok(dockWrapBody, "side chat dock wrap must align with the centered reading column");
+  assert.match(dockWrapBody, /width:\s*min\(100%,\s*var\(--agent-column-width/);
+  assert.match(dockWrapBody, /margin:\s*0\s+auto\b/);
+
+  const composerBody = lastMatchBody(
+    sideChatCss,
+    /\.pp-sidechat-pane\s+\.pp-sidechat-composer-shell\s+\.agent-composer-wrap,\s*\.pp-sidechat-pane\s+\.pp-sidechat-composer-shell\s+\.agent-composer\s*\{([^}]*)\}/g,
+  );
+  assert.ok(composerBody, "side chat composer must scope under .pp-sidechat-pane and center cleanly");
+  assert.match(composerBody, /width:\s*min\(100%,\s*var\(--agent-column-width/);
+  assert.match(composerBody, /margin-left:\s*auto\b/);
+  assert.match(composerBody, /margin-right:\s*auto\b/);
+  assert.doesNotMatch(sideChatCss, /\.pp-sidechat-composer-shell[^{]*\.agent-composer[^{]*\{[^}]*margin-(?:left|right):\s*0\b/);
+
+  // Ensure desk-shell.css does not introduce a higher-specificity override on side chat history/composer.
+  assert.doesNotMatch(deskShellCss, /\.pp-sidechat-pane[^{]*\.(?:agent-history-inner|agent-composer)\b/);
 });
