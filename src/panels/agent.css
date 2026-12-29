@@ -1366,87 +1366,137 @@
 .agent-draft-quotes {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin: 2px 0 4px;
-  max-height: 148px;
+  gap: 2px;
+  margin: 1px 2px 1px;
+  padding: 2px 0 5px;
+  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border, rgb(127 127 127 / 12%)));
+  max-height: 156px;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+.agent-draft-quotes + .agent-attachments {
+  margin-top: 5px;
 }
 .agent-draft-quote {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  padding: 6px 6px 6px 9px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--keyline-text-primary, #0f172a) 9%, transparent);
-  background: color-mix(in srgb, var(--keyline-text-primary, #0f172a) 3.8%, transparent);
+  padding-block: 3px;
+  padding-inline: 5px 3px;
+  border-radius: 6px;
+  background: transparent;
+  transition: background-color 110ms ease;
+  animation: agent-draft-quote-enter 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.agent-draft-quote[data-expanded="true"] {
+  padding-block: 5px;
+}
+@keyframes agent-draft-quote-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-draft-quote {
+    animation: none;
+  }
+}
+.agent-draft-quote:hover,
+.agent-draft-quote[data-expanded="true"] {
+  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(127 127 127 / 6%)));
 }
 .agent-draft-quote-toggle {
   flex: 1 1 auto;
   min-width: 0;
   appearance: none;
   border: 0;
-  padding: 0;
+  padding-block: 1px;
+  padding-inline: 0 2px;
   margin: 0;
+  border-radius: 4px;
   background: transparent;
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  text-align: left;
+  align-items: stretch;
+  gap: 8px;
+  text-align: start;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
-.agent-draft-quote-icon {
+.agent-draft-quote-toggle:focus-visible {
+  background: var(--keyline-state-focus, rgb(127 127 127 / 14%));
+}
+.agent-draft-quote-rail {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 2px;
-  color: var(--keyline-text-secondary, var(--glass-secondary));
-  opacity: 0.78;
+  width: 2px;
+  margin-block: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 26%, transparent);
+  transition: background-color 120ms ease;
+}
+.agent-draft-quote:hover .agent-draft-quote-rail,
+.agent-draft-quote[data-expanded="true"] .agent-draft-quote-rail,
+.agent-draft-quote-toggle:focus-visible .agent-draft-quote-rail {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 72%, var(--keyline-text-secondary, var(--glass-secondary, #686a70)));
 }
 .agent-draft-quote-content {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   line-height: 1.45;
 }
 .agent-draft-quote[data-expanded="true"] .agent-draft-quote-content {
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 3px;
 }
 .agent-draft-quote-source {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
-  color: var(--keyline-accent, #2563eb);
-  font-size: 11px;
-  font-weight: 560;
-  line-height: 1.4;
+  display: inline-block;
+  max-width: min(160px, 45%);
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 7%, transparent));
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  font-size: 10.5px;
+  font-weight: 520;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.agent-draft-quote[data-expanded="true"] .agent-draft-quote-source {
+  max-width: 100%;
 }
 .agent-draft-quote-text {
   min-width: 0;
+  max-width: 100%;
   font-size: 12.5px;
   color: var(--keyline-text-secondary, var(--glass-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 110ms ease;
 }
 .agent-draft-quote[data-expanded="true"] .agent-draft-quote-text {
+  display: block;
+  width: 100%;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--keyline-text-primary, var(--glass-label));
 }
-.agent-draft-quote-toggle:hover .agent-draft-quote-text {
+.agent-draft-quote:hover .agent-draft-quote-text,
+.agent-draft-quote-toggle:focus-visible .agent-draft-quote-text {
   color: var(--keyline-text-primary, var(--glass-label));
 }
 .agent-draft-quote-remove {
@@ -1456,23 +1506,31 @@
   width: 20px;
   height: 20px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--keyline-text-secondary, var(--glass-secondary));
-  font-size: 14px;
-  line-height: 1;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary, var(--glass-secondary)));
+  opacity: 0.72;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+:where(.agent-draft-quote:hover, .agent-draft-quote[data-expanded="true"]) .agent-draft-quote-remove:not(:disabled) {
+  opacity: 0.85;
 }
 .agent-draft-quote-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-text-primary, #0f172a) 8%, transparent);
+  opacity: 1;
+  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 9%, transparent));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-draft-quote-remove:focus-visible:not(:disabled) {
+  opacity: 1;
+  background: var(--keyline-state-focus, rgb(127 127 127 / 14%));
   color: var(--keyline-text-primary, var(--glass-label));
 }
 .agent-draft-quote-remove:disabled {
-  opacity: 0.45;
+  opacity: 0.35;
   cursor: default;
 }
 .agent-draft-references {

@@ -1948,12 +1948,7 @@ export const AgentComposer = memo(function AgentComposer({
                       setExpandedQuoteIds((prev) => ({ ...prev, [quote.id]: !prev[quote.id] }))
                     }
                   >
-                    <span className="agent-draft-quote-icon" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M4.2 3.2v4.6a2.8 2.8 0 0 0 2.8 2.8h5.2" />
-                        <path d="m9.6 8 2.6 2.6-2.6 2.6" />
-                      </svg>
-                    </span>
+                    <span className="agent-draft-quote-rail" aria-hidden="true" />
                     <span className="agent-draft-quote-content">
                       {quote.sourceLabel && (
                         <span className="agent-draft-quote-source">{quote.sourceLabel}</span>
@@ -1984,7 +1979,9 @@ export const AgentComposer = memo(function AgentComposer({
                         }));
                       }}
                     >
-                      ×
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+                        <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" />
+                      </svg>
                     </button>
                   )} />
                 </div>
