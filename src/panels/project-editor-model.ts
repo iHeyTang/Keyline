@@ -192,6 +192,30 @@ export function canToggleLocalRemoteExec(localCwd: string): boolean {
   return localCwd.trim().length > 0;
 }
 
+export function formatSpacePeerSummaryLabel(input: {
+  peerNodes: readonly { isCurrentDevice?: boolean; online?: boolean }[];
+  queuedCount: number;
+  auditCount: number;
+}): string {
+  const parts: string[] = [];
+  if (hasMultiDeviceSpacePeers(input.peerNodes)) {
+    const onlineCount = input.peerNodes.filter((n) => n.online).length;
+    parts.push(
+      tr(
+        `${input.peerNodes.length} 台设备（${onlineCount} 在线）`,
+        `${input.peerNodes.length} devices (${onlineCount} online)`,
+      ),
+    );
+  }
+  if (input.queuedCount > 0) {
+    parts.push(tr(`${input.queuedCount} 排队`, `${input.queuedCount} queued`));
+  }
+  if (input.auditCount > 0) {
+    parts.push(tr(`${input.auditCount} 条审计`, `${input.auditCount} audit`));
+  }
+  return parts.join(" · ");
+}
+
 export function formatPeerQueueStatusLabel(status: string): string {
   switch (status) {
     case "queued":

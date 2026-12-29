@@ -27,6 +27,7 @@ import {
   formatPeerAuditVerdictLabel,
   formatPeerNodeOsLabel,
   formatPeerQueueStatusLabel,
+  formatSpacePeerSummaryLabel,
   hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
@@ -34,7 +35,6 @@ import {
   pickNextProjectColor,
   resolveAutoProjectName,
   shortProjectDirLabel,
-  summarizeToolchainTags,
 } from "./project-editor-model";
 
 const PROJECT_COLOR_EN_BY_HEX: Record<string, string> = {
@@ -108,7 +108,7 @@ export function ProjectEditorModal({
   const [peerQueuedJobs, setPeerQueuedJobs] = useState<SpacePeerQueuedJob[]>([]);
   const [peerAuditLogs, setPeerAuditLogs] = useState<SpacePeerAuditLogRecord[]>([]);
   const [activePeerCalls, setActivePeerCalls] = useState<ActiveSpacePeerCall[]>([]);
-  const [showPeerAuditLogs, setShowPeerAuditLogs] = useState(false);
+  const [showPeerDetails, setShowPeerDetails] = useState(false);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeModel, setRuntimeModel] = useState("");
   const [runtimeReasoningEffort, setRuntimeReasoningEffort] = useState<ReasoningEffortLevel | "">("");
@@ -186,7 +186,7 @@ export function ProjectEditorModal({
       setPeerQueuedJobs([]);
       setPeerAuditLogs([]);
       setActivePeerCalls([]);
-      setShowPeerAuditLogs(false);
+      setShowPeerDetails(false);
       setRuntimeProviderId("");
       setRuntimeModel("");
       setRuntimeReasoningEffort("");
@@ -195,6 +195,7 @@ export function ProjectEditorModal({
     }
     setColorPickerOpen(false);
     setColorPopoverPos(null);
+    setShowPeerDetails(false);
     autoFilledNameRef.current = null;
     setConfirmAction(null);
     setDeleteNameInput("");
@@ -524,12 +525,15 @@ export function ProjectEditorModal({
     );
   };
 
-  const showPeerDevices = isEditing && (
+  const peerDetailsSummary = formatSpacePeerSummaryLabel({
+    peerNodes,
+    queuedCount: peerQueuedJobs.filter((j) => j.status === "queued" || j.status === "dispatching" || j.status === "running").length,
+    auditCount: peerAuditLogs.length,
+  });
+  const showPeerDetailsToggle = isEditing && (
     hasMultiDeviceSpacePeers(peerNodes)
-    || allowRemoteExec
     || peerQueuedJobs.length > 0
     || peerAuditLogs.length > 0
-    || activePeerCalls.length > 0
   );
 
   const handleToggleAllowRemoteExec = async (next: boolean) => {
@@ -940,177 +944,20 @@ export function ProjectEditorModal({
           </div>
         )}
 
-        {isEditing && (
-          <div className="pp-space-remote-toggle-card">
-            <div className="pp-space-remote-toggle-row">
-              <div className="pp-space-remote-toggle-copy">
-                <span className="pp-space-remote-toggle-title">
-                  {tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
-                </span>
-                <span className="pp-space-remote-toggle-desc">
-                  {canToggleLocalRemoteExec(defaultCwd)
-                    ? tr(
-                        "仅限同账号可信设备在本空间目录内执行受控命令，经 Ed25519 端到端验签与高危审批，支持一键熔断。",
-                        "Restricted to your trusted same-account devices within this Space folder, with Ed25519 signing, approval gates, and instant kill switch.",
-                      )
-                    : tr(
-                        "请先为本机绑定工作目录，再开启本空间的跨设备协同授权。",
-                        "Bind a local working directory on this device before enabling remote execution.",
-                      )}
-                </span>
-              </div>
-              <Switch
-                checked={allowRemoteExec}
-                disabled={remoteExecBusy || (!allowRemoteExec && !canToggleLocalRemoteExec(defaultCwd))}
-                aria-label={tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
-                onChange={(event) => { void handleToggleAllowRemoteExec(event.target.checked); }}
-              />
-            </div>
-            {activePeerCalls.length > 0 && (
-              <div className="pp-space-peer-inline-active">
-                <span className="pp-space-peer-active-pulse" aria-hidden="true" />
-                <span className="pp-space-peer-inline-active-text">
-                  {tr("当前有 {count} 个协同调用正在执行", "{count} remote peer call(s) running", { count: activePeerCalls.length })}
-                </span>
-                <button
-                  type="button"
-                  className="pp-space-peer-kill-btn pp-space-peer-kill-btn-sm"
-                  disabled={remoteExecBusy}
-                  onClick={() => { void handleSpaceEmergencyStop(); }}
-                >
-                  {tr("立即熔断", "Abort & Disable")}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {showPeerDevices && (
-          <div className="pp-space-peers-card">
-            <div className="pp-space-peers-head">
-              <span className="pp-space-peers-title">{tr("本空间已关联设备", "Devices Linked to This Space")}</span>
-              <span className="pp-space-peers-count">{peerNodes.length}</span>
-            </div>
-            <div className="pp-space-peers-list">
-              {peerNodes.map((node) => {
-                const { visible: visibleTools, overflow } = summarizeToolchainTags(node.toolchains, 4);
-                return (
-                  <div key={node.deviceId} className="pp-space-peer-row">
-                    <div className="pp-space-peer-main">
-                      <span
-                        className="pp-space-peer-dot"
-                        data-online={node.online || undefined}
-                        aria-hidden="true"
-                      />
-                      <span className="pp-space-peer-name">{node.deviceName}</span>
-                      {node.isCurrentDevice && (
-                        <span className="pp-space-peer-badge pp-space-peer-badge-self">{tr("本机", "This device")}</span>
-                      )}
-                      <span className="pp-space-peer-badge">{formatPeerNodeOsLabel(node.os)}</span>
-                      {node.allowRemoteExec && (
-                        <span className="pp-space-peer-badge pp-space-peer-badge-exec">
-                          {tr("已授权协同", "Remote Exec")}
-                        </span>
-                      )}
-                      {node.publicKeyFingerprint && (
-                        <span className="pp-space-peer-badge pp-space-peer-badge-mono" title={`Ed25519: ${node.publicKeyFingerprint}`}>
-                          {node.publicKeyFingerprint.slice(0, 8)}
-                        </span>
-                      )}
-                      {!node.isCurrentDevice && node.publicKeyFingerprint && (
-                        <button
-                          type="button"
-                          className="pp-space-peer-cancel-btn"
-                          title={tr("如该设备重装系统导致公钥变更，可点此重置 TOFU 信任记录", "Reset TOFU trusted key if this device was reinstalled")}
-                          disabled={resetKeyDeviceId === node.deviceId}
-                          onClick={() => { void handleResetTrustedPeerKey(node.deviceId); }}
-                        >
-                          {resetKeyDeviceId === node.deviceId
-                            ? tr("已重置", "Reset")
-                            : tr("重置公钥", "Reset Key")}
-                        </button>
-                      )}
-                      <span className="pp-space-peer-status">
-                        {node.online ? tr("在线", "Online") : tr("离线", "Offline")}
-                        {node.hasLocalCwd ? ` · ${tr("已绑定目录", "Folder linked")}` : ""}
-                      </span>
-                    </div>
-                    {visibleTools.length > 0 && (
-                      <div className="pp-space-peer-tools">
-                        {visibleTools.map((tool) => (
-                          <span key={tool} className="pp-space-peer-tool-tag">{tool}</span>
-                        ))}
-                        {overflow > 0 && (
-                          <span className="pp-space-peer-tool-tag">+{overflow}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {peerQueuedJobs.length > 0 && (
-              <div className="pp-space-peer-subsection">
-                <div className="pp-space-peer-subhead">
-                  <span>{tr("离线待执行队列", "Offline Peer Job Queue")}</span>
-                  <span className="pp-space-peers-count">{peerQueuedJobs.length}</span>
-                </div>
-                <div className="pp-space-peer-sublist">
-                  {peerQueuedJobs.slice(0, 6).map((job) => (
-                    <div key={job.id} className="pp-space-peer-queue-row">
-                      <div className="pp-space-peer-queue-main">
-                        <span className="pp-space-peer-badge" data-status={job.status}>
-                          {formatPeerQueueStatusLabel(job.status)}
-                        </span>
-                        <code className="pp-space-peer-queue-cmd">
-                          {typeof job.payload.command === "string" ? job.payload.command : job.method}
-                        </code>
-                      </div>
-                      {(job.status === "queued" || job.status === "dispatching" || job.status === "running") && (
-                        <button
-                          type="button"
-                          className="pp-space-peer-cancel-btn"
-                          onClick={() => { void handleCancelQueuedJob(job.id); }}
-                        >
-                          {tr("取消", "Cancel")}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {peerAuditLogs.length > 0 && (
-              <div className="pp-space-peer-subsection">
-                <button
-                  type="button"
-                  className="pp-space-peer-audit-toggle"
-                  aria-expanded={showPeerAuditLogs}
-                  onClick={() => setShowPeerAuditLogs((v) => !v)}
-                >
-                  <span>{tr("协同执行审计记录", "Peer Execution Audit Log")}</span>
-                  <span className="pp-space-peers-count">{peerAuditLogs.length}</span>
-                </button>
-                {showPeerAuditLogs && (
-                  <div className="pp-space-peer-sublist">
-                    {peerAuditLogs.slice(0, 10).map((log) => (
-                      <div key={log.id} className="pp-space-peer-audit-row">
-                        <span className="pp-space-peer-badge" data-verdict={log.verdict}>
-                          {formatPeerAuditVerdictLabel(log.verdict)}
-                        </span>
-                        <span className="pp-space-peer-audit-caller">{log.callerDeviceName || log.callerDeviceId}</span>
-                        <code className="pp-space-peer-queue-cmd">{log.summary || log.method}</code>
-                        {typeof log.exitCode === "number" && (
-                          <span className="pp-space-peer-status">exit {log.exitCode}</span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+        {isEditing && activePeerCalls.length > 0 && (
+          <div className="pp-space-peer-main-alert" role="status">
+            <span className="pp-space-peer-active-pulse" aria-hidden="true" />
+            <span className="pp-space-peer-inline-active-text">
+              {tr("当前有 {count} 个跨设备协同调用正在执行", "{count} remote peer call(s) running", { count: activePeerCalls.length })}
+            </span>
+            <button
+              type="button"
+              className="pp-space-peer-kill-btn pp-space-peer-kill-btn-sm"
+              disabled={remoteExecBusy}
+              onClick={() => { void handleSpaceEmergencyStop(); }}
+            >
+              {tr("立即熔断", "Abort & Disable")}
+            </button>
           </div>
         )}
 
@@ -1243,6 +1090,171 @@ export function ProjectEditorModal({
                           </span>
                         ))}
                       </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isEditing && (
+                <div className="pp-space-remote-toggle-card">
+                  <div className="pp-space-remote-toggle-row">
+                    <div className="pp-space-remote-toggle-copy">
+                      <span className="pp-space-remote-toggle-title">
+                        {tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                      </span>
+                      <span className="pp-space-remote-toggle-desc">
+                        {canToggleLocalRemoteExec(defaultCwd)
+                          ? tr(
+                              "本空间目录内受控执行，经端到端验签与高危审批，支持一键熔断。",
+                              "Controlled execution inside this Space folder with E2E signing, approval gates, and instant abort.",
+                            )
+                          : tr(
+                              "请先为本机绑定工作目录，再开启跨设备协同授权。",
+                              "Bind a local working directory on this device before enabling remote execution.",
+                            )}
+                      </span>
+                    </div>
+                    <Switch
+                      checked={allowRemoteExec}
+                      disabled={remoteExecBusy || (!allowRemoteExec && !canToggleLocalRemoteExec(defaultCwd))}
+                      aria-label={tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                      onChange={(event) => { void handleToggleAllowRemoteExec(event.target.checked); }}
+                    />
+                  </div>
+
+                  {showPeerDetailsToggle && (
+                    <div className="pp-space-peer-details-wrap">
+                      <button
+                        type="button"
+                        className="pp-space-peer-details-toggle"
+                        aria-expanded={showPeerDetails}
+                        onClick={() => setShowPeerDetails((v) => !v)}
+                      >
+                        <svg
+                          width="9"
+                          height="9"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={{ transform: showPeerDetails ? "rotate(90deg)" : undefined, transition: "transform 120ms ease", flex: "none" }}
+                          aria-hidden="true"
+                        >
+                          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                        </svg>
+                        <span className="pp-space-peer-details-toggle-label">
+                          {tr("协同明细", "Collaboration Details")}
+                        </span>
+                        {peerDetailsSummary && (
+                          <span className="pp-space-peer-details-summary">{peerDetailsSummary}</span>
+                        )}
+                      </button>
+
+                      {showPeerDetails && (
+                        <div className="pp-space-peer-details-body">
+                          {hasMultiDeviceSpacePeers(peerNodes) && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("关联设备", "Linked Devices")}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerNodes.map((node) => (
+                                  <div
+                                    key={node.deviceId}
+                                    className="pp-space-peer-compact-row"
+                                    title={node.publicKeyFingerprint ? `Ed25519: ${node.publicKeyFingerprint}` : undefined}
+                                  >
+                                    <span
+                                      className="pp-space-peer-dot"
+                                      data-online={node.online || undefined}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="pp-space-peer-name">{node.deviceName}</span>
+                                    {node.isCurrentDevice && (
+                                      <span className="pp-space-peer-badge pp-space-peer-badge-self">{tr("本机", "This device")}</span>
+                                    )}
+                                    <span className="pp-space-peer-meta">{formatPeerNodeOsLabel(node.os)}</span>
+                                    <span className="pp-space-peer-status">
+                                      {node.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                                      {node.allowRemoteExec ? ` · ${tr("已授权", "Authorized")}` : ""}
+                                    </span>
+                                    {!node.isCurrentDevice && node.publicKeyFingerprint && (
+                                      <button
+                                        type="button"
+                                        className="pp-space-peer-cancel-btn"
+                                        title={tr("如该设备重装系统导致公钥变更，可点此重置信任记录", "Reset trusted key if this device was reinstalled")}
+                                        disabled={resetKeyDeviceId === node.deviceId}
+                                        onClick={() => { void handleResetTrustedPeerKey(node.deviceId); }}
+                                      >
+                                        {resetKeyDeviceId === node.deviceId
+                                          ? tr("已重置", "Reset")
+                                          : tr("重置公钥", "Reset Key")}
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {peerQueuedJobs.length > 0 && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("离线待执行队列", "Offline Peer Job Queue")}</span>
+                                <span className="pp-space-peers-count">{peerQueuedJobs.length}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerQueuedJobs.slice(0, 6).map((job) => (
+                                  <div key={job.id} className="pp-space-peer-queue-row">
+                                    <div className="pp-space-peer-queue-main">
+                                      <span className="pp-space-peer-badge" data-status={job.status}>
+                                        {formatPeerQueueStatusLabel(job.status)}
+                                      </span>
+                                      <code className="pp-space-peer-queue-cmd">
+                                        {typeof job.payload.command === "string" ? job.payload.command : job.method}
+                                      </code>
+                                    </div>
+                                    {(job.status === "queued" || job.status === "dispatching" || job.status === "running") && (
+                                      <button
+                                        type="button"
+                                        className="pp-space-peer-cancel-btn"
+                                        onClick={() => { void handleCancelQueuedJob(job.id); }}
+                                      >
+                                        {tr("取消", "Cancel")}
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {peerAuditLogs.length > 0 && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("协同执行审计记录", "Peer Execution Audit Log")}</span>
+                                <span className="pp-space-peers-count">{peerAuditLogs.length}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerAuditLogs.slice(0, 8).map((log) => (
+                                  <div key={log.id} className="pp-space-peer-audit-row">
+                                    <span className="pp-space-peer-badge" data-verdict={log.verdict}>
+                                      {formatPeerAuditVerdictLabel(log.verdict)}
+                                    </span>
+                                    <span className="pp-space-peer-audit-caller">{log.callerDeviceName || log.callerDeviceId}</span>
+                                    <code className="pp-space-peer-queue-cmd">{log.summary || log.method}</code>
+                                    {typeof log.exitCode === "number" && (
+                                      <span className="pp-space-peer-status">exit {log.exitCode}</span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

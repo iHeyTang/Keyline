@@ -9,6 +9,7 @@ import {
   formatPeerAuditVerdictLabel,
   formatPeerNodeOsLabel,
   formatPeerQueueStatusLabel,
+  formatSpacePeerSummaryLabel,
   hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
@@ -137,10 +138,14 @@ test("WP5 space peer helpers, local-only path copy, space skills, device memory 
 
   const modalSrc = readFileSync(new URL("./ProjectEditorModal.tsx", import.meta.url), "utf8");
   assert.match(modalSrc, /仅本机生效，不同步路径/);
-  assert.match(modalSrc, /本空间已关联设备/);
   assert.match(modalSrc, /空间专属技能/);
   assert.match(modalSrc, /\.agents\/skills\//);
-  // Phase 2 & 3: explicit per-space allowRemoteExec switch, offline queue, audit log, and emergency stop
+  // Slim Plan A: peer toggle & collapsible details stay tucked inside "More Settings" (no main-view device wall)
+  const showMoreIdx = modalSrc.indexOf("{showMore && (");
+  const remoteToggleIdx = modalSrc.indexOf('className="pp-space-remote-toggle-card"');
+  const detailsToggleIdx = modalSrc.indexOf('className="pp-space-peer-details-toggle"');
+  assert.ok(showMoreIdx > 0 && remoteToggleIdx > showMoreIdx && detailsToggleIdx > remoteToggleIdx);
+  assert.doesNotMatch(modalSrc, /pp-space-peers-card|summarizeToolchainTags/);
   assert.match(modalSrc, /allowRemoteExec/);
   assert.match(modalSrc, /允许同空间可信设备远程协同执行/);
   assert.match(modalSrc, /离线待执行队列/);
@@ -152,6 +157,22 @@ test("WP5 space peer helpers, local-only path copy, space skills, device memory 
   assert.equal(canToggleLocalRemoteExec("/Users/dev/Keyline"), true);
   assert.match(formatPeerQueueStatusLabel("queued"), /等待上线|Queued/);
   assert.match(formatPeerAuditVerdictLabel("denied_signature"), /验签拦截|Bad signature/);
+  assert.equal(
+    formatSpacePeerSummaryLabel({ peerNodes: [{ isCurrentDevice: true, online: true }], queuedCount: 0, auditCount: 0 }),
+    "",
+  );
+  assert.match(
+    formatSpacePeerSummaryLabel({
+      peerNodes: [
+        { isCurrentDevice: true, online: true },
+        { isCurrentDevice: false, online: true },
+        { isCurrentDevice: false, online: false },
+      ],
+      queuedCount: 1,
+      auditCount: 3,
+    }),
+    /3 台设备（2 在线） · 1 排队 · 3 条审计|3 devices \(2 online\) · 1 queued · 3 audit/,
+  );
 
   const bannerSrc = readFileSync(new URL("./SpacePeerActiveBanner.tsx", import.meta.url), "utf8");
   assert.match(bannerSrc, /中止并关闭远程执行/);
