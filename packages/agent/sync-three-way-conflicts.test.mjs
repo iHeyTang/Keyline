@@ -10,6 +10,7 @@ import {
   evaluateThreeWayMerge,
   mergeBrowserLibraryPayloads,
 } from "./sync-conflicts.ts";
+import { restoreWorkspaceBackupV2FromFileMap } from "./workspace-backup-v2.ts";
 import {
   listLocalSnapshots,
   listWorkspaceSyncConflicts,
@@ -752,6 +753,123 @@ test("WP4 Mac + Windows bidirectional sync: preserves all 3 local path types, al
       migDev.store.close();
       rmSync(migDev.dir, { recursive: true, force: true });
     }
+  } finally {
+    mac.engine.close();
+    win.engine.close();
+    mac.store.close();
+    win.store.close();
+    rmSync(syncDir, { recursive: true, force: true });
+    rmSync(mac.dir, { recursive: true, force: true });
+    rmSync(win.dir, { recursive: true, force: true });
+    if (prevDisable === undefined) delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
+    else process.env.KEYLINE_DISABLE_AUTO_SYNC = prevDisable;
+  }
+});
+
+test("Space-owned skills sync across devices by spaceKey even with differing local projectIds, and moving back to global propagates cleanly", async () => {
+  const prevDisable = process.env.KEYLINE_DISABLE_AUTO_SYNC;
+  process.env.KEYLINE_DISABLE_AUTO_SYNC = "1";
+  const syncDir = mkdtempSync(join(tmpdir(), "kl-sync-space-skill-shared-"));
+  const mac = createTestEngine("mac-space-skill");
+  const win = createTestEngine("win-space-skill");
+
+  try {
+    const setupSync = (store, deviceName) => updateBackupSyncConfig(store, {
+      provider: "self_hosted",
+      selfHostedTransport: "folder",
+      syncFolderPath: syncDir,
+      deviceName,
+      preserveLocalPaths: true,
+      conflictMode: "merge",
+    });
+    setupSync(mac.store, "Mac Studio");
+    setupSync(win.store, "Windows Box");
+
+    // Pre-create matching Space on both devices with intentionally DIFFERENT local project IDs but identical spaceKey
+    const macOrg = mac.store.workspace.listOrganizations()[0]
+      ?? mac.store.workspace.upsertOrganization({ name: "个人空间", activate: true });
+    const winOrg = win.store.workspace.listOrganizations()[0]
+      ?? win.store.workspace.upsertOrganization({ name: "个人空间", activate: true });
+    const macProj = mac.store.workspace.upsertProject({ orgId: macOrg.id, name: "superun", spaceKey: "superun" });
+    const winProj = win.store.workspace.upsertProject({ orgId: winOrg.id, name: "superun", spaceKey: "superun" });
+    assert.notEqual(macProj.id, winProj.id);
+
+    // Mac creates a Space-owned internal skill inside superun
+    mac.engine.handle("skill_import", {
+      markdown: "---\nname: superun-internal-ops\ndescription: Internal superun ops\n---\nRun inside superun.\n",
+      replace: true,
+      projectId: macProj.id,
+    });
+    assert.equal(mac.store.skills.get("superun-internal-ops")?.projectId, macProj.id);
+
+    // Push from Mac -> Pull on Windows: skill must bind to Windows' local `winProj.id` via `spaceKey`!
+    await runWorkspaceByoSync(mac.store, "push");
+    await runWorkspaceByoSync(win.store, "pull");
+    const winSkill = win.store.skills.get("superun-internal-ops");
+    assert.ok(winSkill);
+    assert.equal(winSkill.projectId, winProj.id);
+
+    // Now simulate stale legacy skillIds on Windows before Mac moves the skill back to Global -> Push -> Pull
+    win.store.workspace.upsertProject({ id: winProj.id, name: "superun", skillIds: ["superun-internal-ops"] });
+    mac.engine.handle("skill_set_project", { id: "superun-internal-ops", projectId: null });
+    assert.equal(mac.store.skills.get("superun-internal-ops")?.projectId, undefined);
+    await runWorkspaceByoSync(mac.store, "push");
+    await runWorkspaceByoSync(win.store, "pull");
+    assert.equal(win.store.skills.get("superun-internal-ops")?.projectId, undefined);
+    // P1 #5 regression: moving back to Global must scrub stale legacy skillIds on receiving peer
+    assert.deepEqual(win.store.workspace.getProject(winProj.id).skillIds ?? [], []);
+
+    // P0 #1 regression:
+    // (A) Skill owned by an archived Space on Mac is NOT exported and NEVER leaks to Global on Windows
+    const archivedSpace = mac.store.workspace.upsertProject({ orgId: macOrg.id, name: "Archived Lab", spaceKey: "archived-lab" });
+    mac.engine.handle("skill_import", {
+      markdown: "---\nname: archived-secret-skill\ndescription: Secret inside archived space\n---\nSecret.\n",
+      replace: true,
+      projectId: archivedSpace.id,
+    });
+    mac.store.workspace.setProjectArchived(archivedSpace.id, true);
+    await runWorkspaceByoSync(mac.store, "push");
+    await runWorkspaceByoSync(win.store, "pull");
+    assert.equal(win.store.skills.get("archived-secret-skill"), undefined);
+
+    // (B) Direct backup restore with an unresolvable remoteSpaceKey MUST skip and never promote to Global
+    const ghostWorkspace = {
+      organizations: [{ id: winOrg.id, name: "个人空间", slug: "default" }],
+      projects: [],
+      agents: [],
+      memories: [],
+      skills: [
+        {
+          id: "ghost-space-skill",
+          name: "Ghost Space Skill",
+          description: "Belongs to missing space",
+          instructions: "Should never leak to global.",
+          enabled: true,
+          projectId: "proj:missing-999",
+          spaceKey: "missing-space-key",
+          hasPackageFiles: false,
+        },
+      ],
+      mcpServers: [],
+      playbooks: [],
+      schedules: [],
+      watchers: [],
+      githubWatchers: [],
+      microTools: [],
+      connectors: { endpoints: [], partnerBindings: [] },
+    };
+    const restoreRes = await restoreWorkspaceBackupV2FromFileMap(
+      win.store,
+      {
+        fileMap: new Map([
+          ["manifest.json", Buffer.from(JSON.stringify({ schemaVersion: 3, minReaderVersion: 3, exportedAt: Date.now() }), "utf8")],
+          ["workspace.json", Buffer.from(JSON.stringify(ghostWorkspace), "utf8")],
+        ]),
+        conflictMode: "merge_new",
+      },
+    );
+    assert.equal(win.store.skills.get("ghost-space-skill"), undefined);
+    assert.equal(restoreRes.warnings.some((w) => w.includes("ghost-space-skill") || w.includes("Ghost Space Skill")), true);
   } finally {
     mac.engine.close();
     win.engine.close();

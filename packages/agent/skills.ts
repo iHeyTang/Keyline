@@ -59,6 +59,8 @@ export interface AgentSkill {
   availability?: SkillAvailabilityResult;
   /** True when discovered read-only from `<spaceCwd>/.agents/skills/`. */
   spaceLocal?: boolean;
+  /** Owning Space (`task_projects.id`) when this skill is a Space-internal asset; null/undefined means global. */
+  projectId?: string | null;
 }
 
 const MAX_SKILL_BYTES = 64 * 1024;
@@ -776,6 +778,8 @@ export function resolveEffectiveAgentSkills(
   const seen = new Set<string>();
   for (const skill of allSkills) {
     if (!skill.enabled) continue;
+    // Space-owned internal skills belong exclusively to their owning Space, not the global partner baseline.
+    if (skill.projectId) continue;
     if (skill.source === "builtin" && isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
     if (!seen.has(skill.id)) {
       seen.add(skill.id);
@@ -837,13 +841,24 @@ export function resolveEffectiveRunSkills(params: {
   let hasSpaceSpecificSkills = false;
   const merged = new Map<string, AgentSkill>();
 
-  // 1. Global baseline skills (skip skills owned exclusively by spaces unless also mounted on current space or pinned globally)
+  // 1. Global baseline skills (skip skills owned by a specific space, or legacy space-only mounts)
   for (const skill of allSkills) {
     if (hiddenIds?.has(skill.id)) continue;
     if (skill.source === "builtin") {
       if (!skill.enabled) continue;
       if (isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
       merged.set(skill.id, skill);
+      continue;
+    }
+    const ownerProjectId = typeof skill.projectId === "string" && skill.projectId.trim()
+      ? skill.projectId.trim()
+      : null;
+    if (ownerProjectId) {
+      hasSpaceSpecificSkills = true;
+      // Space-owned internal skills load ONLY inside their owning Space when enabled.
+      if (project?.id && ownerProjectId === project.id && skill.enabled) {
+        merged.set(skill.id, skill);
+      }
       continue;
     }
     const ownedByAnySpace = spaceOwnedSkillIds.has(skill.id);
@@ -855,7 +870,7 @@ export function resolveEffectiveRunSkills(params: {
     merged.set(skill.id, skill);
   }
 
-  // 2. Current space explicitly mounted skills (even if globally toggled off)
+  // 2. Legacy space explicitly mounted skills (`project.skillIds` compatibility fallback)
   if (currentProjectSkillIds.size > 0) {
     hasSpaceSpecificSkills = true;
     const byId = new Map(allSkills.map((s) => [s.id, s]));
@@ -864,6 +879,9 @@ export function resolveEffectiveRunSkills(params: {
       const found = byId.get(sid);
       if (!found) continue;
       if (found.source === "builtin" && isBuiltinAdminOnlySkill(found.id) && !isAdmin) continue;
+      // Never allow stale legacy `project.skillIds` to bypass native `skill.projectId` isolation or explicit disablement.
+      if (found.projectId && found.projectId !== project?.id) continue;
+      if (found.projectId && found.projectId === project?.id && !found.enabled) continue;
       merged.set(found.id, found);
     }
   }
@@ -945,7 +963,14 @@ observePluginExtensions(() => {
   }
 });
 
-type SkillRow = { id: string; name: string | null; description: string | null; instructions: string | null; enabled: number };
+type SkillRow = {
+  id: string;
+  name: string | null;
+  description: string | null;
+  instructions: string | null;
+  enabled: number;
+  project_id?: string | null;
+};
 
 type SkillSourceRow = {
   skill_id: string;
@@ -1000,8 +1025,17 @@ export class SkillStore {
   initialize() {
     // NULL document fields store only a preference for a bundled skill, whose text ships with Keyline.
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skills (
-      id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      description TEXT,
+      instructions TEXT,
+      enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+      project_id TEXT
     ) STRICT`);
+    const existingCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+    if (existingCols.some((c) => c.name === "project_id")) {
+      this.db.exec("CREATE INDEX IF NOT EXISTS idx_agent_skills_project_id ON agent_skills(project_id)");
+    }
 
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skill_sources (
       skill_id TEXT PRIMARY KEY,
@@ -1037,8 +1071,12 @@ export class SkillStore {
    * built-in preference rows are cleaned up. Called on boot after migrations complete.
    */
   syncBuiltinSkills() {
+    const skillCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+    const hasProjectIdCol = skillCols.some((c) => c.name === "project_id");
     const clearPromotedDoc = this.db.prepare(
-      "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
+      hasProjectIdCol
+        ? "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1, project_id = NULL WHERE id = ?"
+        : "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
     );
     const deletePromotedSource = this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?");
     for (const builtinId of hostBuiltins.keys()) {
@@ -1330,6 +1368,9 @@ export class SkillStore {
         }
         const uniqueWarnings = [...new Set(warnings)];
         const upstream = this.getUpstreamSource(row.id);
+        const ownerProjectId = typeof row.project_id === "string" && row.project_id.trim()
+          ? row.project_id.trim()
+          : undefined;
         return {
           id: row.id,
           name,
@@ -1341,6 +1382,7 @@ export class SkillStore {
           fileCount: scanned.files.length,
           resourceSummary: summarizeSkillFiles(scanned.files),
           files: scanned.files,
+          ...(ownerProjectId ? { projectId: ownerProjectId } : {}),
           ...(requires ? { requires } : {}),
           ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
           ...(upstream ? { upstream } : {}),
@@ -1353,6 +1395,9 @@ export class SkillStore {
     warnings.push(...detectSkillHardcodedPathWarnings(instructions));
     const uniqueWarnings = [...new Set(warnings)];
     const upstream = this.getUpstreamSource(row.id);
+    const ownerProjectId = typeof row.project_id === "string" && row.project_id.trim()
+      ? row.project_id.trim()
+      : undefined;
     return {
       id: row.id,
       name,
@@ -1362,6 +1407,7 @@ export class SkillStore {
       enabled,
       ...(dir ? { packageDir: dir } : {}),
       ...makeSingleDocMeta(instructions),
+      ...(ownerProjectId ? { projectId: ownerProjectId } : {}),
       ...(requires ? { requires } : {}),
       ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
       ...(upstream ? { upstream } : {}),
@@ -1398,21 +1444,43 @@ export class SkillStore {
     return this.hydrateCustomSkill(row);
   }
 
-  import(markdown: unknown, replace: unknown = false): AgentSkill | { conflict: { id: string; name: string } } {
+  setProject(id: string, projectId: string | null): AgentSkill {
+    if (builtins.has(id)) {
+      throw new Error("内置技能属于全局内置能力，不能移入单个空间。");
+    }
+    const cleanProjectId = typeof projectId === "string" && projectId.trim() ? projectId.trim() : null;
+    const row = this.db.prepare("UPDATE agent_skills SET project_id=? WHERE id=? AND instructions IS NOT NULL RETURNING *")
+      .get(cleanProjectId, id) as SkillRow | undefined;
+    if (!row) throw new Error("没有找到这个技能。");
+    return this.hydrateCustomSkill(row);
+  }
+
+  import(
+    markdown: unknown,
+    replace: unknown = false,
+    options?: { projectId?: string | null },
+  ): AgentSkill | { conflict: { id: string; name: string } } {
     if (typeof replace !== "boolean") throw new Error("替换选项无效。");
     const skill = parseSkill(markdown, "custom");
     if (builtins.has(skill.id)) throw new Error("这个标识已用于内置技能，请修改文件中的 name。");
+    const hasExplicitProject = options !== undefined && options.projectId !== undefined;
+    const cleanProjectId = hasExplicitProject && typeof options.projectId === "string" && options.projectId.trim()
+      ? options.projectId.trim()
+      : null;
     const conflict = replace
-      ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions"
+      ? (hasExplicitProject
+        ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions, project_id=excluded.project_id"
+        : "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions")
       : "DO NOTHING";
-    const added = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled)
-      SELECT ?, ?, ?, ?, 1 WHERE EXISTS(SELECT 1 FROM agent_skills WHERE id=?)
+    const added = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled, project_id)
+      SELECT ?, ?, ?, ?, 1, ? WHERE EXISTS(SELECT 1 FROM agent_skills WHERE id=?)
       OR (SELECT count(*) FROM agent_skills WHERE instructions IS NOT NULL) < ?
       ON CONFLICT(id) ${conflict} RETURNING *`).get(
       skill.id,
       skill.name,
       skill.description,
       skill.instructions,
+      cleanProjectId,
       skill.id,
       MAX_CUSTOM_SKILLS,
     ) as SkillRow | undefined;
@@ -1438,7 +1506,11 @@ export class SkillStore {
    * Imports a full Agent Skill directory package (`SKILL.md` + `scripts/`, `references/`, `assets/`, etc.)
    * into `<skillsDir>/<id>/` atomically with strict symlink & size checks.
    */
-  importDirectory(sourceDir: string, replace = false): AgentSkill | { conflict: { id: string; name: string } } {
+  importDirectory(
+    sourceDir: string,
+    replace = false,
+    options?: { projectId?: string | null },
+  ): AgentSkill | { conflict: { id: string; name: string } } {
     if (typeof replace !== "boolean") throw new Error("替换选项无效。");
     const scanned = scanSkillPackageDirectory(sourceDir, { enforceLimits: true });
     const docFilename = findRootSkillDocFilename(scanned.canonicalRoot);
@@ -1495,10 +1567,17 @@ export class SkillStore {
       }
     }
 
-    const row = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled)
-      VALUES (?, ?, ?, ?, 1)
-      ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions
-      RETURNING *`).get(parsed.id, parsed.name, parsed.description, parsed.instructions) as SkillRow;
+    const hasExplicitProject = options !== undefined && options.projectId !== undefined;
+    const cleanProjectId = hasExplicitProject && typeof options.projectId === "string" && options.projectId.trim()
+      ? options.projectId.trim()
+      : null;
+    const updateClause = hasExplicitProject
+      ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions, project_id=excluded.project_id"
+      : "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions";
+    const row = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled, project_id)
+      VALUES (?, ?, ?, ?, 1, ?)
+      ON CONFLICT(id) ${updateClause}
+      RETURNING *`).get(parsed.id, parsed.name, parsed.description, parsed.instructions, cleanProjectId) as SkillRow;
 
     return this.hydrateCustomSkill(row);
   }
@@ -1513,9 +1592,14 @@ export class SkillStore {
     instructions: string;
     includeDirs?: readonly ("scripts" | "references" | "assets" | "examples")[];
     replace?: boolean;
+    projectId?: string | null;
   }): AgentSkill | { conflict: { id: string; name: string } } {
     const markdown = buildSkillMarkdown(input);
-    const result = this.import(markdown, input.replace ?? true);
+    const result = this.import(
+      markdown,
+      input.replace ?? true,
+      input.projectId !== undefined ? { projectId: input.projectId } : undefined,
+    );
     if ("conflict" in result) return result;
     const dir = this.skillDirPath(result.id);
     if (dir && input.includeDirs?.length) {

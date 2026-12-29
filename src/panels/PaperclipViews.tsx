@@ -99,6 +99,9 @@ const AccountSettings = lazy(() =>
 const ServiceSettings = lazy(() => import("../settings/ServiceSettings"));
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
+const SpaceSkillsPanel = lazy(() =>
+  import("../shared/SkillsManagerPanel").then(({ SkillsManagerPanel }) => ({ default: SkillsManagerPanel })),
+);
 const ConnectionsSettings = lazy(() =>
   import("../settings/ConnectionsSettings").then(({ ConnectionsSettings }) => ({ default: ConnectionsSettings })),
 );
@@ -639,6 +642,10 @@ export const TasksView = memo(function TasksView({
   onShowWikiChange,
   showShortcuts = false,
   onShowShortcutsChange,
+  showSpaceSkills = false,
+  onShowSpaceSkillsChange,
+  spaceSkillCountByProject,
+  onSkillsCatalogChanged,
   wikiRevealRequest = null,
   onConsumeWikiRevealRequest,
   onOpenLink,
@@ -699,6 +706,10 @@ export const TasksView = memo(function TasksView({
   onShowWikiChange?: (show: boolean) => void;
   showShortcuts?: boolean;
   onShowShortcutsChange?: (show: boolean) => void;
+  showSpaceSkills?: boolean;
+  onShowSpaceSkillsChange?: (show: boolean) => void;
+  spaceSkillCountByProject?: Readonly<Record<string, number>>;
+  onSkillsCatalogChanged?: (skills: readonly { source: string; projectId?: string | null }[]) => void;
   wikiRevealRequest?: ProjectWikiRevealRequest | null;
   onConsumeWikiRevealRequest?: () => void;
   onOpenLink?: (url: string) => void;
@@ -765,6 +776,10 @@ export const TasksView = memo(function TasksView({
   const [localShowShortcuts, setLocalShowShortcuts] = useState(showShortcuts);
   const shortcutsActive = onShowShortcutsChange ? showShortcuts : localShowShortcuts;
   const setShortcutsActive = onShowShortcutsChange ?? setLocalShowShortcuts;
+
+  const [localShowSpaceSkills, setLocalShowSpaceSkills] = useState(showSpaceSkills);
+  const spaceSkillsActive = onShowSpaceSkillsChange ? showSpaceSkills : localShowSpaceSkills;
+  const setSpaceSkillsActive = onShowSpaceSkillsChange ?? setLocalShowSpaceSkills;
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
   const [waitingOpenOverride, setWaitingOpenOverride] = useState<boolean | null>(null);
@@ -1073,11 +1088,13 @@ export const TasksView = memo(function TasksView({
   const activeStage:
     | { kind: "wiki"; project: TaskProject }
     | { kind: "shortcuts"; project: TaskProject }
+    | { kind: "skills"; project: TaskProject }
     | { kind: "external"; item: InboxItem }
     | { kind: "matter"; matterId: string }
     | { kind: "empty" } = useMemo(() => {
     if (wikiActive && wikiStageProject) return { kind: "wiki", project: wikiStageProject };
     if (shortcutsActive && selectedProject) return { kind: "shortcuts", project: selectedProject };
+    if (spaceSkillsActive && selectedProject) return { kind: "skills", project: selectedProject };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
     if (selectedMatterInScope) {
       return { kind: "matter", matterId: selectedMatterInScope };
@@ -1096,7 +1113,7 @@ export const TasksView = memo(function TasksView({
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [wikiActive, wikiStageProject, shortcutsActive, selectedProject, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId, channelsById, externalChannelLinksById, mattersById, agentsById]);
+  }, [wikiActive, wikiStageProject, shortcutsActive, spaceSkillsActive, selectedProject, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId, channelsById, externalChannelLinksById, mattersById, agentsById]);
 
   const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
     if (wikiActive && wikiStageProject?.id === targetProject.id) {
@@ -1104,9 +1121,11 @@ export const TasksView = memo(function TasksView({
       setInPlaceWikiProjectId(null);
       return;
     }
+    if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
     setInPlaceWikiProjectId(targetProject.id);
     setWikiActive(true);
-  }, [wikiActive, wikiStageProject?.id, setWikiActive]);
+  }, [wikiActive, wikiStageProject?.id, setWikiActive, shortcutsActive, setShortcutsActive, spaceSkillsActive, setSpaceSkillsActive]);
 
   const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
 
@@ -1152,6 +1171,7 @@ export const TasksView = memo(function TasksView({
     setInPlaceWikiProjectId(null);
     if (wikiActive) setWikiActive(false);
     if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
     if (onSelectMatter) onSelectMatter(matterId);
     else onOpenMatterXray(matterId);
   };
@@ -1161,6 +1181,7 @@ export const TasksView = memo(function TasksView({
     setInPlaceWikiProjectId(null);
     if (wikiActive) setWikiActive(false);
     if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
     const matched = scopedExternalPending.find((item) => item.id === itemId);
     if (matched) {
       const source = resolveInboxItemSource(matched, {
@@ -1578,6 +1599,14 @@ export const TasksView = memo(function TasksView({
         />
       )}
 
+      {activeStage.kind === "skills" && (
+        <DeskHeader
+          leading={sidebarToggle}
+          title={tr("{name} · 空间技能", "{name} · Space Skills", { name: activeStage.project.name })}
+          actions={projectWikiHeaderButton ?? undefined}
+        />
+      )}
+
       {activeStage.kind === "external" && (
         <DeskHeader
           leading={sidebarToggle}
@@ -1666,7 +1695,12 @@ export const TasksView = memo(function TasksView({
                   archivedProjects={archivedProjects}
                   activeAgents={activeAgents}
                   hideProjectSection={hideProjectFilterChrome}
-                  onProjectFilterChange={setCurrentProjectFilter}
+                  onProjectFilterChange={(next) => {
+                    if (wikiActive) setWikiActive(false);
+                    if (shortcutsActive) setShortcutsActive(false);
+                    if (spaceSkillsActive) setSpaceSkillsActive(false);
+                    setCurrentProjectFilter(next);
+                  }}
                   onAgentFilterChange={setCurrentAgentFilter}
                   onSourceFilterChange={setSourceFilter}
                   onCreateProject={onCreateProject}
@@ -1714,6 +1748,9 @@ export const TasksView = memo(function TasksView({
                         aria-label={tr("移除筛选 {label}", "Remove filter {label}", { label: chip.label })}
                         onClick={() => {
                           if (chip.id === "project") {
+                            if (wikiActive) setWikiActive(false);
+                            if (shortcutsActive) setShortcutsActive(false);
+                            if (spaceSkillsActive) setSpaceSkillsActive(false);
                             setCurrentProjectFilter("all");
                           } else if (chip.id === "source") {
                             setSourceFilter("all");
@@ -1883,38 +1920,72 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
 
-            {selectedProject && projectPlaybooks.length > 0 && (() => {
+            {selectedProject && (() => {
               const shortcutsRowActive = activeStage.kind === "shortcuts";
+              const skillsRowActive = activeStage.kind === "skills";
+              const spaceSkillCount = spaceSkillCountByProject?.[selectedProject.id] ?? 0;
               return (
                 <>
                   <div className="pp-task-rail-static-divider" aria-hidden="true" />
                   <div
                     className="pp-task-rail-tools-pane"
                     role="region"
-                    aria-label={tr("{name} 快捷指令", "{name} Quick Actions", { name: selectedProject.name })}
+                    aria-label={tr("{name} 空间能力", "{name} Space Capabilities", { name: selectedProject.name })}
                   >
                     <div className="pp-task-rail-tools-scroll" style={{ paddingBottom: 6 }}>
+                      {projectPlaybooks.length > 0 && (
+                        <DeskRailItem
+                          compact
+                          className="pp-task-rail-tool-row"
+                          active={shortcutsRowActive}
+                          ariaCurrent={shortcutsRowActive ? "page" : undefined}
+                          title={tr(
+                            "查看「{name}」的 {count} 条空间快捷指令",
+                            projectPlaybooks.length === 1
+                              ? "View {count} space quick action in \"{name}\""
+                              : "View {count} space quick actions in \"{name}\"",
+                            { name: selectedProject.name, count: projectPlaybooks.length },
+                          )}
+                          icon={<span className="pp-task-rail-tool-slash">/</span>}
+                          label={tr("快捷指令", "Quick Actions")}
+                          trailing={(
+                            <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
+                          )}
+                          onClick={() => {
+                            if (single) taskListRail.setOpen(false);
+                            setInPlaceWikiProjectId(null);
+                            if (wikiActive) setWikiActive(false);
+                            if (spaceSkillsActive) setSpaceSkillsActive(false);
+                            setShortcutsActive(true);
+                          }}
+                        />
+                      )}
                       <DeskRailItem
                         compact
                         className="pp-task-rail-tool-row"
-                        active={shortcutsRowActive}
-                        ariaCurrent={shortcutsRowActive ? "page" : undefined}
+                        active={skillsRowActive}
+                        ariaCurrent={skillsRowActive ? "page" : undefined}
                         title={tr(
-                          "查看「{name}」的 {count} 条空间快捷指令",
-                          projectPlaybooks.length === 1
-                            ? "View {count} space quick action in \"{name}\""
-                            : "View {count} space quick actions in \"{name}\"",
-                          { name: selectedProject.name, count: projectPlaybooks.length },
+                          "管理「{name}」空间内部专属技能",
+                          'Manage internal Space Skills for "{name}"',
+                          { name: selectedProject.name },
                         )}
-                        icon={<span className="pp-task-rail-tool-slash">/</span>}
-                        label={tr("快捷指令", "Quick Actions")}
-                        trailing={(
-                          <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
+                        icon={(
+                          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M8 2.2 13 5v6l-5 2.8L3 11V5l5-2.8Z" />
+                            <path d="M8 8v5.8M8 8l5-3M8 8 3 5" />
+                          </svg>
                         )}
+                        label={tr("空间技能", "Space Skills")}
+                        trailing={spaceSkillCount > 0 ? (
+                          <span className="pp-rail-section-count">{spaceSkillCount}</span>
+                        ) : undefined}
                         onClick={() => {
+                          if (single) taskListRail.setOpen(false);
                           setInPlaceWikiProjectId(null);
                           if (wikiActive) setWikiActive(false);
-                          setShortcutsActive(true);
+                          if (shortcutsActive) setShortcutsActive(false);
+                          setSpaceSkillsActive(true);
                         }}
                       />
                     </div>
@@ -1931,7 +2002,9 @@ export const TasksView = memo(function TasksView({
           ? tr("项目资料库", "Project Wiki")
           : activeStage.kind === "shortcuts"
             ? tr("项目快捷指令", "Project Quick Actions")
-            : tr("任务详情区", "Task details")}
+            : activeStage.kind === "skills"
+              ? tr("空间技能", "Space Skills")
+              : tr("任务详情区", "Task details")}
       >
         {activeStage.kind === "wiki" ? (
           <ProjectWikiView
@@ -1957,6 +2030,21 @@ export const TasksView = memo(function TasksView({
             onPlaybookToSchedule={onPlaybookToSchedule}
             onMovePlaybookProject={onMovePlaybookProject}
           />
+        ) : activeStage.kind === "skills" ? (
+          <div className="pp-scroll pp-space-skills-scroll">
+            <div className="pp-scroll-centered pp-space-skills-stage">
+              <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取空间技能…", "Loading Space Skills…")}</p>}>
+                <SpaceSkillsPanel
+                  key={activeStage.project.id}
+                  mode="space"
+                  scopeProject={activeStage.project}
+                  hideSpaceTitle
+                  projects={projects}
+                  onCatalogChanged={onSkillsCatalogChanged}
+                />
+              </Suspense>
+            </div>
+          </div>
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, {
             sidebarToggle,
@@ -2074,6 +2162,7 @@ export const TasksView = memo(function TasksView({
                       size="small"
                       onClick={() => {
                         if (shortcutsActive) setShortcutsActive(false);
+                        if (spaceSkillsActive) setSpaceSkillsActive(false);
                         setWikiActive(true);
                       }}
                     >
@@ -2615,6 +2704,8 @@ export function SettingsView({
   onConsumePendingConnectorConnect,
   onRequestConnectorConnect,
   onOpenMarketplace,
+  projects = [],
+  onOpenProjectSkills,
   focusResource,
   onConsumeResource,
   onManagePlugin,
@@ -2641,6 +2732,8 @@ export function SettingsView({
   onConsumePendingConnectorConnect?: () => void;
   onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: (kind?: string) => void;
+  projects?: readonly TaskProject[];
+  onOpenProjectSkills?: (projectId: string) => void;
   focusResource?: { kind: "skill" | "plugin"; id: string } | null;
   onConsumeResource?: () => void;
   onManagePlugin?: (slug: string) => void;
@@ -2842,6 +2935,8 @@ export function SettingsView({
                     <section className="settings-page">
                       <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
                         <AgentSkills
+                          projects={projects}
+                          onOpenProjectSkills={onOpenProjectSkills}
                           focusSkillId={focusResource?.kind === "skill" ? focusResource.id : undefined}
                           onConsumeFocusSkill={onConsumeResource}
                           onDiscover={onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined}

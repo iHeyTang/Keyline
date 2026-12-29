@@ -98,9 +98,6 @@ export function ProjectEditorModal({
   const [contextScopeMode, setContextScopeMode] = useState<"self" | "linked">("self");
   const [linkedProjectIds, setLinkedProjectIds] = useState<string[]>([]);
   const [linkedChannelIds, setLinkedChannelIds] = useState<string[]>([]);
-  const [skillIds, setSkillIds] = useState<string[]>([]);
-  const [sharedCustomSkills, setSharedCustomSkills] = useState<Array<{ id: string; name: string; description: string; enabled: boolean }>>([]);
-  const [spaceLocalSkills, setSpaceLocalSkills] = useState<Array<{ id: string; name: string; description: string; fileCount: number }>>([]);
   const [peerNodes, setPeerNodes] = useState<SpacePeerNodeSummary[]>([]);
   const [allowRemoteExec, setAllowRemoteExec] = useState(false);
   const [remoteExecBusy, setRemoteExecBusy] = useState(false);
@@ -157,7 +154,6 @@ export function ProjectEditorModal({
       setContextScopeMode(project.contextScopeMode === "linked" ? "linked" : "self");
       setLinkedProjectIds([...(project.linkedProjectIds ?? [])]);
       setLinkedChannelIds([...(project.linkedChannelIds ?? [])]);
-      setSkillIds([...(project.skillIds ?? [])]);
       setRuntimeProviderId(project.runtimeProviderId ?? "");
       setRuntimeModel(typeof project.runtimeOverride?.model === "string" ? project.runtimeOverride.model : "");
       setRuntimeReasoningEffort(normalizeReasoningEffort(project.runtimeOverride?.reasoningEffort) ?? "");
@@ -166,8 +162,7 @@ export function ProjectEditorModal({
         project.wikiDir?.trim()
         || project.runtimeProviderId?.trim()
         || (project.referencePaths?.length ?? 0) > 0
-        || (project.contextUrls?.length ?? 0) > 0
-        || (project.skillIds?.length ?? 0) > 0,
+        || (project.contextUrls?.length ?? 0) > 0,
       ));
     } else {
       setName("");
@@ -179,8 +174,6 @@ export function ProjectEditorModal({
       setContextScopeMode("self");
       setLinkedProjectIds([]);
       setLinkedChannelIds([]);
-      setSkillIds([]);
-      setSpaceLocalSkills([]);
       setPeerNodes([]);
       setAllowRemoteExec(false);
       setPeerQueuedJobs([]);
@@ -203,7 +196,7 @@ export function ProjectEditorModal({
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
 
-    // Load organic plugin project settings, installed ExecutionBackends, shared custom skills & space device bindings
+    // Load organic plugin project settings, installed ExecutionBackends & space device bindings
     let cancelled = false;
     void Promise.all([
       invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", { method: "execution_backends_list", args: {} }).catch(() => []),
@@ -217,15 +210,10 @@ export function ProjectEditorModal({
         method: "plugin_project_settings_list",
         args: project?.id ? { projectId: project.id } : {},
       }).catch(() => []),
-      invoke<Array<{ id: string; name: string; description: string; enabled: boolean; source: string }>>("agent_workspace_rpc", {
-        method: "skills_list",
-        args: project?.id ? { projectId: project.id } : {},
-      }).catch(() => []),
       project?.id
         ? invoke<{
             localBinding: SpaceDeviceBinding | null;
             peerNodes: SpacePeerNodeSummary[];
-            spaceLocalSkills: Array<{ id: string; name: string; description: string; fileCount: number }>;
             auditLogs?: SpacePeerAuditLogRecord[];
             queuedJobs?: SpacePeerQueuedJob[];
             activePeerCalls?: ActiveSpacePeerCall[];
@@ -234,7 +222,7 @@ export function ProjectEditorModal({
             args: { projectId: project.id },
           }).catch(() => null)
         : Promise.resolve(null),
-    ]).then(([backends, binding, sections, allSkills, spaceBindingInfo]) => {
+    ]).then(([backends, binding, sections, spaceBindingInfo]) => {
       if (cancelled) return;
       setExecutionBackends(Array.isArray(backends) ? backends : []);
       setSelectedBackendId(binding?.backendId || "local");
@@ -246,16 +234,8 @@ export function ProjectEditorModal({
         nextDrafts[`${sec.pluginSlug}:${sec.sectionId}`] = { ...sec.values };
       }
       setPluginDrafts(nextDrafts);
-      const customList = Array.isArray(allSkills)
-        ? allSkills
-            .filter((s) => s && s.source === "custom")
-            .map((s) => ({ id: s.id, name: s.name || s.id, description: s.description || "", enabled: Boolean(s.enabled) }))
-            .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
-        : [];
-      setSharedCustomSkills(customList);
       if (spaceBindingInfo) {
         setPeerNodes(Array.isArray(spaceBindingInfo.peerNodes) ? spaceBindingInfo.peerNodes : []);
-        setSpaceLocalSkills(Array.isArray(spaceBindingInfo.spaceLocalSkills) ? spaceBindingInfo.spaceLocalSkills : []);
         setPeerAuditLogs(Array.isArray(spaceBindingInfo.auditLogs) ? spaceBindingInfo.auditLogs : []);
         setPeerQueuedJobs(Array.isArray(spaceBindingInfo.queuedJobs) ? spaceBindingInfo.queuedJobs : []);
         setActivePeerCalls(Array.isArray(spaceBindingInfo.activePeerCalls) ? spaceBindingInfo.activePeerCalls : []);
@@ -275,7 +255,6 @@ export function ProjectEditorModal({
         }
       } else {
         setPeerNodes([]);
-        setSpaceLocalSkills([]);
         setAllowRemoteExec(false);
         setPeerAuditLogs([]);
         setPeerQueuedJobs([]);
@@ -429,7 +408,6 @@ export function ProjectEditorModal({
           wikiDir: wikiDir.trim() || null,
           referencePaths,
           contextUrls,
-          skillIds,
           color,
           defaultCwd: defaultCwd.trim() || null,
           contextScopeMode,
@@ -516,12 +494,6 @@ export function ProjectEditorModal({
   const toggleLinkedChannel = (channelId: string) => {
     setLinkedChannelIds((prev) =>
       prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [...prev, channelId],
-    );
-  };
-
-  const toggleSpaceSkill = (skillId: string) => {
-    setSkillIds((prev) =>
-      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
     );
   };
 
@@ -1049,52 +1021,6 @@ export function ProjectEditorModal({
                 />
               </div>
 
-              {(sharedCustomSkills.length > 0 || spaceLocalSkills.length > 0) && (
-                <div className="pp-onboard-field">
-                  <label className="pp-onboard-label">
-                    {tr("空间专属技能", "Space-Scoped Skills")}
-                    <span className="pp-onboard-optional">
-                      {tr("选填 · 勾选后仅在当前空间生效", "Optional · Active only in this Space")}
-                    </span>
-                  </label>
-                  {sharedCustomSkills.length > 0 && (
-                    <div className="pp-onboard-chip-row" role="group" aria-label={tr("空间专属技能", "Space-Scoped Skills")}>
-                      {sharedCustomSkills.map((sk) => {
-                        const checked = skillIds.includes(sk.id);
-                        return (
-                          <button
-                            key={sk.id}
-                            type="button"
-                            className="pp-onboard-chip pp-space-linked-chip"
-                            aria-pressed={checked}
-                            data-selected={checked || undefined}
-                            title={sk.description || sk.id}
-                            onClick={() => toggleSpaceSkill(sk.id)}
-                          >
-                            <span className="pp-space-linked-label">{sk.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {spaceLocalSkills.length > 0 && (
-                    <div className="pp-space-local-skills-box">
-                      <div className="pp-space-local-skills-head">
-                        <span>{tr("本目录自动发现（.agents/skills/）", "Auto-detected in folder (.agents/skills/)")}</span>
-                        <span className="pp-space-peer-badge">{tr("只读", "Read-only")}</span>
-                      </div>
-                      <div className="pp-space-local-skills-list">
-                        {spaceLocalSkills.map((localSk) => (
-                          <span key={localSk.id} className="pp-space-peer-tool-tag" title={localSk.description}>
-                            {localSk.name}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {isEditing && (
                 <div className="pp-space-remote-toggle-card">
                   <div className="pp-space-remote-toggle-row">
@@ -1484,8 +1410,8 @@ export function ProjectEditorModal({
                   <span className="pp-org-danger-title">{tr("删除此项目", "Delete This Project")}</span>
                   <span className="pp-org-danger-sub">
                     {tr(
-                      "仅移除项目本身，名下任务、自动化与快捷指令将保留并解除关联",
-                      "Removes only the project itself. Tasks, automations, and Quick Actions are kept and unlinked",
+                      "仅移除项目本身，名下任务、自动化、空间技能与快捷指令将保留并解除关联",
+                      "Removes only the project itself. Tasks, automations, Space Skills, and Quick Actions are kept and unlinked",
                     )}
                   </span>
                 </div>
@@ -1628,8 +1554,8 @@ export function ProjectEditorModal({
               <li>
                 <strong>{tr("将会保留：", "Will be kept: ")}</strong>
                 {tr(
-                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目快捷指令将保留并移至全局通用。",
-                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized". Project Quick Actions will be kept and moved to global.',
+                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，空间技能与项目快捷指令将保留并移至全局通用。",
+                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized". Space Skills and project Quick Actions will be kept and moved to global.',
                 )}
               </li>
               <li>
