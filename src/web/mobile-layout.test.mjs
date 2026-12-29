@@ -885,12 +885,13 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
   assert.doesNotMatch(newTaskSrc, /总管家/);
 
-  // MobileMatterDetail decomposition + inert + independent verify initiation removed (historical read-only preserved) + runtime switching
+  // MobileMatterDetail decomposition + inert + independent verify initiation removed + primary model locked (abnormal recovery card still available)
   assert.doesNotMatch(detailSrc, /verifySheetOpen/);
   assert.doesNotMatch(detailSrc, /requestIndependentVerify/);
   assert.doesNotMatch(detailSrc, /MobileIndependentVerifySheet/);
-  assert.match(detailSrc, /setMatterRuntime/);
-  assert.match(detailSrc, /retryMatterWithRuntime/);
+  assert.doesNotMatch(detailSrc, /setMatterRuntime/);
+  assert.match(detailSrc, /主模型（已锁定）/);
+  assert.match(detailSrc, /retryMatterWithProvider/);
   assert.match(detailSrc, /handleReviewAction/);
   assert.match(detailSrc, /undoLearningReceipt/);
   assert.match(detailSrc, /MobileParallelCollabRow/);
@@ -948,8 +949,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
   assert.match(xraySrc, /matchReviewForTimelineItem\(/);
   assert.match(xraySrc, /liveParallelSubtasks\.length >= 2/);
-  assert.match(reviewCardsSrc, /role="radio"/);
-  assert.match(reviewCardsSrc, /aria-checked=/);
+  assert.doesNotMatch(reviewCardsSrc, /IndependentVerifyButton/);
   assert.match(reviewCardsSrc, /canActOnReviewVerdict/);
 });
 

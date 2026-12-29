@@ -1,4 +1,7 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { KeylineCloudService } from "./keyline-cloud.ts";
+import { resolveKeylineSubagentModel } from "./pi-subagent.ts";
+export { resolveKeylineSubagentModel };
 import type {
   KeylineFreeAllowanceSummary,
   KeylinePrepaidSummary,
@@ -373,5 +376,69 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     } finally {
       this.cached = undefined;
     }
+  }
+
+  async runInProcessSubagent(params: {
+    request: RuntimeLaunchRequest;
+    requestedModel?: string;
+    parentModelId?: string;
+    staticSystemPrompt: string;
+    directTools: readonly AgentTool[];
+    promptCacheKeySeed: string;
+    emit: (event: RuntimeEvent) => void;
+  }): Promise<{ modelId: string }> {
+    const account = this.cloud.getAiAccountId();
+    if (!account) throw new Error(signedOut.probe.message);
+    let quota = this.currentQuotaForCatalog();
+    let probe: RuntimeProbeResult | undefined;
+    if (!quota) {
+      const loaded = await this.state();
+      quota = loaded.quota;
+      probe = loaded.probe;
+    }
+    if (!quota || account !== this.cloud.getAiAccountId()) {
+      throw new Error(probe?.message || "请检查 Keyline 登录状态。");
+    }
+    const configuredDefault = this.catalog(quota).configuredDefault || quota.model;
+    const model = resolveKeylineSubagentModel(
+      quota.models,
+      params.requestedModel,
+      params.parentModelId,
+      configuredDefault,
+    );
+    params.request.signal.throwIfAborted();
+    const send: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (req.url !== "https://keyline.invalid/v1/chat/completions" || req.method !== "POST") {
+        throw new Error("未授权的模型接口。");
+      }
+      const body = await req.text();
+      if (Buffer.byteLength(body) > 8 * 1024 * 1024) throw new Error("请求过大，请减少或压缩图片后重试。");
+      const res = await this.cloud.requestAi(account, AbortSignal.any([params.request.signal, req.signal]), body);
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          this.lastCatalogQuota = undefined;
+        }
+        if (res.status === 429) {
+          params.emit({ type: "rate_limit", windows: [], limitReached: true, message: "云端额度不足或请求过于频繁。" });
+        }
+        return res;
+      }
+      if (!res.headers.get("content-type")?.includes("text/event-stream")) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error("云端没有返回模型数据流，请检查云端版本。");
+      }
+      return res;
+    };
+    await runPiHarness(params.request, params.emit, {
+      fetch: send,
+      accountId: account,
+      model,
+      ephemeralSession: true,
+      staticSystemPrompt: params.staticSystemPrompt,
+      directTools: params.directTools,
+      promptCacheKeySeed: params.promptCacheKeySeed,
+    });
+    return { modelId: model.id };
   }
 }

@@ -23,6 +23,18 @@ export {
   type MediaStepOutcome,
 };
 import {
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+  type SubagentLiveStep,
+  type SubagentProgressPayload,
+} from "./subagent-protocol.ts";
+export {
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+  type SubagentLiveStep,
+  type SubagentProgressPayload,
+};
+import {
   isCustomDecisionOptionId,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
   type CodexQuotaAccess, type ExecutionPlanStepStatus, type Run, type RunTraceDigest, type RunTraceDigestPlanItem, type RunTraceSegmentWindow, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
@@ -40,6 +52,7 @@ export type ExecutionStepKind =
   | "image_view"
   | "media_gen"
   | "web_search"
+  | "subagent"
   | "mcp"
   | "plan"
   | "tool"
@@ -81,6 +94,7 @@ export interface ExecutionStep {
   files?: FileChangeItem[];
   images?: ExecutionStepImage[];
   mediaMeta?: MediaStepMetadata;
+  subagent?: SubagentProgressPayload;
   planItems?: PlanChecklistItem[];
   detail?: string;
   input?: string;
@@ -1225,6 +1239,16 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     return "更新任务清单";
   }
 
+  if (isSubagentToolName(name)) {
+    const title = typeof rec?.title === "string" ? rec.title.trim() : "";
+    const engine = typeof rec?.engine === "string" ? rec.engine.trim() : "";
+    const prompt = typeof rec?.prompt === "string" ? rec.prompt.trim().split(/\r?\n/, 1)[0]?.trim() ?? "" : "";
+    const subject = title || (prompt ? truncateText(prompt, 44) : "");
+    if (engine && subject) return `${engine} · ${truncateText(subject, 48)}`;
+    if (engine) return `${engine} · 协同处理`;
+    return subject ? truncateText(subject, 56) : "并行处理";
+  }
+
   if (lower === "independent_verify" || lower.endsWith("__independent_verify")) {
     const focus = typeof rec?.focusPoints === "string" && rec.focusPoints.trim()
       ? rec.focusPoints.trim()
@@ -2112,6 +2136,43 @@ export function classifyToolExecution(
   const parsedOutput = asRecord(tryParseJson(tool.output));
   const order = tool.order ?? fallbackOrder;
 
+  // 0. Keyline cross-engine or in-process subagent step
+  if (isSubagentToolName(tool.name)) {
+    const progress = parseSubagentProgressPayload(tool.output);
+    const engineHint = typeof parsedInput?.engine === "string" && parsedInput.engine.trim()
+      ? parsedInput.engine.trim()
+      : (progress?.providerName ?? (lower.endsWith("subagent") && !lower.endsWith("run_engine_subagent") ? "Keyline AI" : ""));
+    const titleHint = progress?.title
+      || (typeof parsedInput?.title === "string" && parsedInput.title.trim() ? parsedInput.title.trim() : "")
+      || (typeof parsedInput?.prompt === "string" && parsedInput.prompt.trim()
+        ? truncateText(parsedInput.prompt.trim().split(/\r?\n/, 1)[0]!.trim(), 56)
+        : "");
+    const headline = progress
+      ? [
+          progress.providerName,
+          progress.title ? truncateText(progress.title, 48) : (titleHint ? truncateText(titleHint, 48) : ""),
+        ].filter(Boolean).join(" · ")
+      : (tool.label?.trim() || [engineHint, titleHint].filter(Boolean).join(" · ") || tr("协同处理", "Delegated step"));
+    const subtitle = progress?.status === "running" && progress.activeLabel
+      ? progress.activeLabel
+      : undefined;
+    return {
+      id: `tool-${tool.id}`,
+      kind: "subagent",
+      title: headline,
+      ...(subtitle ? { subtitle } : {}),
+      status: progress?.status ?? tool.status,
+      order,
+      startedAt: progress?.startedAt ?? tool.startedAt,
+      finishedAt: progress?.finishedAt ?? tool.finishedAt,
+      subagent: progress ?? undefined,
+      input: tool.input,
+      output: progress?.output ?? tool.output,
+      error: progress?.error ?? tool.error,
+      tool,
+    };
+  }
+
   // 1. Command execution (including async_command_start)
   if (isCommandLikeToolName(lower)) {
     const rawCmd = typeof parsedInput?.command === "string" ? parsedInput.command
@@ -2882,6 +2943,7 @@ export function summarizeExecutionTrace(
   let imageViewCount = 0;
   const logicalMedia = new Map<string, { kind: MediaStepCategory; outcome: MediaStepOutcome; terminalFailed?: boolean }>();
   let webSearchCount = 0;
+  let subagentCount = 0;
   let otherToolCount = 0;
   let approvedApprovalCount = 0;
   let rejectedApprovalCount = 0;
@@ -2965,6 +3027,7 @@ export function summarizeExecutionTrace(
         break;
       }
       case "web_search": webSearchCount += 1; break;
+      case "subagent": subagentCount += 1; break;
       case "approval":
         if (step.approvalStatus === "rejected") rejectedApprovalCount += 1;
         else if (step.approvalStatus === "expired") expiredApprovalCount += 1;
@@ -3103,6 +3166,7 @@ export function summarizeExecutionTrace(
   if (fileReadCount > 0) parts.push(tr(`查阅 ${fileReadCount} 处文件`, `Read ${fileReadCount} file${fileReadCount === 1 ? "" : "s"}`));
   if (imageViewCount > 0) parts.push(tr(`查看 ${imageViewCount} 张图片`, `Viewed ${imageViewCount} image${imageViewCount === 1 ? "" : "s"}`));
   if (webSearchCount > 0) parts.push(tr(`搜索 ${webSearchCount} 次网页`, `Searched the web ${webSearchCount} time${webSearchCount === 1 ? "" : "s"}`));
+  if (subagentCount > 0) parts.push(tr(`协同处理 ${subagentCount} 项`, `${subagentCount} delegated step${subagentCount === 1 ? "" : "s"}`));
   if (otherToolCount > 0) parts.push(tr(`调用 ${otherToolCount} 个工具`, `Used ${otherToolCount} tool${otherToolCount === 1 ? "" : "s"}`));
   if (approvedApprovalCount > 0 && rejectedApprovalCount > 0) {
     parts.push(
@@ -3224,6 +3288,10 @@ export function buildRunTraceDigest(
         if (step.planItems && step.planItems.length > 0) {
           latestPlan = step.planItems.map((it) => ({ text: it.text, status: it.status }));
         }
+        break;
+      case "subagent":
+        otherToolCount += 1;
+        pushHighlight(primaryHighlights, step.title);
         break;
       case "mcp":
       case "tool":

@@ -259,10 +259,12 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*background:\s*transparent/);
   assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*border:\s*0/);
 
-  // Mobile runtime selection & attribution
+  // Mobile runtime selection (new task) & locked primary model (active task)
   assert.match(mobileNewTaskSrc, /selectedRuntimeProviderId/);
-  assert.match(mobileDetailSrc, /切换执行引擎/);
-  assert.match(mobileDetailSrc, /换引擎重答本轮/);
+  assert.match(mobileDetailSrc, /主模型（已锁定）/);
+  assert.doesNotMatch(mobileDetailSrc, /切换执行引擎/);
+  assert.doesNotMatch(mobileDetailSrc, /换引擎重答本轮/);
+  assert.match(xraySrc, /locked=\{Boolean\(/);
 
   // Independent review initiation UI removed, historical read-only verdict bar preserved
   assert.doesNotMatch(xraySrc, /IndependentVerifyButton/);

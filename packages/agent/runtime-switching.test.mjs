@@ -122,7 +122,8 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   assert.equal(created.task.runtimeModel, "gemini-2.5-pro");
   assert.equal(created.task.reasoningEffort, "high");
 
-  // Complete root turn, then verify matter_set_runtime switches Matter + queued follow-ups mid-conversation
+  // Complete root turn: primary model is now locked for routine switching,
+  // while explicit recoveryOverride allows switching via the anomaly recovery card.
   const rootRun = store.begin({
     requestId: "run-root-gemini",
     text: created.task.text,
@@ -131,17 +132,43 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   }, created.task.text, created.task.id);
   store.finish(rootRun.id, "completed");
 
+  assert.throws(
+    () => engine.handle("matter_set_runtime", {
+      taskId: created.task.id,
+      runtimeProviderId: codex.id,
+      runtimeModel: "gpt-5.4-mini",
+      reasoningEffort: "medium",
+    }),
+    /主对话已锁定/,
+  );
+
+  // Spoofed recoveryOverride on a healthy completed task is rejected; only abnormal state allows recovery switch
+  assert.throws(
+    () => engine.handle("matter_set_runtime", {
+      taskId: created.task.id,
+      runtimeProviderId: codex.id,
+      runtimeModel: "gpt-5.4-mini",
+      reasoningEffort: "medium",
+      recoveryOverride: true,
+    }),
+    /主对话已锁定/,
+  );
+
+  // Explicit recoveryOverride switches Matter + queued follow-ups once in abnormal recovery state
+  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
   const switched = engine.handle("matter_set_runtime", {
     taskId: created.task.id,
     runtimeProviderId: codex.id,
     runtimeModel: "gpt-5.4-mini",
     reasoningEffort: "medium",
+    recoveryOverride: true,
   });
+  store.db.prepare("UPDATE background_tasks SET status = 'completed' WHERE id = ?").run(created.task.id);
   assert.equal(switched.task.runtimeProviderId, codex.id);
   assert.equal(switched.task.runtimeModel, "gpt-5.4-mini");
   assert.equal(switched.task.reasoningEffort, "medium");
 
-  // Follow-up inherits the switched Matter runtime automatically
+  // Follow-up inherits the Matter runtime automatically
   engine.handle("matter_instruct", {
     taskId: created.task.id,
     instruction: "现在按方案写代码",
@@ -152,26 +179,39 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   assert.equal(f1?.runtimeModel, "gpt-5.4-mini");
   assert.equal(f1?.reasoningEffort, "medium");
 
-  // Inline override via matter_instruct switches root & queued follow-up together
-  engine.handle("matter_instruct", {
-    taskId: created.task.id,
-    instruction: "改用 Claude 深度审校",
-    deliveryMode: "queue",
-    runtimeProviderId: claude.id,
-    runtimeModel: "claude-opus-4-6",
-    reasoningEffort: "high",
-  });
-  const updatedRoot = store.background.task(created.task.id);
-  assert.equal(updatedRoot.runtimeProviderId, claude.id);
-  assert.equal(updatedRoot.runtimeModel, "claude-opus-4-6");
-  assert.equal(updatedRoot.reasoningEffort, "high");
+  // Routine matter_instruct attempting to switch runtime without recoveryOverride is rejected
+  assert.throws(
+    () => engine.handle("matter_instruct", {
+      taskId: created.task.id,
+      instruction: "改用 Claude 深度审校",
+      deliveryMode: "queue",
+      runtimeProviderId: claude.id,
+      runtimeModel: "claude-opus-4-6",
+      reasoningEffort: "high",
+    }),
+    /主对话已锁定/,
+  );
 
-  // Resetting Matter runtime back to null clears explicit override (falls back to Space default)
+  // Spoofed recoveryOverride on a healthy completed task is still rejected
+  assert.throws(
+    () => engine.handle("matter_set_runtime", {
+      taskId: created.task.id,
+      runtimeProviderId: null,
+      runtimeModel: null,
+      reasoningEffort: null,
+      recoveryOverride: true,
+    }),
+    /主对话已锁定/,
+  );
+
+  // Only when the task enters an abnormal state (failed/interrupted/stopped) does recoveryOverride clear/switch runtime
+  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
   const reset = engine.handle("matter_set_runtime", {
     taskId: created.task.id,
     runtimeProviderId: null,
     runtimeModel: null,
     reasoningEffort: null,
+    recoveryOverride: true,
   });
   assert.equal(reset.task.runtimeProviderId, undefined);
   assert.equal(reset.task.runtimeModel, undefined);
@@ -447,16 +487,16 @@ test("Stage 1: engine_handoff with autoReturn (AGY -> Codex -> AGY), task_plan_s
   };
   const mcpCtx = engine.mcp.createToolContext();
 
-  // 1. Catalog exposes canonical engine_handoff & task_plan_steps with locally ready engines in description
+  // 1. Catalog retires engine_handoff and exposes run_engine_subagent + locked task_plan_steps
   const catalog = buildMcpCatalogForGrant(grant, mcpCtx);
-  const handoffTool = catalog.authorizedTools.get("engine_handoff");
+  assert.equal(catalog.authorizedTools.has("engine_handoff"), false, "engine_handoff must be retired from default catalog");
+  const subagentTool = catalog.authorizedTools.get("run_engine_subagent");
   const planTool = catalog.authorizedTools.get("task_plan_steps");
-  assert.ok(handoffTool, "engine_handoff should be authorized");
+  assert.ok(subagentTool, "run_engine_subagent should be authorized");
   assert.ok(planTool, "task_plan_steps should be authorized");
-  assert.ok(handoffTool.description.includes("rt:antigravity") && handoffTool.description.includes("rt:codex"));
-  assert.ok(planTool.description.includes("rt:codex"));
+  assert.ok(subagentTool.description.includes("rt:antigravity") && subagentTool.description.includes("rt:codex"));
 
-  // 2. Same-engine self-handoff without contextMode='clean' must be rejected
+  // 2. Legacy handler remains tolerant if invoked directly, and task_plan_steps inherits locked primary model
   await assert.rejects(
     () => handleTeamMcpTool(mcpCtx, grant, "engine_handoff", {
       targetEngine: "antigravity",
@@ -466,49 +506,7 @@ test("Stage 1: engine_handoff with autoReturn (AGY -> Codex -> AGY), task_plan_s
     /目标引擎与当前引擎相同/,
   );
 
-  // 3. Cross-engine handoff AGY -> Codex with autoReturn=true
-  const receipt = await handleTeamMcpTool(mcpCtx, grant, "engine_handoff", {
-    targetEngine: "codex",
-    model: "gpt-5.4",
-    reasoningEffort: "high",
-    subject: "请验证重构后的集成测试",
-    summary: "已完成核心改动，请运行测试并汇报失败细节。",
-    nextAction: "执行测试并定位失败用例",
-    autoReturn: true,
-  });
-  const codexTaskId = receipt.wokenTask?.id ?? receipt.wokenTaskId;
-  assert.ok(codexTaskId, "cross-engine handoff should spawn a wokenTask");
-
-  const codexTask = store.background.task(codexTaskId);
-  assert.equal(codexTask.assigneeAgentId, partner.id);
-  assert.equal(codexTask.runtimeProviderId, codex.id);
-  assert.equal(codexTask.runtimeModel, "gpt-5.4");
-  assert.equal(codexTask.reasoningEffort, "high");
-  assert.equal(codexTask.runtimeRoutingMeta?.source, "handoff");
-
-  // 4. Complete Codex wakeTask and trigger relay return -> must auto-return to AGY with contextMode='continue'
-  const rCodex = store.begin({
-    requestId: "run-codex-relay-1",
-    text: codexTask.text,
-    channelId: matter.channelId,
-    agentId: partner.id,
-  }, codexTask.text, codexTask.id);
-  completeTaskForTest(store, codexTask.id, rCodex, "集成测试发现 1 处超时，位于 scheduler.ts:142。");
-  const codexCompleted = store.background.task(codexTask.id);
-  const returned = engine.orchestrator.maybeHandleRelayTurnCompletion(
-    matter.id,
-    codexCompleted,
-    "集成测试发现 1 处超时，位于 scheduler.ts:142。",
-  );
-  assert.equal(returned, true, "Codex completion should auto-return to AGY");
-
-  const subtasks = store.background.listSubtasksForMatter(matter.id, true);
-  const agyReturnTask = subtasks.find((item) => item.id !== codexTask.id && item.runtimeProviderId === agy.id);
-  assert.ok(agyReturnTask, "an auto-return wakeTask targeting AGY should be created");
-  assert.equal(agyReturnTask.runtimeModel, "gemini-3-pro");
-  assert.equal(Boolean(agyReturnTask.isolateSession), false, "auto-return to AGY should resume its preserved session");
-
-  // 5. task_plan_steps assigns distinct engines per step
+  // 5. task_plan_steps no longer overrides step engines (inherits Matter's locked primary model)
   const planned = await handleTeamMcpTool(mcpCtx, grant, "task_plan_steps", {
     steps: [
       { key: "arch", title: "架构核查", text: "核查模块边界", targetEngine: "antigravity", model: "gemini-3-pro" },
@@ -519,10 +517,8 @@ test("Stage 1: engine_handoff with autoReturn (AGY -> Codex -> AGY), task_plan_s
   const step1 = store.background.task(planned.created[0].taskId);
   const step2 = store.background.task(planned.created[1].taskId);
   assert.equal(step1.runtimeProviderId, agy.id);
-  assert.equal(step1.runtimeModel, "gemini-3-pro");
-  assert.equal(step2.runtimeProviderId, codex.id);
-  assert.equal(step2.runtimeModel, "gpt-5.4");
-  assert.equal(step2.reasoningEffort, "medium");
+  assert.equal(step2.runtimeProviderId, agy.id, "substep targeting another engine must inherit locked Matter primary engine");
+  assert.notEqual(step2.runtimeModel, "gpt-5.4");
 });
 
 test("Stage 1: matter_retry_with_runtime (re-answer), watcher and signal flow runtime overrides", (t) => {
@@ -579,11 +575,33 @@ test("Stage 1: matter_retry_with_runtime (re-answer), watcher and signal flow ru
   }, created.task.text, created.task.id);
   completeTaskForTest(store, created.task.id, rootRun, "Codex 原版回答：采用双删 + TTL。");
 
+  assert.throws(
+    () => engine.handle("matter_retry_with_runtime", {
+      taskId: created.task.id,
+      runtimeProviderId: claude.id,
+      runtimeModel: "claude-opus-4-6",
+    }),
+    /主对话已锁定/,
+  );
+
+  assert.throws(
+    () => engine.handle("matter_retry_with_runtime", {
+      taskId: created.task.id,
+      runtimeProviderId: claude.id,
+      runtimeModel: "claude-opus-4-6",
+      recoveryOverride: true,
+    }),
+    /主对话已锁定|未处于运行异常/,
+  );
+
+  // Simulate abnormal failure state so the recovery card can switch to backup model
+  store.db.prepare("UPDATE background_tasks SET status = 'failed' WHERE id = ?").run(created.task.id);
   engine.handle("matter_retry_with_runtime", {
     taskId: created.task.id,
     runtimeProviderId: claude.id,
     runtimeModel: "claude-opus-4-6",
     reasoningEffort: "high",
+    recoveryOverride: true,
     sourceTurnText: "给出分布式缓存失效设计建议",
     sourceProviderId: codex.id,
     sourceModel: "gpt-5.4",
@@ -729,97 +747,42 @@ test("matter_xray engineSessions, clean-context followup, one-shot autoReturn, a
   assert.equal(xray1.engineSessions?.[0]?.contextInputTokens, 48_000);
   assert.equal(xray1.runsByTask?.[matter.id]?.sessionMode, "fresh");
 
-  // 2. One-shot cross-engine instruct with clean context + autoReturn preserves primary runtime
-  await engine.handle("matter_instruct", {
-    taskId: matter.id,
-    instruction: "独立检查 cache.ts 是否有并发竞态",
-    contextMode: "clean",
-    autoReturn: true,
-    oneShotRuntime: {
-      runtimeProviderId: astra.id,
-      runtimeModel: "astra-1",
-      reasoningEffort: "high",
-    },
-  });
+  // 2. Silent one-shot cross-engine instruct is rejected under locked primary model
+  assert.throws(
+    () => engine.handle("matter_instruct", {
+      taskId: matter.id,
+      instruction: "独立检查 cache.ts 是否有并发竞态",
+      contextMode: "clean",
+      autoReturn: true,
+      oneShotRuntime: {
+        runtimeProviderId: astra.id,
+        runtimeModel: "astra-1",
+        reasoningEffort: "high",
+      },
+    }),
+    /不支持静默单轮换模/,
+  );
 
-  // Primary matter runtime MUST remain AGY (not overwritten by Astra)
+  // Primary matter runtime & AGY warm session MUST remain intact
   const matterAfterOneShot = store.background.task(matter.id);
   assert.equal(matterAfterOneShot.runtimeProviderId, agy.id);
   assert.equal(matterAfterOneShot.runtimeModel, "gemini-4-neon-xhigh");
-
-  const oneShotFollowup = store.background.listFollowupsForMatter(matter.id).at(-1);
-  assert.ok(oneShotFollowup, "one-shot followup should be created");
-  assert.equal(oneShotFollowup.runtimeProviderId, astra.id);
-  assert.equal(oneShotFollowup.runtimeModel, "astra-1");
-  assert.equal(oneShotFollowup.reasoningEffort, "high");
-  // Clean context must NOT inject prior discussion digest
-  assert.ok(!oneShotFollowup.text.includes("已完成首版缓存实现，核心逻辑在 cache.ts"), "clean context should omit prior discussion digest");
-  assert.ok(oneShotFollowup.text.includes("干净上下文"));
-  const reqId = store.background.getTaskRequestId(oneShotFollowup.id);
-  assert.match(reqId ?? "", /^boss-instruct:[^:]+:(?:user:)?clean:/);
-
-  // Record clean run completion on Astra and fire orchestrator.onTaskCompleted
-  const astraRun = store.begin({
-    requestId: "run-astra-clean",
-    text: oneShotFollowup.text,
-    channelId: matter.channelId,
-    agentId: partner.id,
-    runtimeProviderId: astra.id,
-    runtimeModel: "astra-1",
-  }, oneShotFollowup.text, oneShotFollowup.id);
-  store.event(astraRun.id, "started", {
-    provider: astra.id,
-    runtimeKind: astra.kind,
-    model: "astra-1",
-    sessionMode: "clean",
-    cwd: dir,
-  });
-  completeTaskForTest(store, oneShotFollowup.id, astraRun, "发现 cache.ts 第 42 行存在未加锁的并发写竞态，建议改为单飞锁。");
-  const completedOneShot = store.background.task(oneShotFollowup.id);
-  const autoReturned = engine.orchestrator.maybeHandleRelayTurnCompletion(
-    matter.id,
-    completedOneShot,
-    "发现 cache.ts 第 42 行存在未加锁的并发写竞态，建议改为单飞锁。",
-  );
-  assert.equal(autoReturned, true, "completing one-shot Astra followup should trigger relay auto-return");
-
-  // System MUST automatically dispatch a report_back subtask back to AGY (preserving AGY's warm session!)
-  const subtasksAfterReturn = store.background.listSubtasksForMatter(matter.id, true);
-  const returnSubtask = subtasksAfterReturn.find(
-    (s) => s.runtimeProviderId === agy.id && s.parentTaskId === oneShotFollowup.id,
-  );
-  assert.ok(returnSubtask, "completing one-shot Astra turn should auto-dispatch return subtask to AGY");
-  assert.equal(returnSubtask.runtimeModel, "gemini-4-neon-xhigh");
-  assert.ok(returnSubtask.text.includes("并发写竞态"));
-
-  // AGY's preserved session is still intact in channel_sessions
   assert.equal(
     store.workspace.getActiveSession(matter.channelId, partner.id, matter.id, agy.id)?.externalSessionId,
     "ext-agy-warm-01",
   );
 
-  // Check sessionMode + followup metadata on matter_xray
-  const xray2 = engine.handle("matter_xray", { taskId: matter.id });
-  assert.equal(xray2.runsByTask?.[oneShotFollowup.id]?.sessionMode, "clean");
-  const followupTimelineItem = xray2.timeline.find((item) => item.kind === "followup" && item.taskId === oneShotFollowup.id);
-  assert.equal(followupTimelineItem?.metadata?.contextMode, "clean");
-  assert.equal(followupTimelineItem?.metadata?.returnToProviderId, agy.id);
-
-  // 3. Remote workspace allowlist permits contextMode, autoReturn, oneShotRuntime on matter_instruct
-  const remoteInstruct = remoteWorkspaceArgs("matter_instruct", {
+  // 3. Remote workspace allowlist permits recoveryOverride on matter_retry_with_runtime & matter_set_runtime
+  const remoteRetry = remoteWorkspaceArgs("matter_retry_with_runtime", {
     taskId: matter.id,
-    instruction: "测试远程参数透传",
-    contextMode: "clean",
-    autoReturn: true,
-    oneShotRuntime: { runtimeProviderId: astra.id },
+    runtimeProviderId: astra.id,
+    recoveryOverride: true,
     ignoredField: "drop-me",
   });
-  assert.deepEqual(remoteInstruct, {
+  assert.deepEqual(remoteRetry, {
     taskId: matter.id,
-    instruction: "测试远程参数透传",
-    contextMode: "clean",
-    autoReturn: true,
-    oneShotRuntime: { runtimeProviderId: astra.id },
+    runtimeProviderId: astra.id,
+    recoveryOverride: true,
   });
 });
 

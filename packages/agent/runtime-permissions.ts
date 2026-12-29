@@ -1068,6 +1068,17 @@ export function classifyKeylineNativeMcpPermission(
     // once (single policy enforcement point) so external adapters never double-prompt.
     return { decision: safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
   }
+  if (!extractShellCommandFromInput(rawInput) && (named === "run_engine_subagent" || named === "subagent")) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    const args = server ? mcpArguments(envelope.Arguments ?? envelope.arguments ?? envelope) : envelope;
+    const requestsWrite = args.readOnly === false;
+    return {
+      decision: requestsWrite && safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
+  }
   if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
     if (browser) return browser;

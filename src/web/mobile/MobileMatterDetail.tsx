@@ -1960,8 +1960,6 @@ export function MobileMatterDetail({
   const [renameValue, setRenameValue] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
-  const [runtimeSheetMode, setRuntimeSheetMode] = useState<"switch" | "reanswer" | null>(null);
-  const [runtimeSubmitting, setRuntimeSubmitting] = useState(false);
   const [actedReviews, setActedReviews] = useState<Record<string, "revise" | "accept">>({});
   const [busyReview, setBusyReview] = useState<{ reviewId: string; action: "revise" | "accept" } | null>(null);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
@@ -2074,8 +2072,6 @@ export function MobileMatterDetail({
     setRenameSheetOpen(false);
     setProjectSheetOpen(false);
     setDeleteSheetOpen(false);
-    setRuntimeSheetMode(null);
-    setRuntimeSubmitting(false);
     setActedReviews({});
     setBusyReview(null);
     setPreviewArtifact(null);
@@ -2733,51 +2729,9 @@ export function MobileMatterDetail({
     }
   };
 
-  const isActiveMatter = Boolean(matter && isActiveMatterPhase(matter.matterPhase)) || isRunning || queued;
-  const selectableProviders = useMemo(() => {
-    const ready = (store.providers ?? []).filter((p) => p.available !== false);
-    return ready.length > 0 ? ready : (store.providers ?? []);
-  }, [store.providers]);
   const activeMatterProviderId = matter?.task.runtimeProviderId ?? owner?.runtimeProviderId ?? "";
-  const activeMatterProviderName = selectableProviders.find((p) => p.id === activeMatterProviderId)?.name
-    ?? (store.providers ?? []).find((p) => p.id === activeMatterProviderId)?.name
+  const activeMatterProviderName = (store.providers ?? []).find((p) => p.id === activeMatterProviderId)?.name
     ?? tr("默认引擎", "Default Engine");
-
-  const handleSelectMatterRuntime = useCallback(async (providerId: string | null) => {
-    if (runtimeSubmitting || !store.workstationOnline) return;
-    setRuntimeSubmitting(true);
-    try {
-      if (runtimeSheetMode === "reanswer" && providerId) {
-        const res = await store.retryMatterWithRuntime({ taskId, runtimeProviderId: providerId });
-        setRuntimeSheetMode(null);
-        if (tab !== "thread") setTab("thread");
-        if (mountedRef.current && taskIdRef.current === taskId && res?.matter?.task?.id === taskId) {
-          setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, res) : res));
-        } else {
-          await loadXray(true);
-        }
-        window.requestAnimationFrame(() => {
-          threadScroll.scrollToBottom("smooth");
-        });
-      } else {
-        await store.setMatterRuntime({
-          taskId,
-          runtimeProviderId: providerId,
-          runtimeModel: null,
-          reasoningEffort: null,
-        });
-        setRuntimeSheetMode(null);
-        await loadXray(true);
-      }
-    } catch (err) {
-      store.showToast(
-        err instanceof Error ? err.message : tr("切换引擎失败，请稍后重试", "Failed to switch runtime"),
-        "error",
-      );
-    } finally {
-      if (mountedRef.current) setRuntimeSubmitting(false);
-    }
-  }, [runtimeSubmitting, store, runtimeSheetMode, taskId, tab, loadXray, threadScroll, tr]);
 
   const handleThreadReviewAction = useCallback(async (reviewId: string, action: "revise" | "accept") => {
     if (busyReview || !store.workstationOnline) return;
@@ -2964,7 +2918,6 @@ export function MobileMatterDetail({
     || renameSheetOpen
     || projectSheetOpen
     || deleteSheetOpen
-    || Boolean(runtimeSheetMode)
     || Boolean(activeDoc)
     || Boolean(previewArtifact)
     || Boolean(previewToolImage);
@@ -3495,35 +3448,10 @@ export function MobileMatterDetail({
         title={tr("任务操作", "Task Actions")}
         onClose={() => setMenuOpen(false)}
       >
-        {selectableProviders.length > 0 && (
-          <>
-            <button
-              type="button"
-              className="m-action-item"
-              onClick={() => {
-                setMenuOpen(false);
-                setRuntimeSheetMode("switch");
-              }}
-            >
-              <span>{tr("切换执行引擎", "Switch Runtime Engine")}</span>
-              <span className="m-cell-value">{activeMatterProviderName}</span>
-            </button>
-            <button
-              type="button"
-              className="m-action-item"
-              disabled={isActiveMatter || runtimeSubmitting}
-              onClick={() => {
-                setMenuOpen(false);
-                setRuntimeSheetMode("reanswer");
-              }}
-            >
-              <span>{tr("换引擎重答本轮", "Re-answer with Another Engine")}</span>
-              <span className="m-cell-value">
-                {isActiveMatter ? tr("运行中暂不可用", "Wait until idle") : tr("保留原回复", "Keep original")}
-              </span>
-            </button>
-          </>
-        )}
+        <div className="m-action-item is-readonly" role="status">
+          <span>{tr("主模型（已锁定）", "Primary Model (Locked)")}</span>
+          <span className="m-cell-value">{activeMatterProviderName}</span>
+        </div>
 
         <button
           type="button"
@@ -3809,45 +3737,6 @@ export function MobileMatterDetail({
             { title: matter?.task.title || tr("当前任务", "this task") },
           )}
         </p>
-      </MobileBottomSheet>
-
-      <MobileBottomSheet
-        open={Boolean(runtimeSheetMode) && store.workstationOnline}
-        title={runtimeSheetMode === "reanswer"
-          ? tr("换引擎重答本轮", "Re-answer with Another Engine")
-          : tr("切换本任务执行引擎", "Switch Task Runtime Engine")}
-        onClose={() => setRuntimeSheetMode(null)}
-      >
-        {runtimeSheetMode === "switch" && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={runtimeSubmitting}
-            onClick={() => { void handleSelectMatterRuntime(null); }}
-          >
-            <span>{tr("恢复跟随默认", "Reset to Default")}</span>
-            <span className="m-cell-value">
-              {!matter?.task.runtimeProviderId ? "✓" : tr("空间或全局主力", "Space / Global")}
-            </span>
-          </button>
-        )}
-        {selectableProviders.map((prov) => {
-          const isCurrent = prov.id === activeMatterProviderId;
-          return (
-            <button
-              key={prov.id}
-              type="button"
-              className="m-action-item"
-              disabled={runtimeSubmitting}
-              onClick={() => { void handleSelectMatterRuntime(prov.id); }}
-            >
-              <span>{prov.name}</span>
-              <span className="m-cell-value">
-                {isCurrent ? tr("当前", "Active") : (prov.defaultModel ?? "")}
-              </span>
-            </button>
-          );
-        })}
       </MobileBottomSheet>
 
       <MobileDocumentSheet

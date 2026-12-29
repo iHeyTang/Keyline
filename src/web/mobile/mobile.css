@@ -5402,6 +5402,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 /* ---------- Action Sheet Option Rows ---------- */
 .m-action-item {
+  box-sizing: border-box;
   appearance: none;
   width: 100%;
   border: 0;
@@ -5430,6 +5431,14 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-action-item.is-selected {
   background: var(--m-surface-control);
   font-weight: 620;
+}
+
+.m-action-item.is-readonly {
+  cursor: default;
+}
+
+.m-action-item.is-readonly:active {
+  background: var(--m-surface-subtle);
 }
 
 /* Native dialogs are in the top layer, outside the fixed page's geometry. */
@@ -5880,6 +5889,100 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
+}
+
+.m-subagent-step {
+  box-sizing: border-box;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--m-hairline-strong, rgb(0 0 0 / 10%));
+  background: var(--m-surface-subtle, rgb(0 0 0 / 2.5%));
+  padding: 5px 9px;
+}
+
+.m-subagent-step[data-status="running"] {
+  border-color: color-mix(in srgb, var(--m-accent, #007aff) 36%, var(--m-hairline-strong, transparent));
+}
+
+.m-subagent-step[data-status="failed"] {
+  border-color: color-mix(in srgb, var(--m-danger, #dc2626) 36%, var(--m-hairline-strong, transparent));
+}
+
+.m-trace-tool-main.m-subagent-row-main,
+.m-subagent-row-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  text-align: left;
+  gap: 1px;
+  min-width: 0;
+}
+
+.m-subagent-step .m-trace-tool-name {
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--m-text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-subagent-live-action {
+  font-size: 11px;
+  color: var(--m-text-3, var(--m-text-2));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.m-subagent-body {
+  padding-top: 6px;
+  padding-inline-start: 20px;
+  border-top: 1px solid var(--m-hairline, rgb(0 0 0 / 7%));
+}
+
+.m-subagent-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.m-subagent-subitem {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--m-text-2);
+}
+
+.m-subagent-submark {
+  flex: none;
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.m-subagent-output {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--m-code-bg, rgb(0 0 0 / 4%));
+  border: 0.5px solid var(--m-code-border, transparent);
+  color: var(--m-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .m-trace-glyph {

@@ -3409,13 +3409,10 @@ export const MatterXrayView = memo(function MatterXrayView({
       ? "interrupted"
       : "idle";
 
-  const canReanswerMatter = Boolean(
-    onRetryWithRuntime
-    && !workstationOffline
-    && !shareSelectMode
-    && !instructing
-    && runtimeProviders.some((p) => p.available),
-  );
+  // Primary conversation locks a single model; routine completed turns do not expose
+  // model-switching re-answer buttons. Explicit fallback switching stays strictly on
+  // abnormal RuntimeRecoveryCard entries.
+  const canReanswerMatter = false;
 
   const engineSwitchByEntryId = (() => {
     const map = new Map<string, {
@@ -4242,7 +4239,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onCopyText={(id, text) => { void handleCopyText(id, text); }}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
                   onRetryTask={onRetryTask}
-                  onRetryWithRuntime={onRetryWithRuntime}
+                  onRetryWithRuntime={onRetryWithRuntime
+                    ? (rootId, providerId) => onRetryWithRuntime(rootId, providerId, { recoveryOverride: true })
+                    : undefined}
                   onLoadLogs={onLoadLogs}
                   onOpenLink={onOpenLink}
                   onWikiChanged={handleWikiReceiptsChanged}
@@ -4443,7 +4442,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       availableProviders={availableRetryProviders}
                       currentProviderId={ownerProvider?.id}
                       onRetryWithProvider={onRetryWithRuntime
-                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId, { recoveryOverride: true })
                         : undefined}
                     />
                   ) : (
@@ -4608,7 +4607,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       availableProviders={availableRetryProviders}
                       currentProviderId={ownerProvider?.id}
                       onRetryWithProvider={onRetryWithRuntime
-                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                        ? (providerId) => onRetryWithRuntime(matter.task.id, providerId, { recoveryOverride: true })
                         : undefined}
                     />
                   )}
@@ -4864,7 +4863,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
                     onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
                     onRetryWithProvider={onRetryWithRuntime
-                      ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                      ? (providerId) => onRetryWithRuntime(matter.task.id, providerId, { recoveryOverride: true })
                       : undefined}
                     onLoadLogs={onLoadLogs}
                     onOpenLink={onOpenLink}
@@ -5036,7 +5035,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             availableProviders={availableRetryProviders}
                             currentProviderId={ownerProvider?.id}
                             onRetryWithProvider={onRetryWithRuntime
-                              ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                              ? (providerId) => onRetryWithRuntime(matter.task.id, providerId, { recoveryOverride: true })
                               : undefined}
                           />
                         )}
@@ -5249,7 +5248,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
                   onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
                   onRetryWithProvider={onRetryWithRuntime
-                    ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
+                    ? (providerId) => onRetryWithRuntime(matter.task.id, providerId, { recoveryOverride: true })
                     : undefined}
                   onLoadLogs={onLoadLogs}
                   onOpenLink={onOpenLink}
@@ -5982,6 +5981,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                     partner={owner ?? null}
                     scopeLabel={tr("当前任务", "Current task")}
                     disabled={instructing}
+                    locked={Boolean(
+                      matter?.task
+                      && (matter.task.status !== "queued"
+                        || Boolean(matter.task.result?.text)
+                        || Object.keys(xray?.runsByTask ?? {}).length > 0),
+                    )}
                     onChange={onSelectRuntime}
                     onResetToDefault={onResetRuntime}
                     onOpenRuntimeSettings={onOpenRuntimeSettings}

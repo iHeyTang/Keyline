@@ -647,6 +647,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
       taskId: params.taskId,
       runtimeProviderId: params.runtimeProviderId,
+      recoveryOverride: true,
       ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
       ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.instruction?.trim() ? { instruction: params.instruction.trim() } : {}),
@@ -711,6 +712,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
       taskId,
       runtimeProviderId,
+      recoveryOverride: true,
       threadPage: {},
     });
     showToast(tr("已切换引擎重新执行", "Retrying with selected runtime"), "info");

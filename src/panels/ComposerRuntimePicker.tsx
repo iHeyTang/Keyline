@@ -50,6 +50,9 @@ export interface ComposerRuntimePickerProps {
   popoverPlacement?: "up" | "down";
   variant?: "composer" | "field";
   disabled?: boolean;
+  /** Locks the picker to a read-only display chip (used once a Matter has started its primary model session). */
+  locked?: boolean;
+  lockedReason?: string;
   onChange: (next: RuntimeSelectionValue) => void;
   onResetToDefault?: () => void;
   onOpenRuntimeSettings?: () => void;
@@ -149,6 +152,8 @@ export function ComposerRuntimePicker({
   popoverPlacement = "up",
   variant = "composer",
   disabled = false,
+  locked = false,
+  lockedReason,
   onChange,
   onResetToDefault,
   onOpenRuntimeSettings,
@@ -339,9 +344,9 @@ export function ComposerRuntimePicker({
         </span>
         <span
           className="pp-runtime-tooltip-source"
-          data-overridden={hoverSummary.isOverridden || undefined}
+          data-overridden={(locked || hoverSummary.isOverridden) || undefined}
         >
-          {hoverSummary.sourceLabel}
+          {locked ? tr("本任务已锁定", "Locked for task") : hoverSummary.sourceLabel}
         </span>
       </span>
       <span className="pp-runtime-tooltip-rows">
@@ -356,6 +361,16 @@ export function ComposerRuntimePicker({
             </span>
           </span>
         ))}
+        {locked && (
+          <span className="pp-runtime-tooltip-row pp-runtime-tooltip-lock-note">
+            <span>
+              {lockedReason ?? tr(
+                "主对话保持单模型以维持上下文与缓存连续；如需其他引擎协助，直接在对话中说明即可。",
+                "Primary model stays locked to keep session & cache intact. Ask in chat to delegate a step to another engine.",
+              )}
+            </span>
+          </span>
+        )}
       </span>
     </span>
   );
@@ -455,7 +470,37 @@ export function ComposerRuntimePicker({
         placement="up"
         delay={180}
         content={tooltipContent}
-        renderAnchor={(tooltipProps) => (
+        renderAnchor={(tooltipProps) => locked ? (
+          <span
+            {...tooltipProps}
+            className="pp-runtime-trigger pp-runtime-trigger-locked"
+            data-locked="true"
+            role="status"
+            aria-label={tr("主模型已锁定：{label}", "Primary model locked: {label}", { label: triggerText })}
+          >
+            {activeProvider && (
+              <span className="pp-runtime-trigger-icon" aria-hidden="true">
+                <RuntimeEngineIcon provider={activeProvider} size={13} />
+              </span>
+            )}
+            <span className="pp-runtime-trigger-label">{triggerText}</span>
+            <svg
+              className="pp-runtime-lock-icon"
+              width="11"
+              height="11"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3.5" y="7.5" width="9" height="6.2" rx="1.6" />
+              <path d="M5.5 7.5V5.3a2.5 2.5 0 0 1 5 0v2.2" />
+            </svg>
+          </span>
+        ) : (
           <button
             {...tooltipProps}
             type="button"
@@ -494,7 +539,7 @@ export function ComposerRuntimePicker({
         )}
       />
 
-      {open && (
+      {!locked && open && (
         <div
           className="pp-runtime-popover"
           data-placement={popoverPlacement}

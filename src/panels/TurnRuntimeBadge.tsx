@@ -38,6 +38,7 @@ export interface TurnReanswerOptions {
   sourceTurnText?: string;
   sourceProviderId?: string;
   sourceModel?: string;
+  recoveryOverride?: boolean;
 }
 
 function compactEngineLabel(provider?: RuntimeProviderRecord): string {

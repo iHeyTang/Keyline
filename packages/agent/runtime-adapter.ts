@@ -1831,15 +1831,17 @@ export function prepareCliMcpInjectionEnv(params: {
   if (mcpInjectMode === "gemini_settings" || mcpInjectMode === "qwen_settings") {
     const mcpServers: Record<string, Record<string, unknown>> = {};
     if (mcpEndpoint) {
+      const timeoutSec = mcpEndpoint.toolTimeoutSeconds ?? 900;
       mcpServers.keyline = {
         command: mcpEndpoint.stdioBridgeCommand,
         args: mcpEndpoint.stdioBridgeArgs,
         env: {
           KEYLINE_MCP_URL: mcpEndpoint.url,
           KEYLINE_MCP_TOKEN: mcpEndpoint.token,
+          KEYLINE_MCP_TIMEOUT_MS: String((timeoutSec + 60) * 1000),
         },
         trust: true,
-        timeout: (mcpEndpoint.toolTimeoutSeconds ?? 600) * 1000,
+        timeout: timeoutSec * 1000,
       };
     }
     const trustExternalMcp = safetyMode === "full_auto";
@@ -1915,16 +1917,70 @@ export default async function keylineMcpExtension(pi) {
   const url = process.env.KEYLINE_MCP_URL;
   const token = process.env.KEYLINE_MCP_TOKEN;
   if (url && token && typeof pi?.registerTool === "function") {
+    const parsedUrl = new URL(url);
+    const transportMod = await import(parsedUrl.protocol === "https:" ? "node:https" : "node:http");
+    const httpReq = transportMod.request;
+    const rawTimeoutMs = Number(process.env.KEYLINE_MCP_TIMEOUT_MS || "");
+    const timeoutMs = Number.isFinite(rawTimeoutMs) && rawTimeoutMs >= 60_000 ? Math.floor(rawTimeoutMs) : 960_000;
     let rpcId = 1;
+    // Use node:http(s) request instead of global fetch() to avoid Node 22 Undici 300s headersTimeout.
     const rpc = async (method, params = {}, signal) => {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer " + token },
-        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params }),
-        ...(signal ? { signal } : {}),
+      if (signal?.aborted) throw new Error("Keyline MCP request aborted");
+      const body = JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params });
+      const payload = await new Promise((resolve, reject) => {
+        let settled = false;
+        const done = (err, value) => {
+          if (settled) return;
+          settled = true;
+          if (signal) signal.removeEventListener("abort", onAbort);
+          if (err) reject(err);
+          else resolve(value);
+        };
+        const req = httpReq(
+          {
+            hostname: parsedUrl.hostname,
+            port: parsedUrl.port || (parsedUrl.protocol === "https:" ? 443 : 80),
+            path: parsedUrl.pathname + parsedUrl.search,
+            method: "POST",
+            timeout: timeoutMs,
+            headers: {
+              "content-type": "application/json",
+              "content-length": Buffer.byteLength(body),
+              authorization: "Bearer " + token,
+            },
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+            res.on("end", () => {
+              const status = res.statusCode || 0;
+              if (status < 200 || status >= 300) {
+                done(new Error("Keyline MCP HTTP " + status));
+                return;
+              }
+              try {
+                done(undefined, JSON.parse(Buffer.concat(chunks).toString("utf8")));
+              } catch (err) {
+                done(err instanceof Error ? err : new Error(String(err)));
+              }
+            });
+            res.on("error", (err) => done(err instanceof Error ? err : new Error(String(err))));
+          },
+        );
+        const onAbort = () => {
+          const err = new Error("Keyline MCP request aborted");
+          req.destroy(err);
+          done(err);
+        };
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        req.on("timeout", () => {
+          const err = new Error("Keyline MCP request timed out after " + Math.round(timeoutMs / 1000) + "s");
+          req.destroy(err);
+          done(err);
+        });
+        req.on("error", (err) => done(err instanceof Error ? err : new Error(String(err))));
+        req.end(body);
       });
-      if (!res.ok) throw new Error("Keyline MCP HTTP " + res.status);
-      const payload = await res.json();
       if (payload?.error) throw new Error(payload.error.message || "Keyline MCP error");
       return payload?.result;
     };
@@ -2285,7 +2341,7 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
         "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
-        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 600),
+        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 900),
       );
     }
     if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
@@ -2412,7 +2468,7 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
         "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
-        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 600),
+        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 900),
       );
     } else if (cfg.mcpInjectMode === "cursor_config" && existsSync(mcpEndpoint.configFilePath)) {
       if (!args.includes("--mcp-config")) {
@@ -3295,6 +3351,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         KEYLINE_MCP_URL: request.mcpEndpoint.url,
         KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
         KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
+        KEYLINE_MCP_TIMEOUT_MS: String(((request.mcpEndpoint.toolTimeoutSeconds ?? 900) + 60) * 1000),
+        MCP_TOOL_TIMEOUT: String((request.mcpEndpoint.toolTimeoutSeconds ?? 900) * 1000),
       } : {}),
       ...childMcpEnvAdditions,
     };
@@ -6116,6 +6174,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               env: [
                 { name: "KEYLINE_MCP_URL", value: request.mcpEndpoint.url },
                 { name: "KEYLINE_MCP_TOKEN", value: request.mcpEndpoint.token },
+                { name: "KEYLINE_MCP_TIMEOUT_MS", value: String(((request.mcpEndpoint.toolTimeoutSeconds ?? 900) + 60) * 1000) },
               ],
             });
           }

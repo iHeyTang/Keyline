@@ -6402,3 +6402,211 @@
 :root[data-keyline-appearance="dark"] .pp-doc-status-chip[data-tone="warn"] {
   color: #fcd34d;
 }
+
+/* Inline Sub-Agent Progress Step (shared by cross-engine and Keyline AI in-process steps) */
+.pp-subagent-step {
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 1px solid var(--pp-hairline, color-mix(in srgb, currentColor 10%, transparent));
+  background: color-mix(in srgb, var(--keyline-surface-elevated, #f7f8fa) 72%, transparent);
+  padding: 2px 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pp-subagent-step[data-status="running"] {
+  border-color: color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, var(--pp-hairline, transparent));
+}
+
+.pp-subagent-step[data-status="failed"] {
+  border-color: color-mix(in srgb, var(--keyline-danger, #dc2626) 36%, var(--pp-hairline, transparent));
+}
+
+.pp-subagent-step-row {
+  gap: 7px;
+  min-height: 26px;
+}
+
+.pp-subagent-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.pp-subagent-step-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.pp-subagent-step-title {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-subagent-step-live-action {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.pp-subagent-step-live-action::before {
+  content: "· ";
+  opacity: 0.55;
+}
+
+.pp-subagent-step-meta {
+  gap: 6px;
+  flex: none;
+}
+
+.pp-subagent-step-count {
+  font-size: 11px;
+  color: var(--keyline-text-tertiary, var(--keyline-text-secondary));
+}
+
+.pp-subagent-step-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--keyline-accent, #0071e3);
+}
+
+.pp-subagent-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: pp-subagent-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes pp-subagent-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.pp-subagent-step-body {
+  padding: 6px 4px 6px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--pp-hairline, color-mix(in srgb, currentColor 9%, transparent));
+}
+
+.pp-subagent-step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-subagent-subitem {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary);
+  min-width: 0;
+}
+
+.pp-subagent-subitem[data-status="running"] {
+  color: var(--keyline-text-primary);
+}
+
+.pp-subagent-subitem[data-status="failed"] {
+  color: var(--keyline-danger, #dc2626);
+}
+
+.pp-subagent-subitem-mark {
+  flex: none;
+  font-size: 10px;
+  width: 11px;
+  text-align: center;
+  opacity: 0.72;
+}
+
+.pp-subagent-subitem-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-subagent-subitem-dur {
+  flex: none;
+  font-size: 10.5px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-subagent-output-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pp-subagent-output-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pp-subagent-output-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--keyline-surface-canvas, rgb(0 0 0 / 3%));
+  border: 1px solid var(--pp-hairline, color-mix(in srgb, currentColor 9%, transparent));
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--keyline-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+@media (max-width: 560px) {
+  .pp-subagent-step-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+  }
+  .pp-subagent-step-live-action::before {
+    content: "";
+  }
+  .pp-subagent-step-body {
+    padding-left: 8px;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .pp-subagent-step {
+  background: rgb(255 255 255 / 4%);
+  border-color: rgb(255 255 255 / 10%);
+}
+:root[data-keyline-appearance="dark"] .pp-subagent-step[data-status="running"] {
+  border-color: rgb(96 165 250 / 40%);
+}
+:root[data-keyline-appearance="dark"] .pp-subagent-step-state {
+  color: #93c5fd;
+}
+:root[data-keyline-appearance="dark"] .pp-subagent-output-pre {
+  background: rgb(0 0 0 / 28%);
+  border-color: rgb(255 255 255 / 10%);
+}
