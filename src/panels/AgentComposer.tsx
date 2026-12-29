@@ -17,6 +17,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import { createPortal } from "react-dom";
 import { createBrowserReference } from "../shared/browser-reference";
 import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
@@ -26,7 +27,11 @@ import { AgentBrainGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { ReviewQueueDock } from "./ReviewQueueDock";
-import { formatQuotePreviewText } from "../shared/conversation-selection-quote";
+import {
+  computeQuotePreviewPopoverPosition,
+  formatQuotePreviewText,
+  type QuotePreviewPopoverPosition,
+} from "../shared/conversation-selection-quote";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot, QuickAction, TaskProject, WorkspaceFileEntry } from "../../packages/agent/protocol.ts";
@@ -52,7 +57,14 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
-import { addBrowserReference, addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import {
+  addBrowserReference,
+  addAgentDraftInput,
+  emptyAgentDraft,
+  type AgentDraft,
+  type AgentDraftAttachment,
+  type AgentDraftQuote,
+} from "./agent-draft";
 import { composerDraftCache, isAgentDraftEmpty } from "./draft-cache";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -66,10 +78,228 @@ import {
   resolvePastedContent,
   type ClipboardFilesResult,
 } from "../shared/clipboard-files";
+import { copyTextToClipboard } from "../shared/clipboard-text";
 import { tr, useI18n } from "../shared/i18n";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
 const MAX_ATTACHMENTS = 6;
+
+function ComposerChipCloseIcon() {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" />
+    </svg>
+  );
+}
+
+function DraftQuotePreviewPopover({
+  quote,
+  anchorEl,
+  pending,
+  onClose,
+  onRemove,
+}: {
+  quote: AgentDraftQuote | null;
+  anchorEl: HTMLElement | null;
+  pending: boolean;
+  onClose(): void;
+  onRemove(id: string): void;
+}) {
+  const { tr } = useI18n();
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<QuotePreviewPopoverPosition | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const reposition = useCallback(() => {
+    if (!quote || !anchorEl || typeof window === "undefined") {
+      setPosition(null);
+      return;
+    }
+    const chipEl = anchorEl.closest(".agent-draft-quote") ?? anchorEl;
+    const anchorRect = chipEl.getBoundingClientRect();
+    if (anchorRect.width <= 0 && anchorRect.height <= 0) {
+      onClose();
+      return;
+    }
+    const tray = anchorEl.closest(".agent-composer-context-tray");
+    if (tray) {
+      const trayRect = tray.getBoundingClientRect();
+      if (anchorRect.bottom < trayRect.top + 4 || anchorRect.top > trayRect.bottom - 4) {
+        onClose();
+        return;
+      }
+    }
+    const popEl = popoverRef.current;
+    const popoverWidth = popEl?.offsetWidth || Math.min(420, Math.max(240, window.innerWidth - 24));
+    const popoverHeight = popEl?.offsetHeight || 160;
+    const next = computeQuotePreviewPopoverPosition({
+      anchorRect: {
+        left: anchorRect.left,
+        top: anchorRect.top,
+        right: anchorRect.right,
+        bottom: anchorRect.bottom,
+        width: anchorRect.width,
+        height: anchorRect.height,
+      },
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      popoverWidth,
+      popoverHeight,
+    });
+    setPosition((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.placement === next.placement
+        ? prev
+        : next,
+    );
+  }, [anchorEl, onClose, quote]);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [quote?.id]);
+
+  useLayoutEffect(() => {
+    reposition();
+  }, [reposition]);
+
+  useEffect(() => {
+    if (!quote || !anchorEl || typeof window === "undefined") return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (anchorEl.contains(target)) return;
+      const targetEl = target instanceof Element ? target : target.parentElement;
+      const tray = anchorEl.closest(".agent-composer-context-tray");
+      if (tray && targetEl && tray.contains(targetEl) && targetEl.closest(".agent-draft-quote-toggle")) {
+        return;
+      }
+      onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      onClose();
+      anchorEl.focus({ preventScroll: true });
+    };
+    const onViewportChange = (event?: Event) => {
+      if (event?.type === "scroll" && event.target instanceof Node && popoverRef.current?.contains(event.target)) {
+        return;
+      }
+      reposition();
+    };
+
+    const composerBox = anchorEl.closest(".agent-composer-box");
+    const resizeObserver = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(() => reposition())
+      : null;
+    if (resizeObserver) {
+      if (composerBox) resizeObserver.observe(composerBox);
+      if (popoverRef.current) resizeObserver.observe(popoverRef.current);
+    }
+
+    document.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      resizeObserver?.disconnect();
+      document.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [anchorEl, onClose, quote, reposition]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  if (!quote || !anchorEl) return null;
+
+  const content = (
+    <div
+      ref={popoverRef}
+      className="agent-draft-quote-popover"
+      role="dialog"
+      aria-label={tr("引用片段全文", "Quoted excerpt preview")}
+      data-placement={position?.placement ?? "above"}
+      data-ready={position ? "true" : undefined}
+      style={
+        position
+          ? { left: `${position.left}px`, top: `${position.top}px` }
+          : { left: "-9999px", top: "-9999px", visibility: "hidden" }
+      }
+    >
+      <div className="agent-draft-quote-popover-head">
+        <div className="agent-draft-quote-popover-meta">
+          {quote.sourceLabel ? (
+            <span className="agent-draft-quote-popover-source" title={quote.sourceLabel}>
+              {quote.sourceLabel}
+            </span>
+          ) : (
+            <span className="agent-draft-quote-popover-title">{tr("引用片段", "Quoted excerpt")}</span>
+          )}
+        </div>
+        <div className="agent-draft-quote-popover-actions">
+          <button
+            type="button"
+            className="agent-draft-quote-popover-action"
+            onClick={() => {
+              void copyTextToClipboard(quote.text).then(() => setCopied(true)).catch(() => {});
+            }}
+          >
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+          </button>
+          <button
+            type="button"
+            className="agent-draft-quote-popover-action"
+            data-tone="danger"
+            disabled={pending}
+            onClick={() => {
+              onRemove(quote.id);
+              onClose();
+            }}
+          >
+            {tr("移除", "Remove")}
+          </button>
+          <button
+            type="button"
+            className="agent-draft-quote-popover-close"
+            aria-label={tr("关闭预览", "Close preview")}
+            onClick={() => {
+              onClose();
+              anchorEl.focus({ preventScroll: true });
+            }}
+          >
+            <ComposerChipCloseIcon />
+          </button>
+        </div>
+      </div>
+      <div className="agent-draft-quote-popover-body">
+        <span className="agent-draft-quote-popover-rail" aria-hidden="true" />
+        <div className="agent-draft-quote-popover-text">{quote.text}</div>
+      </div>
+    </div>
+  );
+
+  const portalRoot = typeof document !== "undefined"
+    ? anchorEl.closest("dialog") ?? document.body
+    : null;
+  return portalRoot ? createPortal(content, portalRoot) : content;
+}
 
 function ComposerAttachmentChip({
   attachment,
@@ -147,11 +377,10 @@ function ComposerAttachmentChip({
         <b>{attachment.name}</b>
       </button>
       <Tooltip content={tr("移除附件", "Remove attachment")} placement="up" renderAnchor={(props) => (
-        <Button
+        <button
           {...props}
-          variant="text"
-          size="small"
-          iconOnly
+          type="button"
+          className="agent-composer-chip-remove"
           disabled={pending}
           aria-label={tr("移除 {name}", "Remove {name}", { name: attachment.name })}
           onClick={(event) => {
@@ -159,8 +388,8 @@ function ComposerAttachmentChip({
             onRemove();
           }}
         >
-          ×
-        </Button>
+          <ComposerChipCloseIcon />
+        </button>
       )} />
     </span>
   );
@@ -444,7 +673,28 @@ export const AgentComposer = memo(function AgentComposer({
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
-  const [expandedQuoteIds, setExpandedQuoteIds] = useState<Record<string, boolean>>({});
+  const [activeQuotePreviewId, setActiveQuotePreviewId] = useState<string | null>(null);
+  const quoteAnchorRefs = useRef(new Map<string, HTMLButtonElement>());
+  const activePreviewQuote = useMemo(
+    () => (activeQuotePreviewId ? (draft.quotes ?? []).find((item) => item.id === activeQuotePreviewId) ?? null : null),
+    [activeQuotePreviewId, draft.quotes],
+  );
+  useEffect(() => {
+    if (activeQuotePreviewId && !activePreviewQuote) {
+      setActiveQuotePreviewId(null);
+    }
+  }, [activePreviewQuote, activeQuotePreviewId]);
+  const closeQuotePreview = useCallback(() => {
+    setActiveQuotePreviewId(null);
+  }, []);
+  const removeDraftQuote = useCallback((quoteId: string) => {
+    setActiveQuotePreviewId((curr) => (curr === quoteId ? null : curr));
+    onDraftChange((current) => ({
+      ...current,
+      quotes: (current.quotes ?? []).filter((item) => item.id !== quoteId),
+      requestId: crypto.randomUUID(),
+    }));
+  }, [onDraftChange]);
   const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
   onPreviewOpenChangeRef.current = onPreviewOpenChange;
   const activeBrowserScope = useRef(browserScopeId);
@@ -1367,6 +1617,11 @@ export const AgentComposer = memo(function AgentComposer({
     || (draft.skills?.length ?? 0) > 0
     || (draft.contextRefs?.length ?? 0) > 0,
   );
+  const hasContextTray = Boolean(
+    (draft.quotes?.length ?? 0) > 0
+    || hasDirectiveChips
+    || draft.attachments.length > 0,
+  );
 
   const visibleTabs: { id: ResourceCategoryTab; label: string }[] =
     paletteMode === "plus"
@@ -1929,70 +2184,6 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
-        {(draft.quotes?.length ?? 0) > 0 && (
-          <div className="agent-draft-quotes" aria-label={tr("已引用的对话片段", "Quoted excerpts")}>
-            {draft.quotes!.map((quote) => {
-              const expanded = Boolean(expandedQuoteIds[quote.id]);
-              return (
-                <div
-                  key={quote.id}
-                  className="agent-draft-quote"
-                  data-expanded={expanded || undefined}
-                >
-                  <button
-                    type="button"
-                    className="agent-draft-quote-toggle"
-                    aria-expanded={expanded}
-                    title={quote.text}
-                    onClick={() =>
-                      setExpandedQuoteIds((prev) => ({ ...prev, [quote.id]: !prev[quote.id] }))
-                    }
-                  >
-                    <span className="agent-draft-quote-icon" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M4.2 3.2v4.6a2.8 2.8 0 0 0 2.8 2.8h5.2" />
-                        <path d="m9.6 8 2.6 2.6-2.6 2.6" />
-                      </svg>
-                    </span>
-                    <span className="agent-draft-quote-content">
-                      {quote.sourceLabel && (
-                        <span className="agent-draft-quote-source">{quote.sourceLabel}</span>
-                      )}
-                      <span className="agent-draft-quote-text">
-                        {expanded ? quote.text : formatQuotePreviewText(quote.text)}
-                      </span>
-                    </span>
-                  </button>
-                  <Tooltip content={tr("移除引用", "Remove quote")} placement="up" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="agent-draft-quote-remove"
-                      disabled={pending}
-                      aria-label={tr("移除引用", "Remove quote")}
-                      onClick={() => {
-                        setExpandedQuoteIds((prev) => {
-                          if (!(quote.id in prev)) return prev;
-                          const next = { ...prev };
-                          delete next[quote.id];
-                          return next;
-                        });
-                        onDraftChange((current) => ({
-                          ...current,
-                          quotes: (current.quotes ?? []).filter((item) => item.id !== quote.id),
-                          requestId: crypto.randomUUID(),
-                        }));
-                      }}
-                    >
-                      ×
-                    </button>
-                  )} />
-                </div>
-              );
-            })}
-          </div>
-        )}
-
         {(draft.task || draft.replyTo) && (
           <div className="agent-draft-references">
             {draft.task && (
@@ -2056,122 +2247,188 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
-        {hasDirectiveChips && (
-          <div className="agent-composer-chips" aria-label={tr("已选指令与引用上下文", "Selected actions and referenced context")}>
-            {draft.command && (
-              <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
-                <span className="agent-composer-chip-token">{draft.command.label}</span>
-                <span className="agent-composer-chip-label">{draft.command.title}</span>
-                <Tooltip content={tr("移除指令", "Remove action")} placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="agent-composer-chip-remove"
-                    disabled={pending}
-                    aria-label={tr("移除指令 {label}", "Remove action {label}", { label: draft.command!.label })}
-                    onClick={() =>
-                      onDraftChange((current) => ({
-                        ...current,
-                        command: undefined,
-                        requestId: crypto.randomUUID(),
-                      }))
-                    }
-                  >
-                    ×
-                  </button>
-                )} />
-              </span>
-            )}
-            {(draft.skills ?? []).map((skill) => {
-              const { chip, detail } = composerSkillDisplay(availableSkills.find(s => s.id === skill.id) ?? skill);
-              return (
-                <span
-                  key={`chip-skill-${skill.id}`}
-                  className="agent-composer-chip"
-                  data-kind="skill"
-                  title={detail ? chip + " — " + detail : chip}
-                >
-                  <span className="agent-composer-chip-icon" aria-hidden="true">
-                    <SkillSparkleGlyph />
-                  </span>
-                  <span className="agent-composer-chip-label">{chip}</span>
-                  <Tooltip content={tr("移除技能", "Remove skill")} placement="up" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="agent-composer-chip-remove"
-                      disabled={pending}
-                      aria-label={tr("移除技能 {name}", "Remove skill {name}", { name: chip })}
-                      onClick={() =>
-                        onDraftChange((current) => ({
-                          ...current,
-                          skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
-                          requestId: crypto.randomUUID(),
-                        }))
-                      }
+        {hasContextTray && (
+          <div
+            className="agent-composer-context-tray"
+            role="group"
+            aria-label={tr("已引用的内容与附件", "Quoted excerpts, references, and attachments")}
+          >
+            {(draft.quotes?.length ?? 0) > 0 && (
+              <div className="agent-draft-quotes" role="group" aria-label={tr("已引用的对话片段", "Quoted excerpts")}>
+                {draft.quotes!.map((quote) => {
+                  const previewing = activeQuotePreviewId === quote.id;
+                  return (
+                    <span
+                      key={quote.id}
+                      className="agent-draft-quote"
+                      data-preview-open={previewing || undefined}
                     >
-                      ×
-                    </button>
-                  )} />
-                </span>
-              );
-            })}
-            {(draft.contextRefs ?? []).map((ref) => (
-              <span
-                key={`chip-ref-${ref.id}`}
-                className="agent-composer-chip"
-                data-kind={ref.kind}
-                title={ref.kind === "browser" ? ref.host + " · " + browserReferenceName(ref) : ref.path || ref.label}
-              >
-                <span className="agent-composer-chip-icon" aria-hidden="true">
-                  {ref.kind === "browser" ? "@" : ref.kind === "doc" ? (
-                    <DocGlyph isPlan={ref.docKind === "plan"} />
-                  ) : (
-                    <FileGlyph isDir={ref.kind === "dir"} />
-                  )}
-                </span>
-                <span className="agent-composer-chip-label">{ref.kind === "browser" ? browserReferenceName(ref) : ref.label}</span>
-                <Tooltip content={tr("移除引用", "Remove reference")} placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="agent-composer-chip-remove"
-                    disabled={pending}
-                    aria-label={tr("移除引用 {label}", "Remove reference {label}", { label: ref.label })}
-                    onClick={() =>
+                      <button
+                        ref={(el) => {
+                          if (el) {
+                            quoteAnchorRefs.current.set(quote.id, el);
+                          } else {
+                            quoteAnchorRefs.current.delete(quote.id);
+                          }
+                        }}
+                        type="button"
+                        className="agent-draft-quote-toggle"
+                        aria-expanded={previewing}
+                        aria-haspopup="dialog"
+                        title={tr("点击浮层查看引用全文", "Click to view full quoted excerpt")}
+                        onClick={() =>
+                          setActiveQuotePreviewId((curr) => (curr === quote.id ? null : quote.id))
+                        }
+                      >
+                        <span className="agent-draft-quote-rail" aria-hidden="true" />
+                        <span className="agent-draft-quote-content">
+                          {quote.sourceLabel && (
+                            <span className="agent-draft-quote-source">{quote.sourceLabel}</span>
+                          )}
+                          <span className="agent-draft-quote-text">
+                            {formatQuotePreviewText(quote.text)}
+                          </span>
+                        </span>
+                      </button>
+                      <Tooltip content={tr("移除引用", "Remove quote")} placement="up" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="agent-draft-quote-remove"
+                          disabled={pending}
+                          aria-label={tr("移除引用", "Remove quote")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            removeDraftQuote(quote.id);
+                          }}
+                        >
+                          <ComposerChipCloseIcon />
+                        </button>
+                      )} />
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {hasDirectiveChips && (
+              <div className="agent-composer-chips" role="group" aria-label={tr("已选指令与引用上下文", "Selected actions and referenced context")}>
+                {draft.command && (
+                  <span className="agent-composer-chip" data-kind="command" title={draft.command.title}>
+                    <span className="agent-composer-chip-token">{draft.command.label}</span>
+                    <span className="agent-composer-chip-label">{draft.command.title}</span>
+                    <Tooltip content={tr("移除指令", "Remove action")} placement="up" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="agent-composer-chip-remove"
+                        disabled={pending}
+                        aria-label={tr("移除指令 {label}", "Remove action {label}", { label: draft.command!.label })}
+                        onClick={() =>
+                          onDraftChange((current) => ({
+                            ...current,
+                            command: undefined,
+                            requestId: crypto.randomUUID(),
+                          }))
+                        }
+                      >
+                        <ComposerChipCloseIcon />
+                      </button>
+                    )} />
+                  </span>
+                )}
+                {(draft.skills ?? []).map((skill) => {
+                  const { chip, detail } = composerSkillDisplay(availableSkills.find(s => s.id === skill.id) ?? skill);
+                  return (
+                    <span
+                      key={`chip-skill-${skill.id}`}
+                      className="agent-composer-chip"
+                      data-kind="skill"
+                      title={detail ? chip + " — " + detail : chip}
+                    >
+                      <span className="agent-composer-chip-icon" aria-hidden="true">
+                        <SkillSparkleGlyph />
+                      </span>
+                      <span className="agent-composer-chip-label">{chip}</span>
+                      <Tooltip content={tr("移除技能", "Remove skill")} placement="up" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="agent-composer-chip-remove"
+                          disabled={pending}
+                          aria-label={tr("移除技能 {name}", "Remove skill {name}", { name: chip })}
+                          onClick={() =>
+                            onDraftChange((current) => ({
+                              ...current,
+                              skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
+                              requestId: crypto.randomUUID(),
+                            }))
+                          }
+                        >
+                          <ComposerChipCloseIcon />
+                        </button>
+                      )} />
+                    </span>
+                  );
+                })}
+                {(draft.contextRefs ?? []).map((ref) => (
+                  <span
+                    key={`chip-ref-${ref.id}`}
+                    className="agent-composer-chip"
+                    data-kind={ref.kind}
+                    title={ref.kind === "browser" ? ref.host + " · " + browserReferenceName(ref) : ref.path || ref.label}
+                  >
+                    <span className="agent-composer-chip-icon" aria-hidden="true">
+                      {ref.kind === "browser" ? "@" : ref.kind === "doc" ? (
+                        <DocGlyph isPlan={ref.docKind === "plan"} />
+                      ) : (
+                        <FileGlyph isDir={ref.kind === "dir"} />
+                      )}
+                    </span>
+                    <span className="agent-composer-chip-label">{ref.kind === "browser" ? browserReferenceName(ref) : ref.label}</span>
+                    <Tooltip content={tr("移除引用", "Remove reference")} placement="up" renderAnchor={(props) => (
+                      <button
+                        {...props}
+                        type="button"
+                        className="agent-composer-chip-remove"
+                        disabled={pending}
+                        aria-label={tr("移除引用 {label}", "Remove reference {label}", { label: ref.label })}
+                        onClick={() =>
+                          onDraftChange((current) => ({
+                            ...current,
+                            contextRefs: (current.contextRefs ?? []).filter((item) => item.id !== ref.id),
+                            requestId: crypto.randomUUID(),
+                          }))
+                        }
+                      >
+                        <ComposerChipCloseIcon />
+                      </button>
+                    )} />
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {draft.attachments.length > 0 && (
+              <div className="agent-attachments" role="group" aria-label={tr("已添加的附件", "Attachments")}>
+                {draft.attachments.map((attachment) => (
+                  <ComposerAttachmentChip
+                    key={attachment.id}
+                    attachment={attachment}
+                    pending={pending}
+                    onPreview={() => setPreviewAttachmentId(attachment.id)}
+                    onRemove={() => {
+                      setPreviewAttachmentId((curr) => (curr === attachment.id ? null : curr));
                       onDraftChange((current) => ({
                         ...current,
-                        contextRefs: (current.contextRefs ?? []).filter((item) => item.id !== ref.id),
                         requestId: crypto.randomUUID(),
-                      }))
-                    }
-                  >
-                    ×
-                  </button>
-                )} />
-              </span>
-            ))}
-          </div>
-        )}
-
-        {draft.attachments.length > 0 && (
-          <div className="agent-attachments">
-            {draft.attachments.map((attachment) => (
-              <ComposerAttachmentChip
-                key={attachment.id}
-                attachment={attachment}
-                pending={pending}
-                onPreview={() => setPreviewAttachmentId(attachment.id)}
-                onRemove={() => {
-                  setPreviewAttachmentId((curr) => (curr === attachment.id ? null : curr));
-                  onDraftChange((current) => ({
-                    ...current,
-                    requestId: crypto.randomUUID(),
-                    attachments: current.attachments.filter((item) => item.id !== attachment.id),
-                  }));
-                }}
-              />
-            ))}
+                        attachments: current.attachments.filter((item) => item.id !== attachment.id),
+                      }));
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -2540,6 +2797,13 @@ export const AgentComposer = memo(function AgentComposer({
         </div>
       </div>
     </form>
+    <DraftQuotePreviewPopover
+      quote={activePreviewQuote}
+      anchorEl={activePreviewQuote ? quoteAnchorRefs.current.get(activePreviewQuote.id) ?? null : null}
+      pending={pending}
+      onClose={closeQuotePreview}
+      onRemove={removeDraftQuote}
+    />
     <DraftAttachmentPreviewModal
       attachments={draft.attachments}
       activeId={previewAttachmentId}
