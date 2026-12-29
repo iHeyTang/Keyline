@@ -2336,20 +2336,25 @@ rl.on("line", (line) => {
       });
     } else if (text.includes(${JSON.stringify(SPLIT_NATIVE_QA_REMOVAL_GUIDANCE)})) {
       mixedRetryCount++;
-      process.stderr.write("mixed QA retry received\\n");
       if (scenario === "mixed_stalls") {
-        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
-      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -rf")) {
-        send({
-          jsonrpc: "2.0", id: "perm-retry-qa", method: "session/request_permission",
-          params: {
-            toolCall: { toolCallId: "tc-retry-qa", title: "Run local snapshot check", kind: "execute",
-              rawInput: { CommandLine: "xcodebuild -scheme Demo test" } },
-            options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
-          },
+        // Ensure stderr line flushes to parent before stdout end_turn closes the run.
+        process.stderr.write("mixed QA retry received\\n", () => {
+          setTimeout(() => send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }), 30);
         });
       } else {
-        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn", text: "invalid retry" } });
+        process.stderr.write("mixed QA retry received\\n");
+        if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -rf")) {
+          send({
+            jsonrpc: "2.0", id: "perm-retry-qa", method: "session/request_permission",
+            params: {
+              toolCall: { toolCallId: "tc-retry-qa", title: "Run local snapshot check", kind: "execute",
+                rawInput: { CommandLine: "xcodebuild -scheme Demo test" } },
+              options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+            },
+          });
+        } else {
+          send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn", text: "invalid retry" } });
+        }
       }
     } else if (text.includes("SCENARIO_UNPROMPTED_CANCEL")) {
       send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });

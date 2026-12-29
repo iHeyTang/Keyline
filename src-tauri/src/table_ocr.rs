@@ -1,5 +1,8 @@
-use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", test))]
+use serde::Deserialize;
+use serde::Serialize;
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Deserialize)]
 struct OcrBox {
     text: String,
@@ -15,6 +18,7 @@ pub struct QuickOcrResult {
     pub text: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -30,6 +34,7 @@ fn is_cjk_char(ch: char) -> bool {
 /// Reconstructs clean reading-order text from Vision OCR boxes (bottom-left origin,
 /// where larger `y` is higher on the page). Groups horizontally adjacent boxes onto
 /// the same line and inserts blank lines for clear paragraph breaks.
+#[cfg(any(target_os = "macos", test))]
 fn reconstruct_ocr_text(raw_boxes: &[OcrBox]) -> String {
     let mut boxes: Vec<&OcrBox> = raw_boxes
         .iter()
