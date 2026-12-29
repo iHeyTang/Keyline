@@ -4,6 +4,7 @@
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #import "../src/platform/macos/webview_bridge.m"
 #pragma clang diagnostic pop
+#import <objc/runtime.h>
 
 bool keyline_is_english(void) { return true; }
 
@@ -82,6 +83,133 @@ static void onEvent(const char *raw) {
 
 @implementation MockScriptMessage
 @end
+
+@interface MockOpenPanelParameters : NSObject
+@property (nonatomic, assign) BOOL allowsMultipleSelection;
+@property (nonatomic, assign) BOOL allowsDirectories;
+@end
+
+@implementation MockOpenPanelParameters
+@end
+
+@interface FakeOpenPanel : NSObject
+@property (nonatomic, assign) BOOL canChooseFiles;
+@property (nonatomic, assign) BOOL canChooseDirectories;
+@property (nonatomic, assign) BOOL allowsMultipleSelection;
+@property (nonatomic, assign) BOOL resolvesAliases;
+@property (nonatomic, copy) NSArray<NSURL *> *URLs;
+@property (nonatomic, assign) NSModalResponse nextResponse;
+@property (nonatomic, weak) NSWindow *presentedOnWindow;
+@property (nonatomic, assign) NSInteger beginSheetCalls;
+- (void)beginSheetModalForWindow:(NSWindow *)sheetWindow completionHandler:(void (^)(NSModalResponse result))handler;
+@end
+
+@implementation FakeOpenPanel
+- (void)beginSheetModalForWindow:(NSWindow *)sheetWindow completionHandler:(void (^)(NSModalResponse result))handler {
+    self.presentedOnWindow = sheetWindow;
+    self.beginSheetCalls += 1;
+    if (handler) handler(self.nextResponse);
+}
+@end
+
+static FakeOpenPanel *gFakeOpenPanel = nil;
+
+@implementation NSOpenPanel (KeylineOpenPanelTestSwizzle)
++ (NSOpenPanel *)keyline_testOpenPanel {
+    if (gFakeOpenPanel != nil) {
+        return (NSOpenPanel *)gFakeOpenPanel;
+    }
+    return [self keyline_testOpenPanel];
+}
+@end
+
+static void checkOpenPanelDelegate(KeylineBrowserHost *host) {
+    KeylineTabDelegate *a = host.delegates[@"a"];
+    KeylineTabDelegate *b = host.delegates[@"b"];
+    assert(a != nil && b != nil);
+    assert([a respondsToSelector:@selector(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:)]);
+
+    Method orig = class_getClassMethod([NSOpenPanel class], @selector(openPanel));
+    Method fake = class_getClassMethod([NSOpenPanel class], @selector(keyline_testOpenPanel));
+    assert(orig != NULL && fake != NULL);
+    method_exchangeImplementations(orig, fake);
+
+    @try {
+        FakeOpenPanel *panel = [[FakeOpenPanel alloc] init];
+        gFakeOpenPanel = panel;
+        WKFrameInfo *fakeFrame = (WKFrameInfo *)[[NSObject alloc] init];
+        MockOpenPanelParameters *params = [[MockOpenPanelParameters alloc] init];
+        params.allowsMultipleSelection = YES;
+        params.allowsDirectories = NO;
+
+        // 1. Background / hidden tab (b) must immediately return nil and never open a Finder sheet.
+        __block BOOL called = NO;
+        __block NSArray<NSURL *> *received = @[[NSURL fileURLWithPath:@"/tmp/sentinel"]];
+        [b webView:b.webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+  initiatedByFrame:fakeFrame
+ completionHandler:^(NSArray<NSURL *> * _Nullable urls) {
+            called = YES;
+            received = urls;
+        }];
+        assert(called && received == nil && panel.beginSheetCalls == 0);
+
+        // 2. Active visible tab (a): OK response delivers selected URLs and propagates flags.
+        NSURL *u1 = [NSURL fileURLWithPath:@"/tmp/file-a.png"];
+        NSURL *u2 = [NSURL fileURLWithPath:@"/tmp/file-b.png"];
+        panel.URLs = @[u1, u2];
+        panel.nextResponse = NSModalResponseOK;
+        called = NO;
+        received = nil;
+        [a webView:a.webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+  initiatedByFrame:fakeFrame
+ completionHandler:^(NSArray<NSURL *> * _Nullable urls) {
+            called = YES;
+            received = urls;
+        }];
+        assert(called && panel.beginSheetCalls == 1);
+        assert(panel.presentedOnWindow == host.hostWindow);
+        assert(panel.canChooseFiles == YES && panel.canChooseDirectories == NO);
+        assert(panel.allowsMultipleSelection == YES && panel.resolvesAliases == YES);
+        NSArray<NSURL *> *expectedUrls = @[u1, u2];
+        assert([received isEqual:expectedUrls]);
+
+        // 3. Canceled picker returns nil so the page receives no file.
+        panel.nextResponse = NSModalResponseCancel;
+        called = NO;
+        received = @[[NSURL fileURLWithPath:@"/tmp/sentinel"]];
+        [a webView:a.webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+  initiatedByFrame:fakeFrame
+ completionHandler:^(NSArray<NSURL *> * _Nullable urls) {
+            called = YES;
+            received = urls;
+        }];
+        assert(called && received == nil && panel.beginSheetCalls == 2);
+
+        // 4. Directory selection configures canChooseDirectories=YES, canChooseFiles=NO.
+        params.allowsDirectories = YES;
+        params.allowsMultipleSelection = NO;
+        panel.URLs = @[[NSURL fileURLWithPath:@"/tmp/dir"]];
+        panel.nextResponse = NSModalResponseOK;
+        called = NO;
+        received = nil;
+        [a webView:a.webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+  initiatedByFrame:fakeFrame
+ completionHandler:^(NSArray<NSURL *> * _Nullable urls) {
+            called = YES;
+            received = urls;
+        }];
+        assert(called && panel.canChooseDirectories == YES && panel.canChooseFiles == NO);
+        assert(panel.allowsMultipleSelection == NO && received.count == 1);
+    } @finally {
+        gFakeOpenPanel = nil;
+        method_exchangeImplementations(orig, fake);
+    }
+    printf("macOS open panel delegate visibility, selection, cancel and directory guards passed\n");
+}
 
 static void checkPasskeyNotices(KeylineBrowserHost *host) {
     passkeyEvents = [NSMutableArray array];
@@ -621,6 +749,7 @@ int main(int argc, char **argv) {
         keyline_browser_set_event_callback(onEvent);
         checkGestures(host);
         checkPasskeyNotices(host);
+        checkOpenPanelDelegate(host);
         checkOAuthPopupOpenerAndClose(host);
         assert(!host.delegates[@"a"].idleTimer && attachedCount(host) == 3);
         assert(NSEqualSizes(b.webView.frame.size, NSMakeSize(1280, 800)));

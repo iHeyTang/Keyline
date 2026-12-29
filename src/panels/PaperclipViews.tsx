@@ -58,6 +58,7 @@ import {
   approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
+  isBrowserFileUploadApproval,
   isBrowserFormSubmitApproval,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
@@ -398,9 +399,13 @@ export function DecisionCard({
           onOpenLink={onOpenLink}
         />
       ) : (
-        summaryText && !hideSummaryInExplainBlock && (
+        summaryText
+        && !hideSummaryInExplainBlock
+        && !(isBrowserFileUploadApproval(approval) && Boolean(meta.browserFileUpload?.files.length)) && (
           <p className="pp-decision-summary" data-keyline-selectable="">
-            {isBrowserFormSubmitApproval(approval) ? summaryText : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
+            {isBrowserFormSubmitApproval(approval) || isBrowserFileUploadApproval(approval)
+              ? summaryText
+              : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
           </p>
         )
       )}

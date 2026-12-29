@@ -7,6 +7,7 @@ import type {
   BrowserScrollDirection,
   BrowserSnapshotOptions,
   BrowserTypeTarget,
+  BrowserUploadFilesTarget,
 } from "./types.ts";
 
 export const KEYLINE_BANNER_ELEMENT_ID = "__keyline_browser_banner__";
@@ -760,6 +761,311 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
       valueMatched: true,
       url: String(location.href || ""),
       title: String(document.title || ""),
+    });
+  } catch (err) {
+    return JSON.stringify({
+      ok: false,
+      url: String(location.href || ""),
+      title: String(document.title || ""),
+      error: err && err.message ? String(err.message) : String(err),
+    });
+  }
+})()`;
+}
+
+const UPLOAD_TARGET_HELPERS = String.raw`
+    const HTTP_ORIGIN_RE = /^(https?):\/\/([^/?#@]+)(?:[/?#]|$)/i;
+    const parseOriginPure = (raw) => {
+      if (typeof raw !== "string") return "";
+      const m = HTTP_ORIGIN_RE.exec(raw);
+      if (!m) return "";
+      const scheme = m[1].toLowerCase();
+      let hostPort = m[2].toLowerCase();
+      if ((scheme === "http" && hostPort.endsWith(":80")) || (scheme === "https" && hostPort.endsWith(":443"))) {
+        hostPort = hostPort.slice(0, hostPort.lastIndexOf(":"));
+      }
+      if (!hostPort || hostPort.includes("@")) return "";
+      return scheme + "://" + hostPort;
+    };
+    const normalizeHttpHrefPure = (raw) => {
+      if (typeof raw !== "string" || !raw) return null;
+      const origin = parseOriginPure(raw);
+      if (!origin) return null;
+      const afterScheme = raw.indexOf("://");
+      if (afterScheme < 0) return null;
+      const rest = raw.slice(afterScheme + 3);
+      let cut = rest.length;
+      for (const ch of ["/", "?", "#"]) {
+        const idx = rest.indexOf(ch);
+        if (idx >= 0 && idx < cut) cut = idx;
+      }
+      const authority = rest.slice(0, cut);
+      if (!authority || authority.includes("@")) return null;
+      const tail = rest.slice(cut);
+      const pathAndMore = !tail ? "/" : (tail.startsWith("/") ? tail : "/" + tail);
+      return { origin, href: origin + pathAndMore };
+    };
+    const parseHttpUrl = (raw, base) => {
+      if (typeof raw !== "string") return null;
+      const pure = !base ? normalizeHttpHrefPure(raw) : null;
+      if (pure) return { protocol: pure.origin.startsWith("https://") ? "https:" : "http:", origin: pure.origin, href: pure.href, hasCredentials: false };
+      try {
+        const parsed = base ? new URL(raw, base) : new URL(raw);
+        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+          return null;
+        }
+        return { protocol: parsed.protocol, origin: parsed.origin, href: parsed.href, hasCredentials: false };
+      } catch {
+        return null;
+      }
+    };
+    const decodeBase64Pure = (b64) => {
+      const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      const clean = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "");
+      const pad = clean.endsWith("==") ? 2 : (clean.endsWith("=") ? 1 : 0);
+      const outLen = Math.max(0, ((clean.length * 3) >> 2) - pad);
+      const bytes = new Uint8Array(outLen);
+      let o = 0;
+      for (let i = 0; i < clean.length; i += 4) {
+        const c0 = alphabet.indexOf(clean[i]);
+        const c1 = alphabet.indexOf(clean[i + 1]);
+        const c2 = clean[i + 2] === "=" ? 0 : alphabet.indexOf(clean[i + 2]);
+        const c3 = clean[i + 3] === "=" ? 0 : alphabet.indexOf(clean[i + 3]);
+        if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) throw new Error("待上传文件内容编码无效。");
+        const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+        if (o < outLen) bytes[o++] = (n >> 16) & 255;
+        if (o < outLen) bytes[o++] = (n >> 8) & 255;
+        if (o < outLen) bytes[o++] = n & 255;
+      }
+      return bytes;
+    };
+    const isFileInput = (node) => Boolean(
+      node && node.tagName && String(node.tagName).toLowerCase() === "input"
+      && String(node.type || "").toLowerCase() === "file"
+    );
+    const sameDocument = (node) => !node?.ownerDocument || node.ownerDocument === document;
+    const findFileInput = (node) => {
+      if (!node || node.isConnected === false) return { input: null, ambiguous: false };
+      if (isFileInput(node) && sameDocument(node)) return { input: node, ambiguous: false };
+      if (String(node.tagName || "").toLowerCase() === "label" && node.htmlFor) {
+        const linked = document.getElementById(node.htmlFor);
+        if (isFileInput(linked) && sameDocument(linked)) return { input: linked, ambiguous: false };
+      }
+      if (typeof node.querySelectorAll === "function") {
+        const nested = Array.from(node.querySelectorAll('input[type="file"]')).filter(sameDocument);
+        if (nested.length === 1) return { input: nested[0], ambiguous: false };
+        if (nested.length > 1) return { input: null, ambiguous: true };
+      }
+      return { input: null, ambiguous: false };
+    };
+    const resolveUploadFormAction = (inputNode, currentHref) => {
+      const form = inputNode.form || inputNode.closest?.("form");
+      if (!form) return null;
+      const baseUri = typeof document.baseURI === "string" && document.baseURI.trim()
+        ? document.baseURI.trim()
+        : currentHref;
+      const baseParsed = parseHttpUrl(baseUri);
+      if (!baseParsed) {
+        return { invalid: true, error: "上传表单所在页面的 baseURI 无效或不安全，已阻止文件上传。" };
+      }
+      // Read ONLY the attribute (never DOM-clobberable form.action) and resolve against document.baseURI.
+      const rawAttr = typeof form.getAttribute === "function" ? form.getAttribute("action") : null;
+      const trimmedAttr = typeof rawAttr === "string" ? rawAttr.trim() : "";
+      const primary = trimmedAttr ? parseHttpUrl(trimmedAttr, baseParsed.href) : baseParsed;
+      if (!primary) {
+        return { invalid: true, error: "上传表单的提交目标协议不受支持或包含凭据，已阻止文件上传。" };
+      }
+      const origins = new Set([primary.origin]);
+      if (typeof form.querySelectorAll === "function") {
+        const overrides = form.querySelectorAll("[formaction]");
+        for (const node of Array.from(overrides)) {
+          const ovAttr = typeof node?.getAttribute === "function" ? node.getAttribute("formaction") : null;
+          const ovTrim = typeof ovAttr === "string" ? ovAttr.trim() : "";
+          if (!ovTrim) continue;
+          const ovParsed = parseHttpUrl(ovTrim, baseParsed.href);
+          if (!ovParsed) {
+            return { invalid: true, error: "上传表单包含无效或不安全的 formaction 提交目标，已阻止文件上传。" };
+          }
+          origins.add(ovParsed.origin);
+        }
+      }
+      if (origins.size > 1) {
+        return { invalid: true, error: "上传表单包含多个不同域名的提交目标（formaction），已阻止文件上传。" };
+      }
+      return {
+        invalid: false,
+        protocol: primary.protocol,
+        href: primary.href,
+        origin: primary.origin,
+      };
+    };
+`;
+
+export function buildProbeUploadTargetScript(target: BrowserClickTarget): string {
+  const refJson = JSON.stringify(target.ref ?? "");
+  const selectorJson = JSON.stringify(target.selector ?? "");
+
+  return `(() => {
+  const url = String(location.href || "");
+  const title = String(document.title || "");
+  try {
+    const ref = ${refJson};
+    const selector = ${selectorJson};
+    ${RESOLVE_ELEMENT}
+    ${TARGET_LABEL}
+    ${UPLOAD_TARGET_HELPERS}
+    const found = findFileInput(el);
+    if (!found.input) {
+      return JSON.stringify({ url, title });
+    }
+    const fileInput = found.input;
+    const formAction = resolveUploadFormAction(fileInput, url);
+    if (formAction?.invalid) {
+      return JSON.stringify({
+        url,
+        title,
+        targetLabel: label(fileInput),
+        multiple: Boolean(fileInput.multiple),
+        invalidFormAction: true,
+        formActionError: formAction.error,
+      });
+    }
+    return JSON.stringify({
+      url,
+      title,
+      targetLabel: label(fileInput),
+      multiple: Boolean(fileInput.multiple),
+      ...(formAction ? { formActionUrl: formAction.href, formActionOrigin: formAction.origin } : {}),
+    });
+  } catch (_) {
+    return JSON.stringify({ url, title });
+  }
+})()`;
+}
+
+export function buildUploadFilesScript(target: BrowserUploadFilesTarget): string {
+  const refJson = JSON.stringify(target.ref ?? "");
+  const selectorJson = JSON.stringify(target.selector ?? "");
+  const filesJson = JSON.stringify(target.files);
+  const expectedUrlJson = JSON.stringify(target.expectedUrl ?? "");
+  const expectedOriginJson = JSON.stringify(target.expectedOrigin ?? "");
+  const expectedFormActionOriginJson = JSON.stringify(target.expectedFormActionOrigin ?? "");
+
+  return `(() => {
+  const mismatch = (error) => JSON.stringify({
+    ok: false,
+    destinationMismatch: true,
+    url: String(location.href || ""),
+    title: String(document.title || ""),
+    error,
+  });
+  try {
+    const ref = ${refJson};
+    const selector = ${selectorJson};
+    const files = ${filesJson};
+    const expectedUrl = ${expectedUrlJson};
+    const expectedOrigin = ${expectedOriginJson};
+    const expectedFormActionOrigin = ${expectedFormActionOriginJson};
+
+    ${UPLOAD_TARGET_HELPERS}
+
+    // Validate live location with pure string/regex normalization BEFORE touching window.URL,
+    // base64 decoding, DataTransfer, File, or any DOM node.
+    const expectedNorm = normalizeHttpHrefPure(expectedUrl);
+    if (!expectedNorm || !expectedOrigin || expectedNorm.origin !== expectedOrigin) {
+      return mismatch("缺少有效的已批准目标网站校验信息，已阻止文件上传。");
+    }
+    const currentHref = String(location.href || "");
+    const currentOriginProp = typeof location.origin === "string" && location.origin && location.origin !== "null"
+      ? location.origin.toLowerCase()
+      : "";
+    const currentNorm = normalizeHttpHrefPure(currentHref);
+    if (!currentNorm
+        || (currentOriginProp && currentOriginProp !== expectedOrigin)
+        || currentNorm.origin !== expectedOrigin
+        || currentNorm.href !== expectedNorm.href) {
+      return mismatch("目标网页已变化，已阻止文件上传，请重新确认。");
+    }
+
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error("请至少提供一个待上传文件。");
+    }
+
+    ${RESOLVE_ELEMENT}
+    ${TARGET_LABEL}
+    if (!el || el.isConnected === false) {
+      throw new Error("目标不存在，请先调用 browser_snapshot 或提供有效的 selector。");
+    }
+
+    const found = findFileInput(el);
+    if (found.ambiguous) {
+      throw new Error("目标区域内包含多个文件上传控件，请提供唯一 selector。");
+    }
+    const fileInput = found.input;
+    if (!fileInput) {
+      throw new Error('目标元素不是文件上传控件（<input type="file">），请传入文件输入框或其外层容器的 ref / selector。');
+    }
+    if (fileInput.isConnected === false || !sameDocument(fileInput)) {
+      throw new Error("目标文件上传控件已从页面移除，请先调用 browser_snapshot。");
+    }
+    if (fileInput.disabled || fileInput.matches?.(":disabled")) {
+      throw new Error("目标文件上传控件当前已禁用。");
+    }
+    if (files.length > 1 && !fileInput.multiple) {
+      throw new Error("目标文件上传控件不支持多文件上传（缺少 multiple 属性）。");
+    }
+
+    const expectedCrossOriginForm = expectedFormActionOrigin && expectedFormActionOrigin !== expectedOrigin
+      ? expectedFormActionOrigin
+      : "";
+    const formAction = resolveUploadFormAction(fileInput, currentNorm.href);
+    if (formAction) {
+      const allowedFormOrigin = expectedCrossOriginForm || expectedOrigin;
+      if (formAction.invalid || formAction.origin !== allowedFormOrigin) {
+        return mismatch(formAction.error || "表单提交目标网站与已批准目标不一致，已阻止文件上传，请重新确认。");
+      }
+    } else if (expectedCrossOriginForm) {
+      return mismatch("上传表单提交目标已变化，已阻止文件上传，请重新确认。");
+    }
+
+    if (typeof DataTransfer === "undefined" || typeof File === "undefined") {
+      throw new Error("当前页面环境不支持 DataTransfer 文件注入。");
+    }
+
+    const dt = new DataTransfer();
+    for (const item of files) {
+      const bytes = decodeBase64Pure(item.base64);
+      const file = new File([bytes], item.name, {
+        type: item.mimeType || "application/octet-stream",
+        lastModified: Number(item.lastModified) || Date.now(),
+      });
+      dt.items.add(file);
+    }
+
+    const latestNorm = normalizeHttpHrefPure(String(location.href || ""));
+    if (!latestNorm || latestNorm.origin !== expectedOrigin || latestNorm.href !== expectedNorm.href
+        || fileInput.isConnected === false || !sameDocument(fileInput)) {
+      return mismatch("目标网页或上传控件已变化，已阻止文件上传，请重新确认。");
+    }
+
+    const desc = window.HTMLInputElement?.prototype
+      && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "files");
+    if (typeof desc?.set === "function") {
+      desc.set.call(fileInput, dt.files);
+    } else {
+      fileInput.files = dt.files;
+    }
+
+    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+    return JSON.stringify({
+      ok: true,
+      url: String(location.href || ""),
+      title: String(document.title || ""),
+      targetLabel: label(fileInput),
+      fileCount: fileInput.files ? fileInput.files.length : files.length,
+      fileNames: files.map((f) => f.name),
     });
   } catch (err) {
     return JSON.stringify({

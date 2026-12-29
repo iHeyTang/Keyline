@@ -1,6 +1,7 @@
 import { LiveBrowserReferences } from "./live-references.ts";
 import { MAX_BROWSER_SELECTION } from "./references.ts";
 import { randomUUID } from "node:crypto";
+import { boundText } from "../protocol.ts";
 import type {
   ApprovalDecisionResult,
   ApprovalRequest,
@@ -35,6 +36,9 @@ import {
   type BrowserScrollResult,
   type BrowserTypeResult,
   type BrowserTypeTarget,
+  type BrowserUploadFilesResult,
+  type BrowserUploadFilesTarget,
+  type BrowserUploadTargetProbe,
   type EmbeddedBrowserDriver,
 } from "./types.ts";
 import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts";
@@ -1863,6 +1867,181 @@ export class ControlledBrowserManager {
       summary: res.ok
         ? `在 ${targetDesc} 输入文本（${params.text.length} 字${params.submit ? "并提交" : ""}）`
         : `在 ${targetDesc} 输入失败`,
+      url: tab.url,
+      ok: res.ok,
+      ...(res.error ? { error: res.error } : {}),
+      actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+    });
+    if (res.ok && params.verifyText) {
+      return { ...res, tabId: tab.tabId, verification: await this.verifyText(tab, params.verifyText, params.context) };
+    }
+    return { ...res, tabId: tab.tabId };
+  }
+
+  async inspectUploadDestination(params: {
+    tabId?: string;
+    ref?: string;
+    selector?: string;
+    context?: BrowserActionContext;
+  }): Promise<{
+    tabId: string;
+    destinationUrl: string;
+    safeDestinationUrl: string;
+    destinationOrigin: string;
+    host: string;
+    pageTitle: string;
+    revision: number;
+    targetLabel?: string;
+    formActionOrigin?: string;
+    formActionUrl?: string;
+  }> {
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    const action = this.prepareAction(tab, params.context, false);
+    if (action.wait) await action.wait;
+    action.begin();
+
+    let probe: BrowserUploadTargetProbe | null = null;
+    if (this.driver.probeUploadTarget) {
+      try {
+        probe = await this.driver.probeUploadTarget(tab.tabId, {
+          ...(params.ref ? { ref: params.ref } : {}),
+          ...(params.selector ? { selector: params.selector } : {}),
+        });
+      } catch {
+        probe = null;
+      }
+      if (!probe?.url) {
+        throw new Error("无法确认当前网页实时地址，请稍后重试或重新调用 browser_snapshot。");
+      }
+    } else if (this.driver.readLocation) {
+      let live: BrowserPageLocation | null = null;
+      try {
+        live = await this.driver.readLocation(tab.tabId);
+      } catch {
+        live = null;
+      }
+      if (!live?.url) {
+        throw new Error("无法确认当前网页实时地址，请稍后重试或重新调用 browser_snapshot。");
+      }
+      probe = { url: live.url, title: live.title };
+    }
+    if (probe?.url && probe.url !== tab.url) {
+      this.updateTabUrl(tab, probe.url);
+    }
+    if (probe?.title) {
+      tab.title = probe.title;
+    }
+    if (probe?.invalidFormAction) {
+      throw new Error(probe.formActionError || "上传表单的提交目标无效或不安全，已阻止文件上传。");
+    }
+    const rawUrl = tab.url;
+    if (!URL.canParse(rawUrl)) {
+      throw new Error("当前网页地址无效，无法执行本地文件上传。");
+    }
+    const parsed = new URL(rawUrl);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+      throw new Error("仅支持向标准 http/https 网页上传本地文件。");
+    }
+    const formActionOrigin = probe?.formActionOrigin && probe.formActionOrigin !== parsed.origin
+      ? probe.formActionOrigin
+      : undefined;
+    return {
+      tabId: tab.tabId,
+      destinationUrl: parsed.href,
+      safeDestinationUrl: boundText(`${parsed.origin}${parsed.pathname}`, 2_048),
+      destinationOrigin: parsed.origin,
+      host: parsed.host,
+      pageTitle: tab.title,
+      revision: this.actionRevision(tab.tabId),
+      ...(probe?.targetLabel ? { targetLabel: probe.targetLabel } : {}),
+      ...(formActionOrigin ? { formActionOrigin } : {}),
+      ...(formActionOrigin && probe?.formActionUrl ? { formActionUrl: probe.formActionUrl } : {}),
+    };
+  }
+
+  async uploadFiles(params: Omit<BrowserUploadFilesTarget, "expectedUrl" | "expectedOrigin"> & {
+    tabId?: string;
+    expectedUrl: string;
+    expectedOrigin: string;
+    expectedFormActionOrigin?: string;
+    expectedRevision?: number;
+    verifyText?: string;
+    context?: BrowserActionContext;
+  }): Promise<BrowserUploadFilesResult & { tabId: string }> {
+    const actor = params.context?.actor ?? "agent";
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    this.verifyApprovedTarget(tab, params);
+    action.begin();
+
+    if (!URL.canParse(params.expectedUrl)) {
+      throw new Error("缺少有效的已批准目标网页地址，已阻止文件上传。");
+    }
+    const expectedParsed = new URL(params.expectedUrl);
+    if ((expectedParsed.protocol !== "http:" && expectedParsed.protocol !== "https:")
+      || expectedParsed.username || expectedParsed.password
+      || expectedParsed.origin !== params.expectedOrigin) {
+      throw new Error("已批准目标网站校验信息无效，已阻止文件上传。");
+    }
+    if (!this.driver.uploadFiles) {
+      throw new Error("当前内置浏览器驱动暂不支持文件上传。");
+    }
+
+    if (this.driver.readLocation) {
+      let live: BrowserPageLocation | null = null;
+      try {
+        live = await this.driver.readLocation(tab.tabId);
+      } catch {
+        live = null;
+      }
+      if (!live?.url) {
+        return {
+          ok: false,
+          destinationMismatch: true,
+          tabId: tab.tabId,
+          url: tab.url,
+          title: tab.title,
+          error: "无法核验当前网页实时地址，已阻止文件上传，请重新确认。",
+        };
+      }
+      const liveParsed = URL.canParse(live.url) ? new URL(live.url) : null;
+      if (!liveParsed || liveParsed.origin !== expectedParsed.origin || liveParsed.href !== expectedParsed.href) {
+        this.updateTabUrl(tab, live.url);
+        if (live.title) tab.title = live.title;
+        return {
+          ok: false,
+          destinationMismatch: true,
+          tabId: tab.tabId,
+          url: tab.url,
+          title: tab.title,
+          error: "审批期间目标网页已变化，已阻止文件上传，请重新确认。",
+        };
+      }
+    }
+
+    const res = await this.driver.uploadFiles(tab.tabId, {
+      ref: params.ref,
+      selector: params.selector,
+      files: params.files,
+      expectedUrl: expectedParsed.href,
+      expectedOrigin: expectedParsed.origin,
+      ...(params.expectedFormActionOrigin ? { expectedFormActionOrigin: params.expectedFormActionOrigin } : {}),
+    });
+    this.updateTabUrl(tab, res.url);
+    if (res.title) tab.title = res.title;
+    const targetDesc = params.ref ? `[${params.ref}]` : (params.selector ?? "文件上传控件");
+    const names = params.files.map((f) => f.name).slice(0, 3).join("、");
+    const extra = params.files.length > 3 ? ` 等 ${params.files.length} 个文件` : "";
+    this.logAction(tab, {
+      kind: "upload",
+      summary: res.ok
+        ? `向 ${targetDesc} 上传文件（${names}${extra}）`
+        : res.destinationMismatch
+          ? `向 ${targetDesc} 上传文件已拦截（目标网页已变化）`
+          : `向 ${targetDesc} 上传文件失败`,
       url: tab.url,
       ok: res.ok,
       ...(res.error ? { error: res.error } : {}),

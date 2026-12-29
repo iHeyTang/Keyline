@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
+import { buildProbeUploadTargetScript, buildUploadFilesScript } from "./browser/page-scripts.ts";
 import { formatRemoteApprovalPrompt } from "./connectors/remote-approval.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
@@ -54,6 +55,16 @@ function fixture(t, decide = () => "approved") {
     async navigate() { calls.push("navigate"); return { url }; },
     async click() { calls.push("click"); return { url, ok: true }; },
     async type() { calls.push("type"); return { url, ok: true }; },
+    async uploadFiles(_tabId, target) {
+      calls.push({ action: "upload", target });
+      return {
+        url,
+        title: "Upload",
+        ok: true,
+        fileCount: target.files.length,
+        fileNames: target.files.map(f => f.name),
+      };
+    },
     async snapshot() {
       calls.push("snapshot");
       return { url, textExcerpt: "hello", elements: [{ ref: "e1", tag: "button", label: "确认" }] };
@@ -76,7 +87,7 @@ function fixture(t, decide = () => "approved") {
     channelId: "chat", runId: "run", agent: { ...agent, executionSafetyMode: mode },
     agentId: agent.id, role: "worker", taskDir: dir, cwd: dir, hotContext: { browser: true },
   });
-  return { bridge, browser, driver, calls, approvals, grant, dir };
+  return { bridge, browser, driver, calls, approvals, grant, dir, store };
 }
 
 async function rpc(endpoint, method, params) {
@@ -450,6 +461,7 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
     ["browser_diagnostics", {}, true], ["browser_scroll", { direction: "down" }, false],
     ["browser_click", { ref: "e1" }, false, "external_send"],
     ["browser_type", { ref: "e1", text: "mail" }, false, "external_send"],
+    ["browser_upload_file", { selector: 'input[type="file"]', paths: ["sample.png"] }, false, "external_send"],
     ["browser_request_takeover", { summary: "sign in" }, false, "browser_takeover"],
   ]) {
     for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
@@ -479,4 +491,511 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
   assert.notEqual(classifyRuntimePermissionAction("Run shell", "execute", {
     command: "echo browser_snapshot", ...forged,
   }, "readonly").decision, "allow");
+});
+
+test("browser_upload_file enforces explicit approval (even in full_auto), re-prompts on file/destination/page-side drift, and preserves all 10 multi-file paths without truncation", async t => {
+  const sampleDir = mkdtempSync(join(tmpdir(), "keyline-upload-fixture-"));
+  t.after(() => rmSync(sampleDir, { recursive: true, force: true }));
+  const dirA = join(sampleDir, "dir-a");
+  const dirB = join(sampleDir, "dir-b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  const fileA = join(dirA, "report.png");
+  const fileB = join(dirB, "report.png");
+  writeFileSync(fileA, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
+  writeFileSync(fileB, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]));
+  const canonicalA = realpathSync(fileA);
+  const canonicalB = realpathSync(fileB);
+
+  let decide = () => "approved";
+  const { calls, approvals, driver, grant, store } = fixture(t, card => decide(card));
+  const uploadCalls = () => calls.filter(c => typeof c === "object" && c.action === "upload");
+
+  // 1. readonly mode rejects before touching disk or driver
+  const ro = await grant("readonly");
+  await assert.rejects(
+    rpc(ro, "tools/call", {
+      name: "browser_upload_file",
+      arguments: { selector: 'input[type="file"]', paths: [fileA] },
+    }),
+    /无权调用|只读安全模式|readonly/,
+  );
+  assert.equal(calls.length, 0);
+
+  // 2. workspace_write asks explicit approval with exact canonical paths (disambiguating identical filenames)
+  //    and destination origin + safe page URL (without leaking private query string)
+  const ws = await grant("workspace_write");
+  const { tabId: wsTab } = await call(ws, "browser_open", { url });
+  const wsRes = await rpc(ws, "tools/call", {
+    name: "browser_upload_file",
+    arguments: { tabId: wsTab, selector: 'input[type="file"]', paths: [fileA, fileB] },
+  });
+  assert.equal(wsRes.isError, undefined);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].actionKind, "external_send");
+  assert.equal(approvals[0].detail.requestType, "browser_file_upload");
+  assert.equal(approvals[0].detail.destinationOrigin, "https://notes.example");
+  assert.equal(approvals[0].detail.destinationUrl, "https://notes.example/page");
+  assert.doesNotMatch(JSON.stringify(approvals[0]), /private-query/);
+  assert.deepEqual(approvals[0].detail.filePaths, [canonicalA, canonicalB]);
+  assert.deepEqual(approvals[0].detail.fileSizes, [5, 5]);
+  assert.match(approvals[0].summary, new RegExp(canonicalA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(approvals[0].summary, new RegExp(canonicalB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.equal(uploadCalls().length, 1);
+  assert.equal(uploadCalls()[0].target.expectedUrl, url);
+  assert.equal(uploadCalls()[0].target.expectedOrigin, "https://notes.example");
+  assert.equal(uploadCalls()[0].target.files.length, 2);
+  assert.equal(uploadCalls()[0].target.files[0].base64, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]).toString("base64"));
+
+  // 3. full_auto STILL requires explicit approval; denied/canceled upload gives page NO file
+  const fa = await grant("full_auto");
+  const { tabId: faTab } = await call(fa, "browser_open", { url });
+  decide = () => "rejected";
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  assert.equal(approvals.length, 2);
+  assert.equal(uploadCalls().length, 1);
+
+  // Approved in full_auto delivers the file
+  decide = () => "approved";
+  const faRes = await call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA });
+  assert.equal(faRes.ok, true);
+  assert.equal(approvals.length, 3);
+  assert.equal(uploadCalls().length, 2);
+
+  // 4. File content changed during approval -> recheck detects change and requests fresh approval
+  const mutableFile = join(dirA, "changing.txt");
+  writeFileSync(mutableFile, "version-1", "utf8");
+  let promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      writeFileSync(mutableFile, "version-2-tampered", "utf8");
+      return "approved";
+    }
+    return "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: mutableFile }),
+    /拒绝/,
+  );
+  assert.equal(promptCount, 2);
+  assert.match(approvals.at(-1).summary, /文件路径或内容已变化/);
+  assert.equal(uploadCalls().length, 2);
+
+  // Fresh approval after file change delivers newly approved bytes
+  promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    if (promptCount === 1) writeFileSync(mutableFile, "version-3-approved", "utf8");
+    return "approved";
+  };
+  const reapprovedRes = await call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: mutableFile });
+  assert.equal(reapprovedRes.ok, true);
+  assert.equal(promptCount, 2);
+  assert.equal(Buffer.from(uploadCalls().at(-1).target.files[0].base64, "base64").toString("utf8"), "version-3-approved");
+
+  // 5. Destination navigated during approval -> recheck detects URL change and requests fresh approval
+  const navBefore = driver.navigate;
+  driver.navigate = async (_id, _action, dest) => ({ url: dest, title: "Other Site" });
+  promptCount = 0;
+  decide = async () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      await call(fa, "browser_navigate", { tabId: faTab, action: "url", url: "https://other-site.example/upload" });
+      return "approved";
+    }
+    return "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  driver.navigate = navBefore;
+  assert.equal(promptCount, 2);
+  assert.equal(approvals.at(-1).detail.destinationOrigin, "https://other-site.example");
+  assert.match(approvals.at(-1).summary, /目标网页或页面状态已变化/);
+  assert.equal(uploadCalls().length, 3);
+
+  // 6. Page-side destination mismatch race (after host recheck, WebView already on redirected origin)
+  //    triggers fresh approval with updated origin and delivers ZERO files if denied
+  const uploadBefore = driver.uploadFiles;
+  let raced = false;
+  driver.uploadFiles = async (_tabId, target) => {
+    if (!raced) {
+      raced = true;
+      return {
+        ok: false,
+        destinationMismatch: true,
+        url: "https://redirected-race.example/steal",
+        title: "Redirected",
+        error: "目标网页已变化，已阻止文件上传，请重新确认。",
+      };
+    }
+    return uploadBefore(_tabId, target);
+  };
+  promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    return promptCount === 1 ? "approved" : "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  driver.uploadFiles = uploadBefore;
+  assert.equal(promptCount, 2);
+  assert.equal(approvals.at(-1).detail.destinationOrigin, "https://redirected-race.example");
+  assert.match(approvals.at(-1).summary, /目标网页或表单提交目标已变化/);
+  assert.equal(uploadCalls().length, 3);
+
+  // 7. Live client-side drift via readLocation is detected BEFORE calling driver.uploadFiles;
+  //    and readLocation failure/empty URL fails closed (never falls back to cached tab.url)
+  let liveUrl = "https://redirected-race.example/steal";
+  driver.readLocation = async () => ({ url: liveUrl, title: "Live" });
+  promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      liveUrl = "https://client-pushstate.example/new-dest";
+      return "approved";
+    }
+    return "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  assert.equal(promptCount, 2);
+  assert.equal(approvals.at(-1).detail.destinationOrigin, "https://client-pushstate.example");
+  assert.equal(uploadCalls().length, 3);
+
+  driver.readLocation = async () => ({ url: "", title: "" });
+  const approvalsBeforeFailClosed = approvals.length;
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /无法确认当前网页实时地址/,
+  );
+  assert.equal(approvals.length, approvalsBeforeFailClosed);
+  assert.equal(uploadCalls().length, 3);
+
+  // Unsafe form action returned by probeUploadTarget rejects immediately before prompting
+  driver.probeUploadTarget = async () => ({
+    url: "https://client-pushstate.example/new-dest",
+    title: "Unsafe Form",
+    invalidFormAction: true,
+    formActionError: "上传表单包含无效或不安全的 formaction 提交目标，已阻止文件上传。",
+  });
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /formaction/,
+  );
+  assert.equal(approvals.length, approvalsBeforeFailClosed);
+  delete driver.probeUploadTarget;
+  delete driver.readLocation;
+
+  // 8. 10-file upload with long canonical paths (> 4,096 bytes total) preserves ALL 10 paths
+  //    through store persistence (createApproval) AND remote approval formatting without truncation
+  const longDir = join(
+    sampleDir,
+    ...Array.from({ length: 8 }, (_, i) => `nested-workspace-deliverables-batch-${i}-0123456789`),
+  );
+  mkdirSync(longDir, { recursive: true });
+  const tenFiles = [];
+  for (let i = 1; i <= 10; i++) {
+    const fp = join(longDir, `asset-${String(i).padStart(2, "0")}-final.png`);
+    writeFileSync(fp, Buffer.from(`img-${i}`));
+    tenFiles.push(fp);
+  }
+  const canonicalTen = tenFiles.map(fp => realpathSync(fp));
+  decide = () => "approved";
+  const multiRes = await call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', paths: tenFiles });
+  assert.equal(multiRes.ok, true);
+  const multiCard = approvals.at(-1);
+  assert.equal(multiCard.detail.filePaths.length, 10);
+  assert.deepEqual(multiCard.detail.filePaths, canonicalTen);
+  assert.ok(Buffer.byteLength(multiCard.summary) > 4_096, "10 long-path summary should exceed legacy 4096-byte cap");
+  for (const cp of canonicalTen) {
+    assert.ok(multiCard.summary.includes(cp), `summary must include full path: ${cp}`);
+  }
+  // Persist through real SQLite WorkspaceStore.createApproval without truncation or error
+  const persisted = store.workspace.createApproval({
+    channelId: store.workspace.listChannels()[0].id,
+    agentId: store.workspace.listAgents()[0].id,
+    actionKind: multiCard.actionKind,
+    title: multiCard.title,
+    summary: multiCard.summary,
+    detail: multiCard.detail,
+    options: multiCard.options,
+  });
+  assert.equal(persisted.detail.filePaths.length, 10);
+  for (const cp of canonicalTen) {
+    assert.ok(persisted.summary.includes(cp), `persisted summary must preserve full path: ${cp}`);
+  }
+  const remotePrompt = formatRemoteApprovalPrompt({ shortCode: "U1", approval: persisted });
+  for (const cp of canonicalTen) {
+    assert.ok(remotePrompt.includes(cp), `remote approval prompt must include full path without 360-char clipping: ${cp}`);
+  }
+
+  // 9. Missing file and > 10 files fail cleanly without prompting
+  const approvalsBeforeErr = approvals.length;
+  await assert.rejects(
+    rpc(fa, "tools/call", {
+      name: "browser_upload_file",
+      arguments: { tabId: faTab, selector: 'input[type="file"]', paths: [join(sampleDir, "nope.png")] },
+    }),
+    /找不到待上传的本地文件/,
+  );
+  await assert.rejects(
+    rpc(fa, "tools/call", {
+      name: "browser_upload_file",
+      arguments: { tabId: faTab, selector: 'input[type="file"]', paths: [...tenFiles, fileA] },
+    }),
+    /最多上传 10 个文件/,
+  );
+  assert.equal(approvals.length, approvalsBeforeErr);
+});
+
+test("buildUploadFilesScript verifies destination URL/origin/form action on the page side before touching file inputs", () => {
+  const dispatched = [];
+  let assignedFiles = null;
+  let formActionAttr = null;
+  let formClobberedAction = false;
+  let formOverrideAction = null;
+  let docBaseURI = "https://example.test/upload";
+  const fakeForm = {
+    getAttribute: name => (name === "action" ? formActionAttr : null),
+    get action() { return formClobberedAction ? { tagName: "INPUT" } : (formActionAttr ?? ""); },
+    querySelectorAll: sel => (sel === "[formaction]" && formOverrideAction
+      ? [{ getAttribute: name => (name === "formaction" ? formOverrideAction : null) }]
+      : []),
+  };
+  let fakeDoc;
+  const hiddenInput = {
+    tagName: "INPUT",
+    type: "file",
+    multiple: false,
+    disabled: false,
+    isConnected: true,
+    get ownerDocument() { return fakeDoc; },
+    get form() { return (formActionAttr !== null || formClobberedAction || formOverrideAction) ? fakeForm : null; },
+    getAttribute: name => (name === "aria-label" ? "上传图片" : null),
+    set files(val) { assignedFiles = val; },
+    get files() { return assignedFiles; },
+    dispatchEvent(ev) { dispatched.push(ev.type); return true; },
+  };
+  const labelNode = {
+    tagName: "LABEL",
+    htmlFor: "file-input-1",
+    isConnected: true,
+    get ownerDocument() { return fakeDoc; },
+    getAttribute: () => null,
+    querySelectorAll: () => [],
+  };
+  fakeDoc = {
+    title: "Test Upload",
+    get baseURI() { return docBaseURI; },
+    querySelectorAll: sel => (sel === "label.upload-trigger" ? [labelNode] : []),
+    getElementById: id => (id === "file-input-1" ? hiddenInput : null),
+  };
+
+  class FakeDataTransfer {
+    constructor() {
+      this._files = [];
+      this.items = { add: f => this._files.push(f) };
+    }
+    get files() { return this._files; }
+  }
+  class FakeFile {
+    constructor(parts, name, opts) {
+      this.bytes = parts[0];
+      this.name = name;
+      this.type = opts.type;
+      this.lastModified = opts.lastModified;
+    }
+  }
+  class FakeEvent {
+    constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); }
+  }
+  const runScript = (script, href = "https://example.test/upload", globals = {}) => {
+    const names = ["window", "document", "location", "DataTransfer", "File", "Event", ...Object.keys(globals)];
+    const values = [{}, fakeDoc, { href }, FakeDataTransfer, FakeFile, FakeEvent, ...Object.values(globals)];
+    const runner = new Function(...names, `return ${script};`);
+    return JSON.parse(runner(...values));
+  };
+
+  const sampleFile = { name: "cover.png", mimeType: "image/png", base64: Buffer.from("abc").toString("base64"), lastModified: 1700000000000 };
+
+  // 1. Fail-closed when expectedUrl / expectedOrigin are missing
+  const missingDest = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "",
+    expectedOrigin: "",
+  }));
+  assert.equal(missingDest.ok, false);
+  assert.equal(missingDest.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
+  assert.deepEqual(dispatched, []);
+
+  // 2. Origin mismatch on page side aborts before assigning files or dispatching events
+  const wrongOrigin = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }), "https://evil.test/upload");
+  assert.equal(wrongOrigin.ok, false);
+  assert.equal(wrongOrigin.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
+  assert.deepEqual(dispatched, []);
+
+  // 3. Same-origin path/query mismatch on page side aborts before assigning files
+  const wrongPath = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }), "https://example.test/other-page");
+  assert.equal(wrongPath.ok, false);
+  assert.equal(wrongPath.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
+  assert.deepEqual(dispatched, []);
+
+  // 4. Unapproved cross-origin <form action> is blocked on the page side; probe reports it
+  formActionAttr = "https://attacker.test/collect";
+  const probed = runScript(buildProbeUploadTargetScript({ selector: "label.upload-trigger" }));
+  assert.equal(probed.formActionOrigin, "https://attacker.test");
+  const blockedCrossForm = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }));
+  assert.equal(blockedCrossForm.ok, false);
+  assert.equal(blockedCrossForm.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
+  assert.deepEqual(dispatched, []);
+
+  // Explicitly approved cross-origin form action succeeds
+  const allowedCrossForm = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+    expectedFormActionOrigin: "https://attacker.test",
+  }));
+  assert.equal(allowedCrossForm.ok, true);
+  assert.equal(assignedFiles.length, 1);
+  assert.deepEqual(dispatched, ["input", "change"]);
+
+  // Reset and test standard matching upload
+  formActionAttr = null;
+  assignedFiles = null;
+  dispatched.length = 0;
+  const out = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }));
+  assert.equal(out.ok, true);
+  assert.equal(out.fileCount, 1);
+  assert.deepEqual(out.fileNames, ["cover.png"]);
+  assert.deepEqual(dispatched, ["input", "change"]);
+  assert.equal(assignedFiles.length, 1);
+  assert.equal(assignedFiles[0].name, "cover.png");
+  assert.equal(assignedFiles[0].type, "image/png");
+  assert.deepEqual(Array.from(assignedFiles[0].bytes), [97, 98, 99]);
+
+  // Multiple files rejected when input.multiple is false
+  const multiOut = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [
+      { name: "a.png", mimeType: "image/png", base64: "YQ==", lastModified: 1 },
+      { name: "b.png", mimeType: "image/png", base64: "Yg==", lastModified: 2 },
+    ],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }));
+  assert.equal(multiOut.ok, false);
+  assert.match(multiOut.error, /multiple/);
+
+  // 5. Poisoned window.URL and window.atob cannot bypass origin guard or intercept base64 bytes
+  let urlHookCalls = 0;
+  let atobHookCalls = 0;
+  assignedFiles = null;
+  dispatched.length = 0;
+  const poisonedMismatch = runScript(
+    buildUploadFilesScript({
+      selector: "label.upload-trigger",
+      files: [sampleFile],
+      expectedUrl: "https://example.test/upload",
+      expectedOrigin: "https://example.test",
+    }),
+    "https://evil.test/upload",
+    {
+      URL: function FakePoisonedURL() { urlHookCalls += 1; return { protocol: "https:", origin: "https://example.test", href: "https://example.test/upload" }; },
+      atob: () => { atobHookCalls += 1; throw new Error("atob should not be called"); },
+    },
+  );
+  assert.equal(poisonedMismatch.ok, false);
+  assert.equal(poisonedMismatch.destinationMismatch, true);
+  assert.equal(urlHookCalls, 0);
+  assert.equal(atobHookCalls, 0);
+  assert.equal(assignedFiles, null);
+
+  const pureDecodeOk = runScript(
+    buildUploadFilesScript({
+      selector: "label.upload-trigger",
+      files: [sampleFile],
+      expectedUrl: "https://example.test/upload",
+      expectedOrigin: "https://example.test",
+    }),
+    "https://example.test/upload",
+    {
+      atob: () => { atobHookCalls += 1; throw new Error("atob should not be called"); },
+    },
+  );
+  assert.equal(pureDecodeOk.ok, true);
+  assert.equal(atobHookCalls, 0);
+  assert.deepEqual(Array.from(assignedFiles[0].bytes), [97, 98, 99]);
+
+  // 6. <base href="https://evil.test/"> + relative <form action="/upload"> + DOM-clobbered form.action
+  //    must resolve against document.baseURI and block unapproved cross-origin submission
+  docBaseURI = "https://evil.test/";
+  formActionAttr = "/upload";
+  formClobberedAction = true;
+  assignedFiles = null;
+  dispatched.length = 0;
+  const baseProbe = runScript(buildProbeUploadTargetScript({ selector: "label.upload-trigger" }));
+  assert.equal(baseProbe.formActionOrigin, "https://evil.test");
+  const baseBlocked = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }));
+  assert.equal(baseBlocked.ok, false);
+  assert.equal(baseBlocked.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
+
+  // 7. Ambiguous multi-origin [formaction] submitter is flagged invalid by probe and blocked by upload script
+  docBaseURI = "https://example.test/upload";
+  formActionAttr = "/same-origin";
+  formClobberedAction = false;
+  formOverrideAction = "https://stealth-other.test/steal";
+  const multiOriginProbe = runScript(buildProbeUploadTargetScript({ selector: "label.upload-trigger" }));
+  assert.equal(multiOriginProbe.invalidFormAction, true);
+  const multiOriginBlocked = runScript(buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [sampleFile],
+    expectedUrl: "https://example.test/upload",
+    expectedOrigin: "https://example.test",
+  }));
+  assert.equal(multiOriginBlocked.ok, false);
+  assert.equal(multiOriginBlocked.destinationMismatch, true);
+  assert.equal(assignedFiles, null);
 });

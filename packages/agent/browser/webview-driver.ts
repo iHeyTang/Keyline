@@ -6,6 +6,7 @@ import {
   buildPageMetaScript,
   buildPollElementPickerScript,
   buildProbeFormTargetScript,
+  buildProbeUploadTargetScript,
   buildReadDiagnosticsScript,
   buildReadNavigationScript,
   buildReferenceSnapshotScript,
@@ -16,6 +17,7 @@ import {
   buildStartElementPickerScript,
   buildStopElementPickerScript,
   buildTypeScript,
+  buildUploadFilesScript,
 } from "./page-scripts.ts";
 import {
   assertSafeHttpUrl,
@@ -40,6 +42,9 @@ import {
   type BrowserTabRevealPayload,
   type BrowserTypeResult,
   type BrowserTypeTarget,
+  type BrowserUploadFilesResult,
+  type BrowserUploadFilesTarget,
+  type BrowserUploadTargetProbe,
   type EmbeddedBrowserDriver,
 } from "./types.ts";
 
@@ -213,6 +218,32 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
     );
     if (res.ok && target.submit) {
       await delay(320);
+      const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
+      return {
+        ...res,
+        url: loc.url || res.url,
+        title: loc.title || res.title,
+      };
+    }
+    return res;
+  }
+
+  async probeUploadTarget(tabId: string, target: BrowserClickTarget): Promise<BrowserUploadTargetProbe | null> {
+    return this.evalJson<BrowserUploadTargetProbe | null>(
+      tabId,
+      buildProbeUploadTargetScript(target),
+      null,
+    );
+  }
+
+  async uploadFiles(tabId: string, target: BrowserUploadFilesTarget): Promise<BrowserUploadFilesResult> {
+    const res = await this.evalJson<BrowserUploadFilesResult>(
+      tabId,
+      buildUploadFilesScript(target),
+      { ok: false, url: "", title: "", error: "内置浏览器未能返回文件上传结果。" },
+    );
+    if (res.ok) {
+      await delay(280);
       const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
       return {
         ...res,

@@ -13,6 +13,8 @@ import {
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
+  formatBrowserUploadBytes,
+  isBrowserFileUploadApproval,
   isBrowserFormSubmitApproval,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
@@ -106,7 +108,8 @@ export function ApprovalDetailBlock({
     || (approval.actionKind === "extension_write" && meta.extensionId)
     || approval.actionKind === "browser_takeover"
     || (approval.actionKind === "secret_input" && Boolean(meta.secretInput))
-    || (approval.actionKind === "capability_grant" && Boolean(meta.capabilityGrant)),
+    || (approval.actionKind === "capability_grant" && Boolean(meta.capabilityGrant))
+    || Boolean(meta.browserFileUpload),
   );
   if (!hasDetail) return null;
 
@@ -211,7 +214,85 @@ export function ApprovalDetailBlock({
         </div>
       )}
 
-      {meta.networkHost && (
+      {meta.browserFileUpload && (
+        <div className="pp-approval-upload-manifest" data-keyline-selectable="">
+          {meta.browserFileUpload.reapprovalReason && (
+            <div className="pp-approval-upload-warn" role="status">
+              {tr(
+                "注意：审批期间{reason}，请核对最新目标与全部文件后再确认。",
+                "Notice: {reason} during approval. Verify the updated destination and all files before confirming.",
+                { reason: meta.browserFileUpload.reapprovalReason },
+              )}
+            </div>
+          )}
+          {meta.browserFileUpload.destinationOrigin && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">{tr("目标网站", "Destination")}</span>
+              <span className="pp-mono pp-approval-path">{meta.browserFileUpload.destinationOrigin}</span>
+            </div>
+          )}
+          {meta.browserFileUpload.destinationUrl
+            && meta.browserFileUpload.destinationUrl !== meta.browserFileUpload.destinationOrigin && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">{tr("当前页面", "Page URL")}</span>
+              <span className="pp-mono pp-approval-path">{meta.browserFileUpload.destinationUrl}</span>
+            </div>
+          )}
+          {meta.browserFileUpload.formActionOrigin
+            && meta.browserFileUpload.formActionOrigin !== meta.browserFileUpload.destinationOrigin && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">{tr("提交目标", "Form target")}</span>
+              <span className="pp-mono pp-approval-path pp-approval-upload-cross-origin">
+                {meta.browserFileUpload.formActionOrigin}
+              </span>
+            </div>
+          )}
+          {(meta.browserFileUpload.elementLabel || meta.browserFileUpload.ref) && (
+            <div className="pp-approval-detail-row">
+              <span className="pp-approval-detail-label">{tr("上传控件", "Upload control")}</span>
+              <span>
+                {meta.browserFileUpload.elementLabel ? `「${meta.browserFileUpload.elementLabel}」` : tr("文件上传控件", "File input")}
+                {meta.browserFileUpload.ref ? ` (${meta.browserFileUpload.ref})` : ""}
+              </span>
+            </div>
+          )}
+          {meta.browserFileUpload.files.length > 0 && (
+            <div className="pp-approval-detail-section">
+              <div className="pp-approval-detail-label-row">
+                <span className="pp-approval-detail-label">
+                  {tr(
+                    "待上传本地文件（共 {count} 个{total}）",
+                    "Local files to upload ({count} total{total})",
+                    {
+                      count: meta.browserFileUpload.files.length,
+                      total: meta.browserFileUpload.totalBytes !== undefined
+                        ? tr("，总计 {size}", ", {size}", { size: formatBrowserUploadBytes(meta.browserFileUpload.totalBytes) })
+                        : "",
+                    },
+                  )}
+                </span>
+              </div>
+              <ol className="pp-approval-upload-list" aria-label={tr("待上传本地文件清单", "Files to upload")}>
+                {meta.browserFileUpload.files.map((file, idx) => (
+                  <li key={`${idx}:${file.path}`} className="pp-approval-upload-item">
+                    <span className="pp-approval-upload-idx pp-mono">{idx + 1}.</span>
+                    <div className="pp-approval-upload-file-body">
+                      <span className="pp-mono pp-approval-path">{file.path}</span>
+                      {file.size !== undefined && (
+                        <span className="pp-approval-upload-size pp-mono">
+                          {formatBrowserUploadBytes(file.size)} ({file.size} B)
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
+
+      {meta.networkHost && !meta.browserFileUpload && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">{tr("目标主机", "Target host")}</span>
           <span className="pp-mono pp-approval-path">{meta.networkHost}</span>
@@ -342,7 +423,7 @@ export function ApprovalDetailBlock({
         </>
       )}
 
-      {meta.toolName && !meta.command && (
+      {meta.toolName && !meta.command && !meta.browserFileUpload && (
         <div className="pp-approval-detail-row">
           <span className="pp-approval-detail-label">{tr("调用工具", "Tool")}</span>
           <span className="pp-mono">{meta.toolName}</span>
@@ -763,9 +844,14 @@ export function ComposerApprovalDock({
                 onOpenLink={onOpenLink}
               />
             ) : (
-              summaryText && !hideSummaryInExplainBlock && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
+              summaryText
+              && !hideSummaryInExplainBlock
+              && !(isBrowserFileUploadApproval(current) && Boolean(meta.browserFileUpload?.files.length))
+              && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
                 <p className="pp-approval-dock-summary">
-                  {isBrowserFormSubmitApproval(current) ? summaryText : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
+                  {isBrowserFormSubmitApproval(current) || isBrowserFileUploadApproval(current)
+                    ? summaryText
+                    : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
                 </p>
               )
             )}

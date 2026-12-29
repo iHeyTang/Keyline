@@ -104,6 +104,43 @@ export interface BrowserTypeResult {
   error?: string;
 }
 
+export interface BrowserUploadFilePayload {
+  name: string;
+  mimeType: string;
+  base64: string;
+  lastModified: number;
+}
+
+export interface BrowserUploadTargetProbe {
+  url: string;
+  title: string;
+  targetLabel?: string;
+  formActionUrl?: string;
+  formActionOrigin?: string;
+  invalidFormAction?: boolean;
+  formActionError?: string;
+  multiple?: boolean;
+}
+
+export interface BrowserUploadFilesTarget extends BrowserClickTarget {
+  files: BrowserUploadFilePayload[];
+  expectedUrl: string;
+  expectedOrigin: string;
+  expectedFormActionOrigin?: string;
+}
+
+export interface BrowserUploadFilesResult {
+  ok: boolean;
+  url: string;
+  title: string;
+  targetLabel?: string;
+  fileCount?: number;
+  fileNames?: string[];
+  destinationMismatch?: boolean;
+  verification?: { textFound: boolean | null };
+  error?: string;
+}
+
 export type BrowserScrollDirection = "down" | "up" | "top" | "bottom";
 
 export interface BrowserScrollResult {
@@ -234,6 +271,8 @@ export interface EmbeddedBrowserDriver {
   applyFormDraft?(tabId: string, draft: BrowserFormDraftInput): Promise<BrowserClickResult>;
   click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult>;
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
+  probeUploadTarget?(tabId: string, target: BrowserClickTarget): Promise<BrowserUploadTargetProbe | null>;
+  uploadFiles?(tabId: string, target: BrowserUploadFilesTarget): Promise<BrowserUploadFilesResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
   screenshot(tabId: string): Promise<BrowserScreenshotResult>;
   verifyText?(tabId: string, text: string): Promise<boolean | null>;

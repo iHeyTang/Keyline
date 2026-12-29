@@ -7,7 +7,9 @@ import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
   pickRemoteApproveOptionId,
   pickRemoteRejectOptionId,
+  requiresFullApprovalDetails,
 } from "../shared/approval-presentation";
+import type { ApprovalRequest } from "../../packages/agent/protocol.ts";
 import {
   deviceDisplayName,
   deviceNameForId,
@@ -642,6 +644,23 @@ export function AccountSettings({
                 >
                   {ap.actionKind === "secret_input" ? (
                     <span className="sync-pill is-idle">{tr("机密项仅限发起本机录入", "Secrets must be entered on the originating device")}</span>
+                  ) : requiresFullApprovalDetails({
+                    actionKind: ap.actionKind as ApprovalRequest["actionKind"],
+                    detail: ap.detail ?? {},
+                  }) ? (
+                    <div className="sync-inline-controls">
+                      <span className="sync-pill is-idle">
+                        {tr("请前往完整审批卡核对详情后确认", "Review full details in workspace before approving")}
+                      </span>
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        disabled={busy}
+                        onClick={() => void handleResolveRemoteApproval(ap, "rejected", pickRemoteRejectOptionId(ap.options))}
+                      >
+                        {tr("拒绝", "Reject")}
+                      </Button>
+                    </div>
                   ) : (
                     <div className="sync-inline-controls">
                       <Button
