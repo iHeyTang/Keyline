@@ -237,7 +237,8 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
 
   assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]/);
   assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]\[data-collapsed="true"\]/);
-  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary/);
+  assert.match(shellCss, /\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav/);
+  assert.doesNotMatch(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary\s*\{[^}]*grid-template-columns:\s*repeat\(6/s);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-unified-sidebar="true"\]/);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-alternate-rails\]:has\(\.pp-ws-drawer\[data-open\]\)/);
 });
