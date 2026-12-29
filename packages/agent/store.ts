@@ -3841,8 +3841,13 @@ export class AgentStore {
     const triggerMailByReviewTaskId = new Map<string, (typeof mails)[number]>();
     const relayEntryByWokenTaskId = new Map<string, { mail: (typeof mails)[number]; timelineItem: MatterTimelineItem }>();
     const activeRelayMailIds = new Set<string>();
+    const plannedDispatchSourceByTaskId = new Map<string, string>();
     const latestLifecycleMailAtByTaskId = new Map<string, number>();
     for (const m of mails) {
+      if (m.kind === "delegate" && m.taskId && typeof m.metadata?.stepKey === "string"
+        && typeof m.metadata.sourceTaskId === "string") {
+        plannedDispatchSourceByTaskId.set(m.taskId, m.metadata.sourceTaskId);
+      }
       if (m.kind === "boss_instruction" && typeof m.metadata?.reviewTaskId === "string" && m.metadata.reviewTaskId) {
         triggerMailByReviewTaskId.set(m.metadata.reviewTaskId, m);
       }
@@ -4077,6 +4082,7 @@ export class AgentStore {
         ...(subArts.length ? { artifactIds: subArts } : {}),
         metadata: {
           taskKind: sub.taskKind,
+          ...(subRequestId.startsWith("plan:") ? { plannedSubtask: true, subtaskInstructions: sub.text } : {}),
           status: sub.status,
           createdAt: sub.createdAt,
           displayAt,
@@ -4179,8 +4185,10 @@ export class AgentStore {
         const sourceTaskId = typeof triggerRelay?.mail.metadata?.sourceTaskId === "string"
           ? triggerRelay.mail.metadata.sourceTaskId
           : undefined;
+        const plannedSourceTaskId = plannedDispatchSourceByTaskId.get(sub.id);
+        const parentTaskId = plannedSourceTaskId ?? sub.parentTaskId;
         const parentAnchor = (sourceTaskId ? activeBranchSortAt.get(sourceTaskId) : undefined)
-          ?? (sub.parentTaskId ? activeBranchSortAt.get(sub.parentTaskId) : undefined);
+          ?? (parentTaskId ? activeBranchSortAt.get(parentTaskId) : undefined);
         if (parentAnchor === undefined) continue;
         if (triggerRelay && triggerRelay.mail.metadata?.matterRelay === true && triggerRelay.timelineItem.at <= parentAnchor) {
           triggerRelay.timelineItem.at = parentAnchor + 1;
@@ -4355,7 +4363,8 @@ export class AgentStore {
     // does not get pushed below the async children it just dispatched.
     const inTurnEvents = matterTimeline.filter((item) => !(
       isTrigger(item)
-      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds?.has(item.taskId))
+      || (item.kind === "subtask_event" && (item.metadata?.plannedSubtask === true || (item.taskId && activeSubtaskIds?.has(item.taskId))))
+      || (item.kind === "mail" && item.subKind === "delegate" && typeof item.metadata?.stepKey === "string")
       || activeRelayMailIds?.has(item.id)
     ));
 

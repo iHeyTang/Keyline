@@ -466,8 +466,21 @@ test("Stage 1: engine_handoff with autoReturn (AGY -> Codex -> AGY), task_plan_s
     /目标引擎与当前引擎相同/,
   );
 
+  // A batch with an implicit local self-assignment must be rejected before it writes anything.
+  const beforeDispatch = store.getMatterXray(matter.id);
+  await assert.rejects(() => handleTeamMcpTool(mcpCtx, grant, "task_plan_steps", {
+    steps: [
+      { key: "remote", title: "远端验收", text: "核对 Windows", targetNode: { os: "win32" } },
+      { key: "local", title: "本轮检查", text: "检查修改" },
+    ],
+  }), /scheduleSelf.*update_plan/);
+  const afterDispatch = store.getMatterXray(matter.id);
+  assert.deepEqual(afterDispatch.subtasks, beforeDispatch.subtasks);
+  assert.deepEqual(afterDispatch.timeline, beforeDispatch.timeline);
+
   // 5. task_plan_steps no longer overrides step engines (inherits Matter's locked primary model)
   const planned = await handleTeamMcpTool(mcpCtx, grant, "task_plan_steps", {
+    scheduleSelf: true,
     steps: [
       { key: "arch", title: "架构核查", text: "核查模块边界", targetEngine: "antigravity", model: "gemini-3-pro" },
       { key: "tests", title: "全量单测", text: "执行单测回归", targetEngine: "codex", model: "gpt-5.4", reasoningEffort: "medium", dependsOnKeys: ["arch"] },
@@ -479,6 +492,10 @@ test("Stage 1: engine_handoff with autoReturn (AGY -> Codex -> AGY), task_plan_s
   assert.equal(step1.runtimeProviderId, agy.id);
   assert.equal(step2.runtimeProviderId, agy.id, "substep targeting another engine must inherit locked Matter primary engine");
   assert.notEqual(step2.runtimeModel, "gpt-5.4");
+  assert.deepEqual(planned.created[1].dependsOn, [step1.id]);
+  const scheduled = store.getMatterXray(matter.id).timeline.find((item) => item.kind === "subtask_event" && item.taskId === step1.id);
+  assert.equal(scheduled?.metadata?.plannedSubtask, true);
+  assert.equal(scheduled?.metadata?.subtaskInstructions, "核查模块边界");
 });
 
 test("Stage 1: matter_retry_with_runtime (re-answer), watcher and signal flow runtime overrides", (t) => {

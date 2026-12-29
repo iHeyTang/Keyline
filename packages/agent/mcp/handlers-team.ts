@@ -535,6 +535,9 @@ export async function handleTeamMcpTool(
         const steps = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : [];
         if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
         const channel = ws.getChannel(grant.channelId);
+        const sourceTaskId = currentTask && (currentTask.rootTaskId ?? currentTask.id) === matter.id
+          ? currentTask.id
+          : undefined;
         const keyToTaskId = new Map<string, string>();
         const created: {
           key: string;
@@ -547,7 +550,7 @@ export async function handleTeamMcpTool(
           dependsOn: string[];
         }[] = [];
 
-        for (const step of steps) {
+        const dispatchSteps = steps.map((step) => {
           const key = String(step.key ?? "").trim();
           const title = String(step.title ?? "").trim();
           const text = String(step.text ?? "").trim();
@@ -577,6 +580,15 @@ export async function handleTeamMcpTool(
                 return Object.keys(spec).length > 0 ? spec : undefined;
               })()
             : undefined;
+          const targetsDevice = Boolean(targetNode?.nodeId || targetNode?.os || targetNode?.arch
+            || targetNode?.toolchains?.length || targetNode?.requireRemoteExec);
+          if (assigneeAgentId === grant.agentId && !targetsDevice && args.scheduleSelf !== true) {
+            throw new Error(`子步骤「${title}」将由当前伙伴在后台独立执行。确需排期请设置 scheduleSelf=true；本轮自行推进或记录进度请用 update_plan（若引擎提供）或直接执行。`);
+          }
+          return { key, title, text, assigneeAgentId, reviewerAgentId, targetNode, priority: step.priority };
+        });
+
+        for (const { key, title, text, assigneeAgentId, reviewerAgentId, targetNode, priority } of dispatchSteps) {
           // Locked primary model: task_plan_steps no longer switches main-line execution engines.
           // Steps inherit the Matter's locked primary model; cross-engine help uses run_engine_subagent.
           const sub = ctx.store.createBackgroundTask({
@@ -593,7 +605,7 @@ export async function handleTeamMcpTool(
             ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
             ...(targetNode ? { targetNode } : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
-            priority: typeof step.priority === "number" ? step.priority : 0,
+            priority: typeof priority === "number" ? priority : 0,
           });
           keyToTaskId.set(key, sub.id);
           ws.sendMail({
@@ -607,6 +619,7 @@ export async function handleTeamMcpTool(
             body: text,
             metadata: {
               stepKey: key,
+              ...(sourceTaskId ? { sourceTaskId } : {}),
               reviewerAgentId,
             },
           });

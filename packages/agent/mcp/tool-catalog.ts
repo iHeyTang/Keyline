@@ -1316,12 +1316,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "task_plan_steps",
-        description: "Split this Matter into ordered/parallel steps with DAG dependencies (`dependsOnKeys`) on the locked primary model. When a step needs another local engine's help, invoke `run_engine_subagent` directly inside your turn instead of switching the main conversation model.",
+        description: "Create and dispatch persistent background subtasks for this Matter, optionally with dependencies (dependsOnKeys). Use this when steps need independent scheduling, a partner assignee, or a target device. For work within the current turn, run it directly (in parallel where possible), use the engine's update_plan for progress, or use subagent/run_engine_subagent to delegate bounded work. This tool can schedule steps for the current partner when scheduleSelf is true, and it preserves the locked primary model.",
         inputSchema: {
           type: "object",
           properties: {
             rootTaskId: { type: "string" },
             bossSummary: { type: "string" },
+            scheduleSelf: { type: "boolean", description: "Set true to deliberately dispatch steps for the calling partner without a device requirement. Such steps are separate background runs." },
             steps: {
               type: "array",
               minItems: 1,
@@ -1332,7 +1333,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                   key: { type: "string" },
                   title: { type: "string" },
                   text: { type: "string" },
-                  assigneeAgentId: { type: "string" },
+                  assigneeAgentId: { type: "string", description: "Partner responsible for this step. Defaults to the caller." },
                   reviewerAgentId: { type: "string" },
                   dependsOnKeys: { type: "array", items: { type: "string" } },
                   priority: { type: "integer" },

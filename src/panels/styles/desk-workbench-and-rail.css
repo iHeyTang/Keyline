@@ -3365,6 +3365,13 @@
   flex: none;
 }
 
+.pp-subagent-card[data-planned-subtask="true"] .pp-subagent-engine-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pp-subagent-preview {
   flex: 1;
   min-width: 0;

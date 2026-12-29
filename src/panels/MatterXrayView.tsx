@@ -3492,7 +3492,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             returnToProvider = retId ? providersById.get(retId) : undefined;
           }
         } else if (pres?.kind === "agent_message" && item.kind === "subtask_event") {
-          if (isDelegatedCrossEngineTurn(item)) {
+          if (pres.plannedSubtask || isDelegatedCrossEngineTurn(item)) {
             isDelegatedSubagent = true;
           } else {
             const lRun = item.taskId && item.taskId !== matter.task.id ? xray?.runsByTask?.[item.taskId] : undefined;
@@ -5245,7 +5245,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               providersById,
               fromAgent,
             );
-            if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(ev)) {
+            if (isSubtaskOrReviewTurn && (presentation.plannedSubtask || isDelegatedCrossEngineTurn(ev))) {
               const returnProvId = typeof ev.metadata?.returnToProviderId === "string" ? ev.metadata.returnToProviderId : undefined;
               const returnProv = returnProvId ? providersById.get(returnProvId) : undefined;
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
@@ -5261,8 +5261,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                   provider={actorTurnProvider}
                   modelId={linkedRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
                   returnToProvider={returnProv}
-                  status={(turnStatus ?? "completed") as BackgroundTask["status"]}
+                  status={turnStatus ?? "completed"}
                   title={normalizedItemTitle}
+                  plannedSubtask={presentation.plannedSubtask}
                   bodyText={bodyText}
                   rawCopyText={stripProactiveHints(bodyText)}
                   errorText={turnError}
@@ -5290,7 +5291,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onCopy={bodyText ? () => { void handleCopyText(ev.id, stripProactiveHints(bodyText)); } : undefined}
                   onStop={ev.taskId ? () => { void handleStopTask(ev.taskId!); } : undefined}
                   onRetry={ev.taskId ? () => onRetryTask(ev.taskId!) : undefined}
-                  onRetryWithProvider={onRetryWithRuntime
+                  onRetryWithProvider={!presentation.plannedSubtask && onRetryWithRuntime
                     ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
                     : undefined}
                   onLoadLogs={onLoadLogs}
