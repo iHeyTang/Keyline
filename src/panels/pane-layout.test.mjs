@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, windowsWorkspaceLayout } from "./pane-layout.ts";
+import {
+  CONVERSATION_STREAM_MIN_WIDTH,
+  resolveObservedBorderBoxWidth,
+  solveSplitPaneWidths,
+  windowsWorkspaceLayout,
+} from "./pane-layout.ts";
 
 test("Windows Snap switches between single-page, collapsed-navigation and wide layouts at CSS pixel boundaries", () => {
   assert.deepEqual([480, 759, 760, 1049, 1050, 1220, 640].map(windowsWorkspaceLayout),
@@ -130,4 +135,85 @@ test("conversation views remove 960px right-sidebar ceiling and wire compact nar
   assert.match(deskOrgCss, /\.pp-task-thread-col\[data-compact-stream="true"\]\s+\.pp-task-thread-stream/);
   assert.match(deskShellCss, /\.pp-chat-main\[data-compact-stream="true"\]/);
   assert.match(deskRailCss, /\[data-compact-stream="true"\]\s+\.pp-safety-trigger/);
+});
+
+test("resolveObservedBorderBoxWidth stays invariant to padding changes and ignores contentRect", () => {
+  const mockElement = (borderBoxWidth) => ({
+    getBoundingClientRect: () => ({ width: borderBoxWidth }),
+  });
+
+  // Standard array borderBoxSize: padding-right changing 10px <-> 8px alters contentRect
+  // (625px <-> 627px) but border-box width stays rock-solid at 635px.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 635.2 }], contentRect: { width: 625.2 } },
+      mockElement(635.2),
+    ),
+    635,
+  );
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 635.2 }], contentRect: { width: 627.2 } },
+      mockElement(635.2),
+    ),
+    635,
+  );
+
+  // Legacy single-object borderBoxSize compatibility fixture (historical ResizeObserver spec form).
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: { inlineSize: 634.6 }, contentRect: { width: 588.6 } },
+      mockElement(634.6),
+    ),
+    635,
+  );
+
+  // Missing or empty borderBoxSize falls back to getBoundingClientRect().width, never contentRect.width.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [], contentRect: { width: 589 } },
+      mockElement(635),
+    ),
+    635,
+  );
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { contentRect: { width: 589 } },
+      mockElement(635),
+    ),
+    635,
+  );
+
+  // Hidden / collapsed container returns 0 cleanly.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 0 }], contentRect: { width: 0 } },
+      mockElement(0),
+    ),
+    0,
+  );
+});
+
+test("useContainerWidth measures border-box width and compact header CSS does not alter padding-right", () => {
+  const paneLayoutSrc = readFileSync(new URL("./pane-layout.ts", import.meta.url), "utf8");
+  const deskShellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
+
+  assert.doesNotMatch(
+    paneLayoutSrc,
+    /entries\[0\]\?\.contentRect/,
+    "useContainerWidth must not read contentRect (excludes padding and causes padding-driven resize oscillation)",
+  );
+  assert.match(
+    paneLayoutSrc,
+    /observer\.observe\(element,\s*\{\s*box:\s*"border-box"\s*\}\)/,
+    "useContainerWidth must observe border-box",
+  );
+
+  const compactBlockMatch = deskShellCss.match(/\.pp-shell-main-head\[data-compact="true"\]\s*\{([^}]*)\}/);
+  assert.ok(compactBlockMatch, "expected .pp-shell-main-head[data-compact=\"true\"] rule in desk-shell.css");
+  assert.doesNotMatch(
+    compactBlockMatch[1],
+    /\bpadding(?:-(?:right|inline(?:-end)?))?\s*:/,
+    ".pp-shell-main-head[data-compact=\"true\"] must not override horizontal padding",
+  );
 });
