@@ -235,6 +235,8 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   const spacesListIdx = viewsSrc.indexOf("activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))");
   const unassignedNodeIdx = viewsSrc.indexOf('data-unassigned="true"');
   assert.ok(spacesListIdx > 0 && unassignedNodeIdx > spacesListIdx, "Unassigned tasks node must appear below active spaces as a peer space node");
+  assert.match(viewsSrc, /onCreateTask\(activeFilterAgent\?\.id,\s*""\)/, "Unassigned quick-create button must explicitly pass empty projectId");
+  assert.match(viewsSrc, /<div\s+className="pp-unified-space-trigger"\s+data-empty="true"/s, "Empty active spaces must render non-interactive heading rather than dead button");
 
   assert.match(paletteSrc, /id: "cmd:toggle-sidebar-layout"/);
   assert.match(appearanceSrc, /data-settings-target="sidebar-layout"/);

@@ -1750,7 +1750,7 @@ export const TasksView = memo(function TasksView({
       (activeStage.kind === "wiki" || activeStage.kind === "shortcuts" || activeStage.kind === "skills")
       && activeStage.project.id === proj.id
     );
-    const hasExpandableChildren = archived || totalMatches > 0;
+    const hasExpandableChildren = (archived && Boolean(onToggleProjectArchived)) || totalMatches > 0;
     const isExpanded = hasExpandableChildren && resolveUnifiedSpaceExpanded({
       projectId: proj.id,
       overrideMap: expandedSpaceOverrides,
@@ -1786,6 +1786,45 @@ export const TasksView = memo(function TasksView({
       ? bucket.closed.length > 0
       : Boolean(spaceClosedOpen[proj.id]);
 
+    const spaceTriggerTitle = [
+      archived ? tr("已归档", "Archived") : "",
+      proj.name,
+      statusSummary,
+      linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
+    ].filter(Boolean).join(" · ");
+
+    const spaceTriggerContent = (
+      <>
+        <svg
+          className="pp-unified-space-chevron"
+          data-expanded={isExpanded || undefined}
+          data-empty={!hasExpandableChildren || undefined}
+          width="10"
+          height="10"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+        </svg>
+        <span className="pp-project-nav-dot" data-status={dotStatus} aria-hidden="true" />
+        {proj.icon && proj.icon !== "📁" && proj.icon !== "folder" && (
+          <span className="pp-unified-space-emoji" aria-hidden="true">{proj.icon}</span>
+        )}
+        <span className="pp-unified-space-name">{proj.name}</span>
+        {linkedCount > 0 && (
+          <span className="pp-unified-space-linked" aria-hidden="true">↗{linkedCount}</span>
+        )}
+        {bucket.active.length > 0 && (
+          <span className="pp-unified-space-count">{bucket.active.length}</span>
+        )}
+      </>
+    );
+
     return (
       <div
         key={proj.id}
@@ -1801,50 +1840,25 @@ export const TasksView = memo(function TasksView({
           data-drop-target={isTaskDropTarget || undefined}
           data-drop-current={isTaskDropCurrent || undefined}
         >
-          <button
-            type="button"
-            className="pp-unified-space-trigger"
-            data-empty={!hasExpandableChildren || undefined}
-            aria-expanded={hasExpandableChildren ? isExpanded : undefined}
-            title={[
-              archived ? tr("已归档", "Archived") : "",
-              proj.name,
-              statusSummary,
-              linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
-            ].filter(Boolean).join(" · ")}
-            onClick={() => {
-              if (!hasExpandableChildren) return;
-              toggleUnifiedSpaceExpanded(proj.id, isExpanded);
-            }}
-          >
-            <svg
-              className="pp-unified-space-chevron"
-              data-expanded={isExpanded || undefined}
-              data-empty={!hasExpandableChildren || undefined}
-              width="10"
-              height="10"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {hasExpandableChildren ? (
+            <button
+              type="button"
+              className="pp-unified-space-trigger"
+              aria-expanded={isExpanded}
+              title={spaceTriggerTitle}
+              onClick={() => toggleUnifiedSpaceExpanded(proj.id, isExpanded)}
             >
-              <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-            </svg>
-            <span className="pp-project-nav-dot" data-status={dotStatus} aria-hidden="true" />
-            {proj.icon && proj.icon !== "📁" && proj.icon !== "folder" && (
-              <span className="pp-unified-space-emoji" aria-hidden="true">{proj.icon}</span>
-            )}
-            <span className="pp-unified-space-name">{proj.name}</span>
-            {linkedCount > 0 && (
-              <span className="pp-unified-space-linked" aria-hidden="true">↗{linkedCount}</span>
-            )}
-            {bucket.active.length > 0 && (
-              <span className="pp-unified-space-count">{bucket.active.length}</span>
-            )}
-          </button>
+              {spaceTriggerContent}
+            </button>
+          ) : (
+            <div
+              className="pp-unified-space-trigger"
+              data-empty="true"
+              title={spaceTriggerTitle}
+            >
+              {spaceTriggerContent}
+            </div>
+          )}
 
           <div className="pp-unified-space-actions">
             {!archived && (
@@ -2209,7 +2223,7 @@ export const TasksView = memo(function TasksView({
                                     aria-label={tr("新建未分类任务", "New unassigned task")}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onCreateTask(activeFilterAgent?.id, undefined);
+                                      onCreateTask(activeFilterAgent?.id, "");
                                     }}
                                   >
                                     <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
@@ -2295,37 +2309,49 @@ export const TasksView = memo(function TasksView({
                     </div>
                   )}
 
-                  {archivedProjects.length > 0 && (
-                    <div className="pp-sidebar-archived-wrap">
-                      <button
-                        type="button"
-                        className="pp-sidebar-archived-toggle"
-                        aria-expanded={unifiedArchivedOpen}
-                        onClick={() => setUnifiedArchivedOpen((v) => !v)}
-                      >
-                        <svg
-                          width="9.5"
-                          height="9.5"
-                          viewBox="0 0 12 12"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          style={{ transform: unifiedArchivedOpen ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
-                          aria-hidden="true"
+                  {(() => {
+                    const visibleArchivedProjects = isSearching
+                      ? archivedProjects.filter((proj) => {
+                        const b = unifiedPartitions.byProjectId.get(proj.id);
+                        return Boolean(b && (b.active.length + b.waiting.length + b.closed.length) > 0);
+                      })
+                      : archivedProjects;
+                    if (visibleArchivedProjects.length === 0) return null;
+                    const archivedExpanded = isSearching ? true : unifiedArchivedOpen;
+                    return (
+                      <div className="pp-sidebar-archived-wrap">
+                        <button
+                          type="button"
+                          className="pp-sidebar-archived-toggle"
+                          aria-expanded={archivedExpanded}
+                          onClick={() => {
+                            if (!isSearching) setUnifiedArchivedOpen((v) => !v);
+                          }}
                         >
-                          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                        </svg>
-                        <span>{tr("已归档 ({count})", "Archived ({count})", { count: archivedProjects.length })}</span>
-                      </button>
-                      {unifiedArchivedOpen && (
-                        <div className="pp-unified-space-list">
-                          {archivedProjects.map((proj) => renderUnifiedSpaceNode(proj, true))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                          <svg
+                            width="9.5"
+                            height="9.5"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            style={{ transform: archivedExpanded ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                            aria-hidden="true"
+                          >
+                            <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                          </svg>
+                          <span>{tr("已归档 ({count})", "Archived ({count})", { count: visibleArchivedProjects.length })}</span>
+                        </button>
+                        {archivedExpanded && (
+                          <div className="pp-unified-space-list">
+                            {visibleArchivedProjects.map((proj) => renderUnifiedSpaceNode(proj, true))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </>
             );
