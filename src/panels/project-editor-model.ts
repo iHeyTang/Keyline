@@ -159,3 +159,31 @@ export function shortProjectDirLabel(fullPath: string): string {
   }
   return fullPath;
 }
+
+export function formatPeerNodeOsLabel(os?: string): string {
+  const norm = (os ?? "").trim().toLowerCase();
+  if (norm === "darwin" || norm === "macos") return "macOS";
+  if (norm === "win32" || norm === "windows") return "Windows";
+  if (norm === "linux") return "Linux";
+  return os?.trim() || "Unknown";
+}
+
+export function hasMultiDeviceSpacePeers(
+  peerNodes: readonly { isCurrentDevice?: boolean }[],
+): boolean {
+  return peerNodes.some((node) => !node.isCurrentDevice);
+}
+
+export function summarizeToolchainTags(
+  toolchains?: readonly string[],
+  maxVisible = 4,
+): { visible: string[]; overflow: number } {
+  const clean = (toolchains ?? [])
+    .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    .map((t) => t.trim());
+  const limit = Math.max(1, maxVisible);
+  return {
+    visible: clean.slice(0, limit),
+    overflow: Math.max(0, clean.length - limit),
+  };
+}

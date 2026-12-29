@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
 import { join, resolve } from "node:path";
@@ -18,6 +19,7 @@ import {
   type MatterDocumentRevision, type MatterDocumentStatus, type MatterEdge,
   type McpServerInput, type McpServerRecord, type McpServerTransport,
   type Organization, type OrganizationInput,
+  type SpaceDeviceBinding,
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
@@ -473,6 +475,7 @@ export type OrganizationRow = {
 export type TaskProjectRow = {
   id: string;
   org_id: string;
+  space_key?: string | null;
   slug?: string | null;
   name: string;
   description: string;
@@ -481,6 +484,7 @@ export type TaskProjectRow = {
   wiki_dir?: string | null;
   reference_paths_json?: string | null;
   context_urls_json?: string | null;
+  skill_ids_json?: string | null;
   pinned_doc_ids_json?: string | null;
   context_scope_mode?: string | null;
   linked_project_ids_json?: string | null;
@@ -496,6 +500,96 @@ export type TaskProjectRow = {
   created_at: number;
   updated_at: number;
 };
+
+export type SpaceDeviceBindingRow = {
+  space_key: string;
+  device_id: string;
+  project_id: string;
+  local_cwd: string;
+  local_wiki_dir: string;
+  local_reference_paths_json: string;
+  allow_remote_exec: number;
+  exec_policy_json: string;
+  capabilities_json: string;
+  updated_at: number;
+};
+
+export function normalizeSpaceKey(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/\.+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  if (cleaned && cleaned !== "." && cleaned !== "..") {
+    return cleaned;
+  }
+  return "";
+}
+
+export function deriveSpaceKey(params: {
+  orgId: string;
+  slug?: string | null;
+  name: string;
+  projectId?: string;
+  takenKeys: ReadonlySet<string>;
+}): string {
+  const fromSlug = params.slug ? normalizeSpaceKey(params.slug) : "";
+  const fromName = normalizeSpaceKey(params.name);
+  const preferred = fromSlug || fromName;
+  if (preferred && !params.takenKeys.has(preferred)) {
+    return preferred;
+  }
+  const base = (preferred || "space").slice(0, 48);
+  const nameDigest = createHash("sha256")
+    .update(`${params.orgId}\0${params.name.trim().toLowerCase()}`)
+    .digest("hex")
+    .slice(0, 8);
+  const withNameDigest = `${base}-${nameDigest}`;
+  if (!params.takenKeys.has(withNameDigest)) {
+    return withNameDigest;
+  }
+  const idSeed = params.projectId || `${params.orgId}\0${params.name}`;
+  const idDigest = createHash("sha256").update(idSeed).digest("hex").slice(0, 8);
+  const withIdDigest = `${base}-${idDigest}`;
+  if (!params.takenKeys.has(withIdDigest)) {
+    return withIdDigest;
+  }
+  for (let n = 2; n < 500; n += 1) {
+    const candidate = `${base}-${nameDigest}-${n}`;
+    if (!params.takenKeys.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+export function spaceDeviceBindingFromRow(row: SpaceDeviceBindingRow): SpaceDeviceBinding {
+  const localReferencePaths = row.local_reference_paths_json
+    ? parseJson<string[]>(row.local_reference_paths_json, [])
+      .filter((p) => typeof p === "string" && p.trim().length > 0)
+      .map((p) => localRuntimePath(p.trim()))
+    : [];
+  const execPolicy = row.exec_policy_json
+    ? parseJson<Record<string, unknown>>(row.exec_policy_json, {})
+    : {};
+  const capabilities = row.capabilities_json
+    ? parseJson<Record<string, unknown>>(row.capabilities_json, {})
+    : {};
+  return {
+    spaceKey: row.space_key,
+    deviceId: row.device_id,
+    projectId: row.project_id,
+    ...(row.local_cwd?.trim() ? { localCwd: localRuntimePath(row.local_cwd.trim()) } : {}),
+    ...(row.local_wiki_dir?.trim() ? { localWikiDir: localRuntimePath(row.local_wiki_dir.trim()) } : {}),
+    ...(localReferencePaths.length > 0 ? { localReferencePaths } : {}),
+    allowRemoteExec: Boolean(row.allow_remote_exec),
+    ...(Object.keys(execPolicy).length > 0 ? { execPolicy } : {}),
+    ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
+    updatedAt: Number(row.updated_at),
+  };
+}
 
 export type AgentRow = {
   id: string; org_id?: string | null; slug: string; name: string;
@@ -660,6 +754,9 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
   const contextUrls = row.context_urls_json
     ? normalizeMatchRulesList(parseJson<unknown>(row.context_urls_json, []), 256, 24)
     : [];
+  const skillIds = row.skill_ids_json
+    ? [...new Set(parseJson<string[]>(row.skill_ids_json, []).filter((id) => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))]
+    : [];
   const pinnedDocIds = row.pinned_doc_ids_json
     ? parseJson<string[]>(row.pinned_doc_ids_json, []).filter((d) => typeof d === "string" && d.trim().length > 0)
     : [];
@@ -676,6 +773,7 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
   return {
     id: row.id,
     orgId: row.org_id,
+    ...(row.space_key?.trim() ? { spaceKey: row.space_key.trim() } : {}),
     ...(row.slug?.trim() ? { slug: row.slug.trim() } : {}),
     name: row.name,
     description: row.description,
@@ -684,6 +782,7 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
     ...(row.wiki_dir?.trim() ? { wikiDir: row.wiki_dir.trim() } : {}),
     ...(referencePaths.length > 0 ? { referencePaths } : {}),
     ...(contextUrls.length > 0 ? { contextUrls } : {}),
+    ...(skillIds.length > 0 ? { skillIds } : {}),
     ...(pinnedDocIds.length > 0 ? { pinnedDocIds } : {}),
     contextScopeMode,
     ...(linkedProjectIds.length > 0 ? { linkedProjectIds } : {}),

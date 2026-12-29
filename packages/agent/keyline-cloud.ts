@@ -173,10 +173,20 @@ export interface CloudClientUpgradeRequiredInfo {
   detectedAt: number;
 }
 
+export interface KeylineCloudBoundSpaceSummary {
+  spaceKey: string;
+  allowRemoteExec: boolean;
+  hasLocalCwd: boolean;
+}
+
 export interface KeylineCloudDeviceCapabilities {
+  os?: string;
+  arch?: string;
+  toolchains?: string[];
+  boundSpaces?: KeylineCloudBoundSpaceSummary[];
   engines: KeylineCloudEngineCapability[];
   agents?: KeylineCloudAgentCapability[];
-  projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
+  projects: Array<{ id: string; spaceKey?: string; name: string; hasLocalCwd: boolean }>;
   supportsWorkstation: boolean;
   supportsRpcTunnel?: boolean;
   hostMode?: "desktop" | "headless";
@@ -369,11 +379,21 @@ export function deriveWsUrlFromServerUrl(serverUrl: string, routingWsUrl?: strin
 
 export function buildDeviceCapabilitiesSnapshot(
   store: AgentStore,
-  options?: { hostMode?: "desktop" | "headless"; remoteAdminEnabled?: boolean },
+  options?: {
+    hostMode?: "desktop" | "headless";
+    remoteAdminEnabled?: boolean;
+    platform?: string;
+    arch?: string;
+    toolchains?: readonly string[];
+  },
 ): KeylineCloudDeviceCapabilities {
   const providers: RuntimeProviderRecord[] = store.workspace.listProviders();
   const providerById = new Map(providers.map((p) => [p.id, p]));
   const projects = store.workspace.listProjects(false);
+  const localDeviceId = store.workspace.getOrCreateLocalDeviceId();
+  const localBindingsBySpaceKey = new Map(
+    store.workspace.listAllSpaceDeviceBindings(localDeviceId).map((b) => [b.spaceKey, b]),
+  );
   const channels = store.workspace.listChannels(false);
   const directChannelByAgentId = new Map<string, string>();
   for (const ch of channels) {
@@ -395,7 +415,29 @@ export function buildDeviceCapabilitiesSnapshot(
       ...(provider?.preset ? { runtimePreset: provider.preset } : {}),
     };
   });
+  const boundSpaces: KeylineCloudBoundSpaceSummary[] = [];
+  const seenSpaceKeys = new Set<string>();
+  for (const proj of projects) {
+    const sk = proj.spaceKey?.trim();
+    if (!sk || seenSpaceKeys.has(sk)) continue;
+    seenSpaceKeys.add(sk);
+    const binding = localBindingsBySpaceKey.get(sk);
+    boundSpaces.push({
+      spaceKey: sk,
+      allowRemoteExec: Boolean(binding?.allowRemoteExec),
+      hasLocalCwd: Boolean(binding?.localCwd?.trim() || proj.defaultCwd?.trim()),
+    });
+  }
+  boundSpaces.sort((a, b) => a.spaceKey.localeCompare(b.spaceKey, "en"));
+  const toolchains = options?.toolchains
+    ? [...new Set(options.toolchains.filter((t) => typeof t === "string" && t.trim().length > 0).map((t) => t.trim()))].sort((a, b) => a.localeCompare(b, "en"))
+    : [];
+
   return {
+    os: options?.platform ?? process.platform,
+    arch: options?.arch ?? process.arch,
+    ...(toolchains.length > 0 ? { toolchains } : {}),
+    boundSpaces,
     engines: providers.map((p) => ({
       id: p.id,
       name: p.name,
@@ -407,8 +449,12 @@ export function buildDeviceCapabilitiesSnapshot(
     agents,
     projects: projects.map((proj) => ({
       id: proj.id,
+      ...(proj.spaceKey ? { spaceKey: proj.spaceKey } : {}),
       name: proj.name,
-      hasLocalCwd: Boolean(proj.defaultCwd?.trim()),
+      hasLocalCwd: Boolean(
+        (proj.spaceKey ? localBindingsBySpaceKey.get(proj.spaceKey)?.localCwd?.trim() : undefined)
+        || proj.defaultCwd?.trim(),
+      ),
     })),
     supportsWorkstation: true,
     supportsRpcTunnel: true,
@@ -455,6 +501,7 @@ export class KeylineCloudService {
   private readonly refreshTimeoutMs: number;
   private readonly hostMode: "desktop" | "headless";
   private readonly remoteAdminEnabled: boolean;
+  private readonly getToolchains?: () => readonly string[];
 
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
@@ -553,6 +600,7 @@ export class KeylineCloudService {
     refreshTimeoutMs?: number;
     hostMode?: "desktop" | "headless";
     remoteAdminEnabled?: boolean;
+    getToolchains?: () => readonly string[];
   }) {
     this.store = opts.store;
     this.secrets = opts.secrets;
@@ -569,14 +617,17 @@ export class KeylineCloudService {
     this.refreshTimeoutMs = Math.max(500, opts.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
     this.hostMode = opts.hostMode ?? "desktop";
     this.remoteAdminEnabled = opts.remoteAdminEnabled === true;
+    this.getToolchains = opts.getToolchains;
     this.stagedUploads = new StagedUploadManager(opts.store.dataDir);
     this.state = this.loadPersistedState();
   }
 
   private deviceCapabilities(): KeylineCloudDeviceCapabilities {
+    const toolchains = this.getToolchains ? this.getToolchains() : undefined;
     return buildDeviceCapabilitiesSnapshot(this.store, {
       ...(this.hostMode === "headless" ? { hostMode: "headless" } : {}),
       ...(this.remoteAdminEnabled ? { remoteAdminEnabled: true } : {}),
+      ...(toolchains?.length ? { toolchains } : {}),
     });
   }
 

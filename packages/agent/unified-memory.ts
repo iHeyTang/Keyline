@@ -8,7 +8,10 @@ import type {
   RuntimeProviderRecord,
   TaskProject,
 } from "./protocol.ts";
-import { evaluateMemoryWriteInProjectContext } from "./memory-write-guard.ts";
+import {
+  evaluateMemoryWriteForMachineLocalLeak,
+  evaluateMemoryWriteInProjectContext,
+} from "./memory-write-guard.ts";
 import { findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 
 const memoryWordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
@@ -63,12 +66,19 @@ export function resolveReadableMemoryScopes(
   agent: Pick<AgentProfile, "id" | "memoryMode">,
   channelId: string,
   trustScope: ConnectorTrustScope = "owner",
+  deviceId?: string,
 ): Set<string> {
   const allowed = new Set<string>([`agent:${agent.id}`, `channel:${channelId}`]);
-  // Global memory contains cross-organization owner preferences & personal context:
-  // only expose it inside owner-trusted sessions (never in group chats or non-owner external sessions).
-  if (agent.memoryMode !== "private_only" && trustScope === "owner") {
-    allowed.add("global");
+  // Global and device-local memories contain owner context:
+  // only expose them inside owner-trusted sessions (never in group chats or non-owner external sessions).
+  if (trustScope === "owner") {
+    if (agent.memoryMode !== "private_only") {
+      allowed.add("global");
+    }
+    const cleanDeviceId = deviceId?.trim();
+    if (cleanDeviceId) {
+      allowed.add(`device:${cleanDeviceId}`);
+    }
   }
   return allowed;
 }
@@ -82,6 +92,7 @@ export function resolveWritableMemoryScope(
   channelId: string,
   requestedScope: unknown,
   trustScope: ConnectorTrustScope = "owner",
+  deviceId?: string,
 ): WritableMemoryScopeResult {
   if (trustScope !== "owner") {
     return { allowed: false, reason: "外部非本人会话禁止修改或写入长期记忆。" };
@@ -90,6 +101,16 @@ export function resolveWritableMemoryScope(
     return { allowed: false, reason: "当前伙伴未开启长期记忆写入权限。" };
   }
   const normalized = typeof requestedScope === "string" ? requestedScope.trim().toLowerCase() : "";
+  const cleanDeviceId = deviceId?.trim() ?? "";
+  if (normalized === "device" || (cleanDeviceId && normalized === `device:${cleanDeviceId.toLowerCase()}`)) {
+    if (!cleanDeviceId) {
+      return { allowed: false, reason: "当前会话缺少本机设备标识，无法写入本机环境记忆。" };
+    }
+    return { allowed: true, scope: `device:${cleanDeviceId}`, downgradedFromGlobal: false };
+  }
+  if (normalized.startsWith("device:")) {
+    return { allowed: false, reason: "不允许直接写入其他设备的本机环境记忆。" };
+  }
   if (normalized === "channel") {
     return { allowed: true, scope: `channel:${channelId}`, downgradedFromGlobal: false };
   }
@@ -111,6 +132,7 @@ export function resolveForgettableMemoryScopes(
   channelId: string,
   requestedScope: unknown,
   trustScope: ConnectorTrustScope = "owner",
+  deviceId?: string,
 ): ForgettableMemoryScopeResult {
   if (trustScope !== "owner") {
     return { allowed: false, reason: "外部非本人会话禁止删除长期记忆。" };
@@ -119,6 +141,16 @@ export function resolveForgettableMemoryScopes(
     return { allowed: false, reason: "当前伙伴未开启长期记忆写入权限。" };
   }
   const normalized = typeof requestedScope === "string" ? requestedScope.trim().toLowerCase() : "";
+  const cleanDeviceId = deviceId?.trim() ?? "";
+  if (normalized === "device" || (cleanDeviceId && normalized === `device:${cleanDeviceId.toLowerCase()}`)) {
+    if (!cleanDeviceId) {
+      return { allowed: false, reason: "当前会话缺少本机设备标识，无法删除本机环境记忆。" };
+    }
+    return { allowed: true, scopes: [`device:${cleanDeviceId}`] };
+  }
+  if (normalized.startsWith("device:")) {
+    return { allowed: false, reason: "不允许删除其他设备的本机环境记忆。" };
+  }
   if (normalized === "channel") {
     return { allowed: true, scopes: [`channel:${channelId}`] };
   }
@@ -132,6 +164,7 @@ export function resolveForgettableMemoryScopes(
     return { allowed: true, scopes: ["global"] };
   }
   const candidates = [`agent:${agent.id}`, `channel:${channelId}`];
+  if (cleanDeviceId) candidates.push(`device:${cleanDeviceId}`);
   if (agent.memoryMode === "shared_global") candidates.push("global");
   return { allowed: true, scopes: candidates };
 }
@@ -142,11 +175,19 @@ function compactSingleLine(text: string, maxChars: number): string {
   return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
-function formatScopeLabel(scope: string, agentId: string, channelId: string): string {
+function formatScopeLabel(scope: string, agentId: string, channelId: string, deviceId?: string): string {
   if (scope === "global") return "全局共享";
+  if ((deviceId && scope === `device:${deviceId}`) || scope.startsWith("device:")) return "本机环境";
   if (scope === `agent:${agentId}`) return "伙伴私有";
   if (scope === `channel:${channelId}`) return "当前频道";
   return scope;
+}
+
+function memoryScopePromptRank(scope: string, agentId: string, deviceId?: string): number {
+  if (scope === "global") return 0;
+  if ((deviceId && scope === `device:${deviceId}`) || scope.startsWith("device:")) return 1;
+  if (scope === `agent:${agentId}`) return 2;
+  return 3;
 }
 
 export function buildUnifiedMemoryPrompt(options: {
@@ -154,6 +195,7 @@ export function buildUnifiedMemoryPrompt(options: {
   provider: Pick<RuntimeProviderRecord, "id" | "preset" | "kind" | "name" | "command">;
   channelId: string;
   trustScope: ConnectorTrustScope;
+  deviceId?: string;
   memories: readonly Memory[];
   memoryUpdatesPath: string;
   /** Keep the run-scoped file name out of reusable CLI system instructions. */
@@ -168,7 +210,7 @@ export function buildUnifiedMemoryPrompt(options: {
   stableOrder?: boolean;
   compact?: boolean;
 }): string[] {
-  const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "", stableOrder = false } = options;
+  const { agent, provider, channelId, trustScope, deviceId, memories, memoryUpdatesPath, query = "", stableOrder = false } = options;
   const budget = promptBudget(options.compact);
   const canRead = agent.mcpPolicy?.memoryRead !== false;
   const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner" && !options.privateChatTaskRouting;
@@ -178,15 +220,13 @@ export function buildUnifiedMemoryPrompt(options: {
   const lines: string[] = ["【Keyline 统一长期记忆（跨引擎 / 跨渠道共享）】"];
 
   if (canRead) {
-    const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope);
-    const scopeRank = (scope: string) =>
-      scope === "global" ? 0 : scope === `agent:${agent.id}` ? 1 : 2;
+    const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope, deviceId);
     const filtered = memories
       .filter((item) => allowedScopes.has(item.scope) && item.key.trim() && item.value.trim())
       .map((item) => ({ item, score: (!stableOrder && query) ? queryRelevanceScore(item, query) : 0 }))
       .sort((a, b) => (
         (b.score - a.score)
-        || (scopeRank(a.item.scope) - scopeRank(b.item.scope))
+        || (memoryScopePromptRank(a.item.scope, agent.id, deviceId) - memoryScopePromptRank(b.item.scope, agent.id, deviceId))
         || (b.item.updatedAt - a.item.updatedAt)
         || a.item.key.localeCompare(b.item.key)
       ))
@@ -196,7 +236,7 @@ export function buildUnifiedMemoryPrompt(options: {
     let usedChars = 0;
     for (const item of filtered) {
       if (rendered.length >= budget.items) break;
-      const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
+      const scopeTag = formatScopeLabel(item.scope, agent.id, channelId, deviceId);
       const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
       if (usedChars + entry.length > budget.chars) break;
       rendered.push(entry);
@@ -215,10 +255,10 @@ export function buildUnifiedMemoryPrompt(options: {
 
   if (canWrite) {
     const scopeHint = agent.memoryMode === "shared_global"
-      ? "长期用户偏好、背景与通用原则用 `scope: \"global\"`，仅当前会话临时的约定用 `scope: \"channel\"`。"
+      ? "长期用户偏好、背景与通用原则用 `scope: \"global\"`，本机路径/CLI/钥匙串位置等单机事实用 `scope: \"device\"`（仅本机、不同步），仅当前会话临时的约定用 `scope: \"channel\"`。"
       : agent.memoryMode === "read_global_write_private"
-        ? "写入会自动存入当前伙伴的私有长期记忆（`scope: \"agent\"`，跨桌面与飞书/钉钉共享），或指定 `scope: \"channel\"`。"
-        : "当前伙伴为纯私有记忆模式，仅读写当前伙伴私有长期记忆（`scope: \"agent\"`）。";
+        ? "写入会自动存入当前伙伴的私有长期记忆（`scope: \"agent\"`，跨桌面与飞书/钉钉共享），单机环境事实用 `scope: \"device\"`，或指定 `scope: \"channel\"`。"
+        : "当前伙伴为纯私有记忆模式，仅读写当前伙伴私有长期记忆（`scope: \"agent\"`）或本机环境记忆（`scope: \"device\"`）。";
 
     if (supportsMcp) {
       lines.push(
@@ -253,21 +293,20 @@ export function buildTurnRelevantMemoryHint(options: {
   agent: AgentProfile;
   channelId: string;
   trustScope: ConnectorTrustScope;
+  deviceId?: string;
   memories: readonly Memory[];
   query?: string;
   maxExtra?: number;
   compact?: boolean;
 }): string | undefined {
   const budget = promptBudget(options.compact);
-  const { agent, channelId, trustScope, memories, query = "", maxExtra = 6 } = options;
+  const { agent, channelId, trustScope, deviceId, memories, query = "", maxExtra = 6 } = options;
   if (agent.mcpPolicy?.memoryRead === false || !query.trim()) return undefined;
-  const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope);
-  const scopeRank = (scope: string) =>
-    scope === "global" ? 0 : scope === `agent:${agent.id}` ? 1 : 2;
+  const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope, deviceId);
   const baseSorted = memories
     .filter((item) => allowedScopes.has(item.scope) && item.key.trim() && item.value.trim())
     .sort((a, b) => (
-      (scopeRank(a.scope) - scopeRank(b.scope))
+      (memoryScopePromptRank(a.scope, agent.id, deviceId) - memoryScopePromptRank(b.scope, agent.id, deviceId))
       || (b.updatedAt - a.updatedAt)
       || a.key.localeCompare(b.key)
     ));
@@ -275,7 +314,7 @@ export function buildTurnRelevantMemoryHint(options: {
   let usedChars = 0;
   for (const item of baseSorted) {
     if (includedIds.size >= budget.items) break;
-    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
+    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId, deviceId);
     const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
     if (usedChars + entry.length > budget.chars) break;
     includedIds.add(`${item.scope}\0${item.key}`);
@@ -290,7 +329,7 @@ export function buildTurnRelevantMemoryHint(options: {
   if (overflowHits.length === 0) return undefined;
   const lines = ["【本轮相关补充记忆】"];
   for (const { item } of overflowHits) {
-    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
+    const scopeTag = formatScopeLabel(item.scope, agent.id, channelId, deviceId);
     lines.push(`- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`);
   }
   return lines.join("\n");
@@ -312,11 +351,12 @@ export function applyCliMemoryUpdatesFile(options: {
   agent: AgentProfile;
   channelId: string;
   trustScope: ConnectorTrustScope;
+  deviceId?: string;
   store: MemoryUpdatesStore;
   project?: Pick<TaskProject, "id" | "name" | "slug" | "defaultCwd" | "wikiDir">;
   orgWorkspaceDir?: string;
 }): ApplyMemoryUpdatesResult {
-  const { filePath, agent, channelId, trustScope, store, project, orgWorkspaceDir } = options;
+  const { filePath, agent, channelId, trustScope, deviceId, store, project, orgWorkspaceDir } = options;
   if (!existsSync(filePath)) return { applied: 0, forgotten: 0, rejected: 0 };
 
   let raw = "";
@@ -369,7 +409,7 @@ export function applyCliMemoryUpdatesFile(options: {
     }
 
     if (op === "forget" || op === "delete" || op === "remove") {
-      const target = resolveForgettableMemoryScopes(agent, channelId, item.scope, trustScope);
+      const target = resolveForgettableMemoryScopes(agent, channelId, item.scope, trustScope, deviceId);
       if (!target.allowed) {
         rejected += 1;
         continue;
@@ -392,7 +432,7 @@ export function applyCliMemoryUpdatesFile(options: {
         rejected += 1;
         continue;
       }
-      const target = resolveWritableMemoryScope(agent, channelId, item.scope, trustScope);
+      const target = resolveWritableMemoryScope(agent, channelId, item.scope, trustScope, deviceId);
       if (!target.allowed) {
         rejected += 1;
         continue;
@@ -410,6 +450,16 @@ export function applyCliMemoryUpdatesFile(options: {
           rejected += 1;
           continue;
         }
+      }
+      const machineLocalGuard = evaluateMemoryWriteForMachineLocalLeak({
+        scope: target.scope,
+        key,
+        value,
+        scopeIntent: typeof item.scopeIntent === "string" ? item.scopeIntent : undefined,
+      });
+      if (machineLocalGuard.blocked) {
+        rejected += 1;
+        continue;
       }
       try {
         store.memoryUpdate(target.scope, key, value, `agent:${agent.id}`);

@@ -5,12 +5,16 @@ import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { describeMemoryScope, isDeviceMemoryScope } from "./memory-scope.ts";
 import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
   buildTurnRelevantMemoryHint,
   buildUnifiedMemoryPrompt,
   providerSupportsKeylineMcp,
+  resolveForgettableMemoryScopes,
+  resolveReadableMemoryScopes,
+  resolveWritableMemoryScope,
 } from "./unified-memory.ts";
 
 function makeAgent(overrides = {}) {
@@ -376,4 +380,64 @@ test("buildUnifiedMemoryPrompt stableOrder keeps prefix byte-identical across qu
     query: "superun iOS 苹果拒审 麦克风权限文案",
   });
   assert.equal(extOverflowHint, undefined);
+});
+
+test("WP2 device:<deviceId> memory scope supports self read/write/forget, blocks peer devices and non-owner sessions, and keeps stable prompt order", () => {
+  assert.deepEqual(describeMemoryScope("device:dev-mac001"), { id: "device:dev-mac001", name: "dev-mac001", priority: 1 });
+  assert.equal(isDeviceMemoryScope("device:dev-mac001"), true);
+  assert.equal(isDeviceMemoryScope("global"), false);
+
+  const agent = makeAgent({ id: "agent:dev-test", memoryMode: "shared_global" });
+  const codexProvider = { id: "rt:codex", preset: "codex", kind: "cli_process", name: "Codex CLI", command: "codex" };
+
+  // Owner readable scopes include self device, exclude peer devices
+  const ownerScopes = resolveReadableMemoryScopes(agent, "ch-1", "owner", "dev-mac001");
+  assert.equal(ownerScopes.has("global"), true);
+  assert.equal(ownerScopes.has("device:dev-mac001"), true);
+  assert.equal(ownerScopes.has("device:dev-win002"), false);
+
+  // Non-owner sessions never read or write device:<self>
+  const extScopes = resolveReadableMemoryScopes(agent, "ch-1", "trusted_external", "dev-mac001");
+  assert.equal(extScopes.has("device:dev-mac001"), false);
+  const extWrite = resolveWritableMemoryScope(agent, "ch-1", "device", "trusted_external", "dev-mac001");
+  assert.equal(extWrite.allowed, false);
+
+  // Self device write/forget succeeds; peer device write/forget blocked
+  const writeSelf = resolveWritableMemoryScope(agent, "ch-1", "device", "owner", "dev-mac001");
+  assert.deepEqual(writeSelf, { allowed: true, scope: "device:dev-mac001", downgradedFromGlobal: false });
+  const writePeer = resolveWritableMemoryScope(agent, "ch-1", "device:dev-win002", "owner", "dev-mac001");
+  assert.equal(writePeer.allowed, false);
+
+  const forgetSelf = resolveForgettableMemoryScopes(agent, "ch-1", "device", "owner", "dev-mac001");
+  assert.deepEqual(forgetSelf, { allowed: true, scopes: ["device:dev-mac001"] });
+  const forgetPeer = resolveForgettableMemoryScopes(agent, "ch-1", "device:dev-win002", "owner", "dev-mac001");
+  assert.equal(forgetPeer.allowed, false);
+
+  // Prompt rendering orders global(0) -> device:<self>(1) -> agent(2) -> channel(3) deterministically and hides peer device
+  const now = 1_700_000_000_000;
+  const memories = [
+    { scope: "channel:ch-1", key: "c_key", value: "频道临时规则", source: "user", updatedAt: now + 40 },
+    { scope: "agent:agent:dev-test", key: "a_key", value: "伙伴私有习惯", source: "user", updatedAt: now + 30 },
+    { scope: "device:dev-mac001", key: "local_notary", value: "本机钥匙串位置", source: "user", updatedAt: now + 20 },
+    { scope: "device:dev-win002", key: "win_only", value: "Windows 专属构建路径不应出现", source: "user", updatedAt: now + 50 },
+    { scope: "global", key: "g_key", value: "全局通用偏好", source: "user", updatedAt: now + 10 },
+  ];
+  const prompt = buildUnifiedMemoryPrompt({
+    agent,
+    provider: codexProvider,
+    channelId: "ch-1",
+    trustScope: "owner",
+    deviceId: "dev-mac001",
+    memories,
+    memoryUpdatesPath: "/tmp/m.json",
+    stableOrder: true,
+  }).join("\n");
+
+  const idxGlobal = prompt.indexOf("[全局共享] g_key");
+  const idxDevice = prompt.indexOf("[本机环境] local_notary");
+  const idxAgent = prompt.indexOf("[伙伴私有] a_key");
+  const idxChannel = prompt.indexOf("[当前频道] c_key");
+  assert.ok(idxGlobal > 0 && idxDevice > idxGlobal && idxAgent > idxDevice && idxChannel > idxAgent, "expected global -> device -> agent -> channel order");
+  assert.doesNotMatch(prompt, /win_only/);
+  assert.match(prompt, /scope: "device"/);
 });

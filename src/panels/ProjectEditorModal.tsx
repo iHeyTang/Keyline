@@ -7,6 +7,8 @@ import {
   type ExternalChannelLink,
   type ReasoningEffortLevel,
   type RuntimeProviderRecord,
+  type SpaceDeviceBinding,
+  type SpacePeerNodeSummary,
   type TaskProject,
   type TaskProjectInput,
 } from "../../packages/agent/protocol.ts";
@@ -18,12 +20,15 @@ import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
+  formatPeerNodeOsLabel,
+  hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
   normalizeProjectColor,
   pickNextProjectColor,
   resolveAutoProjectName,
   shortProjectDirLabel,
+  summarizeToolchainTags,
 } from "./project-editor-model";
 
 const PROJECT_COLOR_EN_BY_HEX: Record<string, string> = {
@@ -87,6 +92,10 @@ export function ProjectEditorModal({
   const [contextScopeMode, setContextScopeMode] = useState<"self" | "linked">("self");
   const [linkedProjectIds, setLinkedProjectIds] = useState<string[]>([]);
   const [linkedChannelIds, setLinkedChannelIds] = useState<string[]>([]);
+  const [skillIds, setSkillIds] = useState<string[]>([]);
+  const [sharedCustomSkills, setSharedCustomSkills] = useState<Array<{ id: string; name: string; description: string; enabled: boolean }>>([]);
+  const [spaceLocalSkills, setSpaceLocalSkills] = useState<Array<{ id: string; name: string; description: string; fileCount: number }>>([]);
+  const [peerNodes, setPeerNodes] = useState<SpacePeerNodeSummary[]>([]);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeModel, setRuntimeModel] = useState("");
   const [runtimeReasoningEffort, setRuntimeReasoningEffort] = useState<ReasoningEffortLevel | "">("");
@@ -135,6 +144,7 @@ export function ProjectEditorModal({
       setContextScopeMode(project.contextScopeMode === "linked" ? "linked" : "self");
       setLinkedProjectIds([...(project.linkedProjectIds ?? [])]);
       setLinkedChannelIds([...(project.linkedChannelIds ?? [])]);
+      setSkillIds([...(project.skillIds ?? [])]);
       setRuntimeProviderId(project.runtimeProviderId ?? "");
       setRuntimeModel(typeof project.runtimeOverride?.model === "string" ? project.runtimeOverride.model : "");
       setRuntimeReasoningEffort(normalizeReasoningEffort(project.runtimeOverride?.reasoningEffort) ?? "");
@@ -143,7 +153,8 @@ export function ProjectEditorModal({
         project.wikiDir?.trim()
         || project.runtimeProviderId?.trim()
         || (project.referencePaths?.length ?? 0) > 0
-        || (project.contextUrls?.length ?? 0) > 0,
+        || (project.contextUrls?.length ?? 0) > 0
+        || (project.skillIds?.length ?? 0) > 0,
       ));
     } else {
       setName("");
@@ -155,6 +166,9 @@ export function ProjectEditorModal({
       setContextScopeMode("self");
       setLinkedProjectIds([]);
       setLinkedChannelIds([]);
+      setSkillIds([]);
+      setSpaceLocalSkills([]);
+      setPeerNodes([]);
       setRuntimeProviderId("");
       setRuntimeModel("");
       setRuntimeReasoningEffort("");
@@ -170,7 +184,7 @@ export function ProjectEditorModal({
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
 
-    // Load organic plugin project settings & installed ExecutionBackends (hidden if none installed)
+    // Load organic plugin project settings, installed ExecutionBackends, shared custom skills & space device bindings
     let cancelled = false;
     void Promise.all([
       invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", { method: "execution_backends_list", args: {} }).catch(() => []),
@@ -184,7 +198,21 @@ export function ProjectEditorModal({
         method: "plugin_project_settings_list",
         args: project?.id ? { projectId: project.id } : {},
       }).catch(() => []),
-    ]).then(([backends, binding, sections]) => {
+      invoke<Array<{ id: string; name: string; description: string; enabled: boolean; source: string }>>("agent_workspace_rpc", {
+        method: "skills_list",
+        args: project?.id ? { projectId: project.id } : {},
+      }).catch(() => []),
+      project?.id
+        ? invoke<{
+            localBinding: SpaceDeviceBinding | null;
+            peerNodes: SpacePeerNodeSummary[];
+            spaceLocalSkills: Array<{ id: string; name: string; description: string; fileCount: number }>;
+          }>("agent_workspace_rpc", {
+            method: "space_device_bindings_get",
+            args: { projectId: project.id },
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([backends, binding, sections, allSkills, spaceBindingInfo]) => {
       if (cancelled) return;
       setExecutionBackends(Array.isArray(backends) ? backends : []);
       setSelectedBackendId(binding?.backendId || "local");
@@ -196,6 +224,31 @@ export function ProjectEditorModal({
         nextDrafts[`${sec.pluginSlug}:${sec.sectionId}`] = { ...sec.values };
       }
       setPluginDrafts(nextDrafts);
+      const customList = Array.isArray(allSkills)
+        ? allSkills
+            .filter((s) => s && s.source === "custom")
+            .map((s) => ({ id: s.id, name: s.name || s.id, description: s.description || "", enabled: Boolean(s.enabled) }))
+            .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+        : [];
+      setSharedCustomSkills(customList);
+      if (spaceBindingInfo) {
+        setPeerNodes(Array.isArray(spaceBindingInfo.peerNodes) ? spaceBindingInfo.peerNodes : []);
+        setSpaceLocalSkills(Array.isArray(spaceBindingInfo.spaceLocalSkills) ? spaceBindingInfo.spaceLocalSkills : []);
+        if (spaceBindingInfo.localBinding) {
+          if (spaceBindingInfo.localBinding.localCwd !== undefined) {
+            setDefaultCwd(spaceBindingInfo.localBinding.localCwd ?? "");
+          }
+          if (spaceBindingInfo.localBinding.localWikiDir !== undefined) {
+            setWikiDir(spaceBindingInfo.localBinding.localWikiDir ?? "");
+          }
+          if (spaceBindingInfo.localBinding.localReferencePaths !== undefined) {
+            setReferencePathsText((spaceBindingInfo.localBinding.localReferencePaths ?? []).join("\n"));
+          }
+        }
+      } else {
+        setPeerNodes([]);
+        setSpaceLocalSkills([]);
+      }
     });
     return () => { cancelled = true; };
   }, [open, project, activeAgents.length]);
@@ -344,6 +397,7 @@ export function ProjectEditorModal({
           wikiDir: wikiDir.trim() || null,
           referencePaths,
           contextUrls,
+          skillIds,
           color,
           defaultCwd: defaultCwd.trim() || null,
           contextScopeMode,
@@ -432,6 +486,14 @@ export function ProjectEditorModal({
       prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [...prev, channelId],
     );
   };
+
+  const toggleSpaceSkill = (skillId: string) => {
+    setSkillIds((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
+    );
+  };
+
+  const showPeerDevices = isEditing && hasMultiDeviceSpacePeers(peerNodes);
 
   const renderSpaceRuntimeField = () => (
     externalProviders.length > 0 ? (
@@ -601,8 +663,12 @@ export function ProjectEditorModal({
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-cwd">
-            {tr("工作目录", "Working Directory")}
-            <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+            {tr("本机工作目录", "Local Working Directory")}
+            <span className="pp-onboard-optional">
+              {isEditing
+                ? tr("选填 · 仅本机生效，不同步路径", "Optional · This device only, path not synced")
+                : tr("选填 · 仅本机生效", "Optional · This device only")}
+            </span>
           </label>
           <div className="pp-project-dir-row">
             <input
@@ -774,6 +840,50 @@ export function ProjectEditorModal({
           </div>
         )}
 
+        {showPeerDevices && (
+          <div className="pp-space-peers-card">
+            <div className="pp-space-peers-head">
+              <span className="pp-space-peers-title">{tr("本空间已关联设备", "Devices Linked to This Space")}</span>
+              <span className="pp-space-peers-count">{peerNodes.length}</span>
+            </div>
+            <div className="pp-space-peers-list">
+              {peerNodes.map((node) => {
+                const { visible: visibleTools, overflow } = summarizeToolchainTags(node.toolchains, 4);
+                return (
+                  <div key={node.deviceId} className="pp-space-peer-row">
+                    <div className="pp-space-peer-main">
+                      <span
+                        className="pp-space-peer-dot"
+                        data-online={node.online || undefined}
+                        aria-hidden="true"
+                      />
+                      <span className="pp-space-peer-name">{node.deviceName}</span>
+                      {node.isCurrentDevice && (
+                        <span className="pp-space-peer-badge pp-space-peer-badge-self">{tr("本机", "This device")}</span>
+                      )}
+                      <span className="pp-space-peer-badge">{formatPeerNodeOsLabel(node.os)}</span>
+                      <span className="pp-space-peer-status">
+                        {node.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                        {node.hasLocalCwd ? ` · ${tr("已绑定目录", "Folder linked")}` : ""}
+                      </span>
+                    </div>
+                    {visibleTools.length > 0 && (
+                      <div className="pp-space-peer-tools">
+                        {visibleTools.map((tool) => (
+                          <span key={tool} className="pp-space-peer-tool-tag">{tool}</span>
+                        ))}
+                        {overflow > 0 && (
+                          <span className="pp-space-peer-tool-tag">+{overflow}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="pp-project-advanced-wrap">
           <button
             type="button"
@@ -820,8 +930,10 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-wiki-dir">
-                  {tr("Wiki 存放目录", "Wiki Directory")}
-                  <span className="pp-onboard-optional">{tr("默认独立托管，不污染原仓库", "Managed separately by default to keep your repo clean")}</span>
+                  {tr("自定义资料库目录", "Custom Wiki Directory")}
+                  <span className="pp-onboard-optional">
+                    {tr("默认独立托管 · 仅本机生效，不同步路径", "Managed by default · This device only, path not synced")}
+                  </span>
                 </label>
                 <div className="pp-project-dir-row">
                   <input
@@ -845,8 +957,10 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
-                  {tr("参考目录 / 文档路径", "Reference Folders / Doc Paths")}
-                  <span className="pp-onboard-optional">{tr("选填 · 每行一个", "Optional · One per line")}</span>
+                  {tr("外部参考目录 / 文档路径", "External Reference Folders / Doc Paths")}
+                  <span className="pp-onboard-optional">
+                    {tr("选填 · 每行一个 · 仅本机生效，不同步路径", "Optional · One per line · This device only, path not synced")}
+                  </span>
                 </label>
                 <textarea
                   id="pp-project-ref-paths"
@@ -857,6 +971,52 @@ export function ProjectEditorModal({
                   onChange={(e) => setReferencePathsText(e.target.value)}
                 />
               </div>
+
+              {(sharedCustomSkills.length > 0 || spaceLocalSkills.length > 0) && (
+                <div className="pp-onboard-field">
+                  <label className="pp-onboard-label">
+                    {tr("空间专属技能", "Space-Scoped Skills")}
+                    <span className="pp-onboard-optional">
+                      {tr("选填 · 勾选后仅在当前空间生效", "Optional · Active only in this Space")}
+                    </span>
+                  </label>
+                  {sharedCustomSkills.length > 0 && (
+                    <div className="pp-onboard-chip-row" role="group" aria-label={tr("空间专属技能", "Space-Scoped Skills")}>
+                      {sharedCustomSkills.map((sk) => {
+                        const checked = skillIds.includes(sk.id);
+                        return (
+                          <button
+                            key={sk.id}
+                            type="button"
+                            className="pp-onboard-chip pp-space-linked-chip"
+                            aria-pressed={checked}
+                            data-selected={checked || undefined}
+                            title={sk.description || sk.id}
+                            onClick={() => toggleSpaceSkill(sk.id)}
+                          >
+                            <span className="pp-space-linked-label">{sk.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {spaceLocalSkills.length > 0 && (
+                    <div className="pp-space-local-skills-box">
+                      <div className="pp-space-local-skills-head">
+                        <span>{tr("本目录自动发现（.agents/skills/）", "Auto-detected in folder (.agents/skills/)")}</span>
+                        <span className="pp-space-peer-badge">{tr("只读", "Read-only")}</span>
+                      </div>
+                      <div className="pp-space-local-skills-list">
+                        {spaceLocalSkills.map((localSk) => (
+                          <span key={localSk.id} className="pp-space-peer-tool-tag" title={localSk.description}>
+                            {localSk.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-context-urls">

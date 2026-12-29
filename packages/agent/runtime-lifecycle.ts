@@ -897,13 +897,19 @@ export class RuntimeLifecycleService {
           return { ok: false, error: `安装后无法启动「${entry.shortName}」，请检查可执行文件及其依赖。` };
         }
         const defaults = BUILTIN_CLI_PRESETS[entry.preset];
+        const existingConfig = existing?.config && typeof existing.config === "object" ? { ...existing.config } : undefined;
+        const wasSyncedPlaceholder = existingConfig?.syncedPlaceholder === true;
+        if (existingConfig) delete existingConfig.syncedPlaceholder;
+        const baseConfig = wasSyncedPlaceholder
+          ? { ...defaults.config, ...existingConfig }
+          : { ...(existingConfig ?? defaults.config) };
         const saved = this.onProviderUpsert({
           id: existing?.id ?? entry.id,
           name: existing?.name ?? entry.name,
           kind: defaults.kind,
           preset: entry.preset,
           command: resolvedPath,
-          config: { ...(existing?.config ?? defaults.config), ...(plan.installedExecutable ? { manualCommand: true } : {}) },
+          config: { ...baseConfig, ...(plan.installedExecutable ? { manualCommand: true } : {}) },
           available: true,
           ...(detectedVersion ? { detectedVersion } : {}),
           lastCheckedAt: Date.now(),

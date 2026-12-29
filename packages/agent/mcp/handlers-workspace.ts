@@ -129,7 +129,10 @@ import {
   resolveReadableMemoryScopes,
   resolveWritableMemoryScope,
 } from "../unified-memory.ts";
-import { evaluateMemoryWriteInProjectContext } from "../memory-write-guard.ts";
+import {
+  evaluateMemoryWriteForMachineLocalLeak,
+  evaluateMemoryWriteInProjectContext,
+} from "../memory-write-guard.ts";
 import {
   ensureMatterSharedDir, inferMimeType, listSharedWorkspaceFiles, materializeArtifactToDir,
   resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills,
@@ -402,10 +405,12 @@ export async function handleWorkspaceMcpTool(
 
       case "memory_search": {
         const query = String(args.query ?? "").trim().toLowerCase();
+        const localDeviceId = ws.getOrCreateLocalDeviceId();
         const allowedScopes = resolveReadableMemoryScopes(
           grant.agent,
           grant.channelId,
           grant.externalTrustScope ?? "owner",
+          localDeviceId,
         );
         const items = ctx.store.listMemory().filter((item) => {
           if (!allowedScopes.has(item.scope)) return false;
@@ -420,11 +425,13 @@ export async function handleWorkspaceMcpTool(
         const value = String(args.value ?? "").trim();
         if (!key || !value) throw new Error("记忆名称和内容不能为空。");
         if (CREDENTIAL_IN_MEMORY.test(`${key}\n${value}`)) throw new Error("凭据不能保存到长期记忆。");
+        const localDeviceId = ws.getOrCreateLocalDeviceId();
         const target = resolveWritableMemoryScope(
           grant.agent,
           grant.channelId,
           args.scope,
           grant.externalTrustScope ?? "owner",
+          localDeviceId,
         );
         if (!target.allowed) throw new Error(target.reason);
         const taskProjectId = grant.rootTaskId
@@ -454,6 +461,28 @@ export async function handleWorkspaceMcpTool(
             };
           }
         }
+        const machineLocalGuard = evaluateMemoryWriteForMachineLocalLeak({
+          scope: target.scope,
+          key,
+          value,
+          scopeIntent: typeof args.scopeIntent === "string" ? args.scopeIntent : undefined,
+        });
+        if (machineLocalGuard.blocked) {
+          return {
+            saved: false,
+            blocked: true,
+            reason: machineLocalGuard.reason,
+            matchedSignal: machineLocalGuard.matchedSignal,
+            redirectTool: "memory_write",
+            redirectScope: machineLocalGuard.redirectScope,
+            suggestedParams: {
+              action: "save",
+              scope: "device",
+              key,
+              value,
+            },
+          };
+        }
         const saved = ctx.store.memoryUpdate(target.scope, key, boundText(value, 900), `agent:${grant.agentId}`);
         return {
           ...saved.record,
@@ -466,11 +495,13 @@ export async function handleWorkspaceMcpTool(
       case "memory_forget": {
         const key = String(args.key ?? "").trim();
         if (!key) throw new Error("请提供要遗忘的记忆名称（key）。");
+        const localDeviceId = ws.getOrCreateLocalDeviceId();
         const target = resolveForgettableMemoryScopes(
           grant.agent,
           grant.channelId,
           args.scope,
           grant.externalTrustScope ?? "owner",
+          localDeviceId,
         );
         if (!target.allowed) throw new Error(target.reason);
         for (const scope of target.scopes) {
@@ -482,10 +513,12 @@ export async function handleWorkspaceMcpTool(
       }
 
       case "memory_audit_conflicts": {
+        const localDeviceId = ws.getOrCreateLocalDeviceId();
         const allowedScopes = resolveReadableMemoryScopes(
           grant.agent,
           grant.channelId,
           grant.externalTrustScope ?? "owner",
+          localDeviceId,
         );
         const staleDays = typeof args.staleDays === "number" && args.staleDays > 0 ? args.staleDays : 30;
         const orgId = grant.agent.orgId ?? ws.getActiveOrganizationId() ?? undefined;
@@ -497,7 +530,8 @@ export async function handleWorkspaceMcpTool(
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("外部渠道会话不允许执行批量记忆整合。");
         }
-        const allowedScopes = resolveReadableMemoryScopes(grant.agent, grant.channelId, "owner");
+        const localDeviceId = ws.getOrCreateLocalDeviceId();
+        const allowedScopes = resolveReadableMemoryScopes(grant.agent, grant.channelId, "owner", localDeviceId);
         if (grant.agent.memoryMode === "private_only") {
           allowedScopes.delete("global");
         }

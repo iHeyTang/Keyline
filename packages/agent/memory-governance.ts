@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { AgentStore } from "./store.ts";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
+import { isCurrentDeviceMemoryScope, isDeviceMemoryScope } from "./memory-scope.ts";
 import {
   appendWikiLinkToAgentsFile,
   ensureProjectWikiScaffold,
@@ -241,7 +242,11 @@ export function executeMemoryConsolidation(
   op: MemoryConsolidationOp,
   allowedScopes?: ReadonlySet<string>,
 ): { ok: true; updated: number; removed: number; summary: string } {
+  const localDeviceId = store.workspace.getOrCreateLocalDeviceId();
   const checkScope = (scope: string) => {
+    if (isDeviceMemoryScope(scope) && !isCurrentDeviceMemoryScope(scope, localDeviceId)) {
+      throw new Error("无权修改其他设备的本机记忆。");
+    }
     if (allowedScopes && !allowedScopes.has(scope)) {
       throw new Error(`无权修改记忆作用域：${scope}`);
     }

@@ -28,6 +28,7 @@ import { SkillSyncService } from "./skill-sync.ts";
 import { SkillStore } from "./skills.ts";
 import { WorkspaceStore } from "./workspace-store.ts";
 import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.ts";
+import { isCurrentDeviceMemoryScope, isDeviceMemoryScope } from "./memory-scope.ts";
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
@@ -5779,6 +5780,11 @@ export class AgentStore {
         deleteByIds("wakeup_waits", "agent_id", agentIds);
         deleteByIds("wakeup_waits", "target_agent_id", agentIds);
       }
+      if (hasTable("space_device_bindings")) {
+        this.db.prepare(
+          "DELETE FROM space_device_bindings WHERE space_key IN (SELECT space_key FROM task_projects WHERE org_id = ? AND space_key IS NOT NULL)",
+        ).run(cleanId);
+      }
       this.db.prepare("DELETE FROM task_projects WHERE org_id = ?").run(cleanId);
 
       // 6. Channels, sessions, quick actions refs, agents, organization
@@ -6786,9 +6792,15 @@ export class AgentStore {
       if (task) taskMap.set(taskId, this.withTaskResults(task, true));
     }
     const tasks = [...taskMap.values()];
+    const localDeviceId = conversationPage ? null : this.workspace.getOrCreateLocalDeviceId();
+    const visibleMemory = conversationPage
+      ? []
+      : this.listMemory().filter((m) => (
+          !isDeviceMemoryScope(m.scope) || isCurrentDeviceMemoryScope(m.scope, localDeviceId)
+        ));
     return {
       channelId: channel.id,
-      messages, runs, memory: conversationPage ? [] : this.listMemory(), hasEarlier: rows.length > pageSize,
+      messages, runs, memory: visibleMemory, hasEarlier: rows.length > pageSize,
       ...(tasks.length ? { tasks } : {}),
       ...(background?.schedules.length ? { schedules: background.schedules } : {}),
       ...(background?.hasEarlierTasks ? { hasEarlierTasks: true, nextTaskCursor: background.nextTaskCursor } : {}),
@@ -8468,6 +8480,7 @@ export class AgentStore {
           const sepIdx = entry.entityId.indexOf("::");
           if (sepIdx <= 0) return false;
           const scope = entry.entityId.slice(0, sepIdx);
+          if (isDeviceMemoryScope(scope)) return false;
           const key = entry.entityId.slice(sepIdx + 2);
           const existing = this.memory.list().find((m) => m.scope === scope && m.key.toLowerCase() === key.toLowerCase());
           if (!existing || existing.updatedAt > deletedAt) return false;

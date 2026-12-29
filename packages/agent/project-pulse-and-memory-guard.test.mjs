@@ -11,7 +11,10 @@ import {
   detectStaleWikiDrifts,
   formatStaleWikiDriftWarning,
 } from "./project-pulse.ts";
-import { evaluateMemoryWriteInProjectContext } from "./memory-write-guard.ts";
+import {
+  evaluateMemoryWriteForMachineLocalLeak,
+  evaluateMemoryWriteInProjectContext,
+} from "./memory-write-guard.ts";
 import { applyCliMemoryUpdatesFile } from "./unified-memory.ts";
 import { auditMemoryHealth } from "./memory-governance.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
@@ -304,4 +307,103 @@ test("memory write guard blocks project-specific facts in MCP and CLI file sync 
   assert.equal(audit.misplacedProjectEntries.length, 1);
   assert.equal(audit.misplacedProjectEntries[0]?.key, "old_billing_note");
   assert.equal(audit.misplacedProjectEntries[0]?.projectId, project.id);
+});
+
+test("WP2 machine-local leak guard blocks absolute paths, local binaries, and keychain entries in global scope while allowing device scope", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-machine-guard-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+
+  const { agent, channel } = setupFixture(store, dir);
+  const ctx = {
+    store,
+    callbacks: {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => ({}),
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+    },
+  };
+  // Grant WITHOUT a project context to prove machine-local leak guard triggers globally
+  const grant = {
+    runId: "run-mlg-1",
+    channelId: channel.id,
+    agentId: agent.id,
+    role: "leader",
+    agent,
+    cwd: dir,
+    taskDir: dir,
+    externalTrustScope: "owner",
+  };
+
+  // 1. macOS / Linux / Windows paths, binary paths, and keychain locations blocked in global
+  const blockedCases = [
+    { key: "mac_repo", value: "代码放在 /Users/alice/Documents/CodeRepo/Keyline 目录下" },
+    { key: "linux_home", value: "构建目录在 /home/dev/work/app" },
+    { key: "tilde_lib", value: "配置位于 ~/Library/Application Support/Keyline/config.json" },
+    { key: "win_repo", value: "Windows 仓库目录是 C:\\Users\\Alice\\Code\\Keyline" },
+    { key: "local_cli", value: "uxa 工具位于 /usr/local/bin/uxa" },
+    { key: "brew_cli", value: "Node 路径在 /opt/homebrew/bin/node" },
+    { key: "pem_path", value: "发版私钥保存在 ~/Documents/iHeyTang/_Keyline.pem" },
+    { key: "cjk_adjacent_path", value: "仓库代码在/Users/alice/CodeRepo/Keyline" },
+    { key: "notary_kc", value: 'Apple 公证凭据存于本机登录钥匙串（service="Mofli Bowong Notarization"、account="HXTY9H2826"）' },
+  ];
+
+  for (const tc of blockedCases) {
+    const direct = evaluateMemoryWriteForMachineLocalLeak({ scope: "global", key: tc.key, value: tc.value });
+    assert.equal(direct.blocked, true, `expected direct guard to block ${tc.key}`);
+    assert.equal(direct.redirectScope, "device");
+
+    const inv = normalizeCanonicalToolInvocation(grant, "memory_write", {
+      action: "save",
+      scope: "global",
+      key: tc.key,
+      value: tc.value,
+    });
+    const res = await handleWorkspaceMcpTool(ctx, grant, inv.handlerToolName, inv.handlerArgs);
+    assert.equal(res.saved, false, `expected MCP handler to block ${tc.key}`);
+    assert.equal(res.blocked, true);
+    assert.equal(res.redirectScope, "device");
+    assert.equal(res.suggestedParams.scope, "device");
+  }
+
+  // 2. Generic non-machine-local guidance must NOT be false-positived
+  const allowedCases = [
+    { key: "path_style", value: "写脚本时优先使用相对路径，避免硬编码用户目录" },
+    { key: "secret_policy", value: "敏感凭据禁止放聊天记录，统一通过安全钥匙串管理" },
+    { key: "reply_concise", value: "沟通先给结论再展开细节" },
+    { key: "public_cert_url", value: "Apple 根证书下载地址为 https://certs.apple.com/AppleWWDRCA.pem" },
+    { key: "public_key_url", value: "公钥文档链接：https://example.com/keys/public.key" },
+  ];
+  for (const tc of allowedCases) {
+    const direct = evaluateMemoryWriteForMachineLocalLeak({ scope: "global", key: tc.key, value: tc.value });
+    assert.equal(direct.blocked, false, `expected generic preference ${tc.key} to pass`);
+  }
+
+  // 3. Rewriting to scope="device" succeeds in one shot, is searchable via memory_search, and forgettable via scope="device"
+  const saveDev = normalizeCanonicalToolInvocation(grant, "memory_write", {
+    action: "save",
+    scope: "device",
+    key: "notary_kc",
+    value: 'Apple 公证凭据存于本机登录钥匙串（service="Mofli Bowong Notarization"、account="HXTY9H2826"）',
+  });
+  const savedRes = await handleWorkspaceMcpTool(ctx, grant, saveDev.handlerToolName, saveDev.handlerArgs);
+  assert.equal(savedRes.blocked, undefined);
+  assert.equal(savedRes.scope, `device:${store.workspace.getOrCreateLocalDeviceId()}`);
+  assert.equal(savedRes.key, "notary_kc");
+
+  const searchRes = await handleWorkspaceMcpTool(ctx, grant, "memory_search", { query: "notary_kc" });
+  assert.equal(searchRes.items.length, 1);
+  assert.equal(searchRes.items[0].scope, `device:${store.workspace.getOrCreateLocalDeviceId()}`);
+
+  const forgetDev = normalizeCanonicalToolInvocation(grant, "memory_write", {
+    action: "forget",
+    scope: "device",
+    key: "notary_kc",
+  });
+  const forgotRes = await handleWorkspaceMcpTool(ctx, grant, forgetDev.handlerToolName, forgetDev.handlerArgs);
+  assert.equal(forgotRes.forgotten, true);
+  assert.equal(forgotRes.scope, `device:${store.workspace.getOrCreateLocalDeviceId()}`);
 });

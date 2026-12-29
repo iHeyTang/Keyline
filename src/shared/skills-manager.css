@@ -261,6 +261,21 @@
   white-space: nowrap;
 }
 
+.skm-pill-ready {
+  color: var(--keyline-status-success, #16a34a);
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
+}
+
+.skm-pill-degraded {
+  color: var(--keyline-status-warning, #b45309);
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
+}
+
+.skm-pill-unavailable {
+  color: var(--keyline-text-secondary);
+  background: color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+}
+
 .skm-card {
   border: 0;
   border-radius: 12px;
@@ -318,12 +333,14 @@
 .skm-row-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-inline-size: 0;
 }
 
 .skm-row-title {
   min-inline-size: 0;
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
