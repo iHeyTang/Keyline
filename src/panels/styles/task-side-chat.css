@@ -247,6 +247,16 @@
   margin: 0;
 }
 
+.pp-sidechat-pane .pp-sidechat-async-docks-stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: min(400px, 44vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .pp-sidechat-pane .pp-async-cmd-drawer {
   max-height: min(320px, 34vh);
 }

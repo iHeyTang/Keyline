@@ -565,6 +565,7 @@
 .pp-async-cmd-drawer {
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
   min-width: 0;
   gap: 10px;
   padding: 10px 12px 11px;

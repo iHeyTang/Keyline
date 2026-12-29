@@ -1461,84 +1461,88 @@ function TaskSideChatTabPane({
         </div>
       )}
 
-      {activeAsyncSubagents.length > 0 && (
-        <div className="pp-sidechat-dock-wrap">
-          <ActiveAsyncSubagentDock
-            subagents={activeAsyncSubagents}
-            onCancelSubagent={async (jobId) => {
-              if (onCancelAsyncSubagent) {
-                await onCancelAsyncSubagent(jobId);
-              } else {
-                await invoke("agent_workspace_rpc", { method: "async_subagent_cancel", args: { jobId } });
-              }
-              if (boundChannelId) await loadSnapshot(boundChannelId, true);
-            }}
-            onFetchStatus={onFetchAsyncSubagentStatus
-              ?? ((jobId) => invoke<AsyncSubagentInspectSnapshot | null>("agent_workspace_rpc", {
-                method: "async_subagent_status",
-                args: { jobId },
-              }))}
-          />
-        </div>
-      )}
+      {(activeAsyncSubagents.length > 0 || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) && (
+        <div className="pp-sidechat-async-docks-stack">
+          {activeAsyncSubagents.length > 0 && (
+            <div className="pp-sidechat-dock-wrap">
+              <ActiveAsyncSubagentDock
+                subagents={activeAsyncSubagents}
+                onCancelSubagent={async (jobId) => {
+                  if (onCancelAsyncSubagent) {
+                    await onCancelAsyncSubagent(jobId);
+                  } else {
+                    await invoke("agent_workspace_rpc", { method: "async_subagent_cancel", args: { jobId } });
+                  }
+                  if (boundChannelId) await loadSnapshot(boundChannelId, true);
+                }}
+                onFetchStatus={onFetchAsyncSubagentStatus
+                  ?? ((jobId) => invoke<AsyncSubagentInspectSnapshot | null>("agent_workspace_rpc", {
+                    method: "async_subagent_status",
+                    args: { jobId },
+                  }))}
+              />
+            </div>
+          )}
 
-      {activeAsyncCommands.length > 0 && (
-        <div className="pp-sidechat-dock-wrap">
-          <ActiveAsyncCommandDock
-            commands={activeAsyncCommands}
-            partnerName={selectedAgent?.name}
-            onCancelCommand={async (jobId) => {
-              if (onCancelAsyncCommand) {
-                await onCancelAsyncCommand(jobId);
-              } else {
-                await invoke("agent_workspace_rpc", { method: "async_command_cancel", args: { jobId } });
-              }
-              if (boundChannelId) await loadSnapshot(boundChannelId, true);
-            }}
-            onFetchStatus={onFetchAsyncCommandStatus
-              ?? ((jobId) => invoke<AsyncCommandInspectSnapshot | null>("agent_workspace_rpc", {
-                method: "async_command_status",
-                args: { jobId, tailChars: 4_000 },
-              }))}
-          />
-        </div>
-      )}
+          {activeAsyncCommands.length > 0 && (
+            <div className="pp-sidechat-dock-wrap">
+              <ActiveAsyncCommandDock
+                commands={activeAsyncCommands}
+                partnerName={selectedAgent?.name}
+                onCancelCommand={async (jobId) => {
+                  if (onCancelAsyncCommand) {
+                    await onCancelAsyncCommand(jobId);
+                  } else {
+                    await invoke("agent_workspace_rpc", { method: "async_command_cancel", args: { jobId } });
+                  }
+                  if (boundChannelId) await loadSnapshot(boundChannelId, true);
+                }}
+                onFetchStatus={onFetchAsyncCommandStatus
+                  ?? ((jobId) => invoke<AsyncCommandInspectSnapshot | null>("agent_workspace_rpc", {
+                    method: "async_command_status",
+                    args: { jobId, tailChars: 4_000 },
+                  }))}
+              />
+            </div>
+          )}
 
-      {activeWakeupWatches.length > 0 && (
-        <div className="pp-sidechat-dock-wrap">
-          <ActiveWakeupWatchDock
-            watches={activeWakeupWatches}
-            partnerName={selectedAgent?.name}
-            onCancelWatch={async (watchId, triggerId) => {
-              if (onCancelWakeupWatch) {
-                await onCancelWakeupWatch(watchId, triggerId);
-              } else {
-                await invoke("agent_workspace_rpc", {
-                  method: "wakeup_watch_cancel",
-                  args: { watchId, ...(triggerId ? { triggerId } : {}) },
-                });
-              }
-              if (boundChannelId) await loadSnapshot(boundChannelId, true);
-            }}
-            onCheckWatchNow={async (watchId, triggerId) => {
-              const res = onCheckWakeupWatchNow
-                ? await onCheckWakeupWatchNow(watchId, triggerId)
-                : await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
-                    method: "wakeup_watch_check_now",
-                    args: { watchId, ...(triggerId ? { triggerId } : {}) },
-                  });
-              if (boundChannelId) await loadSnapshot(boundChannelId, true);
-              return res;
-            }}
-            onTriggerWatchNow={async (watchId) => {
-              if (onTriggerWakeupWatchNow) {
-                await onTriggerWakeupWatchNow(watchId);
-              } else {
-                await invoke("agent_workspace_rpc", { method: "wakeup_watch_trigger_now", args: { watchId } });
-              }
-              if (boundChannelId) await loadSnapshot(boundChannelId, true);
-            }}
-          />
+          {activeWakeupWatches.length > 0 && (
+            <div className="pp-sidechat-dock-wrap">
+              <ActiveWakeupWatchDock
+                watches={activeWakeupWatches}
+                partnerName={selectedAgent?.name}
+                onCancelWatch={async (watchId, triggerId) => {
+                  if (onCancelWakeupWatch) {
+                    await onCancelWakeupWatch(watchId, triggerId);
+                  } else {
+                    await invoke("agent_workspace_rpc", {
+                      method: "wakeup_watch_cancel",
+                      args: { watchId, ...(triggerId ? { triggerId } : {}) },
+                    });
+                  }
+                  if (boundChannelId) await loadSnapshot(boundChannelId, true);
+                }}
+                onCheckWatchNow={async (watchId, triggerId) => {
+                  const res = onCheckWakeupWatchNow
+                    ? await onCheckWakeupWatchNow(watchId, triggerId)
+                    : await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
+                        method: "wakeup_watch_check_now",
+                        args: { watchId, ...(triggerId ? { triggerId } : {}) },
+                      });
+                  if (boundChannelId) await loadSnapshot(boundChannelId, true);
+                  return res;
+                }}
+                onTriggerWatchNow={async (watchId) => {
+                  if (onTriggerWakeupWatchNow) {
+                    await onTriggerWakeupWatchNow(watchId);
+                  } else {
+                    await invoke("agent_workspace_rpc", { method: "wakeup_watch_trigger_now", args: { watchId } });
+                  }
+                  if (boundChannelId) await loadSnapshot(boundChannelId, true);
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 

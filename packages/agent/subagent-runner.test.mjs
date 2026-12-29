@@ -1451,15 +1451,42 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       createIfMissing: true,
     });
 
+    // Case 3b: Async subagent that already failed before parent run finished must NOT become SQL 'completed'
+    const earlyFailedAsyncPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "提前失败异步子代理",
+      readOnly: true,
+      status: "failed",
+      startedAt: Date.now() - 55_000,
+      finishedAt: Date.now() - 40_000,
+      durationMs: 15_000,
+      error: "命令执行超时",
+      steps: [],
+      jobId: "sub_early_fail",
+      asyncMode: "async",
+    });
+    store1.updateSubagentProgress(run.id, "tc-early-failed-async", "run_engine_subagent", "Codex · 提前失败", earlyFailedAsyncPayload, {
+      status: "running",
+      createIfMissing: true,
+    });
+
     store1.finish(run.id, "completed");
 
-    // Verify finish() preserved spaced JSON async dispatch row as 'completed' rather than failing it.
+    // Verify finish() preserved spaced JSON async dispatch row as 'completed' AND kept early-failed async as 'failed'.
     const spacedAfterFinish = store1.db
       .prepare("SELECT status FROM tool_executions WHERE run_id = ? AND id = ?")
       .get(run.id, "tc-zombie-spaced");
     assert.equal(spacedAfterFinish.status, "completed", "finish() must recognize spaced JSON asyncMode payloads");
+    const earlyFailAfterFinish = store1.db
+      .prepare("SELECT status, error FROM tool_executions WHERE run_id = ? AND id = ?")
+      .get(run.id, "tc-early-failed-async");
+    assert.equal(earlyFailAfterFinish.status, "failed", "finish('completed') must preserve already-failed async subagent status");
+    assert.equal(earlyFailAfterFinish.error, "命令执行超时");
 
-    // Case 4: SQL status still 'running' after a partial crash, while structured payload already reached 'completed'
+    // Case 4: SQL status still 'running' after a partial crash, while structured payload already reached 'completed' (with stale placeholder error inside payload)
     const completedPayload = JSON.stringify({
       __keylineSubagent: 1,
       executionPath: "external_adapter",
@@ -1471,6 +1498,7 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       startedAt: Date.now() - 45_000,
       finishedAt: Date.now() - 5_000,
       durationMs: 40_000,
+      error: "执行结果未知。",
       output: "审核通过，无风险。",
       steps: [
         { id: "s1", kind: "tool", name: "shell", label: "git diff", status: "completed", startedAt: Date.now() - 40_000, finishedAt: Date.now() - 10_000 },
@@ -1513,6 +1541,33 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
     ).run(run.id, "tc-failed-lag", "run_engine_subagent", "Codex · 失败滞后", cancelledPayload);
 
+    // Case 5d: SQL failed + payload failed where BOTH still hold legacy '执行结果未知。'
+    const bothFailedUnknownPayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "双侧旧占位错误",
+      readOnly: true,
+      status: "failed",
+      startedAt: Date.now() - 42_000,
+      finishedAt: Date.now() - 12_000,
+      durationMs: 30_000,
+      error: "执行结果未知。",
+      steps: [],
+      jobId: "sub_both_unknown",
+      asyncMode: "async",
+    });
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output) VALUES (?, ?, ?, ?, 'failed', '执行结果未知。', '{}', ?)",
+    ).run(run.id, "tc-both-failed-unknown", "run_engine_subagent", "Codex · 双侧旧占位", bothFailedUnknownPayload);
+
+    // Case 5e: Unicode-escaped "running" inside JSON payload ("r\u0075nning")
+    const escapedRunningPayload = runningPayload("sub_z5e").replace('"status":"running"', '"status":"r\\u0075nning"');
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'completed', '{}', ?)",
+    ).run(run.id, "tc-unicode-escaped-running", "run_engine_subagent", "Codex · 转义状态", escapedRunningPayload);
+
     // Case 6: Already-completed subagent whose output text happens to contain the word "running" must remain untouched
     const completedMentioningRunning = JSON.stringify({
       __keylineSubagent: 1,
@@ -1534,12 +1589,33 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'completed', '{}', ?)",
     ).run(run.id, "tc-benign-completed", "run_engine_subagent", "Codex · 正常完成", completedMentioningRunning);
 
+    // Case 7: Parent run ITSELF was still 'running' at crash time, with one completed subagent and one running subagent
+    const crashedRun = store1.begin({
+      requestId: "req-crashed-parent",
+      channelId,
+      agentId: agent.id,
+      text: "crashed parent run",
+    }, "crashed parent run");
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(crashedRun.id, "tc-crash-completed-sub", "run_engine_subagent", "Codex · 崩溃前已完成", completedPayload);
+    store1.db.prepare(
+      "INSERT INTO tool_executions (run_id, id, name, label, status, input, output) VALUES (?, ?, ?, ?, 'running', '{}', ?)",
+    ).run(crashedRun.id, "tc-crash-running-sub", "run_engine_subagent", "Codex · 崩溃时运行中", runningPayload("sub_crash_run"));
+
     store1.close();
 
     // Simulate daemon restart: opening a fresh AgentStore must heal orphan rows and preserve completed ones.
     const store2 = new AgentStore(dataDir);
     try {
-      for (const toolId of ["tc-zombie-running", "tc-zombie-payload", "tc-zombie-spaced", "tc-legacy-unknown-sql-err", "tc-legacy-unknown-err"]) {
+      for (const toolId of [
+        "tc-zombie-running",
+        "tc-zombie-payload",
+        "tc-zombie-spaced",
+        "tc-legacy-unknown-sql-err",
+        "tc-legacy-unknown-err",
+        "tc-unicode-escaped-running",
+      ]) {
         const row = store2.db
           .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
           .get(run.id, toolId);
@@ -1555,6 +1631,13 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
         assert.ok(typeof parsed.finishedAt === "number" && parsed.finishedAt > 0);
       }
 
+      const bothFailedRow = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(run.id, "tc-both-failed-unknown");
+      assert.equal(bothFailedRow.status, "failed");
+      assert.match(String(bothFailedRow.error ?? ""), /重启|中断/, "failed+failed placeholder SQL error must be cleaned");
+      assert.match(String(JSON.parse(String(bothFailedRow.output)).error ?? ""), /重启|中断/, "failed+failed placeholder payload error must be cleaned");
+
       const failedLagRow = store2.db
         .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
         .get(run.id, "tc-failed-lag");
@@ -1569,6 +1652,7 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       assert.equal(completedLagRow.error, null);
       const parsedCompletedLag = JSON.parse(String(completedLagRow.output));
       assert.equal(parsedCompletedLag.status, "completed");
+      assert.equal(parsedCompletedLag.error, undefined, "completed payload must strip stale placeholder error");
       assert.equal(parsedCompletedLag.output, "审核通过，无风险。");
 
       const benignRow = store2.db
@@ -1577,6 +1661,21 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
       assert.equal(benignRow.status, "completed", "completed subagent mentioning 'running' in output must stay untouched");
       assert.equal(benignRow.error, null);
       assert.equal(JSON.parse(String(benignRow.output)).status, "completed");
+
+      // Crashed parent run recovery must preserve already-completed subagent and properly mark running subagent interrupted.
+      const crashCompletedSub = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(crashedRun.id, "tc-crash-completed-sub");
+      assert.equal(crashCompletedSub.status, "completed", "completed subagent on crashed parent run must not be clobbered to failed");
+      assert.equal(crashCompletedSub.error, null);
+      assert.equal(JSON.parse(String(crashCompletedSub.output)).error, undefined);
+
+      const crashRunningSub = store2.db
+        .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+        .get(crashedRun.id, "tc-crash-running-sub");
+      assert.equal(crashRunningSub.status, "failed");
+      assert.match(String(crashRunningSub.error ?? ""), /重启|中断/);
+      assert.match(String(JSON.parse(String(crashRunningSub.output)).error ?? ""), /重启|中断/);
     } finally {
       store2.close();
     }

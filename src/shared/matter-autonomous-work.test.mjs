@@ -1421,9 +1421,11 @@ test("buildAsyncSubagentDockSummary formats single and multi-subagent outer dock
 test("async dock drawer enforces bounded vertical scrolling so multiple expanded subagents never collapse message panes", () => {
   const workbenchCss = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
   const sideChatCss = readFileSync(new URL("../panels/styles/task-side-chat.css", import.meta.url), "utf8");
+  const sideChatTsx = readFileSync(new URL("../panels/TaskSideChatExtension.tsx", import.meta.url), "utf8");
 
   const drawerMatch = workbenchCss.match(/\.pp-async-cmd-drawer\s*\{([^}]*)\}/);
   assert.ok(drawerMatch, ".pp-async-cmd-drawer rule must exist");
+  assert.match(drawerMatch[1], /box-sizing:\s*border-box\b/);
   assert.match(drawerMatch[1], /max-height:\s*min\(360px,\s*38vh\)/);
   assert.match(drawerMatch[1], /overflow-y:\s*auto\b/);
   assert.match(drawerMatch[1], /overscroll-behavior:\s*contain\b/);
@@ -1435,6 +1437,12 @@ test("async dock drawer enforces bounded vertical scrolling so multiple expanded
   const barMatch = workbenchCss.match(/\.pp-async-cmd-bar\s*\{([^}]*)\}/);
   assert.ok(barMatch, ".pp-async-cmd-bar rule must exist");
   assert.match(barMatch[1], /flex:\s*none\b/);
+
+  const sideChatStackMatch = sideChatCss.match(/\.pp-sidechat-pane\s+\.pp-sidechat-async-docks-stack\s*\{([^}]*)\}/);
+  assert.ok(sideChatStackMatch, "side chat must cap combined height of simultaneous async docks");
+  assert.match(sideChatStackMatch[1], /max-height:\s*min\(400px,\s*44vh\)/);
+  assert.match(sideChatStackMatch[1], /overflow-y:\s*auto\b/);
+  assert.match(sideChatTsx, /className="pp-sidechat-async-docks-stack"/);
 
   const sideChatDrawerMatch = sideChatCss.match(/\.pp-sidechat-pane\s+\.pp-async-cmd-drawer\s*\{([^}]*)\}/);
   assert.ok(sideChatDrawerMatch, "side chat must apply a tighter vertical cap to .pp-async-cmd-drawer");
