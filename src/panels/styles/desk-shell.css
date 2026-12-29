@@ -60,6 +60,7 @@
   --pp-row-selected-border: transparent;
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
   --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 70%, transparent);
+  --pp-nav-primary-ink: color-mix(in srgb, var(--keyline-text-primary) 88%, transparent);
   --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 65%, transparent);
 
   /* Restrained monochrome primary button & badge */
@@ -112,6 +113,7 @@
     --pp-row-selected: rgb(255 255 255 / 6.5%);
     --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
     --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
+    --pp-nav-primary-ink: color-mix(in srgb, var(--keyline-text-primary) 88%, transparent);
     --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
     --pp-primary-bg: #f1f2f5;
     --pp-primary-hover: #ffffff;
@@ -150,6 +152,7 @@
   --pp-row-selected: rgb(255 255 255 / 6.5%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
   --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
+  --pp-nav-primary-ink: color-mix(in srgb, var(--keyline-text-primary) 88%, transparent);
   --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
   --pp-primary-bg: #f1f2f5;
   --pp-primary-hover: #ffffff;
@@ -2206,6 +2209,36 @@
 
 .pp-nav-item[aria-current="page"] svg {
   color: var(--keyline-text-primary);
+  opacity: 1;
+}
+
+.pp-sidebar-nav-primary .pp-nav-item {
+  height: 32px;
+  color: var(--pp-nav-primary-ink, color-mix(in srgb, var(--keyline-text-primary) 88%, transparent));
+  font-size: 14px;
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-sidebar-nav-primary .pp-nav-item svg {
+  width: 15px;
+  height: 15px;
+  opacity: 0.86;
+}
+
+.pp-sidebar-nav-primary .pp-nav-item:hover {
+  color: var(--keyline-text-primary);
+}
+
+.pp-sidebar-nav-primary .pp-nav-item:hover svg {
+  opacity: 0.96;
+}
+
+.pp-sidebar-nav-primary .pp-nav-item[aria-current="page"] {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-sidebar-nav-primary .pp-nav-item[aria-current="page"] svg {
   opacity: 1;
 }
 
