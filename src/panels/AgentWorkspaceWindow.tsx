@@ -129,7 +129,7 @@ import {
   type InlineToolSidebarRequest,
 } from "./AgentSnippetCard";
 import { BrowserLinkMenu } from "./BrowserLinkMenu";
-import { agentInternalLink } from "./agent-links";
+import { agentInternalLink, type WikiLinkHighlightDiff } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
   SettingsView, TasksView,
@@ -4287,6 +4287,7 @@ export function AgentWorkspaceWindow({
               matterId: activeMountedMatterId,
               projectId: internal.projectId,
               relativePath: internal.relativePath,
+              ...(internal.highlightDiff ? { highlightDiff: internal.highlightDiff } : {}),
               nonce: Date.now(),
             });
             navigate({ type: "sidebar", matterId: activeMountedMatterId, patch: { open: true, extensionId: "wiki" } });
@@ -4298,6 +4299,7 @@ export function AgentWorkspaceWindow({
           setWikiRevealRequest({
             projectId: internal.projectId,
             relativePath: internal.relativePath,
+            ...(internal.highlightDiff ? { highlightDiff: internal.highlightDiff } : {}),
             nonce: Date.now(),
           });
           setProjectShortcutsActive(false);
@@ -4308,6 +4310,7 @@ export function AgentWorkspaceWindow({
         openProjectNavRef.current(internal.projectId, {
           openWiki: true,
           wikiPath: internal.relativePath,
+          ...(internal.highlightDiff ? { wikiHighlightDiff: internal.highlightDiff } : {}),
         });
         return;
       }
@@ -4318,7 +4321,14 @@ export function AgentWorkspaceWindow({
 
   const openProjectNavRef = useRef<(
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: {
+      openWiki?: boolean;
+      openShortcuts?: boolean;
+      openSkills?: boolean;
+      wikiPath?: string;
+      wikiRootKey?: string;
+      wikiHighlightDiff?: WikiLinkHighlightDiff;
+    },
   ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
@@ -7158,7 +7168,14 @@ export function AgentWorkspaceWindow({
 
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: {
+      openWiki?: boolean;
+      openShortcuts?: boolean;
+      openSkills?: boolean;
+      wikiPath?: string;
+      wikiRootKey?: string;
+      wikiHighlightDiff?: WikiLinkHighlightDiff;
+    },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
@@ -7170,6 +7187,7 @@ export function AgentWorkspaceWindow({
         projectId,
         rootKey: opts.wikiRootKey ?? "wiki",
         relativePath: opts.wikiPath,
+        ...(opts.wikiHighlightDiff ? { highlightDiff: opts.wikiHighlightDiff } : {}),
         nonce: Date.now(),
       });
     }

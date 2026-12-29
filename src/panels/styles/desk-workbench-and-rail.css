@@ -10722,6 +10722,28 @@
   border-radius: 4px;
 }
 
+.pp-inline-wiki-stat-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.pp-inline-wiki-stat-btn:hover:not(:disabled) {
+  background: var(--pp-surface-subtle);
+}
+
+.pp-inline-wiki-stat-btn:disabled {
+  cursor: default;
+}
+
+.pp-inline-wiki-stat-btn:focus-visible {
+  background-color: var(--keyline-state-focus);
+}
+
 .pp-inline-wiki-ver {
   font-family: var(--keyline-font-mono);
   font-size: 10.5px;
