@@ -1266,6 +1266,8 @@ export const TasksView = memo(function TasksView({
         writeExpandedSpaceMap(next);
         return next;
       });
+    } else if (useUnifiedSidebar && m) {
+      setUnassignedGroupOpen((prev) => (prev === false ? true : prev));
     }
   }, [effectiveMatterId, mattersById, useUnifiedSidebar, projectsById, archivedProjectIds]);
 
@@ -1685,33 +1687,6 @@ export const TasksView = memo(function TasksView({
     [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, sourceFilter, locale],
   );
 
-  const openSpaceCapabilityStage = useCallback((project: TaskProject, kind: "wiki" | "shortcuts" | "skills") => {
-    setSelectedExternalItemId(null);
-    setCurrentProjectFilter(project.id);
-    setExpandedSpaceOverrides((prev) => {
-      if (prev[project.id] === true) return prev;
-      const next = { ...prev, [project.id]: true };
-      writeExpandedSpaceMap(next);
-      return next;
-    });
-    if (kind === "wiki") {
-      setShortcutsActive(false);
-      setSpaceSkillsActive(false);
-      setInPlaceWikiProjectId(project.id);
-      setWikiActive(true);
-    } else if (kind === "shortcuts") {
-      setWikiActive(false);
-      setSpaceSkillsActive(false);
-      setInPlaceWikiProjectId(null);
-      setShortcutsActive(true);
-    } else {
-      setWikiActive(false);
-      setShortcutsActive(false);
-      setInPlaceWikiProjectId(null);
-      setSpaceSkillsActive(true);
-    }
-  }, [setCurrentProjectFilter, setShortcutsActive, setSpaceSkillsActive, setWikiActive]);
-
   const renderUnifiedExternalPendingItem = (item: InboxItem) => {
     const isSelected = activeStage.kind === "external" && activeStage.item.id === item.id;
     const source = resolveInboxItemSource(item, {
@@ -1775,7 +1750,8 @@ export const TasksView = memo(function TasksView({
       (activeStage.kind === "wiki" || activeStage.kind === "shortcuts" || activeStage.kind === "skills")
       && activeStage.project.id === proj.id
     );
-    const isExpanded = resolveUnifiedSpaceExpanded({
+    const hasExpandableChildren = archived || totalMatches > 0;
+    const isExpanded = hasExpandableChildren && resolveUnifiedSpaceExpanded({
       projectId: proj.id,
       overrideMap: expandedSpaceOverrides,
       isSearching,
@@ -1791,8 +1767,6 @@ export const TasksView = memo(function TasksView({
     const linkedCount = proj.contextScopeMode === "linked"
       ? (proj.linkedProjectIds?.length ?? 0) + (proj.linkedChannelIds?.length ?? 0)
       : 0;
-    const spacePlaybooks = filterPlaybooksForProject(playbooks, proj.id);
-    const spaceSkillCount = spaceSkillCountByProject?.[proj.id] ?? 0;
 
     const isTaskDropHovered = !archived && taskDropHoverProjectId === proj.id;
     const isTaskDropTarget = isTaskDropHovered
@@ -1812,16 +1786,13 @@ export const TasksView = memo(function TasksView({
       ? bucket.closed.length > 0
       : Boolean(spaceClosedOpen[proj.id]);
 
-    const wikiRowActive = activeStage.kind === "wiki" && activeStage.project.id === proj.id;
-    const shortcutsRowActive = activeStage.kind === "shortcuts" && activeStage.project.id === proj.id;
-    const skillsRowActive = activeStage.kind === "skills" && activeStage.project.id === proj.id;
-
     return (
       <div
         key={proj.id}
         className="pp-unified-space-node"
         data-expanded={isExpanded || undefined}
         data-archived={archived || undefined}
+        data-empty={!hasExpandableChildren || undefined}
         data-active-branch={(containsSelectedMatter || isSelectedSpaceStage) || undefined}
       >
         <div
@@ -1833,18 +1804,23 @@ export const TasksView = memo(function TasksView({
           <button
             type="button"
             className="pp-unified-space-trigger"
-            aria-expanded={isExpanded}
+            data-empty={!hasExpandableChildren || undefined}
+            aria-expanded={hasExpandableChildren ? isExpanded : undefined}
             title={[
               archived ? tr("已归档", "Archived") : "",
               proj.name,
               statusSummary,
               linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
             ].filter(Boolean).join(" · ")}
-            onClick={() => toggleUnifiedSpaceExpanded(proj.id, isExpanded)}
+            onClick={() => {
+              if (!hasExpandableChildren) return;
+              toggleUnifiedSpaceExpanded(proj.id, isExpanded);
+            }}
           >
             <svg
               className="pp-unified-space-chevron"
               data-expanded={isExpanded || undefined}
+              data-empty={!hasExpandableChildren || undefined}
               width="10"
               height="10"
               viewBox="0 0 12 12"
@@ -1934,7 +1910,7 @@ export const TasksView = memo(function TasksView({
               </div>
             )}
 
-            {visibleActive.length > 0 ? (
+            {visibleActive.length > 0 && (
               <div className="pp-unified-task-list">
                 {visibleActive.map(renderUnifiedMatterItem)}
                 {hiddenCount > 0 && (
@@ -1955,55 +1931,6 @@ export const TasksView = memo(function TasksView({
                     {tr("收起多余任务", "Show fewer")}
                   </button>
                 )}
-              </div>
-            ) : !isSearching && (
-              <div className="pp-unified-space-empty">
-                <span>{tr("暂无进行中任务", "No active tasks")}</span>
-                {!archived && (
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    onClick={() => onCreateTask(activeFilterAgent?.id, proj.id)}
-                  >
-                    {tr("+ 新建", "+ New")}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {!archived && (
-              <div className="pp-unified-space-caps" role="group" aria-label={tr("{name} 空间能力", "{name} Space Capabilities", { name: proj.name })}>
-                <button
-                  type="button"
-                  className="pp-unified-cap-pill"
-                  data-active={wikiRowActive || undefined}
-                  aria-current={wikiRowActive ? "page" : undefined}
-                  onClick={() => openSpaceCapabilityStage(proj, "wiki")}
-                >
-                  {tr("资料库", "Wiki")}
-                </button>
-                {spacePlaybooks.length > 0 && (
-                  <button
-                    type="button"
-                    className="pp-unified-cap-pill"
-                    data-active={shortcutsRowActive || undefined}
-                    aria-current={shortcutsRowActive ? "page" : undefined}
-                    onClick={() => openSpaceCapabilityStage(proj, "shortcuts")}
-                  >
-                    {tr("指令", "Actions")}
-                    <span className="pp-unified-cap-count">{spacePlaybooks.length}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="pp-unified-cap-pill"
-                  data-active={skillsRowActive || undefined}
-                  aria-current={skillsRowActive ? "page" : undefined}
-                  onClick={() => openSpaceCapabilityStage(proj, "skills")}
-                >
-                  {tr("技能", "Skills")}
-                  {spaceSkillCount > 0 && <span className="pp-unified-cap-count">{spaceSkillCount}</span>}
-                </button>
               </div>
             )}
 
@@ -2161,18 +2088,22 @@ export const TasksView = memo(function TasksView({
               </button>
             </div>
           ) : (() => {
-            const hasSpaces = activeProjects.length > 0 || archivedProjects.length > 0;
             const unassignedBucket = unifiedPartitions.unassigned;
             const unassignedTotal = unassignedBucket.active.length + unassignedBucket.waiting.length + unassignedBucket.closed.length;
             const isSearching = Boolean(normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all");
+            const unassignedContainsSelected = Boolean(
+              effectiveMatterId && (
+                unassignedBucket.active.some((m) => m.task.id === effectiveMatterId)
+                || unassignedBucket.waiting.some((m) => m.task.id === effectiveMatterId)
+                || unassignedBucket.closed.some((m) => m.task.id === effectiveMatterId)
+              ),
+            );
             const unassignedExpanded = isSearching
               ? unassignedTotal > 0
-              : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || Boolean(
-                effectiveMatterId && (
-                  unassignedBucket.waiting.some((m) => m.task.id === effectiveMatterId)
-                  || unassignedBucket.closed.some((m) => m.task.id === effectiveMatterId)
-                ),
-              )));
+              : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || unassignedContainsSelected));
+            const unassignedDotStatus = unassignedBucket.active.length > 0
+              ? resolveMatterSidebarStatus(unassignedBucket.active[0]).statusTone
+              : "idle";
             const showAllUnassigned = isSearching || Boolean(expandedAllSpaceTasks["__unassigned__"]);
             const { visible: visibleUnassigned, hiddenCount: hiddenUnassigned } = sliceVisibleSpaceMatters(
               unassignedBucket.active,
@@ -2187,105 +2118,6 @@ export const TasksView = memo(function TasksView({
                 {scopedExternalPending.length > 0 && (
                   <div className="pp-unified-pending-group">
                     {scopedExternalPending.map(renderUnifiedExternalPendingItem)}
-                  </div>
-                )}
-
-                {(!hasSpaces || unassignedTotal > 0) && (
-                  <div className="pp-unified-unassigned-section">
-                    {hasSpaces && (
-                      <button
-                        type="button"
-                        className="pp-unified-section-toggle"
-                        aria-expanded={unassignedExpanded}
-                        onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
-                      >
-                        <svg className="pp-unified-space-chevron" data-expanded={unassignedExpanded || undefined} width="9.5" height="9.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                        </svg>
-                        <span>{tr("未分类", "Unassigned")}</span>
-                        {unassignedBucket.active.length > 0 && (
-                          <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
-                        )}
-                      </button>
-                    )}
-
-                    {(!hasSpaces || unassignedExpanded) && (
-                      <div className="pp-unified-task-list">
-                        {visibleUnassigned.map(renderUnifiedMatterItem)}
-                        {hiddenUnassigned > 0 && (
-                          <button
-                            type="button"
-                            className="pp-unified-more-btn"
-                            onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: true }))}
-                          >
-                            {tr("展开其余 {count} 条", "Show {count} more", { count: hiddenUnassigned })}
-                          </button>
-                        )}
-                        {!isSearching && showAllUnassigned && unassignedBucket.active.length > 5 && (
-                          <button
-                            type="button"
-                            className="pp-unified-more-btn"
-                            onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: false }))}
-                          >
-                            {tr("收起多余任务", "Show fewer")}
-                          </button>
-                        )}
-                        {!hasSpaces && unassignedTotal === 0 && scopedExternalPending.length === 0 && (
-                          <div className="pp-task-rail-empty">
-                            <span>{tr("还没有任务", "No tasks yet")}</span>
-                            <button
-                              type="button"
-                              className="pp-text-link"
-                              onClick={() => onCreateTask(activeFilterAgent?.id, undefined)}
-                            >
-                              {tr("+ 新建任务", "+ New Task")}
-                            </button>
-                          </div>
-                        )}
-                        {unassignedBucket.waiting.length > 0 && (
-                          <div className="pp-unified-folded-group">
-                            <button
-                              type="button"
-                              className="pp-unified-folded-toggle"
-                              aria-expanded={unassignedWaitingOpen}
-                              onClick={() => setSpaceWaitingOpen((prev) => ({ ...prev, __unassigned__: !unassignedWaitingOpen }))}
-                            >
-                              <svg className="pp-unified-space-chevron" data-expanded={unassignedWaitingOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                              </svg>
-                              <span>{tr("已搁置", "Shelved")}</span>
-                              <span className="pp-unified-folded-count">{unassignedBucket.waiting.length}</span>
-                            </button>
-                            {unassignedWaitingOpen && (
-                              <div className="pp-unified-task-list">
-                                {unassignedBucket.waiting.map(renderUnifiedMatterItem)}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        {unassignedBucket.closed.length > 0 && (
-                          <div className="pp-unified-folded-group">
-                            <button
-                              type="button"
-                              className="pp-unified-folded-toggle"
-                              aria-expanded={unassignedClosedOpen}
-                              onClick={() => setSpaceClosedOpen((prev) => ({ ...prev, __unassigned__: !unassignedClosedOpen }))}
-                            >
-                              <svg className="pp-unified-space-chevron" data-expanded={unassignedClosedOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                              </svg>
-                              <span>{tr("已完成", "Completed")}</span>
-                              <span className="pp-unified-folded-count">{unassignedBucket.closed.length}</span>
-                            </button>
-                            {unassignedClosedOpen && (
-                              <div className="pp-unified-task-list">
-                                {unassignedBucket.closed.map(renderUnifiedMatterItem)}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -2307,25 +2139,159 @@ export const TasksView = memo(function TasksView({
                     )}
                   </div>
 
-                  {activeProjects.length === 0 ? (
-                    onCreateProject && (
-                      <>
-                        <button
-                          type="button"
-                          className="pp-sidebar-project-empty"
-                          onClick={onCreateProject}
-                        >
-                          <span aria-hidden="true">+</span>
-                          <span>{tr("新建空间", "New Space")}</span>
-                        </button>
+                  {activeProjects.length === 0 && onCreateProject && (
+                    <>
+                      <button
+                        type="button"
+                        className="pp-sidebar-project-empty"
+                        onClick={onCreateProject}
+                      >
+                        <span aria-hidden="true">+</span>
+                        <span>{tr("新建空间", "New Space")}</span>
+                      </button>
+                      {unassignedTotal === 0 && (
                         <p className="pp-sidebar-project-hint">
                           {tr("按业务或流程建干净空间 · 可选绑定文件夹 · 按需关联其他空间", "Clean context per project or workflow · Optional folder · Link peer spaces on demand")}
                         </p>
-                      </>
-                    )
-                  ) : (
+                      )}
+                    </>
+                  )}
+
+                  {(activeProjects.length > 0 || unassignedTotal > 0) && (
                     <div className="pp-unified-space-list">
                       {activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))}
+
+                      {unassignedTotal > 0 && (
+                        <div
+                          className="pp-unified-space-node"
+                          data-unassigned="true"
+                          data-expanded={unassignedExpanded || undefined}
+                          data-active-branch={unassignedContainsSelected || undefined}
+                        >
+                          <div className="pp-unified-space-head">
+                            <button
+                              type="button"
+                              className="pp-unified-space-trigger"
+                              aria-expanded={unassignedExpanded}
+                              onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
+                            >
+                              <svg
+                                className="pp-unified-space-chevron"
+                                data-expanded={unassignedExpanded || undefined}
+                                width="10"
+                                height="10"
+                                viewBox="0 0 12 12"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                              </svg>
+                              <span className="pp-project-nav-dot" data-status={unassignedDotStatus} aria-hidden="true" />
+                              <span className="pp-unified-space-name">{tr("未分类", "Unassigned")}</span>
+                              {unassignedBucket.active.length > 0 && (
+                                <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                              )}
+                            </button>
+
+                            <div className="pp-unified-space-actions">
+                              <Tooltip
+                                content={tr("新建未分类任务", "New unassigned task")}
+                                placement="down"
+                                renderAnchor={(props) => (
+                                  <button
+                                    {...props}
+                                    type="button"
+                                    className="pp-unified-space-act-btn"
+                                    aria-label={tr("新建未分类任务", "New unassigned task")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onCreateTask(activeFilterAgent?.id, undefined);
+                                    }}
+                                  >
+                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                                      <path d="M8 3.2v9.6M3.2 8h9.6" />
+                                    </svg>
+                                  </button>
+                                )}
+                              />
+                            </div>
+                          </div>
+
+                          {unassignedExpanded && (
+                            <div className="pp-unified-space-children">
+                              {visibleUnassigned.length > 0 && (
+                                <div className="pp-unified-task-list">
+                                  {visibleUnassigned.map(renderUnifiedMatterItem)}
+                                  {hiddenUnassigned > 0 && (
+                                    <button
+                                      type="button"
+                                      className="pp-unified-more-btn"
+                                      onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: true }))}
+                                    >
+                                      {tr("展开其余 {count} 条", "Show {count} more", { count: hiddenUnassigned })}
+                                    </button>
+                                  )}
+                                  {!isSearching && showAllUnassigned && unassignedBucket.active.length > 5 && (
+                                    <button
+                                      type="button"
+                                      className="pp-unified-more-btn"
+                                      onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: false }))}
+                                    >
+                                      {tr("收起多余任务", "Show fewer")}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {unassignedBucket.waiting.length > 0 && (
+                                <div className="pp-unified-folded-group">
+                                  <button
+                                    type="button"
+                                    className="pp-unified-folded-toggle"
+                                    aria-expanded={unassignedWaitingOpen}
+                                    onClick={() => setSpaceWaitingOpen((prev) => ({ ...prev, __unassigned__: !unassignedWaitingOpen }))}
+                                  >
+                                    <svg className="pp-unified-space-chevron" data-expanded={unassignedWaitingOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                      <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                                    </svg>
+                                    <span>{tr("已搁置", "Shelved")}</span>
+                                    <span className="pp-unified-folded-count">{unassignedBucket.waiting.length}</span>
+                                  </button>
+                                  {unassignedWaitingOpen && (
+                                    <div className="pp-unified-task-list">
+                                      {unassignedBucket.waiting.map(renderUnifiedMatterItem)}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {unassignedBucket.closed.length > 0 && (
+                                <div className="pp-unified-folded-group">
+                                  <button
+                                    type="button"
+                                    className="pp-unified-folded-toggle"
+                                    aria-expanded={unassignedClosedOpen}
+                                    onClick={() => setSpaceClosedOpen((prev) => ({ ...prev, __unassigned__: !unassignedClosedOpen }))}
+                                  >
+                                    <svg className="pp-unified-space-chevron" data-expanded={unassignedClosedOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                      <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                                    </svg>
+                                    <span>{tr("已完成", "Completed")}</span>
+                                    <span className="pp-unified-folded-count">{unassignedBucket.closed.length}</span>
+                                  </button>
+                                  {unassignedClosedOpen && (
+                                    <div className="pp-unified-task-list">
+                                      {unassignedBucket.closed.map(renderUnifiedMatterItem)}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
