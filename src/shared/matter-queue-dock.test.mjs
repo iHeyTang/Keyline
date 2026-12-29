@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { extractMatterQueueDockState } from "./matter-queue-dock.ts";
+import {
+  extractMatterQueueDockState,
+  resolveHasActiveMatterLeadTurn,
+} from "./matter-queue-dock.ts";
 
 function makeArtifact(id, name, mimeType = "image/png") {
   return {
@@ -565,4 +568,101 @@ test("ComposerQueueTray prevents flex-shrinking rows from overlapping adjacent q
   assert.ok(expandedBtnBlock, "expected expanded text button rule");
   assert.match(expandedBtnBlock[1], /\bdisplay:\s*block\s*;/);
   assert.match(expandedBtnBlock[1], /\bwidth:\s*100%\s*;/);
+});
+
+test("resolveHasActiveMatterLeadTurn recognizes running owner subtasks/reviews while ignoring peer subtasks", () => {
+  const ownerId = "agent:owner";
+  const peerId = "agent:peer";
+
+  // 1. Same-owner running relay subtask -> active lead turn even if xray flag omitted
+  assert.equal(
+    resolveHasActiveMatterLeadTurn({
+      rootTaskStatus: "completed",
+      ownerAgentId: ownerId,
+      timeline: [
+        {
+          id: "sub:1",
+          kind: "subtask_event",
+          subKind: "running",
+          taskId: "sub-1",
+          fromAgentId: ownerId,
+          at: 1_000,
+          title: "精雕重拓扑",
+          body: "",
+          metadata: { status: "running" },
+        },
+      ],
+    }),
+    true,
+  );
+
+  // 2. Same-owner running review resolved via runsByTask when fromAgentId missing -> active
+  assert.equal(
+    resolveHasActiveMatterLeadTurn({
+      rootTaskStatus: "completed",
+      ownerAgentId: ownerId,
+      timeline: [
+        {
+          id: "rev:1",
+          kind: "subtask_event",
+          subKind: "review_running",
+          taskId: "rev-1",
+          at: 2_000,
+          title: "独立复核",
+          body: "",
+        },
+      ],
+      runsByTask: {
+        "rev-1": {
+          runId: "r-rev-1",
+          agentId: ownerId,
+          status: "running",
+          startedAt: 2_000,
+        },
+      },
+    }),
+    true,
+  );
+
+  // 3. Peer-only running subtask while owner is idle -> false (keeps peer-working placeholder)
+  assert.equal(
+    resolveHasActiveMatterLeadTurn({
+      xrayHasActiveLeadTurn: false,
+      rootTaskStatus: "completed",
+      ownerAgentId: ownerId,
+      timeline: [
+        {
+          id: "sub:peer",
+          kind: "subtask_event",
+          subKind: "running",
+          taskId: "sub-peer",
+          fromAgentId: peerId,
+          at: 3_000,
+          title: "协作研发步骤",
+          body: "",
+          metadata: { status: "running" },
+        },
+      ],
+    }),
+    false,
+  );
+
+  // 4. Backend xrayHasActiveLeadTurn=true or running root/followup -> true
+  assert.equal(
+    resolveHasActiveMatterLeadTurn({
+      xrayHasActiveLeadTurn: true,
+      rootTaskStatus: "completed",
+      ownerAgentId: ownerId,
+      timeline: [],
+    }),
+    true,
+  );
+  assert.equal(
+    resolveHasActiveMatterLeadTurn({
+      rootTaskStatus: "running",
+      ownerAgentId: ownerId,
+      timeline: [],
+    }),
+    true,
+  );
 });

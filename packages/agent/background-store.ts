@@ -1113,12 +1113,15 @@ export class BackgroundStore {
   }
 
   hasActiveMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
-      WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
-        AND status = 'running'
-        AND assignee_agent_id = ?
-      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+    const cleanAgentId = agentId.trim();
+    if (!cleanAgentId) return false;
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks bt
+      LEFT JOIN runs r ON r.id = bt.run_id
+      WHERE (bt.id = ? OR bt.root_task_id = ?)
+        AND COALESCE(bt.task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND bt.status = 'running'
+        AND COALESCE(NULLIF(trim(bt.assignee_agent_id), ''), r.agent_id) = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, cleanAgentId));
   }
 
   /**
@@ -1155,11 +1158,24 @@ export class BackgroundStore {
     return rows.map((r) => resolve(r.wp));
   }
 
-  listRunningLeadTaskIds(rootTaskId: string): string[] {
-    const rows = this.db.prepare(`SELECT id FROM background_tasks
-      WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
-        AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
+  listRunningLeadTaskIds(rootTaskId: string, blockingAgentId?: string): string[] {
+    const cleanAgentId = blockingAgentId?.trim();
+    const rows = cleanAgentId
+      ? this.db.prepare(`SELECT bt.id FROM background_tasks bt
+          LEFT JOIN runs r ON r.id = bt.run_id
+          WHERE (bt.id = ? OR bt.root_task_id = ?)
+            AND bt.status = 'running'
+            AND (
+              COALESCE(bt.task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+              OR (
+                COALESCE(bt.task_kind, 'matter') IN ('subtask', 'review')
+                AND COALESCE(NULLIF(trim(bt.assignee_agent_id), ''), r.agent_id) = ?
+              )
+            )`).all(rootTaskId, rootTaskId, cleanAgentId) as { id: string }[]
+      : this.db.prepare(`SELECT id FROM background_tasks
+          WHERE (id = ? OR root_task_id = ?)
+            AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+            AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
     return rows.map((r) => r.id);
   }
 

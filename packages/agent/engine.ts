@@ -6478,10 +6478,11 @@ export class AgentEngine {
       case "matter_navigation": {
         const navigation = this.store.getMatterNavigation(validation(args.taskId, "事项标识", 64));
         const rootId = navigation.task.id;
-        const hasLocalLeadInFlight = this.hasAnyMatterLeadTurnInFlight(rootId);
         for (const item of navigation.timeline) {
           if (item.kind === "followup" && item.taskId && this.prioritizedFollowupIds.has(item.taskId)) {
-            if (item.metadata?.status === "queued" && hasLocalLeadInFlight) {
+            const queuedTask = this.store.background.findTask(item.taskId);
+            const blockingAgentId = this.resolveMatterBlockingAgentId(rootId, queuedTask);
+            if (item.metadata?.status === "queued" && this.hasAnyMatterLeadTurnInFlight(rootId, blockingAgentId)) {
               item.metadata = { ...item.metadata, switching: true };
             } else {
               this.prioritizedFollowupIds.delete(item.taskId);
@@ -7015,9 +7016,12 @@ export class AgentEngine {
         const task = this.store.background.task(followupId);
         const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
         if (task.status === "queued") {
-          this.prioritizedFollowupIds.add(task.id);
+          const blockingAgentId = this.resolveMatterBlockingAgentId(rootId, task);
+          if (task.taskKind === "followup") {
+            this.prioritizedFollowupIds.add(task.id);
+          }
           this.store.background.boostTaskPriority(task.id, rootId, Date.now());
-          this.interruptActiveMatterLeadTurns(rootId);
+          this.interruptActiveMatterLeadTurns(rootId, blockingAgentId);
           const linkedMail = this.store.workspace
             .listMail({ rootTaskId: rootId, limit: 200 })
             .find((mail) => mail.kind === "boss_instruction" && mail.metadata?.followupTaskId === task.id);
@@ -7039,7 +7043,7 @@ export class AgentEngine {
           });
           this.tickBackground();
           const afterPrioritize = this.store.background.findTask(task.id);
-          if (afterPrioritize?.status === "queued" && !this.hasAnyMatterLeadTurnInFlight(rootId)) {
+          if (afterPrioritize?.status === "queued" && !this.hasAnyMatterLeadTurnInFlight(rootId, blockingAgentId)) {
             this.prioritizedFollowupIds.delete(task.id);
           }
           this.publish(this.snapshot(undefined, task.channelId));
@@ -7073,6 +7077,10 @@ export class AgentEngine {
         const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
         const rootTask = this.store.background.task(rootId);
         const activeStreamRuns = this.findActiveMatterConversationRuns(rootId);
+        const allLiveBackgroundTaskIds = new Set<string>();
+        for (const run of this.backgroundRuns.values()) {
+          if (run.backgroundTaskId) allLiveBackgroundTaskIds.add(run.backgroundTaskId);
+        }
         const stoppedRunIds: string[] = [];
         const stoppedTaskIds = new Set<string>();
         let changed = false;
@@ -7084,7 +7092,7 @@ export class AgentEngine {
           changed = true;
         }
         for (const runningId of this.store.background.listRunningConversationTaskIds(rootId)) {
-          if (!stoppedTaskIds.has(runningId)) {
+          if (!stoppedTaskIds.has(runningId) && !allLiveBackgroundTaskIds.has(runningId)) {
             if (this.store.stopOrphanBackgroundTask(runningId)) {
               stoppedTaskIds.add(runningId);
               changed = true;
@@ -15291,20 +15299,77 @@ export class AgentEngine {
     return count;
   }
 
-  private findActiveMatterLeadRuns(rootId: string): ActiveRun[] {
+  private resolveMatterBlockingAgentId(
+    rootId: string,
+    target?: string | Pick<BackgroundTask, "assigneeAgentId" | "channelId">,
+  ): string | undefined {
+    if (typeof target === "string") {
+      const clean = target.trim();
+      if (clean) return clean;
+    }
+    const targetTask = typeof target === "object" && target ? target : undefined;
+    const rootTask = this.store.background.findTask(rootId);
+    const direct = targetTask?.assigneeAgentId?.trim() || rootTask?.assigneeAgentId?.trim();
+    if (direct) return direct;
+    const channelId = targetTask?.channelId ?? rootTask?.channelId ?? DEFAULT_CHANNEL_ID;
+    try {
+      const primary = this.store.workspace.getChannel(channelId).primaryAgentId?.trim();
+      if (primary) return primary;
+    } catch {
+      // ignore missing channel
+    }
+    return DEFAULT_AGENT_ID;
+  }
+
+  private resolveRunRootTaskId(run: ActiveRun, task?: BackgroundTask): string | undefined {
+    if (run.rootTaskId) return run.rootTaskId;
+    if (!run.backgroundTaskId) return undefined;
+    const resolved = task ?? this.store.background.findTask(run.backgroundTaskId);
+    if (!resolved) return undefined;
+    return resolved.taskKind === "matter" ? resolved.id : (resolved.rootTaskId ?? resolved.id);
+  }
+
+  private isSteerableLeadRun(run: ActiveRun): boolean {
+    if (!run.steer) return false;
+    if (!run.backgroundTaskId) return true;
+    const task = this.store.background.findTask(run.backgroundTaskId);
+    if (!task) return true;
+    const kind = task.taskKind ?? "matter";
+    if (kind !== "matter" && kind !== "followup") return false;
+    const reqId = this.store.background.getTaskRequestId(task.id);
+    if (usesTemporaryMatterSession(task.taskKind, reqId, task.executionSafetyMode)) {
+      return false;
+    }
+    return true;
+  }
+
+  private isMatchingMatterLeadRun(
+    run: ActiveRun,
+    rootId: string,
+    effectiveAgentId?: string,
+  ): boolean {
+    if (!run.backgroundTaskId) return false;
+    if (run.backgroundTaskId === rootId) return true;
+    const task = this.store.background.findTask(run.backgroundTaskId);
+    if (this.resolveRunRootTaskId(run, task) !== rootId) return false;
+    const kind = task?.taskKind ?? "matter";
+    if (kind === "matter" || kind === "followup" || kind === "recovery") {
+      return true;
+    }
+    if (kind === "subtask" || kind === "review") {
+      const assignedId = task?.assigneeAgentId?.trim() || run.agentId;
+      return Boolean(effectiveAgentId && assignedId === effectiveAgentId);
+    }
+    return false;
+  }
+
+  private findActiveMatterLeadRuns(rootId: string, blockingAgentId?: string): ActiveRun[] {
+    const effectiveAgentId = this.resolveMatterBlockingAgentId(rootId, blockingAgentId);
     const matches: ActiveRun[] = [];
     for (const run of this.backgroundRuns.values()) {
-      if (!run.backgroundTaskId || run.stopRequested) continue;
-      if (run.backgroundTaskId === rootId) {
+      if (run.stopRequested) continue;
+      if (this.isMatchingMatterLeadRun(run, rootId, effectiveAgentId)) {
         matches.push(run);
-        continue;
-      }
-      if (run.rootTaskId === rootId) {
-        const task = this.store.background.findTask(run.backgroundTaskId);
-        const kind = task?.taskKind ?? "matter";
-        if (kind === "matter" || kind === "followup" || kind === "recovery") {
-          matches.push(run);
-        }
       }
     }
     return matches;
@@ -15318,8 +15383,8 @@ export class AgentEngine {
         matches.push(run);
         continue;
       }
-      if (run.rootTaskId === rootId) {
-        const task = this.store.background.findTask(run.backgroundTaskId);
+      const task = this.store.background.findTask(run.backgroundTaskId);
+      if (this.resolveRunRootTaskId(run, task) === rootId) {
         const kind = task?.taskKind ?? "matter";
         if (kind === "matter" || kind === "followup" || kind === "recovery" || kind === "review" || kind === "subtask") {
           matches.push(run);
@@ -15329,17 +15394,13 @@ export class AgentEngine {
     return matches;
   }
 
-  private hasAnyMatterLeadTurnInFlight(rootId: string): boolean {
+  private hasAnyMatterLeadTurnInFlight(rootId: string, blockingAgentId?: string): boolean {
+    const effectiveAgentId = this.resolveMatterBlockingAgentId(rootId, blockingAgentId);
     if (this.store.hasActiveMatterTurn(rootId)) return true;
+    if (effectiveAgentId && this.store.hasActiveMatterAgentTurn(rootId, effectiveAgentId)) return true;
     for (const run of this.backgroundRuns.values()) {
-      if (!run.backgroundTaskId) continue;
-      if (run.backgroundTaskId === rootId) return true;
-      if (run.rootTaskId === rootId) {
-        const task = this.store.background.findTask(run.backgroundTaskId);
-        const kind = task?.taskKind ?? "matter";
-        if (kind === "matter" || kind === "followup" || kind === "recovery") {
-          return true;
-        }
+      if (this.isMatchingMatterLeadRun(run, rootId, effectiveAgentId)) {
+        return true;
       }
     }
     return false;
@@ -15348,10 +15409,14 @@ export class AgentEngine {
   private getMatterXrayWithLiveState(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
     const xray = this.store.getMatterXray(taskOrRootId, threadPage);
     const rootId = xray.matter.task.id;
-    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
-    const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
-    const hasLocalLeadInFlight = hasActiveLeadTurn || this.hasAnyMatterLeadTurnInFlight(rootId);
-    const canSteerActiveTurn = activeLeadRuns.some((run) => Boolean(run.steer));
+    const ownerBlockingAgentId = this.resolveMatterBlockingAgentId(rootId);
+    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId, ownerBlockingAgentId);
+    const hasActiveLeadTurn = activeLeadRuns.length > 0
+      || this.store.hasActiveMatterTurn(rootId)
+      || Boolean(ownerBlockingAgentId && this.store.hasActiveMatterAgentTurn(rootId, ownerBlockingAgentId));
+    const canSteerActiveTurn = activeLeadRuns.some(
+      (run) => this.isSteerableLeadRun(run) && (!ownerBlockingAgentId || run.agentId === ownerBlockingAgentId),
+    );
     let timeline = xray.timeline;
     if (this.prioritizedFollowupIds.size > 0) {
       let mutated = false;
@@ -15360,7 +15425,10 @@ export class AgentEngine {
           return ev;
         }
         const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
-        if ((status && status !== "queued") || !hasLocalLeadInFlight) {
+        const queuedTask = this.store.background.findTask(ev.taskId);
+        const followupAgentId = this.resolveMatterBlockingAgentId(rootId, queuedTask);
+        const hasBlockerInFlight = this.hasAnyMatterLeadTurnInFlight(rootId, followupAgentId);
+        if ((status && status !== "queued") || !hasBlockerInFlight) {
           this.prioritizedFollowupIds.delete(ev.taskId);
           return ev;
         }
@@ -15386,17 +15454,20 @@ export class AgentEngine {
     };
   }
 
-  private interruptActiveMatterLeadTurns(rootId: string): boolean {
-    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
-    const liveTaskIds = new Set<string>();
+  private interruptActiveMatterLeadTurns(rootId: string, blockingAgentId?: string): boolean {
+    const effectiveAgentId = this.resolveMatterBlockingAgentId(rootId, blockingAgentId);
+    const allLiveBackgroundTaskIds = new Set<string>();
     let stoppedAny = false;
-    for (const run of activeLeadRuns) {
-      if (run.backgroundTaskId) liveTaskIds.add(run.backgroundTaskId);
-      this.stopRun(run);
+    for (const run of this.backgroundRuns.values()) {
+      if (run.backgroundTaskId) allLiveBackgroundTaskIds.add(run.backgroundTaskId);
+      if (!this.isMatchingMatterLeadRun(run, rootId, effectiveAgentId)) continue;
+      if (!run.stopRequested) {
+        this.stopRun(run);
+      }
       stoppedAny = true;
     }
-    for (const runningId of this.store.background.listRunningLeadTaskIds(rootId)) {
-      if (!liveTaskIds.has(runningId)) {
+    for (const runningId of this.store.background.listRunningLeadTaskIds(rootId, effectiveAgentId)) {
+      if (!allLiveBackgroundTaskIds.has(runningId)) {
         if (this.store.stopOrphanBackgroundTask(runningId)) {
           stoppedAny = true;
         }
@@ -15511,8 +15582,11 @@ export class AgentEngine {
 
     // Direct zero-hop parallel fan-out when user explicitly @mentions 2+ partners in a follow-up.
     if (mentionedIds.length >= 2) {
-      if (deliveryMode === "interrupt") {
+      if (deliveryMode === "interrupt" || deliveryMode === "auto" || deliveryMode === "steer") {
         this.interruptActiveMatterLeadTurns(rootId);
+        for (const mentionedId of mentionedIds) {
+          this.interruptActiveMatterLeadTurns(rootId, mentionedId);
+        }
       }
       this.orchestrator.dispatchDirectMentionFanout({
         rootTaskId: rootId,
@@ -15532,8 +15606,10 @@ export class AgentEngine {
     }
 
     const targetAgentId = resolvedAssigneeId ?? defaultOwnerId;
-    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
-    const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
+    const activeLeadRuns = this.findActiveMatterLeadRuns(rootId, targetAgentId);
+    const hasActiveLeadTurn = activeLeadRuns.length > 0
+      || this.store.hasActiveMatterTurn(rootId)
+      || this.store.hasActiveMatterAgentTurn(rootId, targetAgentId);
 
     // Automatic wakeups also enqueue boss instructions. Only an explicit composer
     // submission can opt a follow-up on an automated matter into interactive Shell review.
@@ -15579,7 +15655,7 @@ export class AgentEngine {
         ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
         ...(triggerMeta ? { triggerMeta } : {}),
       });
-      this.interruptActiveMatterLeadTurns(rootId);
+      this.interruptActiveMatterLeadTurns(rootId, targetAgentId);
       this.tickBackground();
       const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
       this.publish(this.snapshot(undefined, xray.matter.task.channelId));
@@ -15599,7 +15675,7 @@ export class AgentEngine {
     const steerRun = (composer?.contextMode === "clean" || composer?.oneShotRuntime)
       ? undefined
       : activeLeadRuns.find((run) => {
-          if (!run.steer || run.agentId !== targetAgentId) return false;
+          if (!this.isSteerableLeadRun(run) || run.agentId !== targetAgentId) return false;
           if (desiredProviderId && run.runtimeProviderId && run.runtimeProviderId !== desiredProviderId) return false;
           if (desiredModel && run.runtimeModel && run.runtimeModel !== desiredModel) return false;
           return true;

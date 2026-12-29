@@ -2862,15 +2862,21 @@ export class TeamOrchestrator {
         continue;
       }
       const channelId = candidate.task.channelId ?? "channel:general";
+      const directAssigneeId = candidate.task.assigneeAgentId?.trim() || undefined;
+      let fallbackOwnerAgentId: string | undefined;
+      if (!directAssigneeId && rootKey && rootKey !== candidate.task.id) {
+        fallbackOwnerAgentId = this.store.background.findTask(rootKey)?.assigneeAgentId?.trim() || undefined;
+      }
       let fallbackPrimaryAgentId: string | undefined;
-      if (!candidate.task.assigneeAgentId) {
+      if (!directAssigneeId && !fallbackOwnerAgentId) {
         try {
-          fallbackPrimaryAgentId = this.store.workspace.getChannel(channelId).primaryAgentId;
+          fallbackPrimaryAgentId = this.store.workspace.getChannel(channelId).primaryAgentId?.trim() || undefined;
         } catch {
           fallbackPrimaryAgentId = undefined;
         }
       }
-      const effectiveAgentId = candidate.task.assigneeAgentId
+      const effectiveAgentId = directAssigneeId
+        ?? fallbackOwnerAgentId
         ?? fallbackPrimaryAgentId
         ?? "agent:general";
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";

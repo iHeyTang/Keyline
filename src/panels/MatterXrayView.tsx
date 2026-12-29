@@ -203,6 +203,7 @@ import {
 } from "./PaperclipViews";
 import {
   extractMatterQueueDockState,
+  resolveHasActiveMatterLeadTurn,
   type MatterQueuedFollowupItem,
 } from "../shared/matter-queue-dock";
 import { ComposerQueueTray } from "./ComposerQueueTray";
@@ -3136,9 +3137,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
   const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun, tr) : undefined;
-  const hasRunningFollowup = (xray?.timeline ?? []).some(
-    (ev) => ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running"),
-  );
   const runningSubtaskTurnCount = (xray?.timeline ?? []).filter((ev) => {
     if (ev.kind !== "subtask_event") return false;
     const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
@@ -3152,11 +3150,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   const runningFollowupCount = (xray?.timeline ?? []).filter(
     (ev) => ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running"),
   ).length;
-  const hasActiveLeadTurn = Boolean(
-    xray?.hasActiveLeadTurn
-    || matter.task.status === "running"
-    || hasRunningFollowup,
-  );
+  const hasActiveLeadTurn = resolveHasActiveMatterLeadTurn({
+    xrayHasActiveLeadTurn: xray?.hasActiveLeadTurn,
+    rootTaskStatus: matter.task.status,
+    ownerAgentId: matter.ownerAgentId || matter.task.assigneeAgentId,
+    timeline: xray?.timeline,
+    runsByTask: xray?.runsByTask,
+  });
   const activeRunningTurnCount = (matter.task.status === "running" ? 1 : 0) + runningFollowupCount + runningSubtaskTurnCount;
   const hasParallelActiveTurns = activeRunningTurnCount >= 2;
   const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions.length === 0 && (
