@@ -4340,6 +4340,57 @@ button.pp-autowork-subagent-row:hover,
   white-space: nowrap;
 }
 
+.pp-autowork-subagent-live-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pp-autowork-subagent-live-head > .pp-autowork-subagent-row {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.pp-autowork-subagent-stop-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--pp-hairline);
+  background: transparent;
+  color: var(--pp-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.pp-autowork-subagent-stop-btn:hover:not(:disabled) {
+  color: var(--keyline-status-error, #dc2626);
+  border-color: color-mix(in srgb, var(--keyline-status-error, #dc2626) 35%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-error, #dc2626) 8%, transparent);
+}
+
+.pp-autowork-subagent-stop-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pp-autowork-subagent-live-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--pp-ink-muted);
+}
+
+.pp-subagent-step[data-dispatched="true"] .pp-subagent-step-title {
+  color: var(--keyline-text-secondary);
+  font-weight: 400;
+}
+
 .pp-trace-item-sub.pp-subagent-step-body.pp-autowork-subagent-body {
   margin-inline-start: 6px;
   padding-inline-start: 14px;

@@ -905,6 +905,7 @@ export class AgentStore {
         }
       });
     }
+    this.reconcileOrphanRunningToolExecutions(protectedBrokerRunIds);
     this.reconcileStaleActiveMatters();
     this.backfillMatterDispositions();
     if (activePlannedCheckpoint) {
@@ -2324,6 +2325,85 @@ export class AgentStore {
         ...(nextPhase === "completed" && matter.status === "completed" ? { error: null } : {}),
       }, Date.now());
     });
+  }
+
+  /**
+   * Startup self-healing: finalize any orphaned `running` tool_executions rows belonging to
+   * already-finished parent runs (e.g. an async cross-engine subagent that was running in memory
+   * when the daemon restarted or crashed after its parent turn had already completed).
+   */
+  private reconcileOrphanRunningToolExecutions(protectedRunIds: ReadonlySet<string>) {
+    const orphanRows = this.db.prepare(`
+      SELECT te.run_id AS runId, te.id, te.name, te.status, te.error, te.output, r.updated_at AS runUpdatedAt
+      FROM tool_executions te
+      JOIN runs r ON r.id = te.run_id
+      WHERE r.status != 'running'
+        AND (
+          te.status = 'running'
+          OR (te.output LIKE '%"__keylineSubagent":1%' AND te.output LIKE '%"status":"running"%')
+        )
+    `).all() as unknown as {
+      runId: string;
+      id: string;
+      name: string;
+      status: string;
+      error: string | null;
+      output: string | null;
+      runUpdatedAt: number | null;
+    }[];
+    if (orphanRows.length === 0) return;
+
+    const now = Date.now();
+    const touchedRunIds = new Set<string>();
+    this.transaction(() => {
+      const updateWithOutput = this.db.prepare(
+        "UPDATE tool_executions SET status = 'failed', error = CASE WHEN error IS NULL OR error = '执行结果未知。' THEN ? ELSE error END, output = ? WHERE run_id = ? AND id = ?",
+      );
+      const updatePlain = this.db.prepare(
+        "UPDATE tool_executions SET status = 'failed', error = COALESCE(error, ?) WHERE run_id = ? AND id = ? AND status = 'running'",
+      );
+      for (const row of orphanRows) {
+        if (protectedRunIds.has(row.runId)) continue;
+        if (isSubagentToolName(row.name)) {
+          const fallbackError = "应用或后台服务已重启，后台子代理已中断。";
+          const payload = parseSubagentProgressPayload(row.output);
+          if (payload && (row.status === "running" || payload.status === "running")) {
+            let maxStepTs = payload.startedAt;
+            for (const step of payload.steps) {
+              const ts = step.finishedAt ?? step.startedAt;
+              if (Number.isFinite(ts) && ts > maxStepTs) maxStepTs = ts;
+            }
+            const finishedAt = (typeof row.runUpdatedAt === "number" && Number.isFinite(row.runUpdatedAt) && row.runUpdatedAt >= maxStepTs)
+              ? row.runUpdatedAt
+              : Math.max(maxStepTs, now);
+            const patchedPayload = {
+              ...payload,
+              status: "failed" as const,
+              finishedAt,
+              durationMs: Math.max(0, finishedAt - payload.startedAt),
+              error: payload.error || row.error || fallbackError,
+              steps: payload.steps.map((step) => (
+                step.status === "running"
+                  ? { ...step, status: "failed" as const, finishedAt }
+                  : step
+              )),
+            };
+            delete patchedPayload.activeLabel;
+            updateWithOutput.run(fallbackError, JSON.stringify(patchedPayload), row.runId, row.id);
+            touchedRunIds.add(row.runId);
+          } else if (row.status === "running") {
+            updatePlain.run(fallbackError, row.runId, row.id);
+            touchedRunIds.add(row.runId);
+          }
+        } else if (row.status === "running") {
+          updatePlain.run("执行结果未知。", row.runId, row.id);
+          touchedRunIds.add(row.runId);
+        }
+      }
+    });
+    for (const runId of touchedRunIds) {
+      this.invalidateRunCache(runId);
+    }
   }
 
   /**
@@ -6491,6 +6571,14 @@ export class AgentStore {
       const run = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
         WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id, channel_id, agent_id`).get(status, error ?? null, at, runId);
       if (!run) return;
+      if (status === "completed") {
+        // Dispatched async/detached subagents continue running independently after the parent
+        // turn completes, so mark their dispatch row completed instead of failing it.
+        this.db.prepare(`UPDATE tool_executions SET status = 'completed'
+          WHERE run_id = ? AND status = 'running'
+            AND output LIKE '%"__keylineSubagent":1%'
+            AND (output LIKE '%"asyncMode":"async"%' OR output LIKE '%"asyncMode":"detached"%')`).run(runId);
+      }
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
       if (groupContext?.matterId && run.background_task_id && status === "completed") {

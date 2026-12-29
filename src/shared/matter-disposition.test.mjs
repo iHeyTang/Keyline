@@ -1087,3 +1087,55 @@ test("resolveMatterSidebarStatus distinguishes failed root matters from interrup
   });
   assert.equal(resolveMatterSidebarStatus(interruptedMatter).statusLabel, "已中断");
 });
+
+test("Matters waiting solely on active async subagents (without activeAsyncCommands) resolve backgroundActivity=subagent and never crash PaperclipViews", () => {
+  const waitingOnSubagent = makeMatter("matter-async-subagent-only", {
+    disposition: "in_progress",
+    matterPhase: "running",
+    task: { id: "matter-async-subagent-only", status: "completed" },
+    activeAsyncCommands: undefined,
+    activeAsyncSubagents: [
+      {
+        jobId: "sub_only_1",
+        engine: "codex",
+        providerId: "rt:codex",
+        providerName: "Codex",
+        providerPreset: "codex",
+        title: "复核双模子代理",
+        readOnly: true,
+        status: "running",
+        agentId: "agent:dev",
+        channelId: "channel:general",
+        runId: "run-1",
+        taskId: "matter-async-subagent-only",
+        rootTaskId: "matter-async-subagent-only",
+        startedAt: 1_000,
+        timeoutSec: 300,
+        stepCount: 4,
+        activeLabel: "读取 async-subagent-manager.ts",
+        wakeOnComplete: true,
+      },
+    ],
+  });
+
+  assert.equal(resolveMatterInteractionState(waitingOnSubagent, { hasActiveLeadTurn: false }), "in_progress");
+  assert.equal(canMarkMatterComplete(resolveMatterInteractionState(waitingOnSubagent)), false);
+
+  const idleBetweenTurns = resolveMatterSidebarStatus(waitingOnSubagent, "执行中", { hasActiveLeadTurn: false });
+  assert.equal(idleBetweenTurns.statusTone, "busy");
+  assert.equal(idleBetweenTurns.iconKind, "in_progress");
+  assert.equal(idleBetweenTurns.backgroundActivity, "subagent");
+  assert.equal(idleBetweenTurns.statusLabel, "子代理执行中");
+  assert.deepEqual(idleBetweenTurns.railTag, { label: "子代理执行中", tone: "busy" });
+
+  // While the lead turn is still actively running, keep the main phase label.
+  const midTurnStatus = resolveMatterSidebarStatus(waitingOnSubagent, "执行中", { hasActiveLeadTurn: true });
+  assert.equal(midTurnStatus.backgroundActivity, undefined);
+  assert.equal(midTurnStatus.statusLabel, "执行中");
+
+  // Guard PaperclipViews against non-null assertions on activeAsyncCommands.
+  const __dir = path.dirname(fileURLToPath(import.meta.url));
+  const paperclipSrc = fs.readFileSync(path.resolve(__dir, "../panels/PaperclipViews.tsx"), "utf8");
+  assert.doesNotMatch(paperclipSrc, /matter\.activeAsyncCommands!\.filter/);
+  assert.match(paperclipSrc, /sidebarStatus\.backgroundActivity === "subagent"/);
+});
