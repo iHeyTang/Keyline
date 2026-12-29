@@ -86,6 +86,7 @@ export interface RuntimeQuotaServiceOptions {
   codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  enableCodeBuddyQuota?: boolean;
   codebuddyProbeOverride?: (
     provider: RuntimeProviderRecord,
     session: LocalCodeBuddyAccountInfo,
@@ -1849,6 +1850,7 @@ export class RuntimeQuotaService {
   private readonly codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   private readonly claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   private readonly agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  private readonly enableCodeBuddyQuota: boolean;
   private readonly codebuddyProbeOverride?: RuntimeQuotaServiceOptions["codebuddyProbeOverride"];
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly homeDir: string;
@@ -1866,6 +1868,7 @@ export class RuntimeQuotaService {
     this.codexProbeOverride = options.codexProbeOverride;
     this.claudeProbeOverride = options.claudeProbeOverride;
     this.agyProbeOverride = options.agyProbeOverride;
+    this.enableCodeBuddyQuota = options.enableCodeBuddyQuota ?? false;
     this.codebuddyProbeOverride = options.codebuddyProbeOverride;
     this.baseEnv = options.env ?? process.env;
     this.homeDir = options.homeDir ?? homedir();
@@ -2157,10 +2160,8 @@ export class RuntimeQuotaService {
     if (provider.id === KEYLINE_RUNTIME_ID && this.getKeylineQuota) {
       return this.hydrateSnapshot({ ...await this.getKeylineQuota(), localUsage }, localUsageMap, now);
     }
-    const providerExtraEnv = extractProviderExtraEnv(provider);
-    const providerEnv = extractProviderEnv(provider, this.baseEnv);
-
-    if (!provider.available) {
+    const codeBuddyQuotaPaused = preset === "codebuddy" && !this.enableCodeBuddyQuota;
+    if (!provider.available || codeBuddyQuotaPaused) {
       return this.hydrateSnapshot({
         providerId: provider.id,
         ...(preset ? { preset } : {}),
@@ -2169,10 +2170,13 @@ export class RuntimeQuotaService {
         billingMode: "unknown",
         windows: [],
         ...(usagePageUrl ? { usagePageUrl } : {}),
+        ...(provider.available && codeBuddyQuotaPaused ? { note: "WorkBuddy 实时额度检测已暂停" } : {}),
         localUsage,
         checkedAt: now,
       }, localUsageMap, now);
     }
+    const providerExtraEnv = extractProviderExtraEnv(provider);
+    const providerEnv = extractProviderEnv(provider, this.baseEnv);
 
     // L1: Codex CLI via official `codex app-server` JSON-RPC
     if (preset === "codex") {
