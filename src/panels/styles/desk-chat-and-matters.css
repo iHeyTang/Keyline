@@ -4609,34 +4609,39 @@ button.pp-autowork-subagent-row:hover,
 }
 
 /* ============================================================================
-   Unified Conversation Execution Progress Rail (Live Plan Card + History Strip)
+   Unified Conversation Execution Progress Rail (Borderless Lightweight Stream)
+   Matches sibling trace/subagent rows: no card box, whisper-faint 1px hairline.
    ============================================================================ */
 
 .pp-exec-plan-rail {
   margin: 4px 0 8px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.055));
-  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
-  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .pp-exec-plan-rail[data-collapsed="true"] {
-  padding: 7px 11px;
+  padding: 1px 0;
   gap: 0;
 }
 
-.pp-exec-plan-rail[data-live="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 30%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
-  background: color-mix(in srgb, var(--keyline-accent) 3.5%, var(--pp-surface-subtle, rgba(127, 127, 127, 0.055)));
+.pp-exec-plan-body {
+  margin: 1px 0 1px 6.5px;
+  padding: 2px 0 2px 14px;
+  border-inline-start: 1px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
 }
 
-.pp-exec-plan-rail[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 34%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
+.pp-exec-plan-rail[data-tone="warn"] > .pp-exec-plan-body {
+  border-inline-start-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 34%, var(--pp-hairline-strong, rgba(127, 127, 127, 0.2)));
 }
 
 .pp-exec-plan-head {
@@ -4644,7 +4649,7 @@ button.pp-autowork-subagent-row:hover,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 12.25px;
   line-height: 1.4;
   min-width: 0;
 }
@@ -4690,7 +4695,7 @@ button.pp-autowork-subagent-row:hover,
 }
 
 .pp-exec-plan-title {
-  font-weight: var(--keyline-font-weight-semibold, 600);
+  font-weight: var(--keyline-font-weight-medium, 500);
   color: var(--keyline-text-primary);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -4705,7 +4710,7 @@ button.pp-autowork-subagent-row:hover,
 }
 
 .pp-exec-plan-rail[data-collapsed="true"] .pp-exec-plan-title {
-  font-weight: var(--keyline-font-weight-medium, 500);
+  font-weight: 400;
   color: var(--keyline-text-secondary);
   min-width: 0;
 }
@@ -4713,39 +4718,20 @@ button.pp-autowork-subagent-row:hover,
 .pp-exec-plan-count {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  border: 1px solid rgba(127, 127, 127, 0.22);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex: none;
-  background: rgba(127, 127, 127, 0.11);
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-plan-count[data-tone="live"] {
-  background: color-mix(in srgb, var(--keyline-accent) 13%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-accent) 32%, transparent);
-  color: var(--keyline-text-primary);
-}
-
-.pp-exec-plan-count[data-tone="done"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 14%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 34%, transparent);
-  color: var(--keyline-text-primary);
+  color: var(--pp-ink-faint);
 }
 
 .pp-exec-plan-count[data-tone="warn"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 16%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 38%, transparent);
-  color: var(--keyline-text-primary);
+  color: var(--keyline-status-warning, #f59e0b);
 }
 
 .pp-exec-plan-rem {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--pp-ink-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -4762,22 +4748,23 @@ button.pp-autowork-subagent-row:hover,
 
 .pp-exec-plan-doc-link {
   appearance: none;
-  border: 1px solid color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
-  background: color-mix(in srgb, var(--keyline-accent) 8%, transparent);
+  border: 0;
+  background: transparent;
   color: var(--keyline-accent);
-  border-radius: 6px;
-  padding: 2px 7px;
-  font-size: 11px;
+  opacity: 0.86;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 11.5px;
   font-weight: var(--keyline-font-weight-medium, 500);
   line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease;
 }
 
 .pp-exec-plan-doc-link:hover {
-  background: color-mix(in srgb, var(--keyline-accent) 15%, transparent);
-  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
+  opacity: 1;
+  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
 }
 
 .pp-exec-plan-toggle {
@@ -4913,16 +4900,17 @@ button.pp-autowork-subagent-row:hover,
 
 .pp-exec-step-live-nest {
   grid-column: 2 / -1;
-  margin-top: 4px;
-  padding: 6px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
-  background: rgba(127, 127, 127, 0.045);
+  margin-top: 2px;
+  padding: 1px 0 2px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
   font-weight: 400;
   min-width: 0;
+}
+
+.pp-exec-step-live-nest .pp-exec-live-dot {
+  display: none;
 }
 
 .pp-exec-step-live-action {
@@ -4977,17 +4965,14 @@ button.pp-autowork-subagent-row:hover,
 }
 
 .pp-exec-live-badge {
-  font-size: 10.5px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--keyline-accent) 12%, transparent);
-  color: var(--keyline-accent);
+  font-size: 11px;
+  color: var(--pp-ink-faint);
   font-weight: var(--keyline-font-weight-medium);
 }
 
 .pp-exec-live-label {
-  color: var(--keyline-text-primary);
-  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5018,13 +5003,12 @@ button.pp-autowork-subagent-row:hover,
   display: flex;
   align-items: baseline;
   gap: 5px;
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  padding: 0;
+  background: transparent;
   font-family: var(--keyline-font-mono);
   font-size: 11px;
   line-height: 1.45;
-  color: var(--keyline-text-secondary);
+  color: var(--pp-ink-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

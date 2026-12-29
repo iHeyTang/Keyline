@@ -408,7 +408,7 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
           </div>
 
           {cardExpanded && (
-            <>
+            <div className="pp-exec-plan-body">
               {plan?.explanation && (
                 <p className="pp-exec-plan-explanation">{plan.explanation}</p>
               )}
@@ -475,7 +475,7 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                   );
                 })}
               </ol>
-            </>
+            </div>
           )}
         </>
       )}
