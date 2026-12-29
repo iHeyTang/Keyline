@@ -37,6 +37,7 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     join(fakeHome, ".codebuddy"),
     join(fakeHome, ".workbuddy"),
     join(fakeHome, ".doubao"),
+    join(fakeHome, "Doubao"),
     join(fakeHome, ".iflow"),
     join(fakeHome, ".augment"),
     join(fakeHome, ".config"),

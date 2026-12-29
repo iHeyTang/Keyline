@@ -2621,6 +2621,7 @@ export function buildCliProcessArgs(params: {
       stripFlag(args, "--yolo");
       stripFlag(args, "--dangerously-skip-permissions");
       stripFlag(args, "--dangerously-allow-all");
+      stripFlag(args, "--dangerously-bypass-approvals-and-sandbox");
       stripFlag(args, "--force");
       stripFlag(args, "--yes-always");
       if (isGeminiOrQwen && safetyMode === "readonly" && !args.includes("--sandbox")) {
@@ -3128,6 +3129,7 @@ export function resolveRuntimeSandboxStateDirs(
     join(home, ".workbuddy"),
     join(home, ".trae"),
     join(home, ".doubao"),
+    join(home, "Doubao"),
     join(home, ".iflow"),
     join(home, ".augment"),
   ]);

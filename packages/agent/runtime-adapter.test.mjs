@@ -836,6 +836,19 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   });
   assert.deepEqual(doubaoResume, ["--resume", SAMPLE_VARS.sessionId, "-p", SAMPLE_VARS.prompt]);
 
+  const doubaoReadonlyStripsBypass = buildCliProcessArgs({
+    executable: "/usr/local/bin/doubao",
+    provider: { preset: "doubao", command: "/usr/local/bin/doubao" },
+    cfg: {
+      ...BUILTIN_CLI_PRESETS.doubao.config,
+      argsTemplate: ["--dangerously-bypass-approvals-and-sandbox", "-p", "{{prompt}}"],
+    },
+    vars: SAMPLE_VARS,
+    useResume: false,
+    safetyMode: "readonly",
+  });
+  assert.deepEqual(doubaoReadonlyStripsBypass, ["-p", SAMPLE_VARS.prompt]);
+
   // Droid, Pi, Aider CLI presets + Qoder/Crush ACP presets
   const droidArgs = buildCliProcessArgs({
     executable: "/usr/local/bin/droid",

@@ -54,7 +54,7 @@ function setupEngine(t) {
 }
 
 test("resolveRuntimeHostProfile classifies native-sandbox CLIs, builtin Pi, and fallback external CLIs/ACPs", () => {
-  for (const preset of ["codex", "claude", "gemini"]) {
+  for (const preset of ["codex", "claude", "gemini", "doubao"]) {
     const profile = resolveRuntimeHostProfile({ id: `rt:${preset}`, preset, kind: "cli_process", command: preset });
     assert.equal(profile.sandboxTier, "native_sandbox", preset);
     assert.equal(profile.injectDetourInspectionTool, false, preset);
@@ -986,9 +986,12 @@ try {
     return JSON.parse(finalText);
   };
 
-  // Native-sandbox preset (`claude`) in full_auto / headless mode MUST NOT be wrapped by host Seatbelt
+  // Native-sandbox presets (`claude`, `doubao`) MUST NOT be wrapped by host Seatbelt
+  // (Doubao CLI manages its own macOS Seatbelt sbox and detached shared js-service daemon).
   const claudeRes = await runPreset("claude", "full_auto");
   assert.equal(claudeRes.readDenied, "TOP_SECRET_VALUE");
+  const doubaoRes = await runPreset("doubao", "workspace_write");
+  assert.equal(doubaoRes.readDenied, "TOP_SECRET_VALUE");
 
   // Non-native-sandbox CLI (`amp`) MUST still be wrapped by host Seatbelt and block denied paths
   const ampRes = await runPreset("amp", "workspace_write");
