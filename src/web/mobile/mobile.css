@@ -6872,14 +6872,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text);
 }
 
-.m-exec-plan-rem {
-  color: var(--m-text-2);
-  font-size: 11.5px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-
 .m-exec-plan-head-end {
   margin-inline-start: auto;
   display: inline-flex;
@@ -6921,29 +6913,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-exec-plan-toggle:active {
   background: var(--m-row-press);
-}
-
-.m-exec-plan-bar-track {
-  height: 3px;
-  width: 100%;
-  border-radius: 999px;
-  background: rgba(127, 127, 127, 0.16);
-  overflow: hidden;
-}
-
-.m-exec-plan-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--m-accent);
-  transition: width 220ms ease;
-}
-
-.m-exec-plan-bar-fill[data-tone="done"] {
-  background: var(--m-success);
-}
-
-.m-exec-plan-bar-fill[data-tone="warn"] {
-  background: var(--m-warn);
 }
 
 .m-exec-plan-list {

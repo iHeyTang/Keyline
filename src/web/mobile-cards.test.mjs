@@ -2814,7 +2814,8 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
   }));
   assert.match(planRailHtml, /class="m-exec-plan-rail" data-live="true"/);
   assert.match(planRailHtml, /执行进度 · 2\/5/);
-  assert.match(planRailHtml, /还差 2 步/);
+  assert.doesNotMatch(planRailHtml, /还差 \d+ 步/);
+  assert.doesNotMatch(planRailHtml, /m-exec-plan-bar-/);
   assert.match(planRailHtml, /全部 ▾/);
   assert.equal(planRailHtml.match(/class="m-exec-plan-step"/g)?.length, 3, "plans with >4 steps show a 3-row rolling window");
   assert.match(planRailHtml, /\$ npm run build:web/);
@@ -3337,7 +3338,7 @@ test("mobile thread redesign review regressions: diff loader cache, collab hoist
   assert.match(crossHtml, /连接超时/);
 });
 
-test("MobileExecutionPlanRail renders titled Live Plan Card, progress bar, proposal cross-link, completed collapse, and Proposal doc badge", () => {
+test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal bar, with proposal cross-link, completed collapse, and Proposal doc badge", () => {
   const proposalDoc = {
     id: "doc-mob-plan-1",
     docKey: "release-proposal.md",
@@ -3388,7 +3389,8 @@ test("MobileExecutionPlanRail renders titled Live Plan Card, progress bar, propo
   }));
   assert.match(liveHtml, /FDE 服务端正式发布/);
   assert.match(liveHtml, /class="m-exec-plan-count" data-tone="live">1\/3</);
-  assert.match(liveHtml, /class="m-exec-plan-bar-fill" data-tone="live" style="width:33%"/);
+  assert.doesNotMatch(liveHtml, /m-exec-plan-bar-/);
+  assert.doesNotMatch(liveHtml, /还差 \d+ 步/);
   assert.match(liveHtml, /class="m-exec-plan-doc-link">方案 v2 →</);
   assert.match(liveHtml, /\$ uxa deploy agents --prod/);
 

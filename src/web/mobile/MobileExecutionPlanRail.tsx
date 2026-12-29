@@ -58,7 +58,7 @@ function compactSingleLine(raw: string, maxChars = 72): string {
 
 /**
  * Compact in-thread Live Plan Card for mobile turns:
- * - Shows title, progress bar, step counter, linked proposal document shortcut, and a tight
+ * - Shows title, step counter, linked proposal document shortcut, and a tight
  *   3-row rolling window (last completed + active/blocked + next pending) on plans > 4 steps.
  * - While live: nests active commands/subagents/watches directly under the active step.
  * - When completed: defaults to a clean 1-line summary bar expandable in place.
@@ -119,11 +119,8 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
     const focusIndex = firstInProgressIdx >= 0
       ? firstInProgressIdx
       : (firstBlockedIdx >= 0 ? firstBlockedIdx : firstPendingIdx);
-    const effectiveTotal = Math.max(1, steps.length - skipped);
-    const rawPct = Math.round((done / effectiveTotal) * 100);
-    const progressPct = live && rawPct === 0 && inProgress > 0 ? 8 : Math.min(100, Math.max(0, rawPct));
     const allDone = steps.length > 0 && !live && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
-    return { done, inProgress, remaining, blocked, skipped, total: steps.length, focusIndex, progressPct, allDone };
+    return { done, inProgress, remaining, blocked, skipped, total: steps.length, focusIndex, allDone };
   }, [steps, live, incomplete]);
 
   const { visibleSteps, canToggleAll } = useMemo(() => {
@@ -237,11 +234,6 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
             {stats.done}/{stats.total}
           </span>
         )}
-        {live && stats.remaining > 0 && (
-          <span className="m-exec-plan-rem">
-            {tr("还差 {n} 步", "{n} left", { n: stats.remaining })}
-          </span>
-        )}
         <span className="m-exec-plan-head-end">
           {linkedDoc && onOpenDocument && (
             <button
@@ -275,56 +267,46 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
       </div>
 
       {cardExpanded && (
-        <>
-          <div className="m-exec-plan-bar-track" aria-hidden="true">
-            <div
-              className="m-exec-plan-bar-fill"
-              data-tone={tone}
-              style={{ width: `${stats.progressPct}%` }}
-            />
-          </div>
-
-          <ol className="m-exec-plan-list">
-            {visibleSteps.map((step) => {
-              const state = step.status === "in_progress"
-                ? (live ? "live" : incomplete ? "warn" : "done")
-                : step.status === "blocked"
-                  ? "warn"
-                  : step.status === "completed"
-                    ? "done"
-                    : step.status === "skipped"
-                      ? "skipped"
-                      : "pending";
-              const showLiveSub = live && step.id === activeStepId && liveTargetLines.length > 0;
-              return (
-                <li key={step.id} className="m-exec-plan-step" data-state={state}>
-                  <span className="m-exec-plan-glyph" aria-hidden="true">
-                    {state === "live" ? (
-                      <span className="m-autowork-dot" />
-                    ) : state === "done" ? (
-                      "✓"
-                    ) : state === "warn" ? (
-                      "!"
-                    ) : state === "skipped" ? (
-                      "–"
-                    ) : (
-                      "○"
-                    )}
-                  </span>
-                  <span className="m-exec-plan-body">
-                    <span className="m-exec-plan-step-title">{step.title}</span>
-                    {step.note && (
-                      <span className="m-exec-plan-sub">{step.note}</span>
-                    )}
-                    {showLiveSub && liveTargetLines.map((line, idx) => (
-                      <span key={`${step.id}-live-${idx}`} className="m-exec-plan-sub">{line}</span>
-                    ))}
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
-        </>
+        <ol className="m-exec-plan-list">
+          {visibleSteps.map((step) => {
+            const state = step.status === "in_progress"
+              ? (live ? "live" : incomplete ? "warn" : "done")
+              : step.status === "blocked"
+                ? "warn"
+                : step.status === "completed"
+                  ? "done"
+                  : step.status === "skipped"
+                    ? "skipped"
+                    : "pending";
+            const showLiveSub = live && step.id === activeStepId && liveTargetLines.length > 0;
+            return (
+              <li key={step.id} className="m-exec-plan-step" data-state={state}>
+                <span className="m-exec-plan-glyph" aria-hidden="true">
+                  {state === "live" ? (
+                    <span className="m-autowork-dot" />
+                  ) : state === "done" ? (
+                    "✓"
+                  ) : state === "warn" ? (
+                    "!"
+                  ) : state === "skipped" ? (
+                    "–"
+                  ) : (
+                    "○"
+                  )}
+                </span>
+                <span className="m-exec-plan-body">
+                  <span className="m-exec-plan-step-title">{step.title}</span>
+                  {step.note && (
+                    <span className="m-exec-plan-sub">{step.note}</span>
+                  )}
+                  {showLiveSub && liveTargetLines.map((line, idx) => (
+                    <span key={`${step.id}-live-${idx}`} className="m-exec-plan-sub">{line}</span>
+                  ))}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
       )}
     </div>
   );

@@ -1045,7 +1045,7 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
   const headTitle = pCollected.find((n) => n.props?.className === "pp-exec-plan-title");
   assert.equal(headTitle?.props?.children, "执行进度 · 4/7 已完成");
   const remSpan = pCollected.find((n) => n.props?.className === "pp-exec-plan-rem");
-  assert.equal(remSpan?.props?.children, "还差 2 步");
+  assert.equal(remSpan, undefined, "live header omits redundant remaining-step text");
   const moreBtn = pCollected.find((n) => n.props?.className === "pp-exec-plan-more");
   assert.equal(moreBtn?.props?.children, "展开已完成的前 3 步 ›");
   const cmdLabels = pCollected.filter((n) => n.props?.className === "pp-exec-live-label").map((n) => n.props?.children);
@@ -1096,7 +1096,7 @@ test("RunExecutionTrace renders dispatched async subagents in Matters as static 
   assert.match(source, /inMatterTimeline=\{Boolean\(matterTaskId\)\}/);
 });
 
-test("ThreadExecutionProgress renders Live Plan Card with title, progress bar, nested live target, proposal link, and completed collapse", () => {
+test("ThreadExecutionProgress renders Live Plan Card with title, count pill, nested live target, proposal link, and completed collapse without horizontal progress bar", () => {
   const progressSrc = readFileSync(new URL("./ThreadExecutionProgress.tsx", import.meta.url), "utf8");
   const { code: progressCode } = transformSync(progressSrc, { loader: "tsx", jsx: "automatic", format: "cjs" });
   const renderProgress = (props) => {
@@ -1190,8 +1190,12 @@ test("ThreadExecutionProgress renders Live Plan Card with title, progress bar, n
   assert.equal(titleNode?.props?.children, "FDE 服务端正式发布");
   const countNode = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-count");
   assert.equal(Array.from(countNode?.props?.children ?? []).join(""), "1/3");
+  const barTrack = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-bar-track");
+  assert.equal(barTrack, undefined, "Live Plan Card omits redundant horizontal progress bar");
   const barFill = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-bar-fill");
-  assert.equal(barFill?.props?.style?.width, "33%");
+  assert.equal(barFill, undefined, "Live Plan Card omits redundant horizontal progress bar fill");
+  const remNode = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-rem");
+  assert.equal(remNode, undefined, "live titled header omits redundant remaining-step copy");
   const docLink = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-doc-link");
   assert.equal(docLink?.props?.children, "查看方案 v2 →");
   docLink.props.onClick();

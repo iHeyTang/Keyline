@@ -220,7 +220,7 @@ function ActiveWatchLine({
 
 /**
  * Unified conversation-thread Live Plan Card:
- * - While live: expanded with progress bar, clear upcoming steps, and active commands/subagents/watches
+ * - While live: expanded with step count badge, clear vertical steps, and active commands/subagents/watches
  *   nested directly under the active step, plus a quick link to any associated proposal document.
  * - After completion: collapses cleanly into a single-row expandable summary strip (stays expanded on failure/block).
  */
@@ -280,9 +280,6 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
         }
       }
     }
-    const effectiveTotal = Math.max(1, steps.length - skipped);
-    const rawPct = Math.round((done / effectiveTotal) * 100);
-    const progressPct = live && rawPct === 0 && inProgress > 0 ? 8 : Math.min(100, Math.max(0, rawPct));
     const allDone = steps.length > 0 && !live && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
     const elapsedSec = computePlanElapsedSec(steps);
     return {
@@ -294,7 +291,6 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
       total: steps.length,
       firstUnfinishedIdx,
       activeStepId,
-      progressPct,
       allDone,
       elapsedSec,
     };
@@ -378,11 +374,6 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                   {stats.done}/{stats.total}
                 </span>
               )}
-              {live && stats.remaining > 0 && (
-                <span className="pp-exec-plan-rem">
-                  {tr("还差 {n} 步", "{n} remaining", { n: stats.remaining })}
-                </span>
-              )}
               {elapsedLabel && (
                 <span className="pp-exec-plan-rem">{elapsedLabel}</span>
               )}
@@ -418,14 +409,6 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
 
           {cardExpanded && (
             <>
-              <div className="pp-exec-plan-bar-track" aria-hidden="true">
-                <div
-                  className="pp-exec-plan-bar-fill"
-                  data-tone={tone}
-                  style={{ width: `${stats.progressPct}%` }}
-                />
-              </div>
-
               {plan?.explanation && (
                 <p className="pp-exec-plan-explanation">{plan.explanation}</p>
               )}
