@@ -394,6 +394,13 @@ export function AccountSettings({
               </div>
             </div>
 
+            {cloudStatus.sessionEndedReason && (
+              <div className="account-session-alert" role="alert">
+                <span className="account-session-alert-title">{tr("上次登录已失效", "Previous sign-in ended")}</span>
+                <span className="account-session-alert-body">{cloudStatus.sessionEndedReason}</span>
+              </div>
+            )}
+
             <div className="account-benefit-grid">
               <div className="account-benefit-item">
                 <span className="account-benefit-title">{tr("我的设备", "My Devices")}</span>

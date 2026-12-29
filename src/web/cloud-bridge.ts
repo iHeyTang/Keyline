@@ -277,6 +277,7 @@ function inlineBytes(file: DraftFile) {
 export class CloudWebBridge {
   private meta: CloudMetaResponse | null = null;
   private session: StoredSession | null = null;
+  private sessionEpoch = 0;
   private wsStatus: BridgeWsStatus = "disconnected";
   private devices: CloudDevice[] = [];
   private workstationId: string | null = null;
@@ -352,7 +353,7 @@ export class CloudWebBridge {
   private wsSessionSeq = 0;
   private wsOpening = false;
   private lifecycleBound = false;
-  private refreshInFlight: Promise<StoredSession> | null = null;
+  private refreshInFlight: { epoch: number; promise: Promise<StoredSession> } | null = null;
   private eventChunks = new Map<string, {
     event: string;
     total: number;
@@ -396,6 +397,10 @@ export class CloudWebBridge {
       nudgeReconnect();
       this.peers.networkChanged();
     });
+    window.addEventListener("storage", (ev: StorageEvent) => {
+      if (ev.key !== SESSION_KEY && ev.key !== null) return;
+      this.syncSessionFromStorage();
+    });
     window.addEventListener("pagehide", () => this.peers.quality.flush());
     const connection = (window.navigator as (Navigator & { connection?: EventTarget & { type?: string } }) | undefined)?.connection;
     let networkType = connection?.type;
@@ -415,6 +420,54 @@ export class CloudWebBridge {
         }
       });
     }
+  }
+
+  private syncSessionFromStorage(): void {
+    const latest = this.loadStoredSession();
+    if (!latest) {
+      if (!this.session) return;
+      this.sessionEpoch += 1;
+      this.refreshInFlight = null;
+      this.disconnectRealtime();
+      this.session = null;
+      this.resetWorkstation();
+      this.emitState();
+      return;
+    }
+    if (
+      this.session
+      && latest.user.id === this.session.user.id
+      && latest.deviceId === this.session.deviceId
+    ) {
+      if (
+        latest.refreshToken !== this.session.refreshToken
+        || latest.accessToken !== this.session.accessToken
+        || latest.expiresAt !== this.session.expiresAt
+      ) {
+        this.session = latest;
+        this.emitState();
+      }
+      return;
+    }
+    this.sessionEpoch += 1;
+    this.refreshInFlight = null;
+    this.session = latest;
+    this.resetWorkstation();
+    this.kickedReason = null;
+    this.lastError = null;
+    this.emitState();
+    void this.refreshDevices();
+    this.connectRealtime();
+  }
+
+  private async withSessionRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator !== "undefined"
+      ? (navigator as Navigator & { locks?: { request?: <R>(name: string, cb: () => Promise<R>) => Promise<R> } }).locks
+      : undefined;
+    if (locks && typeof locks.request === "function") {
+      return locks.request(SESSION_KEY, fn);
+    }
+    return fn();
   }
 
   private loadStoredSession(): StoredSession | null {
@@ -862,6 +915,8 @@ export class CloudWebBridge {
       refreshToken: res.tokens.refreshToken,
       expiresAt: res.tokens.expiresAt,
     };
+    this.sessionEpoch += 1;
+    this.refreshInFlight = null;
     this.session = next;
     this.resetWorkstation();
     this.kickedReason = null;
@@ -924,26 +979,109 @@ export class CloudWebBridge {
     if (!this.session) {
       throw new CloudApiError(tr("尚未登录官方云账号。", "Not signed in to a Keyline Cloud account."), { status: 401, code: "UNAUTHORIZED" });
     }
+    const startEpoch = this.sessionEpoch;
+    const storedBeforeLock = this.loadStoredSession();
+    if (storedBeforeLock) {
+      if (storedBeforeLock.user.id !== this.session.user.id || storedBeforeLock.deviceId !== this.session.deviceId) {
+        this.syncSessionFromStorage();
+        throw new CloudApiError(tr("账号已切换，请重试。", "Account changed. Please try again."), {
+          status: 409,
+          code: "SESSION_CHANGED",
+        });
+      }
+      if (storedBeforeLock.refreshToken !== this.session.refreshToken) {
+        this.session = storedBeforeLock;
+        this.emitState();
+      }
+    }
     if (!opts?.forceRefresh && Date.now() < this.session.expiresAt - 45_000) {
       return this.session;
     }
-    if (!this.refreshInFlight) {
+    if (!this.refreshInFlight || this.refreshInFlight.epoch !== startEpoch) {
       const current = this.session;
-      this.refreshInFlight = rawRequest<{
-        user?: CloudUser;
-        tokens: { accessToken: string; refreshToken: string; expiresAt: number };
-      }>("/v1/auth/refresh", {
-        method: "POST",
-        body: JSON.stringify({
-          refreshToken: current.refreshToken,
-          deviceId: current.deviceId,
-        }),
-        timeoutMs: WEB_REFRESH_TIMEOUT_MS,
-      })
-        .then((res) => {
+      const runRefresh = async (): Promise<StoredSession> => this.withSessionRefreshLock(async () => {
+        if (this.sessionEpoch !== startEpoch) {
+          throw new CloudApiError(tr("账号已切换，请重试。", "Account changed. Please try again."), {
+            status: 409,
+            code: "SESSION_CHANGED",
+          });
+        }
+        const stored = this.loadStoredSession();
+        const hadStoredSession = Boolean(storedBeforeLock || stored);
+        if (hadStoredSession && !stored) {
+          this.syncSessionFromStorage();
+          throw new CloudApiError(tr("尚未登录官方云账号。", "Not signed in to a Keyline Cloud account."), {
+            status: 401,
+            code: "UNAUTHORIZED",
+          });
+        }
+        if (stored) {
+          if (stored.user.id !== current.user.id || stored.deviceId !== current.deviceId) {
+            this.syncSessionFromStorage();
+            throw new CloudApiError(tr("账号已切换，请重试。", "Account changed. Please try again."), {
+              status: 409,
+              code: "SESSION_CHANGED",
+            });
+          }
+          if (
+            stored.refreshToken !== current.refreshToken
+            && (!opts?.forceRefresh || stored.accessToken !== current.accessToken)
+          ) {
+            this.session = stored;
+            this.emitState();
+            return stored;
+          }
+          if (!opts?.forceRefresh && Date.now() < stored.expiresAt - 45_000) {
+            this.session = stored;
+            this.emitState();
+            return stored;
+          }
+        }
+        const target = stored ?? current;
+        try {
+          const res = await rawRequest<{
+            user?: CloudUser;
+            tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+          }>("/v1/auth/refresh", {
+            method: "POST",
+            body: JSON.stringify({
+              refreshToken: target.refreshToken,
+              deviceId: target.deviceId,
+            }),
+            timeoutMs: WEB_REFRESH_TIMEOUT_MS,
+          });
+          if (this.sessionEpoch !== startEpoch) {
+            throw new CloudApiError(tr("账号已切换，请重试。", "Account changed. Please try again."), {
+              status: 409,
+              code: "SESSION_CHANGED",
+            });
+          }
+          const latestAfterRefresh = this.loadStoredSession();
+          if (hadStoredSession && !latestAfterRefresh) {
+            this.syncSessionFromStorage();
+            throw new CloudApiError(tr("尚未登录官方云账号。", "Not signed in to a Keyline Cloud account."), {
+              status: 401,
+              code: "UNAUTHORIZED",
+            });
+          }
+          if (latestAfterRefresh) {
+            if (latestAfterRefresh.user.id !== target.user.id || latestAfterRefresh.deviceId !== target.deviceId) {
+              this.syncSessionFromStorage();
+              throw new CloudApiError(tr("账号已切换，请重试。", "Account changed. Please try again."), {
+                status: 409,
+                code: "SESSION_CHANGED",
+              });
+            }
+            if (latestAfterRefresh.refreshToken !== target.refreshToken) {
+              // Another tab/flow already rotated forward while this refresh was in flight; adopt newer tokens instead of regressing.
+              this.session = latestAfterRefresh;
+              this.emitState();
+              return latestAfterRefresh;
+            }
+          }
           const updated: StoredSession = {
-            ...current,
-            user: res.user ?? current.user,
+            ...target,
+            user: res.user ?? target.user,
             accessToken: res.tokens.accessToken,
             refreshToken: res.tokens.refreshToken,
             expiresAt: res.tokens.expiresAt,
@@ -952,25 +1090,49 @@ export class CloudWebBridge {
           this.saveStoredSession(updated);
           this.emitState();
           return updated;
-        })
-        .catch((err) => {
+        } catch (err) {
           // Only clear session on terminal auth errors (401 / revoked / invalid refresh token).
           // Transient 502/503/network errors during cloud restarts must keep the session intact and retry.
           if (isTerminalWebRefreshError(err)) {
+            if (this.sessionEpoch !== startEpoch) {
+              throw err;
+            }
+            const latest = this.loadStoredSession();
+            if (latest) {
+              if (latest.user.id !== target.user.id || latest.deviceId !== target.deviceId) {
+                this.syncSessionFromStorage();
+                throw err;
+              }
+              if (latest.refreshToken !== target.refreshToken) {
+                this.session = latest;
+                this.emitState();
+                return latest;
+              }
+            }
+            const reason = err instanceof CloudApiError && err.message
+              ? err.message
+              : tr("登录状态已过期，请重新登录。", "Session expired. Please sign in again.");
+            this.sessionEpoch += 1;
             this.disconnectRealtime();
             this.session = null;
             this.resetWorkstation();
             this.saveStoredSession(null);
-            this.lastError = tr("登录状态已过期，请重新登录。", "Session expired. Please sign in again.");
+            this.lastError = reason;
+            this.kickedReason = reason;
             this.emitState();
           }
           throw err;
-        })
-        .finally(() => {
+        }
+      });
+      const entry = { epoch: startEpoch, promise: null as unknown as Promise<StoredSession> };
+      entry.promise = runRefresh().finally(() => {
+        if (this.refreshInFlight === entry) {
           this.refreshInFlight = null;
-        });
+        }
+      });
+      this.refreshInFlight = entry;
     }
-    return this.refreshInFlight;
+    return this.refreshInFlight.promise;
   }
 
   async authedJson<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}, rpcMethod?: string): Promise<T> {
@@ -1733,19 +1895,22 @@ export class CloudWebBridge {
     await this.refreshDevices();
   }
 
-  async logout(): Promise<void> {
+  async logout(opts?: { kickedReason?: string }): Promise<void> {
     const current = this.session;
+    this.sessionEpoch += 1;
+    this.refreshInFlight = null;
     if (current?.user.id) {
       clearDeviceBundleCache(current.user.id);
     }
     this.disconnectRealtime();
     this.session = null;
     this.resetWorkstation();
-    this.lastError = null;
-    this.kickedReason = null;
+    const preservedReason = opts?.kickedReason?.trim() || null;
+    this.lastError = preservedReason;
+    this.kickedReason = preservedReason;
     this.saveStoredSession(null);
     this.emitState();
-    if (current) {
+    if (current && !preservedReason) {
       try {
         await rawRequest("/v1/auth/logout", {
           method: "POST",
@@ -1882,8 +2047,9 @@ export class CloudWebBridge {
         return;
       }
       if (closeCode === 4003) {
-        this.kickedReason = tr("当前网页会话已在其他端被下线。", "This web session was signed out from another device.");
-        void this.logout();
+        void this.logout({
+          kickedReason: tr("当前网页会话已在其他端被下线。", "This web session was signed out from another device."),
+        });
         return;
       }
       if (!opened) {
@@ -2192,8 +2358,9 @@ export class CloudWebBridge {
     }
 
     if (type === "device:kicked") {
-      this.kickedReason = typeof msg.reason === "string" ? msg.reason : tr("当前设备已被下线。", "This device has been signed out.");
-      void this.logout();
+      void this.logout({
+        kickedReason: typeof msg.reason === "string" ? msg.reason : tr("当前设备已被下线。", "This device has been signed out."),
+      });
     }
   }
 }

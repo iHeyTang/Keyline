@@ -79,6 +79,10 @@ export function WebAuthGate({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState(kickedReason || "");
 
+  useEffect(() => {
+    setError(kickedReason || "");
+  }, [kickedReason]);
+
   const [installEnv, setInstallEnv] = useState<MobileInstallEnvironment>(() => detectMobileInstallEnvironment());
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showInstallSteps, setShowInstallSteps] = useState(false);

@@ -144,6 +144,7 @@ export interface CloudStatusSnapshotView {
   activeRemoteRuns?: CloudRemoteWorkstationRunView[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
   registrationPolicy?: CloudRegistrationPolicyView;
+  sessionEndedReason?: string;
   lastError?: string;
 }
 
