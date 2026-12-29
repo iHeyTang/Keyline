@@ -3556,6 +3556,100 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-approval-files svg { width: 16px; height: 16px; margin-top: 2px; }
 
+.m-approval-upload-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--m-canvas);
+  border: 0.5px solid var(--m-hairline);
+  font-size: var(--m-font-summary);
+  line-height: 1.48;
+  color: var(--m-text-2);
+}
+
+.m-approval-upload-warn {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--m-warn-bg, rgba(245, 158, 11, 0.14));
+  color: #b45309;
+  font-size: var(--m-font-meta);
+}
+
+.m-approval-upload-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.m-approval-upload-meta strong,
+.m-approval-upload-head strong {
+  color: var(--m-text);
+  font-weight: 580;
+}
+
+.m-approval-upload-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-approval-upload-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+
+.m-approval-upload-idx {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--m-text-3, var(--m-text-2));
+}
+
+.m-approval-upload-file-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.m-approval-upload-path {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--m-text);
+  word-break: break-all;
+}
+
+.m-approval-upload-cross-origin {
+  color: #b45309;
+  font-weight: 580;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .m-approval-upload-warn,
+  :root:not([data-keyline-appearance="light"]) .m-approval-upload-cross-origin {
+    color: #fbbf24;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .m-approval-upload-warn,
+:root[data-keyline-appearance="dark"] .m-approval-upload-cross-origin,
+[data-theme="dark"] .m-approval-upload-warn,
+[data-theme="dark"] .m-approval-upload-cross-origin {
+  color: #fbbf24;
+}
+
+.m-approval-upload-size {
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--m-text-3, var(--m-text-2));
+}
+
 .m-approval-explain {
   padding: 10px 11px;
   border-radius: 9px;

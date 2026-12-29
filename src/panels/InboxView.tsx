@@ -1161,21 +1161,26 @@ export function InboxView({
                       <div className="pp-inbox-resolved-body" data-keyline-selectable="">
                         {(() => {
                           const resolvedMeta = extractApprovalDetailSummary(approval);
-                          return resolvedMeta.recommendation ? (
-                            <div className="pp-decision-recommendation">
-                              <span className="pp-decision-rec-kicker">{t("推荐建议", "Recommendation")}</span>
-                              <span className="pp-decision-rec-text">
-                                <ApprovalRichText text={resolvedMeta.recommendation} onOpenLink={onOpenLink} />
-                              </span>
-                            </div>
-                          ) : null;
+                          const hasStructuredUploadManifest = Boolean(resolvedMeta.browserFileUpload?.files.length);
+                          return (
+                            <>
+                              {resolvedMeta.recommendation && (
+                                <div className="pp-decision-recommendation">
+                                  <span className="pp-decision-rec-kicker">{t("推荐建议", "Recommendation")}</span>
+                                  <span className="pp-decision-rec-text">
+                                    <ApprovalRichText text={resolvedMeta.recommendation} onOpenLink={onOpenLink} />
+                                  </span>
+                                </div>
+                              )}
+                              {approval.summary && !hasStructuredUploadManifest && (
+                                <p className="pp-decision-summary">
+                                  <ApprovalRichText text={stripAgentDirectives(approval.summary)} onOpenLink={onOpenLink} />
+                                </p>
+                              )}
+                              <ApprovalDetailBlock approval={approval} meta={resolvedMeta} onOpenLink={onOpenLink} />
+                            </>
+                          );
                         })()}
-                        {approval.summary && (
-                          <p className="pp-decision-summary">
-                            <ApprovalRichText text={stripAgentDirectives(approval.summary)} onOpenLink={onOpenLink} />
-                          </p>
-                        )}
-                        <ApprovalDetailBlock approval={approval} onOpenLink={onOpenLink} />
                         {approval.chosenOptionId && (() => {
                           const label = formatResolvedApprovalOptionLabel(approval, platformCaps.platform);
                           return label ? (

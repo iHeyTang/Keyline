@@ -530,6 +530,23 @@ test("compact approvals open the workspace to review the full browser form summa
   assert.equal(buildApprovalNotificationTarget(form).taskId, "task-form");
   assert.equal(buildApprovalNotificationTarget(form).approvalId, "ap-form");
   assert.deepEqual(resolveApprovalDisplayOptions({ ...form, detail: {} }).map((option) => option.id), ["accept", "decline"]);
+
+  const upload = makeApproval("ap-upload", {
+    actionKind: "external_send",
+    rootTaskId: "task-upload",
+    detail: {
+      requestType: "browser_file_upload",
+      destinationOrigin: "https://upload.example",
+      filePaths: ["/tmp/a/report.png", "/tmp/b/report.png"],
+    },
+    options: [
+      { id: "accept", label: "批准并上传", tone: "primary" },
+      { id: "reject", label: "取消上传", tone: "destructive" },
+    ],
+  });
+  assert.deepEqual(resolveApprovalDisplayOptions(upload), []);
+  assert.equal(buildApprovalNotificationTarget(upload).taskId, "task-upload");
+  assert.equal(buildApprovalNotificationTarget(upload).approvalId, "ap-upload");
 });
 
 test("compact approvals require details for marked runtime review escalations only", () => {

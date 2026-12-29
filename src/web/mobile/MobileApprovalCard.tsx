@@ -7,6 +7,7 @@ import {
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
+  formatBrowserUploadBytes,
   isCustomDecisionOptionId,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
@@ -274,6 +275,69 @@ export function MobileApprovalCard({
             </span>
           )}
         </div>
+      ) : detail.browserFileUpload?.files.length ? (
+        <div className="m-approval-upload-box">
+          {detail.browserFileUpload.reapprovalReason && (
+            <div className="m-approval-upload-warn" role="status">
+              {tr(
+                "注意：审批期间{reason}，请核对最新目标与全部文件后再确认。",
+                "Notice: {reason} during approval. Verify the updated destination and all files before confirming.",
+                { reason: detail.browserFileUpload.reapprovalReason },
+              )}
+            </div>
+          )}
+          <div className="m-approval-upload-meta">
+            {detail.browserFileUpload.destinationOrigin && (
+              <div>
+                <strong>{tr("目标网站：", "Destination: ")}</strong>
+                <span className="m-approval-upload-path">{detail.browserFileUpload.destinationOrigin}</span>
+              </div>
+            )}
+            {detail.browserFileUpload.destinationUrl
+              && detail.browserFileUpload.destinationUrl !== detail.browserFileUpload.destinationOrigin && (
+              <div>
+                <strong>{tr("当前页面：", "Page URL: ")}</strong>
+                <span className="m-approval-upload-path">{detail.browserFileUpload.destinationUrl}</span>
+              </div>
+            )}
+            {detail.browserFileUpload.formActionOrigin
+              && detail.browserFileUpload.formActionOrigin !== detail.browserFileUpload.destinationOrigin && (
+              <div>
+                <strong>{tr("提交目标：", "Form target: ")}</strong>
+                <span className="m-approval-upload-path m-approval-upload-cross-origin">{detail.browserFileUpload.formActionOrigin}</span>
+              </div>
+            )}
+          </div>
+          <div className="m-approval-upload-head">
+            <strong>
+              {tr(
+                "待上传本地文件（共 {count} 个{total}）",
+                "Local files ({count} total{total})",
+                {
+                  count: detail.browserFileUpload.files.length,
+                  total: detail.browserFileUpload.totalBytes !== undefined
+                    ? tr("，总计 {size}", ", {size}", { size: formatBrowserUploadBytes(detail.browserFileUpload.totalBytes) })
+                    : "",
+                },
+              )}
+            </strong>
+          </div>
+          <ol className="m-approval-upload-list" aria-label={tr("待上传本地文件清单", "Files to upload")}>
+            {detail.browserFileUpload.files.map((file, idx) => (
+              <li key={`${idx}:${file.path}`} className="m-approval-upload-item">
+                <span className="m-approval-upload-idx">{idx + 1}.</span>
+                <div className="m-approval-upload-file-body">
+                  <span className="m-approval-upload-path">{file.path}</span>
+                  {file.size !== undefined && (
+                    <span className="m-approval-upload-size">
+                      {formatBrowserUploadBytes(file.size)} ({file.size} B)
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
       ) : topSummary && (
         <p className="m-approval-summary">
           {mobileCardSummary(topSummary)}
@@ -290,9 +354,14 @@ export function MobileApprovalCard({
       {(() => {
         const hasScriptExplain = !compact && Boolean(aiReady || aiPending || detail.instantSummary);
         const hasCapabilityGrant = approval.actionKind === "capability_grant" && Boolean(detail.capabilityGrant);
-        const hasCommandOrTool = Boolean(detail.command || detail.toolName);
+        const hasBrowserUploadManifest = Boolean(detail.browserFileUpload?.files.length);
+        const hasCommandOrTool = Boolean(detail.command || (!hasBrowserUploadManifest && detail.toolName));
         const hasMetaKv = Boolean(
-          detail.cwd || detail.paths.length > 0 || detail.browserUrl || detail.networkHost || detail.elicitationUrl,
+          detail.cwd
+          || detail.paths.length > 0
+          || detail.browserUrl
+          || (!hasBrowserUploadManifest && detail.networkHost)
+          || detail.elicitationUrl,
         );
         const hasAttempted = Boolean(approval.attempted && approval.attempted.length > 0);
         const hasCollapsibleDetails = hasScriptExplain || hasCapabilityGrant || hasCommandOrTool || hasMetaKv || hasAttempted;

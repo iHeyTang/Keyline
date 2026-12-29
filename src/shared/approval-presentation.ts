@@ -276,6 +276,32 @@ export interface ApprovalAiExplanationView {
   checkFocus?: string;
 }
 
+export interface ApprovalBrowserFileUploadItem {
+  path: string;
+  name: string;
+  size?: number;
+  sha256?: string;
+}
+
+export interface ApprovalBrowserFileUploadMeta {
+  destinationOrigin?: string;
+  destinationUrl?: string;
+  formActionOrigin?: string;
+  pageTitle?: string;
+  elementLabel?: string;
+  ref?: string;
+  reapprovalReason?: string;
+  totalBytes?: number;
+  files: ApprovalBrowserFileUploadItem[];
+}
+
+export function formatBrowserUploadBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export interface ApprovalDetailSummary {
   engineLabel?: string;
   command?: string;
@@ -314,10 +340,15 @@ export interface ApprovalDetailSummary {
   supportsCustomDecision: boolean;
   secretInput?: ApprovalSecretInputMeta;
   capabilityGrant?: ApprovalCapabilityGrantMeta;
+  browserFileUpload?: ApprovalBrowserFileUploadMeta;
 }
 
 export function isBrowserFormSubmitApproval(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
   return approval.actionKind === "external_send" && approval.detail?.requestType === "browser_form_submit";
+}
+
+export function isBrowserFileUploadApproval(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
+  return approval.actionKind === "external_send" && approval.detail?.requestType === "browser_file_upload";
 }
 
 function getReviewEscalationReason(approval: Pick<ApprovalRequest, "detail">): string | undefined {
@@ -340,8 +371,10 @@ function getReviewEscalationReason(approval: Pick<ApprovalRequest, "detail">): s
 }
 
 export function requiresFullApprovalDetails(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
-  return isRepositoryMaintenanceApproval(approval) ||
-    isBrowserFormSubmitApproval(approval) || Boolean(getReviewEscalationReason(approval));
+  return isRepositoryMaintenanceApproval(approval)
+    || isBrowserFormSubmitApproval(approval)
+    || isBrowserFileUploadApproval(approval)
+    || Boolean(getReviewEscalationReason(approval));
 }
 
 export function shouldHideApprovalSummaryInExplainBlock(
@@ -352,6 +385,7 @@ export function shouldHideApprovalSummaryInExplainBlock(
   if (meta.reviewEscalationReason && summaryText?.trim() === meta.reviewEscalationReason) return true;
   return Boolean(
     !isBrowserFormSubmitApproval(approval)
+    && !isBrowserFileUploadApproval(approval)
     && !meta.isConnectorExternalSend
     && summaryText
     && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
@@ -571,6 +605,59 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       };
     }
   }
+  let browserFileUpload: ApprovalBrowserFileUploadMeta | undefined;
+  if (isBrowserFileUploadApproval(approval)) {
+    const rawFilePaths = Array.isArray(d.filePaths) ? d.filePaths : [];
+    const rawFileNames = Array.isArray(d.fileNames) ? d.fileNames : [];
+    const rawFileSizes = Array.isArray(d.fileSizes) ? d.fileSizes : [];
+    const rawFileDigests = Array.isArray(d.fileDigests) ? d.fileDigests : [];
+    const files: ApprovalBrowserFileUploadItem[] = [];
+    for (let i = 0; i < rawFilePaths.length; i++) {
+      const rawPath = rawFilePaths[i];
+      if (typeof rawPath !== "string" || !rawPath.trim()) continue;
+      const trimmedPath = rawPath.trim();
+      const rawName = rawFileNames[i];
+      const fallbackName = trimmedPath.split(/[\\/]/).filter(Boolean).pop() ?? trimmedPath;
+      const name = typeof rawName === "string" && rawName.trim() ? rawName.trim() : fallbackName;
+      const rawSize = rawFileSizes[i];
+      const size = typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : undefined;
+      const rawDigest = rawFileDigests[i];
+      const sha256 = typeof rawDigest === "string" && rawDigest.trim() ? rawDigest.trim() : undefined;
+      files.push({
+        path: trimmedPath,
+        name,
+        ...(size !== undefined ? { size } : {}),
+        ...(sha256 ? { sha256 } : {}),
+      });
+    }
+    const destinationOrigin = str("destinationOrigin");
+    const destinationUrl = str("destinationUrl");
+    const formActionOrigin = str("formActionOrigin");
+    const pageTitle = str("pageTitle");
+    const elementLabel = str("elementLabel");
+    const ref = str("ref");
+    const reapprovalReason = str("reapprovalReason");
+    const rawTotalBytes = d.totalBytes;
+    const computedTotalBytes = files.every((f) => typeof f.size === "number")
+      ? files.reduce((sum, f) => sum + (f.size ?? 0), 0)
+      : undefined;
+    const totalBytes = typeof rawTotalBytes === "number" && Number.isFinite(rawTotalBytes) && rawTotalBytes >= 0
+      ? rawTotalBytes
+      : computedTotalBytes;
+    if (files.length > 0 || destinationOrigin || destinationUrl) {
+      browserFileUpload = {
+        ...(destinationOrigin ? { destinationOrigin } : {}),
+        ...(destinationUrl ? { destinationUrl } : {}),
+        ...(formActionOrigin ? { formActionOrigin } : {}),
+        ...(pageTitle ? { pageTitle } : {}),
+        ...(elementLabel ? { elementLabel } : {}),
+        ...(ref ? { ref } : {}),
+        ...(reapprovalReason ? { reapprovalReason } : {}),
+        ...(totalBytes !== undefined ? { totalBytes } : {}),
+        files,
+      };
+    }
+  }
   const isProjectAssignDisambiguation = d.projectAssignDisambiguation === true;
   const isRecoveryEscalation = d.recoveryEscalation === true
     || (
@@ -635,6 +722,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     supportsCustomDecision,
     ...(secretInput ? { secretInput } : {}),
     ...(capabilityGrant ? { capabilityGrant } : {}),
+    ...(browserFileUpload ? { browserFileUpload } : {}),
   };
 }
 

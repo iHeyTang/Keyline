@@ -3101,15 +3101,19 @@ export class ConnectorManager {
       totalPendingCount,
     });
     const cards = this.remoteCards(endpoint.platform);
+    const suppressInteractiveCard = approval.actionKind === "external_send"
+      && approval.detail?.requestType === "browser_file_upload";
     try {
-      const cardPayload = cards?.approval?.({
-        shortCode,
-        approval,
-        agentName,
-        ...(matterTitle ? { matterTitle } : {}),
-        totalPendingCount,
-        state: "pending",
-      });
+      const cardPayload = suppressInteractiveCard
+        ? undefined
+        : cards?.approval?.({
+            shortCode,
+            approval,
+            agentName,
+            ...(matterTitle ? { matterTitle } : {}),
+            totalPendingCount,
+            state: "pending",
+          });
       const sent = await this.sendViaEndpoint(
         endpoint.id,
         {

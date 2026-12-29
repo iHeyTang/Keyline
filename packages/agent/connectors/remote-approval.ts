@@ -72,7 +72,40 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
     }
   }
   const summary = approval.summary?.trim() ?? "";
-  if (summary) {
+  if (detail.requestType === "browser_file_upload") {
+    const uploadPaths = Array.isArray(detail.filePaths)
+      ? detail.filePaths.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      : [];
+    const uploadSizes = Array.isArray(detail.fileSizes) ? detail.fileSizes : [];
+    if (uploadPaths.length > 0) {
+      const reapprovalReason = typeof detail.reapprovalReason === "string" && detail.reapprovalReason.trim()
+        ? detail.reapprovalReason.trim()
+        : undefined;
+      const destOrigin = typeof detail.destinationOrigin === "string" && detail.destinationOrigin.trim()
+        ? detail.destinationOrigin.trim()
+        : undefined;
+      const destUrl = typeof detail.destinationUrl === "string" && detail.destinationUrl.trim()
+        ? detail.destinationUrl.trim()
+        : undefined;
+      const formActionOrigin = typeof detail.formActionOrigin === "string" && detail.formActionOrigin.trim()
+        ? detail.formActionOrigin.trim()
+        : undefined;
+      if (reapprovalReason) lines.push(`注意：审批期间${reapprovalReason}，需要重新确认后才会上传。`);
+      if (destOrigin) lines.push(`目标网站：${destOrigin}`);
+      if (destUrl && destUrl !== destOrigin) lines.push(`当前页面：${destUrl}`);
+      if (formActionOrigin && formActionOrigin !== destOrigin) lines.push(`表单提交目标：${formActionOrigin}`);
+      lines.push(`待上传本地文件（共 ${uploadPaths.length} 个）：`);
+      uploadPaths.forEach((filePath, idx) => {
+        const rawSize = uploadSizes[idx];
+        const sizeNote = typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize >= 0
+          ? `（${rawSize} 字节）`
+          : "";
+        lines.push(`${idx + 1}. ${filePath}${sizeNote}`);
+      });
+    } else if (summary) {
+      lines.push(summary);
+    }
+  } else if (summary) {
     lines.push(detail.requestType === "browser_form_submit" ? summary : truncateLine(summary, 360));
   }
 

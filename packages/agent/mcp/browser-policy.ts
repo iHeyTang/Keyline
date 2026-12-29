@@ -15,6 +15,7 @@ export function browserToolAccess(
       return args.saveAsArtifact === true ? "change" : "read";
     case "browser_click":
     case "browser_type":
+    case "browser_upload_file":
       return "input";
     case "browser_request_takeover":
       return "takeover";

@@ -3105,12 +3105,19 @@ export class WorkspaceStore {
     if (!APPROVAL_ACTIONS.includes(input.actionKind)) throw new Error("审批动作类型无效。");
     const runId = input.runId ? assertId(input.runId, "运行标识") : null;
     const title = assertText(input.title, "审批标题", 320);
-    const summary = input.summary ? boundText(assertText(input.summary, "决策摘要", 4_096, true), 4_096) : "";
+    const isBrowserFileUpload = Boolean(
+      input.detail && typeof input.detail === "object" && !Array.isArray(input.detail)
+      && (input.detail as Record<string, unknown>).requestType === "browser_file_upload",
+    );
+    const detail = normalizeJsonObject(input.detail, "审批详情", isBrowserFileUpload ? 98_304 : 32_768);
+    const maxSummaryBytes = detail.requestType === "browser_file_upload" ? 16_384 : 4_096;
+    const summary = input.summary
+      ? boundText(assertText(input.summary, "决策摘要", maxSummaryBytes, true), maxSummaryBytes)
+      : "";
     const attempted = Array.isArray(input.attempted)
       ? input.attempted.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => boundText(x.trim(), 480)).slice(0, 12)
       : [];
     const options = normalizeDecisionOptions(input.options);
-    const detail = normalizeJsonObject(input.detail, "审批详情");
     const rootTaskId = this.resolveRootTaskId(input.taskId, input.rootTaskId);
     const enrichedDetail: Record<string, unknown> = { ...detail };
     if (!rootTaskId && isSideChatChannelRef(channel)) {
@@ -3159,10 +3166,15 @@ export class WorkspaceStore {
     if (!approvalId) return null;
     const existing = this.getApproval(approvalId);
     if (!existing || existing.status !== "pending") return null;
-    const merged = normalizeJsonObject({
+    const mergedRaw = {
       ...existing.detail,
       ...detailPatch,
-    }, "审批详情");
+    };
+    const merged = normalizeJsonObject(
+      mergedRaw,
+      "审批详情",
+      mergedRaw.requestType === "browser_file_upload" ? 98_304 : 32_768,
+    );
     const updated = this.db.prepare(
       "UPDATE approval_requests SET detail_json = ? WHERE id = ? AND status = 'pending'",
     ).run(JSON.stringify(merged), approvalId);

@@ -11,6 +11,7 @@ import {
   formatResolvedApprovalOptionLabel,
   getSecretInputCopy,
   groupPendingInboxItems,
+  isBrowserFileUploadApproval,
   normalizeApprovalRequests,
   orderDecisionChoicesForList,
   pickRemoteApproveOptionId,
@@ -66,6 +67,44 @@ test("the browser form summary stays visible when the approval has an AI explana
 
   const regular = { ...form, detail: { aiCommandExplanation: form.detail.aiCommandExplanation } };
   assert.equal(shouldHideApprovalSummaryInExplainBlock(regular, extractApprovalDetailSummary(regular), regular.summary), true);
+});
+
+test("browser file upload approvals require full workspace details and expose all 10 files without truncation", () => {
+  const filePaths = Array.from({ length: 10 }, (_, idx) => `/Users/test/workspace/batch-${idx + 1}/deep/path/report.png`);
+  const fileNames = filePaths.map(() => "report.png");
+  const fileSizes = filePaths.map((_, idx) => (idx + 1) * 1024);
+  const upload = makeApproval({
+    actionKind: "external_send",
+    title: "允许伙伴向 https://upload.example 上传 10 个本地文件？",
+    summary: "目标网站：https://upload.example",
+    detail: {
+      requestType: "browser_file_upload",
+      toolName: "browser_upload_file",
+      destinationOrigin: "https://upload.example",
+      destinationUrl: "https://upload.example/media",
+      formActionOrigin: "https://cdn-upload.example",
+      elementLabel: "上传素材",
+      ref: "e4",
+      filePaths,
+      fileNames,
+      fileSizes,
+      totalBytes: fileSizes.reduce((a, b) => a + b, 0),
+      reapprovalReason: "目标网页或页面状态已变化",
+      aiCommandExplanation: { status: "ready", whatItDoes: "上传文件。" },
+    },
+  });
+  assert.equal(isBrowserFileUploadApproval(upload), true);
+  assert.equal(requiresFullApprovalDetails(upload), true);
+  const meta = extractApprovalDetailSummary(upload);
+  assert.equal(shouldHideApprovalSummaryInExplainBlock(upload, meta, upload.summary), false);
+  assert.ok(meta.browserFileUpload);
+  assert.equal(meta.browserFileUpload.destinationOrigin, "https://upload.example");
+  assert.equal(meta.browserFileUpload.destinationUrl, "https://upload.example/media");
+  assert.equal(meta.browserFileUpload.formActionOrigin, "https://cdn-upload.example");
+  assert.equal(meta.browserFileUpload.reapprovalReason, "目标网页或页面状态已变化");
+  assert.equal(meta.browserFileUpload.files.length, 10);
+  assert.deepEqual(meta.browserFileUpload.files.map((f) => f.path), filePaths);
+  assert.deepEqual(meta.browserFileUpload.files.map((f) => f.size), fileSizes);
 });
 
 test("runtime review escalations expose the actual reason without replacing the operation explanation", () => {

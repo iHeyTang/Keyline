@@ -716,6 +716,30 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
     }];
 }
 
+- (void)webView:(WKWebView *)webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler {
+    KeylineBrowserHost *host = _host;
+    NSWindow *window = host.hostWindow;
+    if (host == nil || ![host isTabVisibleInViewport:_tabId] || window == nil) {
+        completionHandler(nil);
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = !parameters.allowsDirectories;
+    panel.canChooseDirectories = parameters.allowsDirectories;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    panel.resolvesAliases = YES;
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse resp) {
+        if (resp == NSModalResponseOK && panel.URLs.count > 0) {
+            completionHandler(panel.URLs);
+        } else {
+            completionHandler(nil);
+        }
+    }];
+}
+
 @end
 
 // Cached on the main thread. The global event tap must not wait for AppKit,
