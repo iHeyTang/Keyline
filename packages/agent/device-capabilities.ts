@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -26,21 +27,58 @@ export function isValidBinaryProbeName(binName: string): boolean {
 }
 
 /**
+ * Standard user-local and package-manager binary directories on macOS/Linux that are
+ * frequently omitted from the minimal PATH inherited by GUI-launched desktop apps
+ * (e.g. macOS LaunchServices omits `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`).
+ */
+export function getDefaultPosixFallbackBinDirs(homeDir?: string): string[] {
+  const home = (homeDir ?? homedir() ?? "").trim();
+  return [
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    ...(home
+      ? [
+          join(home, ".local", "bin"),
+          join(home, ".cargo", "bin"),
+          join(home, "go", "bin"),
+          join(home, ".bun", "bin"),
+          join(home, ".volta", "bin"),
+        ]
+      : []),
+  ];
+}
+
+/**
  * Fast, synchronous PATH probe compatible with POSIX (`X_OK`) and Windows (`PATHEXT`).
- * Never invokes a shell and never blocks startup.
+ * On macOS/Linux GUI launches where `options.env` is not explicitly overridden, standard
+ * user binary directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, etc.)
+ * are searched as fallbacks after `PATH`. Never invokes a shell and never blocks startup.
  */
 export function isBinaryAvailableOnPath(
   binName: string,
-  options?: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv },
+  options?: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    includeDefaultPosixFallbackDirs?: boolean;
+    homeDir?: string;
+  },
 ): boolean {
   const clean = binName.trim();
   if (!isValidBinaryProbeName(clean)) return false;
   const platform = options?.platform ?? process.platform;
   const env = options?.env ?? process.env;
   const pathEnv = env.PATH ?? env.Path ?? "";
-  if (!pathEnv) return false;
+  const includeFallback = platform !== "win32"
+    && (options?.includeDefaultPosixFallbackDirs ?? (options?.env === undefined));
 
-  const dirs = pathEnv.split(platform === "win32" ? ";" : delimiter).filter(Boolean);
+  const rawDirs = pathEnv ? pathEnv.split(platform === "win32" ? ";" : delimiter).filter(Boolean) : [];
+  if (rawDirs.length === 0 && !includeFallback) return false;
+
+  const dirs = includeFallback
+    ? [...new Set([...rawDirs, ...getDefaultPosixFallbackBinDirs(options?.homeDir)])]
+    : rawDirs;
   if (platform === "win32") {
     const rawPathExt = env.PATHEXT || ".COM;.EXE;.BAT;.CMD;.PS1";
     const exts = rawPathExt
@@ -90,6 +128,8 @@ export async function probeBinaryAsync(
   options?: {
     platform?: NodeJS.Platform;
     env?: NodeJS.ProcessEnv;
+    includeDefaultPosixFallbackDirs?: boolean;
+    homeDir?: string;
     timeoutMs?: number;
     useSystemLookupFallback?: boolean;
   },

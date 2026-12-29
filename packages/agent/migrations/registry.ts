@@ -1235,4 +1235,84 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 42,
+    name: "0042_skill_project_ownership",
+    mode: "transactional",
+    up({ db, now }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (!hasTable("agent_skills")) return;
+
+      const skillCols = db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+      if (!skillCols.some((c) => c.name === "project_id")) {
+        db.exec("ALTER TABLE agent_skills ADD COLUMN project_id TEXT;");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_agent_skills_project_id ON agent_skills(project_id);");
+
+      // Backfill single-owner legacy `task_projects.skill_ids_json` entries onto `agent_skills.project_id`
+      // and strip migrated IDs from `skill_ids_json` so ownership lives in one authoritative column.
+      if (!hasTable("task_projects")) return;
+      const projCols = db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+      if (!projCols.some((c) => c.name === "skill_ids_json")) return;
+
+      const projects = db.prepare(
+        "SELECT id, skill_ids_json, archived FROM task_projects WHERE archived = 0",
+      ).all() as Array<{ id: string; skill_ids_json: string | null; archived: number }>;
+
+      const ownersBySkill = new Map<string, Set<string>>();
+      const parsedByProject = new Map<string, string[]>();
+      for (const proj of projects) {
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(proj.skill_ids_json || "[]");
+          if (Array.isArray(parsed)) {
+            ids = parsed
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s) => s.trim());
+          }
+        } catch {
+          ids = [];
+        }
+        parsedByProject.set(proj.id, ids);
+        for (const sid of ids) {
+          let owners = ownersBySkill.get(sid);
+          if (!owners) {
+            owners = new Set<string>();
+            ownersBySkill.set(sid, owners);
+          }
+          owners.add(proj.id);
+        }
+      }
+
+      const migratedByProject = new Map<string, Set<string>>();
+      const updateSkillOwner = db.prepare(
+        "UPDATE agent_skills SET project_id = ?, enabled = 1 WHERE id = ? AND instructions IS NOT NULL AND (project_id IS NULL OR project_id = '')",
+      );
+      for (const [skillId, owners] of ownersBySkill.entries()) {
+        if (owners.size !== 1) continue;
+        const [onlyProjectId] = owners;
+        if (!onlyProjectId) continue;
+        const res = updateSkillOwner.run(onlyProjectId, skillId);
+        if (Number(res.changes) > 0) {
+          let migrated = migratedByProject.get(onlyProjectId);
+          if (!migrated) {
+            migrated = new Set<string>();
+            migratedByProject.set(onlyProjectId, migrated);
+          }
+          migrated.add(skillId);
+        }
+      }
+
+      const updateProjSkills = db.prepare(
+        "UPDATE task_projects SET skill_ids_json = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const [projId, migrated] of migratedByProject.entries()) {
+        const currentIds = parsedByProject.get(projId) ?? [];
+        const remaining = currentIds.filter((sid) => !migrated.has(sid));
+        updateProjSkills.run(JSON.stringify(remaining), now, projId);
+      }
+    },
+  },
 ];

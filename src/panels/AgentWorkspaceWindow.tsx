@@ -535,6 +535,8 @@ export function AgentWorkspaceWindow({
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
+  const [projectSkillsActive, setProjectSkillsActive] = useState(false);
+  const [spaceSkillCountByProject, setSpaceSkillCountByProject] = useState<Record<string, number>>({});
   const [companionToolRequest, setCompanionToolRequest] = useState<MatterCompanionToolRequest | null>(null);
   const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
@@ -2360,6 +2362,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -2396,6 +2399,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -3504,6 +3508,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(created.task.id);
@@ -3533,6 +3538,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(taskId);
@@ -3597,6 +3603,7 @@ export function AgentWorkspaceWindow({
     setXrayMatterId(rootTaskId);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterFile(opts?.documentId || opts?.artifactId
       ? { matterId: rootTaskId, documentId: opts.documentId, artifactId: opts.artifactId }
@@ -4280,11 +4287,14 @@ export function AgentWorkspaceWindow({
           }
         }
         if (sectionRef.current === "tasks") {
+          setTaskProjectFilter(internal.projectId);
           setWikiRevealRequest({
             projectId: internal.projectId,
             relativePath: internal.relativePath,
             nonce: Date.now(),
           });
+          setProjectShortcutsActive(false);
+          setProjectSkillsActive(false);
           setProjectWikiActive(true);
           return;
         }
@@ -4301,7 +4311,7 @@ export function AgentWorkspaceWindow({
 
   const openProjectNavRef = useRef<(
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
@@ -5242,6 +5252,7 @@ export function AgentWorkspaceWindow({
       setTaskAgentFilter("all");
       setProjectWikiActive(false);
       setProjectShortcutsActive(false);
+      setProjectSkillsActive(false);
       if (created?.task?.id) {
         setSelectedTaskId(created.task.id);
         setXrayMatterId(created.task.id);
@@ -5289,6 +5300,7 @@ export function AgentWorkspaceWindow({
             setTaskAgentFilter("all");
             setProjectWikiActive(false);
             setProjectShortcutsActive(false);
+            setProjectSkillsActive(false);
             if (created?.task?.id) {
               setSelectedTaskId(created.task.id);
               setXrayMatterId(created.task.id);
@@ -5314,6 +5326,7 @@ export function AgentWorkspaceWindow({
         setTaskAgentFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         if (assignedExistingMatter && assignMatterId) {
           setSelectedTaskId(assignMatterId);
           setXrayMatterId(assignMatterId);
@@ -5413,6 +5426,7 @@ export function AgentWorkspaceWindow({
         setTaskProjectFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         setWikiRevealRequest(null);
       }
       await loadBundle();
@@ -7077,14 +7091,40 @@ export function AgentWorkspaceWindow({
     ],
   );
 
+  const syncSpaceSkillCounts = useCallback((rows: readonly { source?: string; projectId?: string | null }[]) => {
+    const counts: Record<string, number> = {};
+    for (const s of rows) {
+      if (s && s.source === "custom" && typeof s.projectId === "string" && s.projectId.trim()) {
+        const pid = s.projectId.trim();
+        counts[pid] = (counts[pid] ?? 0) + 1;
+      }
+    }
+    setSpaceSkillCountByProject(counts);
+  }, []);
+
+  useEffect(() => {
+    if (section !== "tasks" || taskProjectFilter === "all" || taskProjectFilter === "unassigned") return;
+    let cancelled = false;
+    void invoke<Array<{ source?: string; projectId?: string | null }>>("agent_workspace_rpc", {
+      method: "skills_list",
+      args: { projectId: taskProjectFilter },
+    })
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) syncSpaceSkillCounts(rows);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [section, taskProjectFilter, syncSpaceSkillCounts]);
+
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: { openWiki?: boolean; openShortcuts?: boolean; openSkills?: boolean; wikiPath?: string; wikiRootKey?: string },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
     setProjectWikiActive(Boolean(opts?.openWiki));
     setProjectShortcutsActive(Boolean(opts?.openShortcuts));
+    setProjectSkillsActive(Boolean(opts?.openSkills));
     if (opts?.wikiPath) {
       setWikiRevealRequest({
         projectId,
@@ -7403,6 +7443,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     if (section !== "tasks") {
       if (tasksNavBadge.total > 0) {
         setXrayMatterId(null);
@@ -7614,6 +7655,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
     setTasksRailRevealSeq((n) => n + 1);
@@ -8905,6 +8947,10 @@ export function AgentWorkspaceWindow({
             onShowWikiChange={(show) => setProjectWikiActive(show)}
             showShortcuts={projectShortcutsActive}
             onShowShortcutsChange={setProjectShortcutsActive}
+            showSpaceSkills={projectSkillsActive}
+            onShowSpaceSkillsChange={setProjectSkillsActive}
+            spaceSkillCountByProject={spaceSkillCountByProject}
+            onSkillsCatalogChanged={syncSpaceSkillCounts}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
             onOpenLink={openExternalLink}
@@ -9008,6 +9054,8 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            projects={projects}
+            onOpenProjectSkills={(projectId) => openProjectNav(projectId, { openSkills: true })}
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             primaryPartner={chiefAgent ?? activeAgents[0] ?? null}

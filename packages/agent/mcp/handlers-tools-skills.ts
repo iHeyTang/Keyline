@@ -1081,32 +1081,39 @@ export async function handleToolsAndSkillsMcpTool(
           if (/(?:\b(?:feishu|wechat|wecom|slack|mail|calendar)\b|飞书|微信|企微|邮件|日程|自动化)/.test(text)) return "channels_ops";
           return "general";
         };
-        const skills = ctx.store.skills.list().filter(s => !hidden?.has(s.id)).map((s) => ({
-          id: s.id,
-          name: s.name,
-          description: s.description,
-          category: inferCategory(s),
-          enabled: s.enabled,
-          source: s.source,
-          fileCount: s.fileCount,
-          resourceSummary: s.resourceSummary,
-          files: s.files.map((f) => f.relativePath),
-          boundToSelf: s.enabled && (s.source !== "builtin" || !isBuiltinAdminOnlySkill(s.id) || isAdmin),
-          readable: Boolean(
-            s.enabled
-            && (s.source === "builtin" || isChiefOrAdmin || selfSkills.has(s.id) || explicitSkills.has(s.id)),
-          ),
-          ...(s.upstream ? {
-            upstream: {
-              kind: s.upstream.kind,
-              source: s.upstream.repoSlug ?? s.upstream.repoUrl,
-              ...(s.upstream.installedVersion ? { installedVersion: s.upstream.installedVersion } : {}),
-              ...(s.upstream.upstreamVersion ? { upstreamVersion: s.upstream.upstreamVersion } : {}),
-              updateAvailable: s.upstream.updateAvailable,
-              localModified: s.upstream.localModified,
-            },
-          } : {}),
-        }));
+        const currentProjectId = grant.projectId?.trim()
+          || (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          || (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        const skills = ctx.store.skills
+          .list()
+          .filter((s) => !hidden?.has(s.id) && (!s.projectId || (Boolean(currentProjectId) && s.projectId === currentProjectId)))
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+            category: inferCategory(s),
+            enabled: s.enabled,
+            source: s.source,
+            ...(s.projectId ? { projectId: s.projectId } : {}),
+            fileCount: s.fileCount,
+            resourceSummary: s.resourceSummary,
+            files: s.files.map((f) => f.relativePath),
+            boundToSelf: s.enabled && (s.source !== "builtin" || !isBuiltinAdminOnlySkill(s.id) || isAdmin),
+            readable: Boolean(
+              s.enabled
+              && (s.source === "builtin" || isChiefOrAdmin || selfSkills.has(s.id) || explicitSkills.has(s.id)),
+            ),
+            ...(s.upstream ? {
+              upstream: {
+                kind: s.upstream.kind,
+                source: s.upstream.repoSlug ?? s.upstream.repoUrl,
+                ...(s.upstream.installedVersion ? { installedVersion: s.upstream.installedVersion } : {}),
+                ...(s.upstream.upstreamVersion ? { upstreamVersion: s.upstream.upstreamVersion } : {}),
+                updateAvailable: s.upstream.updateAvailable,
+                localModified: s.upstream.localModified,
+              },
+            } : {}),
+          }));
         const includeLocal = args.includeLocal === true;
         const pluginSkills = (grant.externalTrustScope ?? "owner") === "owner"
           ? ctx.callbacks.listPluginSkills?.(grant) ?? [] : [];
@@ -1132,9 +1139,9 @@ export async function handleToolsAndSkillsMcpTool(
         const id = String(args.id ?? "").trim();
         if (!id) throw new Error("请提供要读取的技能标识（id）。");
         const owner = (grant.externalTrustScope ?? "owner") === "owner";
-        const taskProjectId = grant.rootTaskId
-          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
-          : undefined;
+        const taskProjectId = grant.projectId?.trim()
+          || (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined)
+          || (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
         const taskProject = taskProjectId ? ws.findProject(taskProjectId) : undefined;
         const localBinding = taskProject?.spaceKey
           ? ws.getSpaceDeviceBinding(taskProject.spaceKey)
@@ -1147,8 +1154,15 @@ export async function handleToolsAndSkillsMcpTool(
           ? ctx.callbacks.listPluginSkills?.(grant).find(s=>s.id===id)
           : ctx.store.skills.get(id);
         const skill = spaceLocalSkill ?? storeSkill;
+        if (skill && !spaceLocalSkill && skill.source !== "builtin" && skill.source !== "plugin" && skill.projectId && skill.projectId !== taskProjectId) {
+          throw new Error(`技能「${id}」属于其他空间专属技能，当前上下文无权读取。`);
+        }
         const allowedViaSpace = Boolean(
-          owner && skill && !skill.enabled && taskProject?.skillIds?.includes(skill.id),
+          owner
+          && skill
+          && !("projectId" in skill && skill.projectId)
+          && !skill.enabled
+          && taskProject?.skillIds?.includes(skill.id),
         );
         if (
           !skill
@@ -1450,8 +1464,35 @@ export async function handleToolsAndSkillsMcpTool(
         if (action === "enable" || action === "disable") {
           const updated = ctx.store.skills.setEnabled(id, action === "enable");
           syncBoundWorkspacesForSkill();
+          ctx.callbacks.onWorkspaceSyncDirty?.();
           ctx.callbacks.onMatterChanged?.(grant.channelId);
-          return { updated: true, skill: { id: updated.id, name: updated.name, enabled: updated.enabled } };
+          return { updated: true, skill: { id: updated.id, name: updated.name, enabled: updated.enabled, ...(updated.projectId ? { projectId: updated.projectId } : {}) } };
+        }
+        if (action === "set_project") {
+          let targetProjectId: string | null = null;
+          const rawProjectId = args.projectId;
+          if (rawProjectId !== null && rawProjectId !== undefined && rawProjectId !== "") {
+            const clean = String(rawProjectId).trim();
+            const proj = ws.findProject(clean)
+              ?? ws.listProjects(true, grant.agent.orgId).find((p) => p.spaceKey?.trim().toLowerCase() === clean.toLowerCase())
+              ?? ws.listProjects(true).find((p) => p.spaceKey?.trim().toLowerCase() === clean.toLowerCase());
+            if (!proj) throw new Error(`未找到目标空间：${clean}`);
+            targetProjectId = proj.id;
+          }
+          const updated = ctx.store.skills.setProject(id, targetProjectId);
+          ws.scrubLegacyProjectSkillId(id);
+          syncBoundWorkspacesForSkill();
+          ctx.callbacks.onWorkspaceSyncDirty?.();
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return {
+            updated: true,
+            skill: {
+              id: updated.id,
+              name: updated.name,
+              enabled: updated.enabled,
+              projectId: updated.projectId ?? null,
+            },
+          };
         }
         if (action === "remove") {
           const existing = ctx.store.skills.list().find((s) => s.id === id);
@@ -1474,6 +1515,7 @@ export async function handleToolsAndSkillsMcpTool(
           }
           const removed = ctx.store.skills.remove(id);
           syncBoundWorkspacesForSkill();
+          ctx.callbacks.onWorkspaceSyncDirty?.();
           ctx.callbacks.onMatterChanged?.(grant.channelId);
           return { removed: true, approved: true, result: removed };
         }
@@ -1482,9 +1524,22 @@ export async function handleToolsAndSkillsMcpTool(
 
       case "skill_upsert": {
         const sourceDir = typeof args.sourceDir === "string" && args.sourceDir.trim() ? args.sourceDir.trim() : undefined;
+        let projectOpt: { projectId?: string | null } | undefined;
+        if (Object.hasOwn(args, "projectId")) {
+          if (args.projectId === null || args.projectId === "") {
+            projectOpt = { projectId: null };
+          } else if (typeof args.projectId === "string" && args.projectId.trim()) {
+            const clean = args.projectId.trim();
+            const proj = ws.findProject(clean)
+              ?? ws.listProjects(true, grant.agent.orgId).find((p) => p.spaceKey?.trim().toLowerCase() === clean.toLowerCase())
+              ?? ws.listProjects(true).find((p) => p.spaceKey?.trim().toLowerCase() === clean.toLowerCase());
+            if (!proj) throw new Error(`未找到目标空间：${clean}`);
+            projectOpt = { projectId: proj.id };
+          }
+        }
         let saved;
         if (sourceDir) {
-          const imported = ctx.store.skills.importDirectory(sourceDir, args.replace !== false);
+          const imported = ctx.store.skills.importDirectory(sourceDir, args.replace !== false, projectOpt);
           if ("conflict" in imported) return imported;
           saved = (await ctx.store.skillSync.attachDetectedLocalProvenance(imported.id, sourceDir)) ?? imported;
         } else {
@@ -1507,7 +1562,7 @@ export async function handleToolsAndSkillsMcpTool(
             throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空（或提供 sourceDir 导入完整技能目录）。");
           }
           const markdown = buildSkillMarkdown({ id, name, description, instructions, ...(requires ? { requires } : {}) });
-          const imported = ctx.store.skills.import(markdown, args.replace !== false);
+          const imported = ctx.store.skills.import(markdown, args.replace !== false, projectOpt);
           if ("conflict" in imported) return imported;
           saved = imported;
           if (args.files && typeof args.files === "object" && !Array.isArray(args.files)) {
@@ -1518,10 +1573,14 @@ export async function handleToolsAndSkillsMcpTool(
             }
           }
         }
+        if (projectOpt) {
+          ws.scrubLegacyProjectSkillId(saved.id);
+        }
         // Refresh managed read-only runtime skills for active workspace partners.
         for (const partner of ws.listAgents(false, grant.agent.orgId)) {
           ctx.syncPartnerSkills(partner);
         }
+        ctx.callbacks.onWorkspaceSyncDirty?.();
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return {
           skill: {
@@ -1530,6 +1589,7 @@ export async function handleToolsAndSkillsMcpTool(
             description: saved.description,
             enabled: saved.enabled,
             source: saved.source,
+            projectId: saved.projectId ?? null,
             fileCount: saved.fileCount,
             resourceSummary: saved.resourceSummary,
             files: saved.files.map((f) => f.relativePath),

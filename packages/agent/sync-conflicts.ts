@@ -280,14 +280,17 @@ export function canonicalSkillProjection(skill: {
   description?: string;
   instructions?: string;
   enabled?: boolean;
+  spaceKey?: string | null;
   packageFileHashes?: Record<string, string>;
 }): Record<string, unknown> {
+  const cleanSpaceKey = normStr(skill.spaceKey).toLowerCase();
   return {
     id: normStr(skill.id),
     name: normStr(skill.name),
     description: normStr(skill.description),
     instructions: normStr(skill.instructions),
     enabled: Boolean(skill.enabled),
+    ...(cleanSpaceKey ? { spaceKey: cleanSpaceKey } : {}),
     ...(skill.packageFileHashes ? { packageFileHashes: skill.packageFileHashes } : {}),
   };
 }
