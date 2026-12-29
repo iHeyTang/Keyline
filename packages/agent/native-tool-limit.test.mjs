@@ -58,7 +58,9 @@ function setup(t, allowsNativeTool = allowedInRehearsal) {
       names: async () => (await rpc("tools/list")).tools.map(t => t.name).sort(),
       call: async (name, args = {}) => {
         const result = await rpc("tools/call", { name, arguments: args });
-        return JSON.parse(result.content[0].text);
+        const payload = JSON.parse(result.content[0].text);
+        if (result.isError) throw new Error(payload.error);
+        return payload;
       },
     };
   }

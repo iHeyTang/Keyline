@@ -3365,6 +3365,13 @@
   flex: none;
 }
 
+.pp-subagent-card[data-planned-subtask="true"] .pp-subagent-engine-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pp-subagent-preview {
   flex: 1;
   min-width: 0;
@@ -10726,6 +10733,28 @@
   background-color: var(--keyline-state-focus);
   color: var(--keyline-text-primary);
   border-radius: 4px;
+}
+
+.pp-inline-wiki-stat-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.pp-inline-wiki-stat-btn:hover:not(:disabled) {
+  background: var(--pp-surface-subtle);
+}
+
+.pp-inline-wiki-stat-btn:disabled {
+  cursor: default;
+}
+
+.pp-inline-wiki-stat-btn:focus-visible {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-inline-wiki-ver {

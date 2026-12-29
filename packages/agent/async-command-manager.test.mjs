@@ -283,8 +283,8 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
     name: "async_command_start",
     arguments: { command: "echo hi" },
   });
-  assert.ok(roStartRes.error, "readonly partner calling async_command_start must be rejected with RPC error");
-  assert.match(String(roStartRes.error?.message ?? ""), /无权调用|只读/);
+  assert.equal(roStartRes.result.isError, true);
+  assert.equal(JSON.parse(roStartRes.result.content[0].text).code, "policy_denied");
 
   // 2. External trust scope cannot see or call any async_command_* tool
   const extIssued = await engine.mcp.issueToken({

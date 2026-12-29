@@ -262,6 +262,7 @@ function MobileCrossEngineStepRow({
   statusNote,
   durationLabel,
   summaryExcerpt,
+  plannedSubtask,
   isActive,
   isIncomplete,
   status,
@@ -284,6 +285,7 @@ function MobileCrossEngineStepRow({
   statusNote: string;
   durationLabel?: string;
   summaryExcerpt?: string;
+  plannedSubtask?: { title: string; assignee?: string; instructions?: string };
   isActive: boolean;
   isIncomplete: boolean;
   status?: BackgroundTask["status"];
@@ -303,8 +305,9 @@ function MobileCrossEngineStepRow({
 }) {
   const { tr } = useI18n();
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const expanded = manualOpen !== null ? manualOpen : (isActive || isIncomplete);
-  const tone = isActive ? "accent" : isIncomplete ? "warn" : "ready";
+  const expanded = manualOpen ?? (plannedSubtask ? false : isActive || isIncomplete);
+  const headline = plannedSubtask?.title || engineHeadline;
+  const tone = plannedSubtask && status === "queued" ? "muted" : isActive ? "accent" : isIncomplete ? "warn" : "ready";
   const statusMeta = [statusNote, durationLabel].filter(Boolean).join(" · ");
   const recoveryStatus: "failed" | "interrupted" | "stopped" = status === "failed"
     ? "failed"
@@ -323,6 +326,7 @@ function MobileCrossEngineStepRow({
     <div
       className="m-cross-engine-step"
       data-stream-role="notice"
+      data-planned-subtask={plannedSubtask ? true : undefined}
       data-tone={tone}
       data-expanded={expanded || undefined}
     >
@@ -337,18 +341,26 @@ function MobileCrossEngineStepRow({
             <RuntimeEngineIcon provider={toRuntimeIconSource(provider)} size={12} />
           </span>
         )}
-        <span className="m-cross-engine-name">{engineHeadline}</span>
-        {!expanded && summaryExcerpt && (
-          <span className="m-cross-engine-excerpt">{summaryExcerpt}</span>
+        <span className="m-cross-engine-name" title={plannedSubtask ? headline : undefined}>{headline}</span>
+        {plannedSubtask ? (
+          plannedSubtask.assignee && <span className="m-cross-engine-excerpt">{plannedSubtask.assignee}</span>
+        ) : (
+          !expanded && summaryExcerpt && <span className="m-cross-engine-excerpt">{summaryExcerpt}</span>
         )}
         <span className="m-cross-engine-status" data-tone={tone}>
-          {isActive && <span className="m-autowork-dot" aria-hidden="true" />}
+          {(plannedSubtask ? status === "running" : isActive) && <span className="m-autowork-dot" aria-hidden="true" />}
           <span>{statusMeta}</span>
         </span>
         <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
       </button>
       {expanded && (
         <div className="m-cross-engine-body">
+          {plannedSubtask?.instructions && (
+            <div>
+              <span className="m-cross-engine-excerpt">{tr("步骤说明", "Instructions")}</span>
+              <MobileMarkdown text={plannedSubtask.instructions} onOpenLink={onOpenLink} />
+            </div>
+          )}
           <MobileExecutionTrace {...traceProps}>
             {({ trigger, detail }) => (
               <>
@@ -1917,7 +1929,7 @@ export function MobileMatterThread({
                     : undefined)
             : presentation.badge;
           const reviewBusyAction = reviewId && busyReview?.reviewId === reviewId ? busyReview.action : null;
-          if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
+          if (!presentation.plannedSubtask && !bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
           const turnProvId = isSubtaskOrReviewTurn
@@ -1931,23 +1943,30 @@ export function MobileMatterThread({
             const modelShort = linkedRun?.runtimeModel ? formatCompactModelLabel(linkedRun.runtimeModel) : "";
             return [provName, modelShort].filter(Boolean).join(" · ");
           })() : "";
-          if (isSubtaskOrReviewTurn && isDelegatedCrossEngineTurn(item)) {
+          if (isSubtaskOrReviewTurn && (presentation.plannedSubtask || isDelegatedCrossEngineTurn(item))) {
             const retProvId = typeof item.metadata?.returnToProviderId === "string" ? item.metadata.returnToProviderId : undefined;
             const retProv = retProvId ? (store.providers ?? []).find((p) => p.id === retProvId) : undefined;
             const retName = retProv ? (findRuntimeCatalogEntry(retProv)?.shortName ?? retProv.name) : undefined;
-            const statusNote = isTurnActive
-              ? tr("执行中…", "Running…")
-              : isTurnIncompleteTerminal
-                ? tr("执行受阻", "Blocked")
-                : retName
-                  ? tr("已交回 {name}", "Returned to {name}", { name: retName })
-                  : tr("已完成", "Done");
+            const statusNote = presentation.plannedSubtask && turnStatus === "queued"
+              ? tr("排队中", "Queued")
+              : isTurnActive
+                ? tr("执行中…", "Running…")
+                : isTurnIncompleteTerminal
+                  ? (presentation.plannedSubtask ? presentation.badge?.label : undefined) || tr("执行受阻", "Blocked")
+                  : retName
+                    ? tr("已交回 {name}", "Returned to {name}", { name: retName })
+                    : tr("已完成", "Done");
             const durationLabel = linkedRun?.durationMs ? formatAutonomousDurationLabel(linkedRun.durationMs) : undefined;
             return (
               <MobileCrossEngineStepRow
                 key={entry.id}
                 provider={turnProv}
                 engineHeadline={turnRuntimeBadge || tr("任务步骤", "Task step")}
+                plannedSubtask={presentation.plannedSubtask ? {
+                  title: normalizedItemTitle || tr("后台子任务", "Background subtask"),
+                  assignee: fromAgent?.name,
+                  instructions: presentation.plannedSubtask.instructions,
+                } : undefined}
                 statusNote={statusNote}
                 durationLabel={durationLabel}
                 summaryExcerpt={bodyText ? mobileCardSummary(bodyText) : undefined}

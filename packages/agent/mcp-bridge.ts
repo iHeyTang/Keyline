@@ -15,7 +15,9 @@ import { resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills } from "./workspac
 import {
   MAX_BODY_BYTES,
   McpStructuredToolError,
+  McpToolDenial,
   UNHANDLED_MCP_TOOL,
+  isGrantReadonly,
   resolveBridgeScript,
   type McpBridgeCallbacks,
   type McpRunGrant,
@@ -50,6 +52,7 @@ import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import { EXTERNAL_MCP_PROXY_DESCRIPTORS, PiHostTools } from "./pi-host-tools.ts";
 import { ALL_CODE_TOOL_NAMES } from "./pi-code-tools.ts";
+import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
@@ -715,7 +718,7 @@ export class LocalMcpBridge {
       agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
     }) ?? [];
     if (listed.length === 0) return [];
-    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const readonlyMode = isGrantReadonly(grant);
     const seen = new Set<string>(builtInNames);
     const counts = new Map<string,number>();
     for (const item of listed) {
@@ -810,7 +813,7 @@ export class LocalMcpBridge {
     });
     if (reusable) cache.set(key, decision);
     try {
-      if (await decision !== "approved") throw new Error("用户已取消插件操作。");
+      if (await decision !== "approved") throw new McpToolDenial("user_denied", "用户已取消插件操作。");
       ctx.assertActiveGrant(grant);
       const live = this.pluginToolsForGrant(grant, new Set(this.catalogForGrant(grant).authorizedTools.keys()))
         .find(item => item.descriptor.name === name);
@@ -901,7 +904,7 @@ export class LocalMcpBridge {
     }
 
     const meta = MCP_TOOLSET_METADATA[rawToolset];
-    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const readonlyMode = isGrantReadonly(grant);
     return {
       toolset: rawToolset,
       summary: meta.summary,
@@ -927,9 +930,6 @@ export class LocalMcpBridge {
     isDisconnected?: () => boolean,
     requestSignal?: AbortSignal,
   ): Promise<unknown> {
-    if (mode === "exec" && grant.agent.executionSafetyMode === "readonly") {
-      throw new Error("当前伙伴处于只读安全模式（readonly），禁止通过 keyline_toolset_exec 执行写操作。");
-    }
     const rawToolName = String(args.tool ?? "").trim();
     if (!rawToolName) {
       throw new Error(`请提供要调用的 tool 名称（可先调用 keyline_toolset_help 查看可用工具签名）。`);
@@ -950,7 +950,7 @@ export class LocalMcpBridge {
       descriptor = mediaGetJobTool;
     }
     if (!descriptor) {
-      throw new Error(`当前伙伴无权调用 MCP 工具：${rawToolName}`);
+      throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${rawToolName}`);
     }
 
     const rawInput = args.input === undefined
@@ -962,7 +962,7 @@ export class LocalMcpBridge {
       throw new Error(`工具 ${rawToolName} 的 input 必须是一个 JSON 对象。`);
     }
     if (usedExpiredMediaJobFallback && !this.canFallbackExpiredMediaJob(grant, rawInput)) {
-      throw new Error(`当前伙伴无权调用 MCP 工具：${rawToolName}`);
+      throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${rawToolName}`);
     }
 
     if (rawToolName === canonicalName) {
@@ -974,12 +974,21 @@ export class LocalMcpBridge {
 
     const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, rawToolName, rawInput);
     if (mode === "read" && !isReadOnlyToolInvocation(rawToolName, rawInput, handlerToolName)) {
-      throw new Error(
-        `工具 ${rawToolName} 属于写/执行操作，不能通过 keyline_toolset_read 调用；请改用 keyline_toolset_exec({ tool: "${canonicalName}", input: ... })。`,
+      const nextStep = isGrantReadonly(grant)
+        ? "当前为只读模式，请调整参数或改用只读工具。"
+        : `请改用 keyline_toolset_exec({ tool: "${canonicalName}", input: ... })，或改用只读参数。`;
+      throw new McpToolDenial(
+        "policy_denied",
+        `工具 ${rawToolName} 的当前调用属于写/执行操作，不能通过 keyline_toolset_read 调用。${nextStep}`,
       );
     }
+    const effectiveHandlerArgs = mode === "read"
+      && handlerToolName === "browser_screenshot"
+      && handlerArgs.saveAsArtifact === undefined
+      ? { ...handlerArgs, saveAsArtifact: false }
+      : handlerArgs;
 
-    return this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected, requestSignal);
+    return this.executeHandlerTool(grant, handlerToolName, effectiveHandlerArgs, isDisconnected, requestSignal);
   }
 
   private async handleRpc(
@@ -1021,28 +1030,34 @@ export class LocalMcpBridge {
             && this.canFallbackExpiredMediaJob(grant, args);
           if ((grant.nativeToolAllowlist || this.callbacks.allowsNativeTool) &&
               ((!catalog.authorizedTools.has(name) && !allowExpiredMediaJobFallback && !isLazyExternalProxyTool) || !this.withinToolLimits(grant, name, args))) {
-            throw new Error("此工作区未授权该工具或参数。");
+            throw new McpToolDenial("policy_denied", "此工作区未授权该工具或参数。");
           }
           const formatResult = (toolName: string, payload: unknown) =>
             clampMcpToolOutput(toolName, payload, { taskDir: grant.taskDir, dataDir: this.store.dataDir, redactToken: grant.token });
 
           if (name === "keyline_toolset_help") {
             if (!catalog.authorizedTools.has("keyline_toolset_help")) {
-              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+              throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = this.handleToolsetHelp(grant, catalog, args);
             return formatResult(name, payload);
           }
           if (name === "keyline_toolset_read") {
             if (!catalog.authorizedTools.has("keyline_toolset_read")) {
-              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+              throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = await this.handleToolsetDispatch(grant, catalog, "read", args, isDisconnected, requestSignal);
             return formatResult(resolveCanonicalToolName(String(args.tool ?? name)), payload);
           }
           if (name === "keyline_toolset_exec") {
+            if (isGrantReadonly(grant)) {
+              throw new McpToolDenial(
+                "policy_denied",
+                "当前伙伴或任务处于只读安全模式（readonly），无权通过 keyline_toolset_exec 执行写操作。请改用只读方式或向用户说明限制。",
+              );
+            }
             if (!catalog.authorizedTools.has("keyline_toolset_exec")) {
-              throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+              throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = await this.handleToolsetDispatch(grant, catalog, "exec", args, isDisconnected, requestSignal);
             return formatResult(resolveCanonicalToolName(String(args.tool ?? name)), payload);
@@ -1074,7 +1089,7 @@ export class LocalMcpBridge {
             }) ?? []).filter(p => p.tool.name?.trim() === name).length > 1) {
               throw new Error("多个插件声明了同名工具，请停用冲突的提供方后重试。");
             }
-            throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
+            throw new McpToolDenial("policy_denied", `当前伙伴无权调用 MCP 工具：${name}`);
           }
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
           const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected, requestSignal);
@@ -1120,6 +1135,13 @@ export class LocalMcpBridge {
     isDisconnected?: () => boolean,
     requestSignal?: AbortSignal,
   ): Promise<unknown> {
+    // Apply the native readonly classification after resolving aliases and gateway arguments.
+    // Adapters may hand off an authenticated Keyline call before this policy decision.
+    if (isGrantReadonly(grant) && classifyKeylineNativeMcpPermission(
+      `mcp__keyline__${name}`, "readonly", { server: "keyline", toolName: name, arguments: args },
+    )?.decision === "reject") {
+      throw new McpToolDenial("policy_denied", "当前伙伴或任务处于只读安全模式（readonly），禁止该操作。请改用只读方式。");
+    }
     // Browser inputs recheck the grant after approval, immediately before applying
     // clicks, typing or form submissions. Human takeover can outlive its caller.
     const ctx = this.createToolContext(browserToolAccess(name, args) === "input" ? isDisconnected : undefined, requestSignal);

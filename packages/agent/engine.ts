@@ -111,7 +111,7 @@ import {
 } from "./space-peer-orchestrator.ts";
 import { computePublicKeyFingerprint } from "./space-peer-crypto.ts";
 import { detectMcpHotContext } from "./mcp/toolset-registry.ts";
-import { resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
+import { isGrantReadonly, resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
 import {
   INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
   buildIndependentVerifySystemPrompt,
@@ -2008,7 +2008,7 @@ export class AgentEngine {
       }).hidden,
       listPluginSkills: grant => listReadableSkills(this.capabilities.listSkills({
         agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
-      },grant.agent.executionSafetyMode==="readonly")),
+      }, isGrantReadonly(grant))),
       listPluginAgentTools: scope => [
         ...this.plugins.listPluginAgentTools(),
         ...this.capabilities.listTools(scope).map(entry => ({ ...entry, capability: true })),

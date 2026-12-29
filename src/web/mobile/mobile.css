@@ -1880,6 +1880,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   white-space: nowrap;
 }
 
+.m-cross-engine-step[data-planned-subtask="true"] .m-cross-engine-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .m-cross-engine-excerpt {
   flex: 1 1 auto;
   min-width: 0;

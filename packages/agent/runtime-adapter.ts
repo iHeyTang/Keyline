@@ -25,17 +25,21 @@ import {
   classifyPluginTool,
   type PluginToolRiskResolver,
   extractFileEditPathsFromInput,
+  extractKeylineMcpToolNameFromInput,
   extractShellCommandFromInput,
   classifyDestructiveCommandRisk,
   expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
+  hasConflictingMcpToolAlias,
+  hasForeignMcpServerAlias,
   hasUnsafeShellRemovalForAutoApprove,
   isFileEditWithinAuthorizedWorkspace,
   isKeylineOwnedTempTool,
   isSensitiveMetadataHost,
   isSessionApprovalChoice,
   isStrictKeylineMcpEnvelope,
+  isStrictKeylineMcpToolCallEnvelope,
   looksLikeShellCommandTitle,
   macOsHeadlessChromiumKeychainGuardNoteForToolInput,
   normalizePermissionDecision,
@@ -4632,8 +4636,10 @@ export function classifyAcpPermissionRequest(
   const resolvedCwd = cwd?.trim()
     || (typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim() ? rawInputObj.cwd.trim() : undefined)
     || (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim() ? rawInputObj.Cwd.trim() : undefined);
+  const foreignEnvelopeServer = hasForeignMcpServerAlias(rawInput)
+    && (/^mcp tool\s/i.test(title.trim()) || kindRaw === "mcp" || Boolean(mcp));
   return classifyRuntimePermissionAction(title, kindRaw, rawInput, safetyMode, {
-    foreignMcp: Boolean(mcp?.server_name && mcp.server_name !== "keyline"),
+    foreignMcp: Boolean((mcp?.server_name && mcp.server_name !== "keyline") || foreignEnvelopeServer),
     editActionKind: "destructive_command",
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
     ...(extraWritableDirs?.length ? { extraWritableDirs } : {}),
@@ -4647,6 +4653,7 @@ interface AcpRejectionFeedback {
   reason: string;
   note?: string;
   toolCallId?: string;
+  fingerprint: string;
 }
 
 interface AcpToolCallMeta {
@@ -4676,7 +4683,8 @@ interface AcpActiveTurn {
   lastUserRejectedTitle?: string;
   lastPolicyRejectedTitle?: string;
   lastRejection?: AcpRejectionFeedback;
-  pendingRejectionFeedback?: AcpRejectionFeedback;
+  pendingRejections: AcpRejectionFeedback[];
+  consecutiveSameRejection?: { fingerprint: string; count: number };
   mixedQaRetry?: { note: string; toolCallId?: string };
   permissionDetached?: boolean;
   permissionCallbackError?: string;
@@ -4688,31 +4696,104 @@ interface AcpActiveTurn {
   sessionId: () => string;
 }
 
-const MAX_ACP_REJECTION_CONTINUATIONS = 2;
+// Guard against a stubborn agent repeating the exact same rejected call in a tight loop,
+// without imposing a low artificial cap on distinct user/policy denials across a long task.
+const MAX_CONSECUTIVE_IDENTICAL_ACP_REJECTIONS = 2;
+const MAX_TOTAL_ACP_REJECTION_HANDBACKS = 20;
+
+function buildAcpRejectionFingerprint(
+  kind: "user" | "policy",
+  title: string,
+  detail?: { command?: string; toolName?: string; rawInput?: unknown },
+): string {
+  const normTitle = title.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 160);
+  const normCmd = detail?.command?.replace(/\s+/g, " ").trim().slice(0, 240) ?? "";
+  const normTool = detail?.toolName?.trim().toLowerCase() ?? "";
+  let inputPreview = "";
+  if (detail?.rawInput !== undefined) {
+    try {
+      inputPreview = JSON.stringify(detail.rawInput).slice(0, 300);
+    } catch {
+      inputPreview = String(detail.rawInput).slice(0, 300);
+    }
+  }
+  return `${kind}|${normTitle}|${normTool}|${normCmd || inputPreview}`;
+}
 
 function buildAcpRejectionContinuationPrompt(
-  feedback: AcpRejectionFeedback,
-  opts?: { quickMode?: boolean },
+  feedbacks: readonly AcpRejectionFeedback[],
+  opts?: { quickMode?: boolean; repeatedSameCount?: number },
 ): string {
-  const safeTitle = boundText(feedback.title, 160);
+  const list = feedbacks.length > 0 ? feedbacks : [];
+  if (list.length === 0) return "";
   if (opts?.quickMode) {
+    const first = list[0]!;
+    const safeTitle = boundText(first.title, 160);
     return [
-      `[Keyline 工具执行反馈] 调用「${safeTitle}」已被安全策略拒绝，未执行（原因：${feedback.reason}）。`,
+      `[Keyline 工具执行反馈] 调用「${safeTitle}」已被安全策略拒绝，未执行（原因：${first.reason}）。`,
       "请不要调用任何工具，直接根据已有上下文输出最终文本结果。",
     ].join("\n");
   }
-  if (feedback.kind === "user") {
+  if (list.length === 1) {
+    const feedback = list[0]!;
+    const safeTitle = boundText(feedback.title, 160);
+    const repeatHint = (opts?.repeatedSameCount ?? 0) > 1
+      ? "（注意：该相同调用此前已收到拒绝回答，请直接调整做法或回复用户，不要再次原样发起。）"
+      : "";
+    if (feedback.kind === "user") {
+      return [
+        `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被用户拒绝，未执行。${repeatHint}`,
+        ...(feedback.note ? [`用户附言：${boundText(feedback.note, 500)}`] : []),
+        "这是用户对该操作的明确回答。请结合用户意愿自行决定下一步：按用户要求调整方案、改用其他无需该操作的方式继续完成，或直接向用户说明情况与可选方案。",
+      ].join("\n");
+    }
     return [
-      `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被用户拒绝，未执行。`,
-      ...(feedback.note ? [`用户附言：${boundText(feedback.note, 500)}`] : []),
-      "请不要原样重复发起该被拒绝的操作。请结合用户意愿自行决定下一步：按用户要求调整方案、改用其他无需该操作的方式继续完成，或向用户清楚说明无法继续的原因与可选方案。",
+      `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被安全策略拒绝，未执行。${repeatHint}`,
+      `拒绝原因：${feedback.reason}`,
+      "这是宿主对该调用的返回结果。请基于当前上下文自行决定下一步：改用当前允许的替代方式、跳过该步骤继续其余工作，或直接向用户说明限制与原因。",
     ].join("\n");
   }
-  return [
-    `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被安全策略拒绝，未执行。`,
-    `拒绝原因：${feedback.reason}`,
-    "请不要原样重复该被拒绝的调用。请基于当前上下文自行决定下一步：改用当前允许的替代方式（例如只读方式或直接读取文件）、跳过该步骤继续其余工作，或直接向用户说明限制与原因。",
-  ].join("\n");
+  const lines = [
+    `[Keyline 工具执行反馈] 上一步共 ${list.length} 项调用未获执行，以下是逐项结果：`,
+  ];
+  for (const [idx, feedback] of list.entries()) {
+    const safeTitle = boundText(feedback.title, 140);
+    if (feedback.kind === "user") {
+      const notePart = feedback.note ? `（用户附言：${boundText(feedback.note, 400)}）` : "";
+      lines.push(`${idx + 1}. 「${safeTitle}」已被用户拒绝，未执行${notePart}。`);
+    } else {
+      lines.push(`${idx + 1}. 「${safeTitle}」已被安全策略拒绝，未执行（原因：${feedback.reason}）。`);
+    }
+  }
+  lines.push("请结合以上回答自行决定下一步：调整方案、改用允许的方式继续推进，或直接向用户说明情况。");
+  return lines.join("\n");
+}
+
+function describeAcpPolicyRejectionReason(opts: {
+  effectiveSafetyMode: ExecutionSafetyMode;
+  privateChatTaskRouting?: boolean;
+  keylineMcpToolName?: string;
+  rawInput?: unknown;
+  hasForeignEnvelopeServer?: boolean;
+  hasMismatchedQualifiedTool?: boolean;
+}): string {
+  if (opts.effectiveSafetyMode === "readonly") {
+    return opts.privateChatTaskRouting
+      ? "当前处于伙伴私聊只读边界（readonly），禁止直接执行命令或写操作；如需推进需要修改或运行命令的任务，请调用 matter_create 转入后台任务，或改用只读方式直接回答。"
+      : "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作、修改工作区或启动后台命令。";
+  }
+  if (opts.hasForeignEnvelopeServer || opts.hasMismatchedQualifiedTool) {
+    return "MCP 工具来源校验未通过（服务名或工具名不匹配）。";
+  }
+  if (opts.keylineMcpToolName === "keyline_toolset_read" && opts.rawInput && typeof opts.rawInput === "object") {
+    const obj = opts.rawInput as Record<string, unknown>;
+    const argsObj = (obj.Arguments ?? obj.arguments ?? obj) as Record<string, unknown>;
+    const innerTool = typeof argsObj?.tool === "string" ? argsObj.tool.trim() : "";
+    if (innerTool) {
+      return `工具「${innerTool}」当前参数属于写/执行操作，不能通过 keyline_toolset_read 调用；请改用 keyline_toolset_exec({ tool: "${innerTool}", input: ... })。`;
+    }
+  }
+  return "当前安全策略不允许执行该操作。";
 }
 
 interface AcpPooledProcess {
@@ -5017,7 +5098,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.flushThought();
               if (action.text.trim()) {
                 turn.rejectedWithoutFollowup = false;
-                turn.pendingRejectionFeedback = undefined;
+                turn.pendingRejections.length = 0;
               }
               turn.collectedText = boundText(turn.collectedText + action.text, MAX_OUTPUT_BYTES);
               turn.emit({ type: "text_delta", text: action.text });
@@ -5168,22 +5249,25 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           acpAuthorizedDirs,
         );
         const mcp = geminiMcpMetadata(toolCall);
-        const isForeignMcp = Boolean(mcp?.server_name && mcp.server_name !== "keyline");
+        const qualifiedKeylineTool = /^(?:Run\s+)?(?:mcp__keyline__|mcp_keyline_)([A-Za-z0-9_-]+)$/.exec(rawTitle.trim())?.[1];
+        const hasForeignEnvelopeServer = hasForeignMcpServerAlias(rawInput)
+          && (/^mcp tool\s/i.test(rawTitle.trim()) || kindRaw === "mcp" || Boolean(mcp) || Boolean(qualifiedKeylineTool));
+        const hasConflictingEnvelopeTool = hasConflictingMcpToolAlias(rawInput);
+        const isForeignMcp = Boolean((mcp?.server_name && mcp.server_name !== "keyline") || hasForeignEnvelopeServer);
         const permissionTitle = mcp?.server_name === "keyline" && mcp.tool_name && /^[a-zA-Z0-9_]+$/.test(mcp.tool_name)
           ? `mcp__keyline__${mcp.tool_name}` : rawTitle;
         const permissionKind = mcp?.server_name === "keyline"
           && (mcp.tool_name === "workspace_read_command" || isKeylineOwnedTempTool(mcp.tool_name)) ? "mcp" : kindRaw;
-        const qualifiedKeylineTool = /^(?:Run\s+)?(?:mcp__keyline__|mcp_keyline_)([A-Za-z0-9_-]+)$/.exec(rawTitle.trim())?.[1];
         const keylineMcpToolName = mcp?.server_name === "keyline"
           ? mcp.tool_name
           : (qualifiedKeylineTool
-            ?? (kindRaw === "mcp" && (rawInputObj?.serverName === "keyline" || rawInputObj?.ServerName === "keyline" || rawInputObj?.server === "keyline")
+            ?? (kindRaw === "mcp" && !hasForeignEnvelopeServer && !hasConflictingEnvelopeTool && (rawInputObj?.serverName === "keyline" || rawInputObj?.ServerName === "keyline" || rawInputObj?.server === "keyline")
               ? (typeof rawInputObj?.toolName === "string" ? rawInputObj.toolName
                 : typeof rawInputObj?.ToolName === "string" ? rawInputObj.ToolName
                 : typeof rawInputObj?.tool === "string" ? rawInputObj.tool
                 : typeof rawInputObj?.name === "string" ? rawInputObj.name : undefined)
               : undefined));
-        const isKeylineNativeOrPlugin = !isForeignMcp && Boolean(
+        const isKeylineNativeOrPlugin = !isForeignMcp && !hasConflictingEnvelopeTool && Boolean(
           isStrictKeylineMcpEnvelope(rawTitle, rawInput)
           || (keylineMcpToolName && classifyPluginTool(keylineMcpToolName, effectiveSafetyMode, turn.request.resolvePluginToolRisk))
           || classifyKeylineNativeMcpPermission(
@@ -5193,6 +5277,34 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             permissionKind === "mcp",
             permissionKind === "other",
           ),
+        );
+        const envelopeToolName = extractKeylineMcpToolNameFromInput(rawInput);
+        const mcpToolLower = mcp?.server_name === "keyline" && typeof mcp.tool_name === "string"
+          ? mcp.tool_name.trim().toLowerCase() || undefined
+          : undefined;
+        const hasMismatchedQualifiedTool = Boolean(
+          (qualifiedKeylineTool && envelopeToolName && qualifiedKeylineTool.toLowerCase() !== envelopeToolName)
+          || (qualifiedKeylineTool && mcpToolLower && qualifiedKeylineTool.toLowerCase() !== mcpToolLower)
+          || (mcpToolLower && envelopeToolName && mcpToolLower !== envelopeToolName),
+        );
+        // Only trust authentic ACP Keyline MCP transports for direct bridge handoff:
+        // 1) Gemini provider metadata (`_meta["gemini-cli"].mcp.server_name === "keyline"`),
+        // 2) Strict AGY pure MCP envelope (`MCP Tool <tool>` with only MCP envelope keys),
+        // 3) Explicit non-execute MCP/other kind with qualified `mcp__keyline__*` or Keyline MCP envelope.
+        const hasVerifiedAcpKeylineSource = Boolean(
+          mcp?.server_name === "keyline"
+          || isStrictKeylineMcpToolCallEnvelope(rawTitle, rawInput)
+          || ((kindRaw === "mcp" || kindRaw === "other") && Boolean(qualifiedKeylineTool || (kindRaw === "mcp" && envelopeToolName))),
+        );
+        const isKeylineMcpBridgeTarget = Boolean(
+          turn.request.mcpEndpoint
+          && isKeylineNativeOrPlugin
+          && hasVerifiedAcpKeylineSource
+          && !isForeignMcp
+          && !hasForeignEnvelopeServer
+          && !hasConflictingEnvelopeTool
+          && !hasMismatchedQualifiedTool
+          && !explicitCommand,
         );
         const splitNote = !mcp && /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw)
           ? splitNativeQaRemovalRetryNoteForToolInput(rawInput, effectiveSafetyMode, { cwd, authorizedDirs: acpAuthorizedDirs }) : undefined;
@@ -5294,15 +5406,36 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               policyRejectionReason = headlessChromiumGuardNote;
               turn.collectedText = "";
               turn.emit({ type: "cli_log", stream: "stderr", line: `[acp-permission] ${headlessChromiumGuardNote}` });
+            } else if (
+              hasMismatchedQualifiedTool
+              || (hasConflictingEnvelopeTool && (Boolean(qualifiedKeylineTool) || Boolean(mcp) || kindRaw === "mcp" || /^mcp tool\s/i.test(rawTitle.trim())))
+            ) {
+              approved = false;
+              rejectedByPolicy = true;
+              policyRejectionReason = "MCP 工具来源校验未通过（服务名或工具名存在冲突）。";
+            } else if (isKeylineMcpBridgeTarget) {
+              // Authentic Keyline native/plugin MCP calls are enforced solely inside LocalMcpBridge,
+              // which returns readonly, gateway, capability, and approval denials as normal tool answers
+              // without triggering an ACP-level hard rejection / turn abort.
+              approved = true;
             } else if (classified.decision === "reject") {
               approved = false;
               rejectedByPolicy = true;
-              policyRejectionReason = effectiveSafetyMode === "readonly"
-                ? (turn.request.privateChatTaskRouting
-                  ? "当前处于伙伴私聊只读边界（readonly），禁止直接执行命令或写操作；如需推进需要修改或运行命令的任务，请调用 matter_create 转入后台任务，或改用只读方式直接回答。"
-                  : "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作、修改工作区或启动后台命令。")
-                : "当前安全策略不允许执行该操作。";
-            } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
+              policyRejectionReason = describeAcpPolicyRejectionReason({
+                effectiveSafetyMode,
+                privateChatTaskRouting: turn.request.privateChatTaskRouting,
+                keylineMcpToolName: keylineMcpToolName ?? envelopeToolName,
+                rawInput,
+                hasForeignEnvelopeServer,
+                hasMismatchedQualifiedTool,
+              });
+            } else if (
+              isKeylineNativeOrPlugin
+              && classified.decision === "allow"
+              && !hasForeignEnvelopeServer
+              && !hasConflictingEnvelopeTool
+              && !hasMismatchedQualifiedTool
+            ) {
               // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
               approved = true;
             } else if (effectiveSafetyMode === "full_auto" && !manualRemoval) {
@@ -5402,11 +5535,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           if (turn.detachedForRestart || entry.detachedForRestart) return;
 
           if (approved) {
-            turn.rejectedWithoutFollowup = false;
-            turn.pendingRejectionFeedback = undefined;
+            // Do not wipe pendingRejections from a sibling rejection in the same parallel batch;
+            // only reset the identical-repeat breaker and clear rejectedWithoutFollowup when empty.
+            if (turn.pendingRejections.length === 0) {
+              turn.rejectedWithoutFollowup = false;
+            }
+            turn.consecutiveSameRejection = undefined;
           } else {
-            // Clear stale pre-tool narration so a rejected action is never presented as completed
-            // if the ACP agent ends/cancels the turn without producing a post-rejection reply.
+            // Promote and clear stale pre-tool narration so a rejected action is never presented
+            // as completed and never suppresses transparent rejection-answer handback.
+            turn.promotePreToolNarration();
+            turn.collectedText = "";
             turn.fallbackLastText = "";
             turn.rejectedWithoutFollowup = true;
             if (toolCallId) {
@@ -5420,9 +5559,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 reason: rejectionNote || "用户拒绝了本次操作。",
                 ...(rejectionNote ? { note: rejectionNote } : {}),
                 ...(toolCallId ? { toolCallId } : {}),
+                fingerprint: buildAcpRejectionFingerprint("user", approvalTitle, {
+                  command,
+                  toolName: effectiveToolName,
+                  rawInput,
+                }),
               };
               turn.lastRejection = feedback;
-              turn.pendingRejectionFeedback = feedback;
+              turn.pendingRejections.push(feedback);
             } else if (splitNote && rejectedByPolicy) {
               turn.mixedQaRetry = { note: splitNote, toolCallId };
             } else if (rejectedByPolicy) {
@@ -5433,9 +5577,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 title: approvalTitle,
                 reason,
                 ...(toolCallId ? { toolCallId } : {}),
+                fingerprint: buildAcpRejectionFingerprint("policy", approvalTitle, {
+                  command,
+                  toolName: effectiveToolName,
+                  rawInput,
+                }),
               };
               turn.lastRejection = feedback;
-              turn.pendingRejectionFeedback = feedback;
+              turn.pendingRejections.push(feedback);
             } else if (callbackError) {
               turn.permissionCallbackError = callbackError;
             }
@@ -5977,6 +6126,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
       pendingPermissions: new Map(),
+      pendingRejections: [],
       flushThought: () => {
         const clean = turn.thoughtBuffer.trim();
         turn.thoughtBuffer = "";
@@ -6092,8 +6242,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 const approved = decision.status === "approved";
                 const sessionAllow = isSessionApprovalChoice(decision);
                 if (approved) {
-                  turn.rejectedWithoutFollowup = false;
-                  turn.pendingRejectionFeedback = undefined;
+                  if (turn.pendingRejections.length === 0) {
+                    turn.rejectedWithoutFollowup = false;
+                  }
+                  turn.consecutiveSameRejection = undefined;
                   if (sessionAllow && binding.permGroupKey && binding.canSession !== false) {
                     const sk = activeSessionId || "__default__";
                     let set = entry.sessionAllowedKeys.get(sk);
@@ -6104,6 +6256,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                     set.add(binding.permGroupKey);
                   }
                 } else {
+                  turn.promotePreToolNarration();
+                  turn.collectedText = "";
                   turn.fallbackLastText = "";
                   turn.rejectedWithoutFollowup = true;
                   if (binding.toolCallId) turn.rejectedToolCallIds.add(binding.toolCallId);
@@ -6116,9 +6270,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       reason: note || "用户拒绝了本次操作。",
                       ...(note ? { note } : {}),
                       ...(binding.toolCallId ? { toolCallId: binding.toolCallId } : {}),
+                      fingerprint: buildAcpRejectionFingerprint("user", binding.approvalTitle),
                     };
                     turn.lastRejection = feedback;
-                    turn.pendingRejectionFeedback = feedback;
+                    turn.pendingRejections.push(feedback);
                   }
                 }
                 this.sendAcpPermissionOutcome(entry, binding.rpcId, {
@@ -6367,7 +6522,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         result = await promptActiveSession(promptBlocks);
       }
 
-      const closeOrphanedRejectedTools = () => {
+      const closeOrphanedToolsOnPromptEnd = (includeNonRejected = false) => {
         for (const rejectedId of turn.rejectedToolCallIds) {
           if (turn.openToolCallIds.has(rejectedId)) {
             turn.openToolCallIds.delete(rejectedId);
@@ -6376,6 +6531,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               id: rejectedId,
               status: "failed",
               error: "操作已被拒绝",
+            });
+          }
+        }
+        if (includeNonRejected) {
+          for (const openId of [...turn.openToolCallIds]) {
+            turn.openToolCallIds.delete(openId);
+            // Allow a late real completion update in a subsequent prompt window if this
+            // non-rejected tool actually finishes after the cancelled prompt.
+            turn.seenToolCallIds.delete(openId);
+            emit({
+              type: "tool_end",
+              id: openId,
+              status: "failed",
+              error: "前序调用因本轮中断而未完成",
             });
           }
         }
@@ -6395,7 +6564,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           "沿用当前会话里已完成的工作，只继续原任务中尚未完成的操作。保持步骤的原有顺序和依赖。",
           "如果必须先删除，先提交单独的删除请求，等待批准后再继续。已经完成的操作无需重做。",
         ].join("\n");
-        closeOrphanedRejectedTools();
+        closeOrphanedToolsOnPromptEnd(false);
         turn.collectedText = "";
         turn.fallbackLastText = "";
         try {
@@ -6410,21 +6579,25 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
       }
 
-      // ACP's permission protocol has no denial-reason / user-note field, and engines such as
-      // AGY immediately terminate `session/prompt` with `stopReason: "cancelled"` after a rejection.
-      // Instead of hard-stopping at the harness layer, hand the structured rejection feedback back
-      // to the same ACP session so the agent itself can adapt, work around, or explain to the user.
+      // ACP's `session/request_permission` protocol has no denial-message / user-note field, and
+      // upstream engines (such as AGY) abort `session/prompt` with `stopReason: "cancelled"` upon
+      // rejection instead of delivering the refusal as a normal tool result. Transparently hand
+      // every denial answer (including user notes & policy reasons) back to the same ACP session
+      // so the agent can decide its next move—only breaking if the agent consecutively repeats the
+      // exact same rejected call without changing approach.
       let rejectionContinuations = 0;
-      while (rejectionContinuations < MAX_ACP_REJECTION_CONTINUATIONS) {
-        const feedback = turn.pendingRejectionFeedback;
+      while (rejectionContinuations < MAX_TOTAL_ACP_REJECTION_HANDBACKS) {
+        const pendingBatch = turn.pendingRejections.length > 0 ? [...turn.pendingRejections] : [];
         const currentDirectReply = (typeof result?.text === "string" && result.text.trim())
           || turn.collectedText.trim()
           || "";
+        const currentStopReason = acpPromptStopReason(result);
         if (
-          !feedback
+          pendingBatch.length === 0
           || currentDirectReply
           || turn.mixedQaRetry
-          || !["cancelled", "canceled", "end_turn"].includes(acpPromptStopReason(result))
+          || currentStopReason === "max_tokens"
+          || currentStopReason === "max_turn_requests"
           || !entry.alive
           || entry.activeTurn !== turn
           || !activeSessionId
@@ -6434,19 +6607,31 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           || turn.detachedForRestart
           || turn.permissionDetached
           || turn.pendingPermissions.size > 0
-          || ![...turn.openToolCallIds].every(id => turn.rejectedToolCallIds.has(id))
         ) {
           break;
         }
+        const batchFingerprint = pendingBatch.map((f) => f.fingerprint).sort().join("||");
+        const nextSameCount = turn.consecutiveSameRejection?.fingerprint === batchFingerprint
+          ? turn.consecutiveSameRejection.count + 1
+          : 1;
+        if (nextSameCount > MAX_CONSECUTIVE_IDENTICAL_ACP_REJECTIONS) {
+          turn.rejectedWithoutFollowup = true;
+          break;
+        }
+        turn.consecutiveSameRejection = { fingerprint: batchFingerprint, count: nextSameCount };
         rejectionContinuations += 1;
-        closeOrphanedRejectedTools();
+        const closeNonRejectedOrphans = currentStopReason === "cancelled" || currentStopReason === "canceled";
+        closeOrphanedToolsOnPromptEnd(closeNonRejectedOrphans);
         turn.flushThought();
-        turn.pendingRejectionFeedback = undefined;
+        turn.pendingRejections.length = 0;
         turn.rejectedWithoutFollowup = false;
         turn.collectedText = "";
         turn.fallbackLastText = "";
         const previousUsage = extractAcpUsage(result);
-        const continuationText = buildAcpRejectionContinuationPrompt(feedback, { quickMode: request.quickMode });
+        const continuationText = buildAcpRejectionContinuationPrompt(pendingBatch, {
+          quickMode: request.quickMode,
+          repeatedSameCount: nextSameCount,
+        });
         try {
           const resumed = await promptActiveSession([{ type: "text", text: continuationText }]);
           if (previousUsage && !entry.detachedForRestart && !turn.detachedForRestart) {
@@ -6466,7 +6651,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         return "done";
       }
       turn.flushThought();
-      closeOrphanedRejectedTools();
+      closeOrphanedToolsOnPromptEnd(false);
 
       const resultUsage = extractAcpUsage(result);
       if (resultUsage) emit({ type: "usage", usage: resultUsage });

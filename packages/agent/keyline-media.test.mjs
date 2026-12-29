@@ -2711,7 +2711,8 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
     name: "keyline_generate_video",
     arguments: { prompt: "应被拒绝", waitForCompletion: false },
   });
-  assert.ok(genAfterLogout.error, "keyline_generate_video must remain unauthorized after logout");
+  assert.equal(genAfterLogout.result?.isError, true, "keyline_generate_video must remain unauthorized after logout");
+  assert.equal(JSON.parse(genAfterLogout.result.content[0].text).code, "policy_denied");
 
   // 4) Ineligible grants remain strictly blocked even on keyline_get_media_job after logout
   for (const ep of [guestEp, readonlyEp, noArtEp]) {
@@ -2719,7 +2720,8 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
       name: "keyline_get_media_job",
       arguments: { jobId: "vid-post-logout-1", waitForCompletion: false },
     });
-    assert.ok(pkt.error, "Ineligible grant must remain blocked on keyline_get_media_job");
+    assert.equal(pkt.result?.isError, true, "Ineligible grant must remain blocked on keyline_get_media_job");
+    assert.equal(JSON.parse(pkt.result.content[0].text).code, "policy_denied");
   }
 
   // Part B: Logout occurring DURING HTTP 410 /content error body read returns auth_required (video & music)

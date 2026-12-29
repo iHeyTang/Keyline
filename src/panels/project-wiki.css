@@ -691,6 +691,41 @@
   color: var(--keyline-text-primary);
 }
 
+.pw-read-article [data-source-change] {
+  --pw-change-color: var(--keyline-status-success, #15803d);
+  --pw-change-tint: color-mix(in srgb, var(--pw-change-color) 16%, transparent);
+}
+
+.pw-read-article [data-source-change="mod"] {
+  --pw-change-color: var(--keyline-status-warning, #b45309);
+}
+
+.pw-read-article [data-source-change]:not(tr),
+.pw-read-article tr[data-source-change] > :is(th, td) {
+  background: var(--pw-change-tint);
+}
+
+.pw-read-article [data-source-change]:not(tr),
+.pw-read-article tr[data-source-change] > :first-child {
+  box-shadow: inset 3px 0 var(--pw-change-color);
+  padding-inline-start: 9px;
+}
+
+.pw-wiki-change-diff {
+  margin-block-end: 24px;
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pw-wiki-change-diff .pw-diff-line[data-kind="add"] {
+  color: var(--keyline-status-success, #15803d);
+}
+
+.pw-wiki-change-diff .pw-diff-line[data-kind="del"] {
+  color: var(--keyline-status-error, #b91c1c);
+}
+
 .pw-doc-body[data-width="full"] .pw-read-article {
   max-width: none;
   width: 100%;

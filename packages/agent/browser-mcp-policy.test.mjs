@@ -106,7 +106,10 @@ async function call(endpoint, tool, input, gateway) {
   const params = gateway
     ? { name: "keyline_toolset_" + gateway, arguments: { tool, input } }
     : { name: tool, arguments: input };
-  return JSON.parse((await rpc(endpoint, "tools/call", params)).content[0].text);
+  const result = await rpc(endpoint, "tools/call", params);
+  const payload = JSON.parse(result.content[0].text);
+  if (result.isError) throw new Error(payload.error);
+  return payload;
 }
 
 test("form input stays a draft until one approval describes and releases the complete submission", async t => {
@@ -157,7 +160,12 @@ test("declining a form submission leaves the website untouched", async t => {
   const endpoint = await grant("auto_approve");
   const { tabId } = await call(endpoint, "browser_open", { url });
   await call(endpoint, "browser_type", { tabId, selector: "#subject", text: "draft value" });
-  await assert.rejects(call(endpoint, "browser_click", { tabId, selector: "#save-form" }), /拒绝|取消/);
+  const rejected = await rpc(endpoint, "tools/call", {
+    name: "browser_click",
+    arguments: { tabId, selector: "#save-form" },
+  });
+  assert.equal(rejected.isError, true);
+  assert.equal(JSON.parse(rejected.content[0].text).code, "user_denied");
   assert.equal(approvals.length, 1);
   assert.deepEqual(calls, ["open"]);
 });
@@ -514,10 +522,7 @@ test("browser_upload_file enforces explicit approval (even in full_auto), re-pro
   // 1. readonly mode rejects before touching disk or driver
   const ro = await grant("readonly");
   await assert.rejects(
-    rpc(ro, "tools/call", {
-      name: "browser_upload_file",
-      arguments: { selector: 'input[type="file"]', paths: [fileA] },
-    }),
+    call(ro, "browser_upload_file", { selector: 'input[type="file"]', paths: [fileA] }),
     /无权调用|只读安全模式|readonly/,
   );
   assert.equal(calls.length, 0);
@@ -998,4 +1003,92 @@ test("buildUploadFilesScript verifies destination URL/origin/form action on the 
   assert.equal(multiOriginBlocked.ok, false);
   assert.equal(multiOriginBlocked.destinationMismatch, true);
   assert.equal(assignedFiles, null);
+});
+
+test("browser_screenshot toolset help matches non-readonly default artifact write and turn-level readonly grants enforce single-point MCP answers", async t => {
+  const { bridge, store, dir } = fixture(t);
+  const baseAgent = store.workspace.listAgents()[0];
+  const channelId = store.workspace.listChannels()[0].id;
+  const { id: realRunId } = store.begin(
+    { requestId: "shot-req", channelId, agentId: baseAgent.id, text: "screenshot", attachments: [] },
+    "screenshot",
+  );
+  const writable = await bridge.issueToken({
+    channelId,
+    runId: realRunId,
+    agent: { ...baseAgent, executionSafetyMode: "auto_approve" },
+    agentId: baseAgent.id,
+    role: "worker",
+    taskDir: dir,
+    cwd: dir,
+    hotContext: { browser: true },
+  });
+  const helpWritable = await call(writable, "keyline_toolset_help", { toolset: "browser" });
+  const shotWritable = helpWritable.tools.find(tool => tool.name === "browser_screenshot");
+  assert.ok(shotWritable, "browser_screenshot should appear in browser toolset help");
+  assert.equal(shotWritable.mode, "exec", "non-readonly browser_screenshot defaults to saveAsArtifact=true and must declare mode=exec");
+
+  // Calling browser_screenshot(saveAsArtifact:true) via keyline_toolset_read returns an actionable
+  // tool-level error telling the agent to use keyline_toolset_exec (not an opaque outer hard-reject).
+  const blockedWrite = await rpc(writable, "tools/call", {
+    name: "keyline_toolset_read",
+    arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+  });
+  assert.equal(blockedWrite.isError, true);
+  const policyDenial = JSON.parse(blockedWrite.content[0].text);
+  assert.equal(policyDenial.code, "policy_denied");
+  assert.match(policyDenial.error, /keyline_toolset_exec/);
+  // Explicit read-only screenshot AND omitted saveAsArtifact via keyline_toolset_read
+  // must stay strictly read-only (returning base64 without publishing an artifact).
+  const { tabId } = await call(writable, "browser_open", { url });
+  const readOnlyShot = await call(writable, "browser_screenshot", { tabId, saveAsArtifact: false }, "read");
+  assert.equal(readOnlyShot.base64, "YQ==");
+  assert.equal(readOnlyShot.artifact, undefined);
+  const defaultReadGatewayShot = await call(writable, "browser_screenshot", { tabId }, "read");
+  assert.equal(defaultReadGatewayShot.base64, "YQ==");
+  assert.equal(defaultReadGatewayShot.artifact, undefined, "keyline_toolset_read must never publish an artifact when saveAsArtifact is omitted");
+
+  // Calling browser_screenshot via keyline_toolset_exec publishes the artifact by default.
+  const execGatewayShot = await call(writable, "browser_screenshot", { tabId }, "exec");
+  assert.ok(execGatewayShot.artifact?.id, "keyline_toolset_exec browser_screenshot should publish artifact by default");
+
+  // Turn-level readonly narrowing (`grant.executionSafetyMode === "readonly"` on a writable agent)
+  // must be enforced uniformly inside LocalMcpBridge for catalog, toolset help, browser, artifact_materialize & gateway dispatch.
+  const writableAgent = { ...bridge.grants.get(writable.token).agent, executionSafetyMode: "auto_approve" };
+  const turnReadonly = await bridge.issueToken({
+    channelId: "chat-turn-ro",
+    runId: "run-turn-ro",
+    agent: writableAgent,
+    agentId: writableAgent.id,
+    executionSafetyMode: "readonly",
+    role: "worker",
+    taskDir: bridge.grants.get(writable.token).taskDir,
+    cwd: bridge.grants.get(writable.token).cwd,
+    hotContext: { browser: true },
+  });
+  const helpTurnRo = await call(turnReadonly, "keyline_toolset_help", { toolset: "browser" });
+  assert.equal(helpTurnRo.readonlyMode, true);
+  assert.equal(helpTurnRo.tools.find(tool => tool.name === "browser_screenshot")?.mode, "read");
+  const blockedReadonlyShot = await rpc(turnReadonly, "tools/call", {
+    name: "keyline_toolset_read",
+    arguments: { tool: "browser_screenshot", input: { tabId, saveAsArtifact: true } },
+  });
+  assert.equal(blockedReadonlyShot.isError, true);
+  const readonlyDenial = JSON.parse(blockedReadonlyShot.content[0].text);
+  assert.equal(readonlyDenial.code, "policy_denied");
+  assert.match(readonlyDenial.error, /只读/);
+  assert.doesNotMatch(readonlyDenial.error, /keyline_toolset_exec/);
+  await assert.rejects(call(turnReadonly, "browser_open", { url }, "exec"), /只读/);
+  await assert.rejects(call(turnReadonly, "async_command_start", { command: "echo hi" }), /无权|只读/);
+  await assert.rejects(
+    call(turnReadonly, "run_engine_subagent", { engine: "codex", prompt: "edit", readOnly: false }),
+    /只读|无权/,
+  );
+  // Turn-level readonly artifact_materialize must reject scope:"cwd" and default to isolated inputs dir.
+  await assert.rejects(
+    call(turnReadonly, "artifact_materialize", { artifactId: execGatewayShot.artifact.id, scope: "cwd" }),
+    /只读/,
+  );
+  const materializedRo = await call(turnReadonly, "artifact_materialize", { artifactId: execGatewayShot.artifact.id });
+  assert.ok(materializedRo.path.includes("/inputs/") || materializedRo.path.includes("\\inputs\\"), materializedRo.path);
 });

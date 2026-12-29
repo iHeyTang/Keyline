@@ -686,10 +686,16 @@ export class PiTools {
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;
     const actual = gateway ? String(gateway.tool) : name;
+    const actualArgs = (gateway ? (gateway.input ?? {}) : args) as Record<string, unknown> | undefined;
+    const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     const key = signature(actual, gateway ? gateway.input ?? {} : args);
     const scroll = this.hasNative(name) && actual === "browser_scroll";
-    // A fresh snapshot after page interaction is not a polling loop.
-    const browserRead = this.hasNative(name) && (actual === "browser_snapshot" || actual === "browser_screenshot");
+    // A fresh snapshot or pure read-only screenshot after page interaction is not a polling loop.
+    const screenshotIsRead = actual === "browser_screenshot"
+      && (mode === "readonly"
+        || actualArgs?.saveAsArtifact === false
+        || (name === "keyline_toolset_read" && actualArgs?.saveAsArtifact !== true));
+    const browserRead = this.hasNative(name) && (actual === "browser_snapshot" || screenshotIsRead);
     if (browserRead && this.changedAt.get(key) !== this.changes) {
       this.repeats.delete(key);
       this.changedAt.set(key, this.changes);
@@ -702,7 +708,6 @@ export class PiTools {
     if (name === DISCOVER) return;
     const tool = this.catalog.get(name);
     if (!tool) return this.deny(`当前安全策略已拒绝工具「${name}」：该工具未在本轮授权目录中。请先查询可用工具或改用其他方式。`);
-    const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
     // These built-ins apply the live grant and action-specific approvals in the host.
@@ -721,6 +726,12 @@ export class PiTools {
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
     if (decision?.decision === "reject") {
+      // In non-readonly mode, let `keyline_toolset_read` reach LocalMcpBridge so the host returns
+      // the exact actionable gateway guidance (e.g. `请改用 keyline_toolset_exec(...)`) as a normal
+      // tool response instead of a vague outer policy rejection.
+      if (mode !== "readonly" && name === "keyline_toolset_read" && tool.annotations) {
+        return;
+      }
       return this.deny(mode === "readonly"
         ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`
         : `当前安全策略已拒绝工具「${name}」，未执行。请勿重复该调用，自行决定改用替代方案或向用户说明限制。`);
@@ -738,7 +749,7 @@ export class PiTools {
       || name === "keyline_generate_speech"
       || name === "keyline_get_media_job"
     ) && tool.annotations?.idempotentHint;
-    if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
+    if (count > 1 && !read && !scroll && !browserRead && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
     if (mode === "readonly") {
       return this.deny(`当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`);

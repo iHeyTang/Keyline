@@ -643,7 +643,7 @@ test("lazyExternalMcpProxy exposes and executes external_mcp_list/call without p
   const shellRes = await mcpPost(issued.url, issued.token, {
     jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "shell", arguments: { command: "pwd" } },
   });
-  assert.ok(shellRes.json.error, "shell call must be rejected when piHostMode is undefined");
+  assert.ok(shellRes.json.result.isError, "shell call must be rejected when piHostMode is undefined");
 
   // external_mcp_list -> server catalog -> tool catalog -> read-only external_mcp_call -> mutating external_mcp_call (approved)
   const listServers = await mcpPost(issued.url, issued.token, {

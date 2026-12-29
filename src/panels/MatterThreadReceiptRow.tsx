@@ -18,6 +18,7 @@ import {
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import { UnifiedDiffView, type WikiDiffRpcResponse } from "./ProjectWikiHistoryDrawer";
 import { getActionTypeLabel, StagedActionDetailModal } from "./StagedActionsPanel";
+import { buildWikiInternalUrl, type WikiLinkHighlightDiff } from "./agent-links";
 import { browserLinkHref } from "./browser-links";
 import "./project-wiki.css";
 
@@ -46,9 +47,30 @@ function formatReceiptTime(ts: number, tr: ReturnType<typeof useI18n>["tr"]): st
   }
 }
 
-function buildWikiUrl(projectId: string, relativePath: string): string {
-  const encodedPath = relativePath.split("/").map(encodeURIComponent).join("/");
-  return `keyline://wiki/${encodeURIComponent(projectId)}/${encodedPath}`;
+function buildWikiFileHighlightDiff(
+  file?: Pick<MatterWikiReceiptFile, "firstSeq" | "lastSeq" | "seqs"> | null,
+): WikiLinkHighlightDiff | undefined {
+  if (!file) return undefined;
+  const seqs = file.seqs
+    ? [...new Set(file.seqs.filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b)
+    : [];
+  if (seqs.length > 0) return { seqs };
+  if (Number.isInteger(file.lastSeq) && file.lastSeq > 0) {
+    const first = Number.isInteger(file.firstSeq) && file.firstSeq > 0
+      ? Math.min(file.firstSeq, file.lastSeq)
+      : file.lastSeq;
+    if (first === file.lastSeq) return { seqs: [file.lastSeq] };
+    return { fromRevision: Math.max(0, first - 1), toRevision: file.lastSeq };
+  }
+  return undefined;
+}
+
+function buildWikiUrl(
+  projectId: string,
+  relativePath: string,
+  file?: Pick<MatterWikiReceiptFile, "firstSeq" | "lastSeq" | "seqs"> | null,
+): string {
+  return buildWikiInternalUrl(projectId, relativePath, buildWikiFileHighlightDiff(file));
 }
 
 function formatScopedRollbackError(
@@ -337,7 +359,7 @@ function WikiReceiptDiffModal({
                   className="pp-auto-inline-link"
                   onClick={() => {
                     onClose();
-                    onOpenLink(buildWikiUrl(receipt.projectId, activeFile.path));
+                    onOpenLink(buildWikiUrl(receipt.projectId, activeFile.path, activeFile));
                   }}
                 >
                   {tr("打开文档 ↗", "Open Doc ↗")}
@@ -601,7 +623,7 @@ export function MatterThreadReceiptRow({
             className="pp-inline-wiki-file"
             title={primary.path}
             disabled={disabledActions}
-            onClick={() => onOpenLink(buildWikiUrl(receipt.projectId, primary.path))}
+            onClick={() => onOpenLink(buildWikiUrl(receipt.projectId, primary.path, primary))}
           >
             {primary.path}
           </button>
@@ -620,10 +642,21 @@ export function MatterThreadReceiptRow({
             </span>
           )}
           {(totalAdded > 0 || totalRemoved > 0) && (
-            <span className="pp-staged-diff-stat">
+            <button
+              type="button"
+              className="pp-staged-diff-stat pp-inline-wiki-stat-btn"
+              title={receipt.files.length === 1
+                ? tr("打开文档并定位高亮改动", "Open doc and highlight changes")
+                : tr("查看变更", "View diff")}
+              disabled={disabledActions}
+              onClick={() => {
+                if (receipt.files.length === 1) onOpenLink(buildWikiUrl(receipt.projectId, primary.path, primary));
+                else setOpenWikiModalReceipt(receipt);
+              }}
+            >
               {totalAdded > 0 && <span className="pp-staged-stat-add">+{totalAdded}</span>}
               {totalRemoved > 0 && <span className="pp-staged-stat-del">-{totalRemoved}</span>}
-            </span>
+            </button>
           )}
           <time className="pp-inline-wiki-time">{formatReceiptTime(receipt.at, tr)}</time>
         </div>
@@ -747,7 +780,7 @@ function InlineTurnWikiReceiptItem({
             className="pp-inline-wiki-file"
             title={primary.path}
             disabled={disabledActions}
-            onClick={() => onOpenLink(buildWikiUrl(receipt.projectId, primary.path))}
+            onClick={() => onOpenLink(buildWikiUrl(receipt.projectId, primary.path, primary))}
           >
             {primary.path}
           </button>
@@ -766,10 +799,21 @@ function InlineTurnWikiReceiptItem({
             </span>
           )}
           {(totalAdded > 0 || totalRemoved > 0) && (
-            <span className="pp-staged-diff-stat">
+            <button
+              type="button"
+              className="pp-staged-diff-stat pp-inline-wiki-stat-btn"
+              title={receipt.files.length === 1
+                ? tr("打开文档并定位高亮改动", "Open doc and highlight changes")
+                : tr("查看变更", "View diff")}
+              disabled={disabledActions}
+              onClick={() => {
+                if (receipt.files.length === 1) onOpenLink(buildWikiUrl(receipt.projectId, primary.path, primary));
+                else setOpenModalReceipt(receipt);
+              }}
+            >
               {totalAdded > 0 && <span className="pp-staged-stat-add">+{totalAdded}</span>}
               {totalRemoved > 0 && <span className="pp-staged-stat-del">-{totalRemoved}</span>}
-            </span>
+            </button>
           )}
         </div>
 

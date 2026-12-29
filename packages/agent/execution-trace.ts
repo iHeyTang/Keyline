@@ -2179,6 +2179,25 @@ export function classifyToolExecution(
     };
   }
 
+  if (/(?:^|__)(?:task_plan_steps|team_plan_subtasks)$/.test(lower)) {
+    const count = Array.isArray(parsedInput?.steps) ? parsedInput.steps.length : 0;
+    return {
+      id: `tool-${tool.id}`,
+      kind: "mcp",
+      title: count > 0
+        ? tr(`派发 ${count} 个后台子任务`, `Schedule ${count} background ${count === 1 ? "subtask" : "subtasks"}`)
+        : tr("派发后台子任务", "Schedule background subtasks"),
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
   // 1. Command execution (including async_command_start)
   if (isCommandLikeToolName(lower)) {
     const rawCmd = typeof parsedInput?.command === "string" ? parsedInput.command

@@ -5,7 +5,7 @@ export {
   filterThinkingForSegmentWindow,
   filterToolsForSegmentWindow,
 } from "../../packages/agent/execution-trace.ts";
-import { isQuietInTurnSystemTimelineItem } from "./matter-thread-presentation.ts";
+import { isPlannedSubtaskDispatch, isQuietInTurnSystemTimelineItem } from "./matter-thread-presentation.ts";
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
 
@@ -167,11 +167,16 @@ export function buildMatterThreadModel(params: {
 
   const filteredTimeline = timeline.filter((ev) => !isInitialMatterDispatchEvent(ev, matter.task.id));
   const activeSubtaskIds = new Set<string>();
+  const plannedSubtaskIds = new Set<string>();
   for (const ev of filteredTimeline) {
-    if (isActiveSubtaskOrReviewItem(ev) && ev.taskId) {
-      activeSubtaskIds.add(ev.taskId);
+    if (!ev.taskId) continue;
+    if (isActiveSubtaskOrReviewItem(ev)) activeSubtaskIds.add(ev.taskId);
+    if (isPlannedSubtaskDispatch(ev) || (ev.kind === "subtask_event" && ev.metadata?.plannedSubtask === true)) {
+      plannedSubtaskIds.add(ev.taskId);
     }
   }
+  const isPlannedSubtaskTurn = (ev: MatterTimelineItem) =>
+    ev.kind === "subtask_event" && Boolean(ev.taskId && plannedSubtaskIds.has(ev.taskId));
   const activeRelayMailIds = new Set<string>();
   for (const ev of filteredTimeline) {
     if (ev.kind !== "mail" || ev.metadata?.matterRelay !== true) continue;
@@ -200,6 +205,8 @@ export function buildMatterThreadModel(params: {
       !isFollowupTrigger
       && !isFollowup
       && !isActiveSubtaskOrReviewItem(ev)
+      && !isPlannedSubtaskDispatch(ev)
+      && !isPlannedSubtaskTurn(ev)
       && !activeRelayMailIds.has(ev.id)
     ) {
       lastNonFollowupAt = Math.max(lastNonFollowupAt, ev.at);
@@ -324,6 +331,7 @@ export function buildMatterThreadModel(params: {
     for (let j = prevLeadIndex + 1; j < idx; j += 1) {
       const candidate = baseEntries[j]!;
       if (!isInTurnInterveningEntry(candidate, matter.task.id)) continue;
+      if (candidate.kind === "timeline" && isPlannedSubtaskTurn(candidate.item)) continue;
       if (candidate.at >= windowStart && candidate.at <= windowEnd) {
         splitIndices.push(j);
       }

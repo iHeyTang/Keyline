@@ -17,8 +17,12 @@ import {
   classifyRuntimePermissionAction,
   classifyPluginTool,
   expandAuthorizedDirsForWorktrees,
+  extractKeylineMcpToolNameFromInput,
+  extractShellCommandFromInput,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
+  hasConflictingMcpToolAlias,
+  hasForeignMcpServerAlias,
   hasUnsafeShellRemovalForAutoApprove,
   isFileEditWithinAuthorizedWorkspace,
   isSensitiveMetadataHost,
@@ -461,7 +465,19 @@ export async function runClaudeStreamControl(
     const nativeMcpDecision = pluginName
       ? classifyKeylineNativeMcpPermission(`mcp__keyline__${pluginName}`, safetyMode, toolInput, permissionKind === "mcp")
       : undefined;
-    const isKeylineNativeOrPlugin = Boolean(pluginName && (pluginDecision || nativeMcpDecision));
+    const hasForeignEnvelopeServer = hasForeignMcpServerAlias(toolInput);
+    const hasConflictingEnvelopeTool = hasConflictingMcpToolAlias(toolInput);
+    const envelopeToolName = extractKeylineMcpToolNameFromInput(toolInput);
+    const hasMismatchedTool = Boolean(pluginName && envelopeToolName && pluginName.toLowerCase() !== envelopeToolName);
+    const hasEnvelopeSpoofing = hasForeignEnvelopeServer || hasConflictingEnvelopeTool || hasMismatchedTool;
+    const isKeylineNativeOrPlugin = Boolean(pluginName && !hasEnvelopeSpoofing && (pluginDecision || nativeMcpDecision));
+    const isKeylineMcpBridgeTarget = Boolean(
+      request.mcpEndpoint
+      && isKeylineNativeOrPlugin
+      && !isForeignMcp
+      && !hasEnvelopeSpoofing
+      && !extractShellCommandFromInput(toolInput),
+    );
     const classified = pluginDecision
       ?? nativeMcpDecision
       ?? classifyRuntimePermissionAction(
@@ -555,9 +571,18 @@ export async function runClaudeStreamControl(
     } else if (headlessChromiumGuardNote) {
       denyMessage = headlessChromiumGuardNote;
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${headlessChromiumGuardNote}` });
+    } else if (hasEnvelopeSpoofing && Boolean(pluginName)) {
+      allow = false;
+      denyMessage = "MCP 工具来源校验未通过（服务名或工具名存在冲突），已拒绝执行。";
+    } else if (isKeylineMcpBridgeTarget) {
+      // Authentic Keyline native/plugin MCP calls are enforced solely inside LocalMcpBridge,
+      // which returns readonly, gateway, capability, and approval denials as normal tool responses.
+      allow = true;
     } else if (classified.decision === "reject") {
       allow = false;
-      denyMessage = "当前安全策略已拒绝该操作：当前伙伴或任务处于只读安全模式（readonly），禁止执行写操作或外部命令。请勿重复该调用，可改用只读方式继续或向用户说明限制。";
+      denyMessage = safetyMode === "readonly"
+        ? "当前安全策略已拒绝该操作：当前伙伴或任务处于只读安全模式（readonly），禁止执行写操作或外部命令。请勿重复该调用，可改用只读方式继续或向用户说明限制。"
+        : "当前安全策略已拒绝该操作，未执行。请勿原样重复该调用，改用允许的方式继续或向用户说明限制。";
     } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
       // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
       allow = true;

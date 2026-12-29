@@ -924,8 +924,37 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|keyline_generate_image|keyline_generate_video|keyline_generate_music|keyline_generate_speech|keyline_get_media_job|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
 
-function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
+export function hasForeignMcpServerAlias(rawInput?: unknown): boolean {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const obj = rawInput as Record<string, unknown>;
+  for (const key of ["ServerName", "serverName", "server"]) {
+    const val = obj[key];
+    if (val === undefined || val === null) continue;
+    if (typeof val !== "string") return true;
+    const clean = val.trim().toLowerCase();
+    if (clean && clean !== "keyline") return true;
+  }
+  return false;
+}
+
+export function hasConflictingMcpToolAlias(rawInput?: unknown): boolean {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const obj = rawInput as Record<string, unknown>;
+  const hasServerKey = obj.ServerName !== undefined || obj.serverName !== undefined || obj.server !== undefined;
+  const keys = hasServerKey ? ["ToolName", "toolName", "tool", "name"] : ["ToolName", "toolName", "name"];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val !== "string") continue;
+    const clean = val.trim().toLowerCase();
+    if (clean) seen.add(clean);
+  }
+  return seen.size > 1;
+}
+
+export function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  if (hasForeignMcpServerAlias(rawInput) || hasConflictingMcpToolAlias(rawInput)) return undefined;
   const obj = rawInput as Record<string, unknown>;
   const server = typeof obj.ServerName === "string"
     ? obj.ServerName
@@ -933,7 +962,11 @@ function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefi
   if (server.trim().toLowerCase() !== "keyline") return undefined;
   const tool = typeof obj.ToolName === "string"
     ? obj.ToolName
-    : (typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : ""));
+    : (typeof obj.toolName === "string"
+      ? obj.toolName
+      : (typeof obj.tool === "string"
+        ? obj.tool
+        : (typeof obj.name === "string" ? obj.name : "")));
   const clean = tool.trim().toLowerCase();
   return clean || undefined;
 }
@@ -2215,6 +2248,15 @@ export function isFileEditWithinAuthorizedWorkspace(
     return paths.every(checkPath);
   }
   return Boolean(grantRoot);
+}
+
+export function isStrictKeylineMcpToolCallEnvelope(title: string, rawInput?: unknown): boolean {
+  const titleLower = title.toLowerCase();
+  if (extractShellCommandFromInput(rawInput) || !/^mcp tool\s/.test(titleLower)) {
+    return false;
+  }
+  const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+  return Boolean(strictEnvelope && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`);
 }
 
 export function isStrictKeylineMcpEnvelope(title: string, rawInput?: unknown): boolean {

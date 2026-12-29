@@ -233,7 +233,8 @@ test("private partner chat answers quick questions and routes actual work to one
         return;
       }
       const blocked = await post("artifact_publish", { outputPath: "outside-task.txt" });
-      deniedWrite = blocked.error?.message;
+      assert.equal(blocked.result?.isError, true);
+      deniedWrite = JSON.parse(blocked.result.content[0].text).error;
       const args = { title: "整理库存看板", brief: "核对原始数据后保存库存报告。" };
       handoff = JSON.parse((await post("matter_create", args)).result.content[0].text);
       repeatHandoff = JSON.parse((await post("matter_create", args)).result.content[0].text);

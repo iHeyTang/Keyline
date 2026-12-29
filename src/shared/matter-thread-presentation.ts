@@ -40,6 +40,7 @@ export type MatterTimelinePresentation =
     turnKind?: "subtask" | "review";
     taskStatus?: BackgroundTask["status"];
     isIndependentReview?: boolean;
+    plannedSubtask?: { instructions?: string };
   }
   | {
     kind: "system_notice";
@@ -107,6 +108,10 @@ export function isDelegatedCrossEngineTurn(item: {
   return Boolean(returnToProviderId) && meta.autoReturn !== true;
 }
 
+export function isPlannedSubtaskDispatch(ev: MatterTimelineItem): boolean {
+  return ev.kind === "mail" && ev.subKind === "delegate" && Boolean(asTrimmedString(ev.metadata?.stepKey));
+}
+
 /**
  * True when a timeline event is an in-turn runtime mechanic or deduplicated/hidden record
  * that should NEVER slice an active run's `RunExecutionTrace` into separate `run_segment` blocks.
@@ -122,7 +127,7 @@ export function isQuietInTurnSystemTimelineItem(ev: MatterTimelineItem, rootTask
   if (ev.kind === "mail") {
     if (ev.subKind === "escalation" && ev.metadata?.approvalId) return true;
     if (ev.subKind === "boss_instruction" && ev.metadata?.approvalId) return true;
-    if (ev.metadata?.matterRelay === true) return true;
+    if (ev.metadata?.matterRelay === true || isPlannedSubtaskDispatch(ev)) return true;
     if (ev.subKind === "delegate" && (!ev.taskId || (rootTaskId && ev.taskId === rootTaskId))) return true;
     if (ev.subKind === "status") {
       if (
@@ -788,12 +793,20 @@ export function classifyMatterTimelineItem(
       badge = { label: tr("已停止", "Stopped"), tone: "muted" };
     }
 
+    const legacyDispatch = !isReviewTurn && ev.taskId && ev.metadata?.plannedSubtask !== true
+      ? timeline.find((item) => item.taskId === ev.taskId && isPlannedSubtaskDispatch(item))
+      : undefined;
+    const plannedSubtask = !isReviewTurn && (ev.metadata?.plannedSubtask === true || legacyDispatch)
+      ? { instructions: asTrimmedString(ev.metadata?.subtaskInstructions) ?? asTrimmedString(legacyDispatch?.body) }
+      : undefined;
+
     return {
       kind: "agent_message",
       ...(badge ? { badge } : {}),
       turnKind: isReviewTurn ? "review" : "subtask",
       taskStatus,
       ...(isIndependentReview ? { isIndependentReview: true } : {}),
+      ...(plannedSubtask ? { plannedSubtask } : {}),
     };
   }
 
@@ -961,6 +974,7 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "delegate") {
+    if (isPlannedSubtaskDispatch(ev)) return { kind: "hidden" };
     const isRootDispatch = !ev.taskId || ev.taskId === ctx.rootTaskId;
     if (isRootDispatch) {
       if (!ev.fromAgentId || ev.fromAgentId === ev.toAgentId) {

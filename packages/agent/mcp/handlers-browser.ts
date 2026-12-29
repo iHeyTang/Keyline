@@ -102,6 +102,8 @@ import {
   formatToolImportApprovalReason,
   isPathInside,
   parseTimeOfDay,
+  isGrantReadonly,
+  McpToolDenial,
   requiresToolImportApproval,
   resolveGrantPath,
   resolveToolPackageSource,
@@ -116,8 +118,8 @@ const lastPage = new WeakMap<McpRunGrant, { tabId: string; revision: number; lab
 
 function checkBrowserGrant(ctx: McpToolContext, grant: McpRunGrant, name: string, args: Record<string, unknown>) {
   ctx.assertActiveGrant(grant);
-  if (grant.agent.executionSafetyMode === "readonly" && browserToolAccess(name, args) !== "read") {
-    throw new Error("当前伙伴处于只读安全模式（readonly），不能执行此浏览器操作。");
+  if (isGrantReadonly(grant) && browserToolAccess(name, args) !== "read") {
+    throw new McpToolDenial("policy_denied", "当前伙伴处于只读安全模式（readonly），不能执行此浏览器操作。");
   }
 }
 
@@ -230,7 +232,7 @@ async function approveAndUploadBrowserFiles(
 ) {
   const browser = ctx.callbacks.browser;
   if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");
-  if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
+  if (!ctx.callbacks.requestApproval) throw new McpToolDenial("policy_denied", "当前运行时不支持浏览器操作审批。");
 
   const context = {
     runId: grant.runId,
@@ -325,7 +327,7 @@ async function approveAndUploadBrowserFiles(
       ],
     });
     if (decision !== "approved") {
-      throw new Error("用户拒绝了此次文件上传操作。");
+      throw new McpToolDenial("user_denied", "用户拒绝了此次文件上传操作。");
     }
 
     // Re-check grant, live destination website/page revision/form target, and exact files before granting page access
@@ -406,7 +408,7 @@ async function approveBrowserInput(
         ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
         : undefined))
     : undefined;
-  const mode = grant.agent.executionSafetyMode === "readonly"
+  const mode = isGrantReadonly(grant)
     ? "readonly"
     : (liveTaskSafety ?? grant.agent.executionSafetyMode);
   if (mode === "full_auto") return { tabId };
@@ -419,7 +421,7 @@ async function approveBrowserInput(
   const tabs = browser.listTabs(context);
   const target = tabs.find(tab => tabId ? tab.tabId === tabId : tab.isActive);
   if (!target) throw new Error("页签不存在或无权操作，请通过 browser_tabs 确认当前任务可操作的页签。");
-  if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
+  if (!ctx.callbacks.requestApproval) throw new McpToolDenial("policy_denied", "当前运行时不支持浏览器操作审批。");
   const expectedRevision = browser.actionRevision(target.tabId);
   const parsedUrl = URL.canParse(target.url) ? new URL(target.url) : undefined;
   const host = parsedUrl ? parsedUrl.host : "";
@@ -453,17 +455,17 @@ async function approveBrowserInput(
       ...(safePageUrl ? { pageUrl: safePageUrl } : {}),
     },
   });
-  if (decision !== "approved") throw new Error("用户拒绝了此次浏览器操作。");
+  if (decision !== "approved") throw new McpToolDenial("user_denied", "用户拒绝了此次浏览器操作。");
   return { tabId: target.tabId, expectedUrl: target.url, expectedRevision };
 }
 
-function approveBrowserForm(
+async function approveBrowserForm(
   ctx: McpToolContext,
   grant: McpRunGrant,
   name: "browser_click" | "browser_type",
   review: BrowserFormSubmissionReview,
 ) {
-  if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
+  if (!ctx.callbacks.requestApproval) throw new McpToolDenial("policy_denied", "当前运行时不支持浏览器操作审批。");
   const cardLabel = (value: string, fallback: string) =>
     boundText(value.replace(/[\s\p{Cf}\p{Cc}]+/gu, " ").trim(), 120) || fallback;
   const pageHost = new URL(review.sourceUrl).host;
@@ -476,7 +478,7 @@ function approveBrowserForm(
     if (!clear) return `向「${fieldLabel}」追加内容`;
     return `填写「${fieldLabel}」`;
   });
-  return ctx.callbacks.requestApproval({
+  const decision = await ctx.callbacks.requestApproval({
     channelId: grant.channelId, taskId: grant.taskId, runId: grant.runId, agentId: grant.agentId,
     actionKind: "external_send",
     title: boundText(`确认在 ${pageHost} 点击「${actionLabel}」`, 320),
@@ -497,6 +499,8 @@ function approveBrowserForm(
       { id: "reject", label: "取消提交", tone: "destructive" },
     ],
   });
+  if (decision !== "approved") throw new McpToolDenial("user_denied", "用户拒绝了此次浏览器表单提交。");
+  return decision;
 }
 
 function snapshotArgs(args: Record<string, unknown>): BrowserSnapshotOptions {
@@ -667,7 +671,7 @@ export async function handleBrowserMcpTool(
             rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
           },
         };
-        if (grant.agent.executionSafetyMode !== "full_auto") {
+        if ((grant.executionSafetyMode ?? grant.agent.executionSafetyMode) !== "full_auto") {
           const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
           const navigation = await browser.tryReadNavigation(checkedTarget);
           if (navigation) return navigation;
@@ -696,7 +700,7 @@ export async function handleBrowserMcpTool(
             rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
           },
         };
-        if (grant.agent.executionSafetyMode !== "full_auto") {
+        if ((grant.executionSafetyMode ?? grant.agent.executionSafetyMode) !== "full_auto") {
           const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
           if (args.submit === true) {
             const navigation = await browser.tryReadNavigation({ ...checkedTarget, query: { text, append: !clear } });
@@ -824,7 +828,7 @@ export async function handleBrowserMcpTool(
           },
         });
         checkBrowserGrant(ctx, grant, name, args);
-        const saveAsArtifact = grant.agent.executionSafetyMode !== "readonly" && args.saveAsArtifact !== false;
+        const saveAsArtifact = !isGrantReadonly(grant) && args.saveAsArtifact !== false;
         if (saveAsArtifact) {
           const rawName = typeof args.name === "string" && args.name.trim()
             ? args.name.trim()
