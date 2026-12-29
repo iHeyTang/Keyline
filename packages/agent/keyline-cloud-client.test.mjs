@@ -1849,7 +1849,9 @@ test("AgentDaemonServer drains onBeforeShutdown with live host IPC before replyi
   const net = await import("node:net");
   const { AgentDaemonServer } = await import("./daemon-server.ts");
   const dir = mkdtempSync(join(tmpdir(), "keyline-daemon-drain-"));
-  const socketPath = join(dir, "daemon.sock");
+  const socketPath = process.platform === "win32"
+    ? `\\\\.\\pipe\\keyline-daemon-drain-${process.pid}-${Date.now()}`
+    : join(dir, "daemon.sock");
   const hostCallsReceived = [];
   let persistedBeforeAck = false;
 

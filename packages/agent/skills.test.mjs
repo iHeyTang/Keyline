@@ -208,7 +208,7 @@ test("auto-migrates legacy DB-only custom skills to disk directories and scaffol
 
   // Seed a legacy DB-only custom skill without files on disk
   db.exec(`CREATE TABLE agent_skills (
-    id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+    id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)), project_id TEXT
   ) STRICT`);
   db.prepare("INSERT INTO agent_skills (id, name, description, instructions, enabled) VALUES (?, ?, ?, ?, 1)")
     .run("legacy-flow", "旧版技能", "Legacy DB skill", "Step 1: Do work.");
@@ -310,15 +310,18 @@ Use {{space_cwd}}, {{org_shared_dir}}, and {{temp_dir}} instead of hardcoded pat
   assert.throws(() => skills.writePackageFile("path-warn-demo", 'references/bad:file.md', "hi"), /Windows NTFS/);
 
   // 4. Legacy package on disk containing quoted directory name warns on read-only scan, hard-fails on enforceLimits/importDirectory
-  const badPkg = join(root, "legacy-bad-pkg");
-  const quotedDir = join(badPkg, '"references');
-  mkdirSync(quotedDir, { recursive: true });
-  writeFileSync(join(badPkg, "SKILL.md"), `---\nname: legacy-bad-pkg\ndescription: Has quoted dir\n---\nBody\n`);
-  writeFileSync(join(quotedDir, 'e2e-report-template.md"'), "# template");
+  // Windows NTFS forbids creating paths with `"` on disk, so this disk fixture only runs on POSIX.
+  if (process.platform !== "win32") {
+    const badPkg = join(root, "legacy-bad-pkg");
+    const quotedDir = join(badPkg, '"references');
+    mkdirSync(quotedDir, { recursive: true });
+    writeFileSync(join(badPkg, "SKILL.md"), `---\nname: legacy-bad-pkg\ndescription: Has quoted dir\n---\nBody\n`);
+    writeFileSync(join(quotedDir, 'e2e-report-template.md"'), "# template");
 
-  const readOnlyScan = scanSkillPackageDirectory(badPkg, { enforceLimits: false });
-  assert.ok(readOnlyScan.warnings.length > 0);
-  assert.throws(() => skills.importDirectory(badPkg, true), /Windows NTFS/);
+    const readOnlyScan = scanSkillPackageDirectory(badPkg, { enforceLimits: false });
+    assert.ok(readOnlyScan.warnings.length > 0);
+    assert.throws(() => skills.importDirectory(badPkg, true), /Windows NTFS/);
+  }
 
   // 5. Template variable interpolation
   const rendered = renderSkillTemplateVars("cwd={{space_cwd}} shared={{org_shared_dir}} tmp={{temp_dir}} keep={{unknown}}", {

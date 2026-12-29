@@ -1940,11 +1940,10 @@ mod tests {
 
     #[test]
     fn list_open_apps_for_pdf_finds_preview_and_filters_cache_and_keyline() {
-        let res = list_open_apps_for_file(None, "demo-preview.pdf", Some("application/pdf"));
-        assert!(!res.apps.is_empty(), "macOS should report at least one PDF app");
-        assert!(res.apps.len() <= 12);
-        assert!(res.file_manager_icon.as_deref().is_some_and(|s| s.starts_with("data:image/png;base64,")));
-        for app in &res.apps {
+        let raw = query_raw_open_apps(None, "demo-preview.pdf", Some("application/pdf"));
+        assert!(!raw.is_empty(), "macOS should report at least one PDF app");
+        assert!(raw.len() <= 12);
+        for app in &raw {
             assert!(!app.name.trim().is_empty());
             assert!(app.id.ends_with(".app"));
             let lower = app.id.to_ascii_lowercase();
@@ -1954,10 +1953,19 @@ mod tests {
             assert_ne!(app.bundle_id.as_deref(), Some("dev.keyline.launcher"));
             assert_ne!(app.bundle_id.as_deref(), Some("dev.keyline.launcher.dev"));
         }
-        let default_count = res.apps.iter().filter(|a| a.is_default).count();
+        let default_count = raw.iter().filter(|a| a.is_default).count();
         assert!(default_count <= 1);
         if default_count == 1 {
-            assert!(res.apps[0].is_default, "default app must be placed first");
+            assert!(raw[0].is_default, "default app must be placed first");
+        }
+        // NSImage/IconServices rasterization requires a live WindowServer and can deadlock
+        // on headless CI macOS runners where no NSApplication runloop is active.
+        if std::env::var_os("CI").is_none() {
+            let res = list_open_apps_for_file(None, "demo-preview.pdf", Some("application/pdf"));
+            assert!(res
+                .file_manager_icon
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png;base64,")));
         }
     }
 

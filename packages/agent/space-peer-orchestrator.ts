@@ -137,24 +137,33 @@ export class SpacePeerQueueManager {
   private readonly inFlightJobIds = new Set<string>();
   private draining = false;
   private drainPending = false;
+  private stopped = false;
   private sweepTimer?: ReturnType<typeof setInterval>;
+  private drainImmediate?: ReturnType<typeof setImmediate>;
 
   constructor(deps: SpacePeerQueueManagerDeps) {
     this.deps = deps;
   }
 
   startPeriodicSweep(intervalMs = 60_000): void {
+    this.stopped = false;
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
-      void this.drainReadyJobs();
+      if (this.stopped) return;
+      void this.drainReadyJobs().catch(() => {});
     }, Math.max(5_000, intervalMs));
     this.sweepTimer.unref();
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
+    }
+    if (this.drainImmediate) {
+      clearImmediate(this.drainImmediate);
+      this.drainImmediate = undefined;
     }
     this.drainPending = false;
   }
@@ -184,6 +193,9 @@ export class SpacePeerQueueManager {
    * (or targetCondition) now matches an online, authorized peer in the same space.
    */
   async drainReadyJobs(): Promise<{ dispatched: number; completed: number; failed: number }> {
+    if (this.stopped) {
+      return { dispatched: 0, completed: 0, failed: 0 };
+    }
     if (this.draining) {
       this.drainPending = true;
       return { dispatched: 0, completed: 0, failed: 0 };
@@ -196,6 +208,7 @@ export class SpacePeerQueueManager {
       this.deps.store.workspace.expireStaleSpacePeerJobs();
       const queued = this.deps.store.workspace.listSpacePeerJobs({ statuses: ["queued"], limit: 50 });
       for (const job of queued) {
+        if (this.stopped) break;
         if (this.inFlightJobIds.has(job.id)) continue;
         const peers = this.deps.listSpacePeerNodes(job.spaceKey);
         const condition: TaskTargetNodeSpec = {
@@ -227,6 +240,7 @@ export class SpacePeerQueueManager {
               ...(job.idempotencyKey ? { idempotencyKey: job.idempotencyKey } : {}),
             },
           });
+          if (this.stopped) break;
           // Never mark an still-running peer job (e.g. duplicate idempotency hit) as completed with empty output
           if (result && typeof result === "object" && result.status === "running") {
             const next = this.deps.store.workspace.requeueSpacePeerJob(job.id, "目标节点仍在执行中，稍后复查结果");
@@ -246,6 +260,7 @@ export class SpacePeerQueueManager {
           }
           this.deps.onQueueChanged?.();
         } catch (err) {
+          if (this.stopped) break;
           const msg = err instanceof Error ? err.message : String(err);
           const transientOffline = /DEVICE_OFFLINE|离线|offline|ECONNRESET|timeout/i.test(msg);
           if (transientOffline) {
@@ -272,10 +287,12 @@ export class SpacePeerQueueManager {
       return { dispatched, completed, failed };
     } finally {
       this.draining = false;
-      if (this.drainPending) {
+      if (this.drainPending && !this.stopped) {
         this.drainPending = false;
-        setImmediate(() => {
-          void this.drainReadyJobs();
+        this.drainImmediate = setImmediate(() => {
+          this.drainImmediate = undefined;
+          if (this.stopped) return;
+          void this.drainReadyJobs().catch(() => {});
         });
       }
     }

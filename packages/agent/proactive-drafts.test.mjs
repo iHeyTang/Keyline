@@ -41,7 +41,7 @@ test("a project standard is a non-sending shortcut unless local library sharing 
   assert.equal(saved.showInLauncher, false);
   assert.deepEqual(extractPlaybookVariables(saved.promptTemplate), ["input"]);
   assert.equal(applyPlaybookVariables(saved.promptTemplate, {}, "本周报价"), "核对每件报价，标出异常。\n\n本周报价");
-  await assert.rejects(save({ kind: "shortcut", title: "另一份", slug: "review" }), /系统保留/);
+  await assert.rejects(save({ kind: "shortcut", title: "另一份", slug: "plan" }), /系统保留/);
   assert.equal(saved.slashSlug, "采购");
   assert.equal(store.skills.list().length, count);
   await assert.rejects(save({ kind: "shortcut", body: "不可覆盖已有的内容" }), /已有/);

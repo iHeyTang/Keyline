@@ -311,21 +311,26 @@ test("Phase 1 isolated external subagent: streams live steps, isolates mcp/sessi
     assert.equal(childAborted, true);
 
     // 3. Rejects cwd escaping authorized workspace & rejects write mode when parent is readonly
-    await assert.rejects(
-      () => runIsolatedEngineSubagent({
-        dataDir,
-        grant,
-        input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "read", cwd: "/etc" }),
-        targetProvider,
-        resolvedAgent: grant.agent,
-        effectiveSafetyMode: "workspace_write",
-        adapter: fakeAdapter,
-        documents: [],
-        touchRunTimeout: () => {},
-        onProgress: () => {},
-      }),
-      /工作区/,
-    );
+    const outsideDir = mkdtempSync(join(tmpdir(), "keyline-sub-outside-"));
+    try {
+      await assert.rejects(
+        () => runIsolatedEngineSubagent({
+          dataDir,
+          grant,
+          input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "read", cwd: outsideDir }),
+          targetProvider,
+          resolvedAgent: grant.agent,
+          effectiveSafetyMode: "workspace_write",
+          adapter: fakeAdapter,
+          documents: [],
+          touchRunTimeout: () => {},
+          onProgress: () => {},
+        }),
+        /工作区/,
+      );
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
     await assert.rejects(
       () => runIsolatedEngineSubagent({
         dataDir,
@@ -1325,6 +1330,7 @@ test("LocalMcpBridge.restoreRunGrant preserves runtimeProviderId, runtimeModel, 
     assert.equal(seenGrant.executionSafetyMode, "auto_approve");
   } finally {
     await bridge.close();
+    store.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
