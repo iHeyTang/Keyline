@@ -267,9 +267,18 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(primaryNavItemRule, /font-size:\s*14px;/);
   assert.match(primaryNavItemRule, /font-weight:\s*var\(--keyline-font-weight-semibold\);/);
   assert.match(primaryNavItemRule, /color:\s*var\(--pp-nav-primary-ink\b/);
+  const primaryNavSvgRule = shellCss.match(/\.pp-sidebar-nav-primary\s+\.pp-nav-item\s+svg\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.match(primaryNavSvgRule, /width:\s*16px;/);
+  assert.match(primaryNavSvgRule, /height:\s*16px;/);
+  assert.match(primaryNavSvgRule, /opacity:\s*1;/);
+  assert.match(primaryNavSvgRule, /transition:\s*none;/);
   assert.match(
     shellCss,
     /\.pp-sidebar-nav-primary\s+\.pp-nav-item:hover\s*\{[^}]*color:\s*var\(--keyline-text-primary\);/s,
+  );
+  assert.match(
+    shellCss,
+    /\.pp-sidebar-nav-primary\s+\.pp-nav-item:hover\s+svg\s*\{[^}]*opacity:\s*1;/s,
   );
   assert.match(
     shellCss,

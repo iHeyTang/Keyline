@@ -2217,12 +2217,14 @@
   color: var(--pp-nav-primary-ink, color-mix(in srgb, var(--keyline-text-primary) 88%, transparent));
   font-size: 14px;
   font-weight: var(--keyline-font-weight-semibold);
+  transition: background-color 110ms ease;
 }
 
 .pp-sidebar-nav-primary .pp-nav-item svg {
-  width: 15px;
-  height: 15px;
-  opacity: 0.86;
+  width: 16px;
+  height: 16px;
+  opacity: 1;
+  transition: none;
 }
 
 .pp-sidebar-nav-primary .pp-nav-item:hover {
@@ -2230,7 +2232,7 @@
 }
 
 .pp-sidebar-nav-primary .pp-nav-item:hover svg {
-  opacity: 0.96;
+  opacity: 1;
 }
 
 .pp-sidebar-nav-primary .pp-nav-item[aria-current="page"] {
