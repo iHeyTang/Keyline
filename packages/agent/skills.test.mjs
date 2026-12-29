@@ -4,7 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { BUILTIN_SKILL_IDS, SkillStore, discoverLocalFilesystemSkills, skillFilePage, skillGuidance, skillPage } from "./skills.ts";
+import {
+  BUILTIN_SKILL_IDS,
+  SkillStore,
+  assertCrossPlatformSkillRelPath,
+  detectSkillHardcodedPathWarnings,
+  discoverLocalFilesystemSkills,
+  parseSkill,
+  renderSkillTemplateVars,
+  scanSkillPackageDirectory,
+  skillFilePage,
+  skillGuidance,
+  skillPage,
+} from "./skills.ts";
 
 function tempDir(t, prefix = "keyline-skills-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -247,4 +259,73 @@ test("promotes a previously custom skill to built-in cleanly and enforces always
   const rawRow = db.prepare("SELECT name, description, instructions, enabled FROM agent_skills WHERE id = ?")
     .get("data-charts");
   assert.deepEqual({ ...rawRow }, { name: null, description: null, instructions: null, enabled: 1 });
+});
+
+test("WP3 parses optional requires frontmatter, rejects NTFS-invalid filenames on import/write, warns on legacy disk paths and hardcoded paths, and interpolates runtime template vars", (t) => {
+  const root = tempDir(t);
+  const managedDir = join(root, "managed-skills");
+  const skills = registry(t, managedDir);
+
+  // 1. Parse valid requires frontmatter
+  const withRequires = `---
+name: ops-deploy
+description: Run ops deployment workflow
+requires:
+  os: [win32, darwin]
+  bins: [opscli, python3]
+  connectors: [Feishu]
+  spaceBound: true
+---
+Use {{space_cwd}}, {{org_shared_dir}}, and {{temp_dir}} instead of hardcoded paths.
+`;
+  const parsed = parseSkill(withRequires, "custom");
+  assert.deepEqual(parsed.requires, {
+    os: ["darwin", "win32"],
+    bins: ["opscli", "python3"],
+    connectors: ["feishu"],
+    spaceBound: true,
+  });
+
+  // Invalid OS rejected
+  assert.throws(() => parseSkill(`---\nname: bad-os\ndescription: Bad OS\nrequires:\n  os: [solaris]\n---\nBody`, "custom"), /不支持的平台/);
+
+  // 2. Hardcoded absolute path emits soft warning (non-blocking)
+  const hardcoded = `---\nname: path-warn-demo\ndescription: Demo hardcoded path\n---\nRun /Users/alice/Documents/repo/script.sh now.\n`;
+  const importedWarn = skills.import(hardcoded, true);
+  assert.equal(importedWarn.id, "path-warn-demo");
+  assert.ok(importedWarn.warnings?.some((w) => w.includes("{{space_cwd}}")));
+
+  // 3. Cross-platform NTFS filename guard blocks forbidden characters, reserved names, and trailing dot/space
+  for (const bad of [
+    '"references/e2e-report-template.md"',
+    'references/bad:name.md',
+    'scripts/CON.sh',
+    'references/NUL',
+    'docs/trailing-dot.',
+    'docs/trailing-space ',
+    'docs/wild*card.md',
+  ]) {
+    assert.throws(() => assertCrossPlatformSkillRelPath(bad), /Windows NTFS|保留设备名|末尾空格或点号/);
+  }
+  assert.throws(() => skills.writePackageFile("path-warn-demo", 'references/bad:file.md', "hi"), /Windows NTFS/);
+
+  // 4. Legacy package on disk containing quoted directory name warns on read-only scan, hard-fails on enforceLimits/importDirectory
+  const badPkg = join(root, "legacy-bad-pkg");
+  const quotedDir = join(badPkg, '"references');
+  mkdirSync(quotedDir, { recursive: true });
+  writeFileSync(join(badPkg, "SKILL.md"), `---\nname: legacy-bad-pkg\ndescription: Has quoted dir\n---\nBody\n`);
+  writeFileSync(join(quotedDir, 'e2e-report-template.md"'), "# template");
+
+  const readOnlyScan = scanSkillPackageDirectory(badPkg, { enforceLimits: false });
+  assert.ok(readOnlyScan.warnings.length > 0);
+  assert.throws(() => skills.importDirectory(badPkg, true), /Windows NTFS/);
+
+  // 5. Template variable interpolation
+  const rendered = renderSkillTemplateVars("cwd={{space_cwd}} shared={{org_shared_dir}} tmp={{temp_dir}} keep={{unknown}}", {
+    space_cwd: "/work/keyline",
+    org_shared_dir: "/org/shared",
+    temp_dir: "/tmp",
+  });
+  assert.equal(rendered, "cwd=/work/keyline shared=/org/shared tmp=/tmp keep={{unknown}}");
+  assert.equal(detectSkillHardcodedPathWarnings("Use {{space_cwd}}/scripts/run.mjs").length, 0);
 });

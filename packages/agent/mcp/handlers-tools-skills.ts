@@ -85,7 +85,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
-import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills, discoverSpaceLocalSkills } from "../skills.ts";
 import {
   KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
   type KeylinePluginImportPreview,
@@ -1132,13 +1132,32 @@ export async function handleToolsAndSkillsMcpTool(
         const id = String(args.id ?? "").trim();
         if (!id) throw new Error("请提供要读取的技能标识（id）。");
         const owner = (grant.externalTrustScope ?? "owner") === "owner";
-        const skill = id.startsWith("plugin:") && owner
+        const taskProjectId = grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : undefined;
+        const taskProject = taskProjectId ? ws.findProject(taskProjectId) : undefined;
+        const localBinding = taskProject?.spaceKey
+          ? ws.getSpaceDeviceBinding(taskProject.spaceKey)
+          : undefined;
+        const effectiveSpaceCwd = localBinding?.localCwd?.trim() || taskProject?.defaultCwd?.trim() || "";
+        const spaceLocalSkill = owner && !id.startsWith("plugin:") && effectiveSpaceCwd
+          ? discoverSpaceLocalSkills(effectiveSpaceCwd).find((s) => s.id === id)
+          : undefined;
+        const storeSkill = id.startsWith("plugin:") && owner
           ? ctx.callbacks.listPluginSkills?.(grant).find(s=>s.id===id)
           : ctx.store.skills.get(id);
-        if (!skill || !skill.enabled || (owner && skill.source === "builtin" && ctx.callbacks.hiddenBuiltinSkills?.(grant).has(id))) {
+        const skill = spaceLocalSkill ?? storeSkill;
+        const allowedViaSpace = Boolean(
+          owner && skill && !skill.enabled && taskProject?.skillIds?.includes(skill.id),
+        );
+        if (
+          !skill
+          || (!skill.enabled && !allowedViaSpace)
+          || (owner && skill.source === "builtin" && ctx.callbacks.hiddenBuiltinSkills?.(grant).has(id))
+        ) {
           throw new Error(`技能「${id}」不存在或已停用。`);
         }
-        if (skill.source !== "builtin" && skill.source !== "plugin") {
+        if (skill.source !== "builtin" && skill.source !== "plugin" && !spaceLocalSkill) {
           const latestAgent = ws.findResolvedAgent(grant.agentId, grant.agent.orgId) ?? grant.agent;
           if (!owner && !latestAgent.skillIds.includes(id)) {
             throw new Error(`外部会话未授权读取未绑定的自定义技能「${id}」。`);
@@ -1150,11 +1169,19 @@ export async function handleToolsAndSkillsMcpTool(
         const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0
           ? args.offset
           : 0;
-        const file = skill.source === "plugin" ? ctx.store.skills.readSourceFile(skill,filePath,offset)
+        const file = (skill.source === "plugin" || spaceLocalSkill)
+          ? ctx.store.skills.readSourceFile(skill, filePath, offset)
           : ctx.store.skills.readPackageFile(id, filePath, offset);
         const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
-        const content = !file.isBinary && isOwner && skill.source === "builtin"
-          ? renderSkillTemplateVars(file.content, ctx.skillTemplateVars())
+        const baseVars = ctx.skillTemplateVars();
+        const orgWsDir = taskProject ? ctx.store.orgWorkspaceRoot(taskProject.orgId) : undefined;
+        const runtimeVars = {
+          ...baseVars,
+          space_cwd: effectiveSpaceCwd,
+          org_shared_dir: orgWsDir ? join(orgWsDir, "shared") : (baseVars.org_shared_dir ?? ""),
+        };
+        const content = !file.isBinary && isOwner
+          ? renderSkillTemplateVars(file.content, runtimeVars)
           : file.content;
         return {
           id: skill.id,

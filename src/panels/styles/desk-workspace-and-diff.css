@@ -2684,6 +2684,7 @@
 .pp-memory-card-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   min-width: 0;
 }
@@ -2706,6 +2707,24 @@
 .pp-memory-scope-badge[data-scope="global"] {
   background: var(--keyline-status-success-bg, color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent));
   color: var(--keyline-status-success, #22c55e);
+}
+
+.pp-memory-scope-badge[data-scope="device"] {
+  background: color-mix(in srgb, var(--keyline-status-warning, #d97706) 13%, transparent);
+  color: var(--keyline-status-warning, #b45309);
+}
+
+.pp-memory-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pp-memory-scope-row-label {
+  font-size: 11.5px;
+  color: var(--keyline-text-secondary);
 }
 
 .pp-memory-key-label {

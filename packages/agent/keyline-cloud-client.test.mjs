@@ -1517,3 +1517,55 @@ test("desktop signup returns challenges without signing in and preserves OAuth P
   assert.equal(count, 3);
   assert.equal(service.pendingOAuth.has(state), false);
 });
+
+test("WP4 buildDeviceCapabilitiesSnapshot reports sanitized os, arch, toolchains, and boundSpaces without leaking any local absolute paths", async (t) => {
+  const { buildDeviceCapabilitiesSnapshot } = await import("./keyline-cloud.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cap-heartbeat-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({ name: "个人空间", activate: true });
+  const secretCwd = join(dir, "top-secret-local-repo");
+  const secretWiki = join(dir, "top-secret-local-wiki");
+  const secretRef = join(dir, "top-secret-local-ref");
+  const proj = store.workspace.upsertProject({
+    orgId: org.id,
+    name: "Keyline",
+    slug: "keyline",
+    defaultCwd: secretCwd,
+    wikiDir: secretWiki,
+    referencePaths: [secretRef],
+  });
+  store.workspace.upsertProject({
+    orgId: org.id,
+    name: "纯文档空间",
+    slug: "docs-only",
+  });
+  store.workspace.upsertSpaceDeviceBinding({
+    spaceKey: proj.spaceKey,
+    projectId: proj.id,
+    allowRemoteExec: false,
+  });
+
+  const caps = buildDeviceCapabilitiesSnapshot(store, {
+    platform: "darwin",
+    arch: "arm64",
+    toolchains: ["node", "git", "cargo"],
+  });
+  assert.equal(caps.os, "darwin");
+  assert.equal(caps.arch, "arm64");
+  assert.deepEqual(caps.toolchains, ["cargo", "git", "node"]);
+  assert.deepEqual(caps.boundSpaces, [
+    { spaceKey: "docs-only", allowRemoteExec: false, hasLocalCwd: false },
+    { spaceKey: "keyline", allowRemoteExec: false, hasLocalCwd: true },
+  ]);
+
+  const serialized = JSON.stringify(caps);
+  assert.equal(serialized.includes(secretCwd), false, "heartbeat must never leak localCwd");
+  assert.equal(serialized.includes(secretWiki), false, "heartbeat must never leak localWikiDir");
+  assert.equal(serialized.includes(secretRef), false, "heartbeat must never leak localReferencePaths");
+  assert.equal(serialized.includes("top-secret-local"), false);
+});

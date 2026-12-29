@@ -1,8 +1,11 @@
+import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
 import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
+import { deriveSpaceKey, normalizeSpaceKey } from "../workspace-store-mappers.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
 import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migration.ts";
 import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
@@ -1003,6 +1006,170 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
             trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
           FROM signal_flow_rules;
         `);
+      }
+    },
+  },
+  {
+    version: 40,
+    name: "0040_space_device_bindings_and_skills",
+    mode: "transactional",
+    up({ db, now }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS space_device_bindings (
+          space_key TEXT NOT NULL,
+          device_id TEXT NOT NULL,
+          project_id TEXT NOT NULL DEFAULT '',
+          local_cwd TEXT NOT NULL DEFAULT '',
+          local_wiki_dir TEXT NOT NULL DEFAULT '',
+          local_reference_paths_json TEXT NOT NULL DEFAULT '[]',
+          allow_remote_exec INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_exec IN (0, 1)),
+          exec_policy_json TEXT NOT NULL DEFAULT '{}',
+          capabilities_json TEXT NOT NULL DEFAULT '{}',
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (space_key, device_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_space_device_bindings_project
+          ON space_device_bindings(project_id, device_id);
+        CREATE INDEX IF NOT EXISTS idx_space_device_bindings_device
+          ON space_device_bindings(device_id, updated_at DESC);
+      `);
+
+      if (!hasTable("task_projects")) return;
+
+      const cols = db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "space_key")) {
+        db.exec("ALTER TABLE task_projects ADD COLUMN space_key TEXT NOT NULL DEFAULT '';");
+      }
+      if (!cols.some((c) => c.name === "skill_ids_json")) {
+        db.exec("ALTER TABLE task_projects ADD COLUMN skill_ids_json TEXT NOT NULL DEFAULT '[]';");
+      }
+
+      db.exec("CREATE INDEX IF NOT EXISTS idx_task_projects_org_space_key ON task_projects(org_id, space_key);");
+
+      // Resolve or initialize the local device identity matching workspace-sync.ts format.
+      let localDeviceId = "";
+      if (hasTable("agent_workspace_settings")) {
+        const settingRow = db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+          .get("sync_device_identity") as { value_json?: string } | undefined;
+        if (settingRow?.value_json) {
+          try {
+            const parsed = JSON.parse(settingRow.value_json) as { deviceId?: string };
+            if (typeof parsed?.deviceId === "string" && /^[a-zA-Z0-9_-]{4,64}$/.test(parsed.deviceId)) {
+              localDeviceId = parsed.deviceId;
+            }
+          } catch {
+            // ignore malformed JSON and regenerate below
+          }
+        }
+        if (!localDeviceId) {
+          localDeviceId = `dev-${randomBytes(6).toString("hex")}`;
+          let deviceName = "";
+          try {
+            deviceName = hostname().trim().replace(/\.local$/i, "").slice(0, 48);
+          } catch {
+            deviceName = "";
+          }
+          if (!deviceName) {
+            deviceName = process.platform === "darwin"
+              ? "Mac"
+              : process.platform === "win32"
+                ? "Windows PC"
+                : process.platform === "linux"
+                  ? "Linux Server"
+                  : "Keyline 设备";
+          }
+          db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+            .run(
+              "sync_device_identity",
+              JSON.stringify({
+                deviceId: localDeviceId,
+                deviceName,
+                platform: process.platform,
+                arch: process.arch,
+                createdAt: now,
+              }),
+              now,
+            );
+        }
+      } else {
+        localDeviceId = `dev-${randomBytes(6).toString("hex")}`;
+      }
+
+      const projectRows = db.prepare(
+        `SELECT id, org_id, slug, name, space_key, default_cwd, wiki_dir, reference_paths_json, updated_at
+         FROM task_projects
+         ORDER BY created_at ASC, id ASC`,
+      ).all() as Array<{
+        id: string;
+        org_id: string;
+        slug: string | null;
+        name: string;
+        space_key: string | null;
+        default_cwd: string | null;
+        wiki_dir: string | null;
+        reference_paths_json: string | null;
+        updated_at: number;
+      }>;
+
+      const takenKeys = new Set<string>();
+      for (const row of projectRows) {
+        const existingKey = row.space_key ? normalizeSpaceKey(row.space_key) : "";
+        if (existingKey) takenKeys.add(existingKey);
+      }
+
+      const updateSpaceKeyStmt = db.prepare("UPDATE task_projects SET space_key = ? WHERE id = ?");
+      const upsertBindingStmt = db.prepare(`
+        INSERT OR IGNORE INTO space_device_bindings (
+          space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+          allow_remote_exec, exec_policy_json, capabilities_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', '{}', ?)
+      `);
+
+      for (const row of projectRows) {
+        let spaceKey = row.space_key ? normalizeSpaceKey(row.space_key) : "";
+        if (!spaceKey) {
+          spaceKey = deriveSpaceKey({
+            orgId: row.org_id,
+            slug: row.slug,
+            name: row.name,
+            projectId: row.id,
+            takenKeys,
+          });
+          takenKeys.add(spaceKey);
+          updateSpaceKeyStmt.run(spaceKey, row.id);
+        } else if (spaceKey !== row.space_key) {
+          updateSpaceKeyStmt.run(spaceKey, row.id);
+        }
+
+        const localCwd = typeof row.default_cwd === "string" ? row.default_cwd.trim() : "";
+        const localWikiDir = typeof row.wiki_dir === "string" ? row.wiki_dir.trim() : "";
+        let refPathsJson = "[]";
+        if (typeof row.reference_paths_json === "string" && row.reference_paths_json.trim()) {
+          try {
+            const parsed = JSON.parse(row.reference_paths_json);
+            if (Array.isArray(parsed)) {
+              const cleaned = [...new Set(parsed.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim()))].slice(0, 24);
+              refPathsJson = JSON.stringify(cleaned);
+            }
+          } catch {
+            refPathsJson = "[]";
+          }
+        }
+        upsertBindingStmt.run(
+          spaceKey,
+          localDeviceId,
+          row.id,
+          localCwd,
+          localWikiDir,
+          refPathsJson,
+          Number(row.updated_at) || now,
+        );
       }
     },
   },

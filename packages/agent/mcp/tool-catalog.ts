@@ -463,7 +463,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "memory_search",
-        description: "Search Keyline unified long-term memory across global, agent, and channel scopes.",
+        description: "Search Keyline unified long-term memory across global, device (this machine only), agent, and channel scopes.",
         inputSchema: {
           type: "object",
           properties: { query: { type: "string" } },
@@ -478,12 +478,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "memory_write",
-        description: "Save (`action='save'`, requires `value`) or delete (`action='forget'`) a durable preference/fact in Keyline unified long-term memory.",
+        description: "Save (`action='save'`, requires `value`) or delete (`action='forget'`) a durable preference/fact in Keyline unified long-term memory. Use `scope='device'` for machine-local paths, local CLI binaries, or keychain locations (never synced across devices).",
         inputSchema: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["save", "forget"] },
-            scope: { type: "string", enum: ["agent", "channel", "global"] },
+            scope: { type: "string", enum: ["agent", "channel", "global", "device"] },
             key: { type: "string" },
             value: { type: "string", description: "Required when action='save'." },
             scopeIntent: { type: "string", enum: ["cross_project_preference", "role_methodology", "personal_context"] },

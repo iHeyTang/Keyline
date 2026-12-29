@@ -109,8 +109,8 @@ const KNOWN_WORKSPACE_ROOT_KEYS = new Set([
 const KNOWN_ENTITY_KEYS: Record<Exclude<SyncUnknownEntityType, "__workspace_root__">, ReadonlySet<string>> = {
   organization: new Set(["id", "name", "slug", "workspaceDir", "mission", "icon", "color"]),
   project: new Set([
-    "id", "orgId", "name", "slug", "description", "color", "defaultAgentId", "defaultCwd",
-    "wikiDir", "instructions", "referencePaths", "contextUrls",
+    "id", "orgId", "spaceKey", "name", "slug", "description", "color", "defaultAgentId", "defaultCwd",
+    "wikiDir", "instructions", "referencePaths", "contextUrls", "skillIds",
   ]),
   agent: new Set([
     "id", "orgId", "name", "slug", "roleTitle", "description", "systemPrompt",
@@ -164,7 +164,7 @@ function logicalKeyForRawEntity(entityType: Exclude<SyncUnknownEntityType, "__wo
     case "organization":
       return normalizeLogicalKey(str("slug") || str("name") || str("id")) || null;
     case "project":
-      return normalizeLogicalKey(str("slug") || str("name") || str("id")) || null;
+      return normalizeLogicalKey(str("spaceKey") || str("slug") || str("name") || str("id")) || null;
     case "agent":
       return normalizeLogicalKey(str("slug") || str("name") || str("id")) || null;
     case "memory": {

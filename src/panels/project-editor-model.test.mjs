@@ -5,12 +5,15 @@ import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
   extractFolderBaseName,
+  formatPeerNodeOsLabel,
+  hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
   normalizeProjectColor,
   pickNextProjectColor,
   resolveAutoProjectName,
   shortProjectDirLabel,
+  summarizeToolchainTags,
 } from "./project-editor-model.ts";
 
 test("extractFolderBaseName extracts clean directory names across POSIX and Windows paths", () => {
@@ -115,4 +118,34 @@ test("ProjectEditorModal keeps new-space form minimal (folder, name, reference s
   const advancedStart = modalSrc.indexOf("{showMore && (");
   const bootstrapPos = modalSrc.indexOf('className="pp-project-bootstrap-card"');
   assert.ok(advancedStart > 0 && bootstrapPos > advancedStart);
+});
+
+test("WP5 space peer helpers, local-only path copy, space skills, device memory UI, and skill requires badges", () => {
+  assert.equal(formatPeerNodeOsLabel("darwin"), "macOS");
+  assert.equal(formatPeerNodeOsLabel("win32"), "Windows");
+  assert.equal(formatPeerNodeOsLabel("linux"), "Linux");
+  assert.equal(hasMultiDeviceSpacePeers([]), false);
+  assert.equal(hasMultiDeviceSpacePeers([{ isCurrentDevice: true }]), false);
+  assert.equal(hasMultiDeviceSpacePeers([{ isCurrentDevice: true }, { isCurrentDevice: false }]), true);
+  assert.deepEqual(summarizeToolchainTags(["node", "git", "cargo", "rustc", "python3"], 4), {
+    visible: ["node", "git", "cargo", "rustc"],
+    overflow: 1,
+  });
+
+  const modalSrc = readFileSync(new URL("./ProjectEditorModal.tsx", import.meta.url), "utf8");
+  assert.match(modalSrc, /仅本机生效，不同步路径/);
+  assert.match(modalSrc, /本空间已关联设备/);
+  assert.match(modalSrc, /空间专属技能/);
+  assert.match(modalSrc, /\.agents\/skills\//);
+  // Phase 1 must NOT expose an interactive allowRemoteExec toggle
+  assert.doesNotMatch(modalSrc, /allowRemoteExec/);
+
+  const memSrc = readFileSync(new URL("./PartnerMemoryPanel.tsx", import.meta.url), "utf8");
+  assert.match(memSrc, /本机环境 · 仅本机不同步/);
+  assert.match(memSrc, /data-scope-filter="device"/);
+
+  const skillsSrc = readFileSync(new URL("../shared/SkillsManagerPanel.tsx", import.meta.url), "utf8");
+  assert.match(skillsSrc, /缺依赖·仅参考/);
+  assert.match(skillsSrc, /本机不适用/);
+  assert.match(skillsSrc, /skm-pill-ready/);
 });

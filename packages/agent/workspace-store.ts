@@ -1,9 +1,9 @@
 import { parseMaterialInput } from "./material-input.ts";
 import { parseToolRecommendation } from "./tool-recommendation.ts";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createSideChatChannelId, isSideChatChannelRef } from "./task-side-chat.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -56,6 +56,7 @@ import {
   type McpServerInput, type McpServerRecord, type McpServerTransport,
   type MicroToolTriggerIntent,
   type Organization, type OrganizationInput,
+  type SpaceDeviceBinding, type SpaceDeviceBindingInput,
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
@@ -108,6 +109,9 @@ import {
   providerFromRow,
   organizationFromRow,
   taskProjectFromRow,
+  spaceDeviceBindingFromRow,
+  normalizeSpaceKey,
+  deriveSpaceKey,
   agentFromRow,
   memberFromRow,
   sessionFromRow,
@@ -118,6 +122,7 @@ import {
   type ProviderRow,
   type OrganizationRow,
   type TaskProjectRow,
+  type SpaceDeviceBindingRow,
   type AgentRow,
   type ChannelRow,
   type MemberRow,
@@ -678,6 +683,7 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS task_projects (
         id TEXT PRIMARY KEY,
         org_id TEXT NOT NULL,
+        space_key TEXT NOT NULL DEFAULT '',
         slug TEXT NOT NULL DEFAULT '',
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
@@ -688,6 +694,7 @@ export class WorkspaceStore {
         wiki_dir TEXT,
         reference_paths_json TEXT NOT NULL DEFAULT '[]',
         context_urls_json TEXT NOT NULL DEFAULT '[]',
+        skill_ids_json TEXT NOT NULL DEFAULT '[]',
         pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]',
         context_scope_mode TEXT NOT NULL DEFAULT 'self' CHECK(context_scope_mode IN ('self', 'linked')),
         linked_project_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -699,6 +706,25 @@ export class WorkspaceStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS space_device_bindings (
+        space_key TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        local_cwd TEXT NOT NULL DEFAULT '',
+        local_wiki_dir TEXT NOT NULL DEFAULT '',
+        local_reference_paths_json TEXT NOT NULL DEFAULT '[]',
+        allow_remote_exec INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_exec IN (0, 1)),
+        exec_policy_json TEXT NOT NULL DEFAULT '{}',
+        capabilities_json TEXT NOT NULL DEFAULT '{}',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (space_key, device_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_device_bindings_project
+        ON space_device_bindings(project_id, device_id);
+      CREATE INDEX IF NOT EXISTS idx_space_device_bindings_device
+        ON space_device_bindings(device_id, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS working_routines (
         id TEXT PRIMARY KEY,
@@ -756,6 +782,7 @@ export class WorkspaceStore {
     if (!options?.deferPostV11Indexes) {
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_projects_org_space_key ON task_projects(org_id, space_key);
       `);
     }
   }
@@ -1568,6 +1595,88 @@ export class WorkspaceStore {
     return project;
   }
 
+  findProjectBySpaceKey(spaceKey: string | undefined | null, orgId?: string): TaskProject | undefined {
+    const clean = typeof spaceKey === "string" ? normalizeSpaceKey(spaceKey) : "";
+    if (!clean) return undefined;
+    const row = orgId
+      ? this.db.prepare(`SELECT p.*,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+            AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+          FROM task_projects p WHERE p.org_id = ? AND p.space_key = ? LIMIT 1`).get(orgId, clean) as TaskProjectRow | undefined
+      : this.db.prepare(`SELECT p.*,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+            AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+          FROM task_projects p WHERE p.space_key = ? LIMIT 1`).get(clean) as TaskProjectRow | undefined;
+    return row ? taskProjectFromRow(row) : undefined;
+  }
+
+  getOrCreateLocalDeviceId(at = Date.now()): string {
+    const existing = this.getWorkspaceSettingJson<{
+      deviceId?: string;
+      deviceName?: string;
+      platform?: string;
+      arch?: string;
+      createdAt?: number;
+    }>("sync_device_identity");
+    if (existing?.deviceId && /^[a-zA-Z0-9_-]{4,64}$/.test(existing.deviceId)) {
+      return existing.deviceId;
+    }
+    let deviceName = "";
+    try {
+      deviceName = hostname().trim().replace(/\.local$/i, "").slice(0, 48);
+    } catch {
+      deviceName = "";
+    }
+    if (!deviceName) {
+      deviceName = process.platform === "darwin"
+        ? "Mac"
+        : process.platform === "win32"
+          ? "Windows PC"
+          : process.platform === "linux"
+            ? "Linux Server"
+            : "Keyline 设备";
+    }
+    const deviceId = `dev-${randomBytes(6).toString("hex")}`;
+    this.setWorkspaceSettingJson("sync_device_identity", {
+      deviceId,
+      deviceName,
+      platform: process.platform,
+      arch: process.arch,
+      createdAt: at,
+    }, at);
+    return deviceId;
+  }
+
+  private allocateUniqueSpaceKey(
+    orgId: string,
+    slug: string,
+    name: string,
+    excludeId?: string,
+    explicitSpaceKey?: string,
+  ): string {
+    const existingRows = this.db.prepare(
+      "SELECT id, space_key FROM task_projects",
+    ).all() as Array<{ id: string; space_key?: string | null }>;
+    const taken = new Set(
+      existingRows
+        .filter((r) => r.id !== excludeId && r.space_key && r.space_key.trim())
+        .map((r) => r.space_key!.trim().toLowerCase()),
+    );
+    const normalizedExplicit = explicitSpaceKey ? normalizeSpaceKey(explicitSpaceKey) : "";
+    if (normalizedExplicit && !taken.has(normalizedExplicit)) {
+      return normalizedExplicit;
+    }
+    return deriveSpaceKey({
+      orgId,
+      slug: normalizedExplicit || slug,
+      name,
+      projectId: excludeId,
+      takenKeys: taken,
+    });
+  }
+
   private allocateUniqueProjectSlug(orgId: string, desired: string, excludeId?: string): string {
     const base = slugifyProjectName(desired, excludeId);
     const existingRows = this.db.prepare(
@@ -1599,6 +1708,9 @@ export class WorkspaceStore {
     const slug = input.slug !== undefined && input.slug.trim()
       ? this.allocateUniqueProjectSlug(orgId, input.slug, id)
       : (existing?.slug?.trim() || this.allocateUniqueProjectSlug(orgId, name, id));
+    const spaceKey = input.spaceKey !== undefined && input.spaceKey.trim()
+      ? this.allocateUniqueSpaceKey(orgId, slug, name, id, input.spaceKey)
+      : (existing?.spaceKey?.trim() || this.allocateUniqueSpaceKey(orgId, slug, name, id));
     const description = assertText(input.description ?? existing?.description ?? "", "项目背景与约束", 2_000, true);
     const instructions = input.instructions !== undefined
       ? assertText(input.instructions ?? "", "项目常驻规范", 16_384, true)
@@ -1607,11 +1719,18 @@ export class WorkspaceStore {
       ? assertOptionalPath(input.wikiDir, "项目 Wiki 目录")
       : (existing?.wikiDir ?? null);
     const referencePaths = input.referencePaths !== undefined
-      ? [...new Set(input.referencePaths.map((p) => p.trim()).filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24)
+      ? [...new Set(
+          input.referencePaths
+            .map((p) => assertOptionalPath(p, "项目参考路径"))
+            .filter((p): p is string => Boolean(p)),
+        )].slice(0, 24)
       : (existing?.referencePaths ?? []);
     const contextUrls = input.contextUrls !== undefined
       ? normalizeMatchRulesList(input.contextUrls, 256, 24)
       : (existing?.contextUrls ?? []);
+    const skillIds = input.skillIds !== undefined
+      ? assertStringArray(input.skillIds, "空间技能列表", 64)
+      : (existing?.skillIds ?? []);
     const pinnedDocIds = input.pinnedDocIds !== undefined
       ? [...new Set(input.pinnedDocIds.map((d) => d.trim()).filter((d) => d.length > 0 && SAFE_ID.test(d)))].slice(0, 32)
       : (existing?.pinnedDocIds ?? []);
@@ -1658,11 +1777,12 @@ export class WorkspaceStore {
       ));
 
     this.db.prepare(`INSERT INTO task_projects
-      (id, org_id, slug, name, description, instructions, icon, wiki_dir, reference_paths_json, context_urls_json, pinned_doc_ids_json,
+      (id, org_id, space_key, slug, name, description, instructions, icon, wiki_dir, reference_paths_json, context_urls_json, skill_ids_json, pinned_doc_ids_json,
        context_scope_mode, linked_project_ids_json, linked_channel_ids_json, runtime_provider_id, runtime_override_json,
        color, default_cwd, archived, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        space_key = excluded.space_key,
         slug = excluded.slug,
         name = excluded.name,
         description = excluded.description,
@@ -1671,6 +1791,7 @@ export class WorkspaceStore {
         wiki_dir = excluded.wiki_dir,
         reference_paths_json = excluded.reference_paths_json,
         context_urls_json = excluded.context_urls_json,
+        skill_ids_json = excluded.skill_ids_json,
         pinned_doc_ids_json = excluded.pinned_doc_ids_json,
         context_scope_mode = excluded.context_scope_mode,
         linked_project_ids_json = excluded.linked_project_ids_json,
@@ -1683,14 +1804,171 @@ export class WorkspaceStore {
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
       .run(
-        id, orgId, slug, name, description, instructions, icon, wikiDir,
-        JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(pinnedDocIds),
+        id, orgId, spaceKey, slug, name, description, instructions, icon, wikiDir,
+        JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(skillIds), JSON.stringify(pinnedDocIds),
         contextScopeMode, JSON.stringify(linkedProjectIds), JSON.stringify(linkedChannelIds),
         runtimeProviderId, runtimeOverrideJson,
         color, defaultCwd, archived, sortOrder, existing?.createdAt ?? at, at,
       );
 
+    // Bidirectional compatibility projection: mirror local paths into space_device_bindings
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    const oldSpaceKey = existing?.spaceKey?.trim();
+    const existingBinding = (oldSpaceKey ? this.getSpaceDeviceBinding(oldSpaceKey, localDeviceId) : undefined)
+      ?? this.getSpaceDeviceBinding(spaceKey, localDeviceId);
+    if (oldSpaceKey && oldSpaceKey !== spaceKey) {
+      this.db.prepare("DELETE FROM space_device_bindings WHERE space_key = ? AND device_id = ?")
+        .run(oldSpaceKey, localDeviceId);
+      this.db.prepare("UPDATE OR IGNORE space_device_bindings SET space_key = ?, project_id = ? WHERE space_key = ?")
+        .run(spaceKey, id, oldSpaceKey);
+      this.db.prepare("DELETE FROM space_device_bindings WHERE space_key = ?")
+        .run(oldSpaceKey);
+    }
+    this.db.prepare(`INSERT INTO space_device_bindings
+      (space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+       allow_remote_exec, exec_policy_json, capabilities_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(space_key, device_id) DO UPDATE SET
+        project_id = excluded.project_id,
+        local_cwd = excluded.local_cwd,
+        local_wiki_dir = excluded.local_wiki_dir,
+        local_reference_paths_json = excluded.local_reference_paths_json,
+        updated_at = excluded.updated_at`)
+      .run(
+        spaceKey,
+        localDeviceId,
+        id,
+        defaultCwd ?? "",
+        wikiDir ?? "",
+        JSON.stringify(referencePaths),
+        existingBinding?.allowRemoteExec ? 1 : 0,
+        JSON.stringify(existingBinding?.execPolicy ?? {}),
+        JSON.stringify(existingBinding?.capabilities ?? {}),
+        at,
+      );
+
     return this.getProject(id);
+  }
+
+  getSpaceDeviceBinding(spaceKey: string, deviceId?: string): SpaceDeviceBinding | undefined {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return undefined;
+    const cleanDeviceId = deviceId?.trim() || this.getOrCreateLocalDeviceId();
+    const row = this.db.prepare(
+      "SELECT * FROM space_device_bindings WHERE space_key = ? AND device_id = ?",
+    ).get(cleanSpaceKey, cleanDeviceId) as SpaceDeviceBindingRow | undefined;
+    return row ? spaceDeviceBindingFromRow(row) : undefined;
+  }
+
+  listSpaceDeviceBindings(spaceKey: string): SpaceDeviceBinding[] {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return [];
+    const rows = this.db.prepare(
+      "SELECT * FROM space_device_bindings WHERE space_key = ? ORDER BY updated_at DESC, device_id ASC",
+    ).all(cleanSpaceKey) as unknown as SpaceDeviceBindingRow[];
+    return rows.map(spaceDeviceBindingFromRow);
+  }
+
+  listAllSpaceDeviceBindings(deviceId?: string): SpaceDeviceBinding[] {
+    const rows = deviceId?.trim()
+      ? this.db.prepare(
+          "SELECT * FROM space_device_bindings WHERE device_id = ? ORDER BY space_key ASC",
+        ).all(deviceId.trim()) as unknown as SpaceDeviceBindingRow[]
+      : this.db.prepare(
+          "SELECT * FROM space_device_bindings ORDER BY space_key ASC, device_id ASC",
+        ).all() as unknown as SpaceDeviceBindingRow[];
+    return rows.map(spaceDeviceBindingFromRow);
+  }
+
+  upsertSpaceDeviceBinding(input: SpaceDeviceBindingInput, at = Date.now()): SpaceDeviceBinding {
+    const spaceKey = normalizeSpaceKey(input.spaceKey);
+    if (!spaceKey) throw new Error("空间标识 spaceKey 无效。");
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    const deviceId = input.deviceId?.trim() || localDeviceId;
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(deviceId)) {
+      throw new Error("设备标识 deviceId 无效。");
+    }
+
+    const existing = this.getSpaceDeviceBinding(spaceKey, deviceId);
+    const linkedProject = (input.projectId?.trim() ? this.findProject(input.projectId.trim()) : undefined)
+      ?? (existing?.projectId ? this.findProject(existing.projectId) : undefined)
+      ?? this.findProjectBySpaceKey(spaceKey);
+    const projectId = linkedProject?.id ?? input.projectId?.trim() ?? existing?.projectId ?? "";
+
+    const localCwd = input.localCwd !== undefined
+      ? (assertOptionalPath(input.localCwd, "本机代码目录") ?? "")
+      : (existing?.localCwd ?? "");
+    const localWikiDir = input.localWikiDir !== undefined
+      ? (assertOptionalPath(input.localWikiDir, "本机自定义资料库目录") ?? "")
+      : (existing?.localWikiDir ?? "");
+    const localReferencePaths = input.localReferencePaths !== undefined
+      ? (input.localReferencePaths === null
+        ? []
+        : [...new Set(input.localReferencePaths
+            .filter((p): p is string => typeof p === "string")
+            .map((p) => assertOptionalPath(p, "外部参考路径") ?? "")
+            .filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24))
+      : (existing?.localReferencePaths ?? []);
+    const allowRemoteExec = input.allowRemoteExec !== undefined
+      ? (input.allowRemoteExec ? 1 : 0)
+      : (existing?.allowRemoteExec ? 1 : 0);
+    const execPolicy = input.execPolicy !== undefined
+      ? (input.execPolicy === null ? {} : normalizeJsonObject(input.execPolicy, "本机执行策略"))
+      : (existing?.execPolicy ?? {});
+    const capabilities = input.capabilities !== undefined
+      ? (input.capabilities === null ? {} : normalizeJsonObject(input.capabilities, "本机能力摘要"))
+      : (existing?.capabilities ?? {});
+
+    this.db.prepare(`INSERT INTO space_device_bindings
+      (space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+       allow_remote_exec, exec_policy_json, capabilities_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(space_key, device_id) DO UPDATE SET
+        project_id = excluded.project_id,
+        local_cwd = excluded.local_cwd,
+        local_wiki_dir = excluded.local_wiki_dir,
+        local_reference_paths_json = excluded.local_reference_paths_json,
+        allow_remote_exec = excluded.allow_remote_exec,
+        exec_policy_json = excluded.exec_policy_json,
+        capabilities_json = excluded.capabilities_json,
+        updated_at = excluded.updated_at`)
+      .run(
+        spaceKey,
+        deviceId,
+        projectId,
+        localCwd,
+        localWikiDir,
+        JSON.stringify(localReferencePaths),
+        allowRemoteExec,
+        JSON.stringify(execPolicy),
+        JSON.stringify(capabilities),
+        at,
+      );
+
+    // Bidirectional compatibility projection: refresh legacy task_projects path columns for current device
+    if (deviceId === localDeviceId && linkedProject) {
+      this.db.prepare(
+        "UPDATE task_projects SET default_cwd = ?, wiki_dir = ?, reference_paths_json = ?, updated_at = ? WHERE id = ?",
+      ).run(
+        localCwd || null,
+        localWikiDir || null,
+        JSON.stringify(localReferencePaths),
+        at,
+        linkedProject.id,
+      );
+    }
+
+    return this.getSpaceDeviceBinding(spaceKey, deviceId)!;
+  }
+
+  deleteSpaceDeviceBinding(spaceKey: string, deviceId?: string): boolean {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return false;
+    const cleanDeviceId = deviceId?.trim() || this.getOrCreateLocalDeviceId();
+    const res = this.db.prepare(
+      "DELETE FROM space_device_bindings WHERE space_key = ? AND device_id = ?",
+    ).run(cleanSpaceKey, cleanDeviceId);
+    return Number(res.changes) > 0;
   }
 
   reorderProjects(projectIds: string[], orgId?: string, at = Date.now()): TaskProject[] {
@@ -1872,6 +2150,15 @@ export class WorkspaceStore {
       }
     }
 
+    if (hasTable("space_device_bindings")) {
+      if (existing.spaceKey) {
+        this.db.prepare("DELETE FROM space_device_bindings WHERE project_id = ? OR space_key = ?")
+          .run(cleanId, existing.spaceKey);
+      } else {
+        this.db.prepare("DELETE FROM space_device_bindings WHERE project_id = ?").run(cleanId);
+      }
+    }
+
     this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
     return {
       deleted: true,
@@ -1914,8 +2201,11 @@ export class WorkspaceStore {
       throw new Error("外部执行器需要填写可执行命令。");
     }
     const command = assertOptionalPath(input.command, "执行命令");
-    const config = normalizeJsonObject(input.config, "执行器配置");
+    const config = { ...normalizeJsonObject(input.config, "执行器配置") };
     const available = input.available ?? false;
+    if (available && config.syncedPlaceholder === true) {
+      delete config.syncedPlaceholder;
+    }
     const detectedVersion = input.detectedVersion ? assertText(input.detectedVersion, "版本号", 128) : null;
     const lastCheckedAt = input.lastCheckedAt ?? null;
 
@@ -4662,6 +4952,81 @@ export class WorkspaceStore {
       VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
       .run(key, JSON.stringify(value), at);
+  }
+
+  listLocalRuntimeOverrides(): Record<string, {
+    runtimeProviderId?: string;
+    runtimeOverride?: Record<string, unknown>;
+    fallbackFromSyncedProviderId?: string;
+    autoFallback?: boolean;
+    updatedAt: number;
+  }> {
+    const raw = this.getWorkspaceSettingJson<Record<string, {
+      runtimeProviderId?: string;
+      runtimeOverride?: Record<string, unknown>;
+      fallbackFromSyncedProviderId?: string;
+      autoFallback?: boolean;
+      updatedAt?: number;
+    }>>("local_runtime_overrides");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, {
+      runtimeProviderId?: string;
+      runtimeOverride?: Record<string, unknown>;
+      fallbackFromSyncedProviderId?: string;
+      autoFallback?: boolean;
+      updatedAt: number;
+    }> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k.trim() || !v || typeof v !== "object" || Array.isArray(v)) continue;
+      out[k.trim()] = {
+        ...(typeof v.runtimeProviderId === "string" && v.runtimeProviderId.trim() ? { runtimeProviderId: v.runtimeProviderId.trim() } : {}),
+        ...(v.runtimeOverride && typeof v.runtimeOverride === "object" && !Array.isArray(v.runtimeOverride)
+          ? { runtimeOverride: v.runtimeOverride }
+          : {}),
+        ...(typeof v.fallbackFromSyncedProviderId === "string" && v.fallbackFromSyncedProviderId.trim()
+          ? { fallbackFromSyncedProviderId: v.fallbackFromSyncedProviderId.trim() }
+          : {}),
+        ...(v.autoFallback ? { autoFallback: true } : {}),
+        updatedAt: Number(v.updatedAt) || 0,
+      };
+    }
+    return out;
+  }
+
+  getLocalRuntimeOverride(targetKey: string) {
+    const clean = targetKey.trim();
+    if (!clean) return undefined;
+    return this.listLocalRuntimeOverrides()[clean];
+  }
+
+  setLocalRuntimeOverride(
+    targetKey: string,
+    entry: {
+      runtimeProviderId?: string | null;
+      runtimeOverride?: Record<string, unknown> | null;
+      fallbackFromSyncedProviderId?: string | null;
+      autoFallback?: boolean;
+    } | null,
+    at = Date.now(),
+  ): void {
+    const clean = targetKey.trim();
+    if (!clean) return;
+    const all = this.listLocalRuntimeOverrides();
+    if (!entry || (!entry.runtimeProviderId?.trim() && (!entry.runtimeOverride || Object.keys(entry.runtimeOverride).length === 0))) {
+      if (clean in all) {
+        delete all[clean];
+        this.setWorkspaceSettingJson("local_runtime_overrides", all, at);
+      }
+      return;
+    }
+    all[clean] = {
+      ...(entry.runtimeProviderId?.trim() ? { runtimeProviderId: entry.runtimeProviderId.trim() } : {}),
+      ...(entry.runtimeOverride && Object.keys(entry.runtimeOverride).length > 0 ? { runtimeOverride: entry.runtimeOverride } : {}),
+      ...(entry.fallbackFromSyncedProviderId?.trim() ? { fallbackFromSyncedProviderId: entry.fallbackFromSyncedProviderId.trim() } : {}),
+      ...(entry.autoFallback ? { autoFallback: true } : {}),
+      updatedAt: at,
+    };
+    this.setWorkspaceSettingJson("local_runtime_overrides", all, at);
   }
 
   deleteWorkspaceSetting(key: string): void {

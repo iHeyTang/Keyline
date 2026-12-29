@@ -815,6 +815,8 @@ export interface OrganizationInput {
 export interface TaskProject {
   id: string;
   orgId: string;
+  /** Cross-device stable logical identifier for this Space (synced across devices). */
+  spaceKey?: string;
   /** Safe folder slug under `<orgWorkspaceDir>/projects/<slug>/`. */
   slug?: string;
   name: string;
@@ -831,6 +833,8 @@ export interface TaskProject {
   referencePaths?: string[];
   /** Optional associated websites/URL prefixes (e.g. "github.com/org/superun") for desktop context auto-matching. */
   contextUrls?: string[];
+  /** Space-scoped skill IDs injected only when working inside this Space. */
+  skillIds?: string[];
   /** Legacy MatterDocument IDs promoted into this space's shared reference library. */
   pinnedDocIds?: string[];
   /** Cross-space reference mode: `'self'` (focused) or `'linked'` (read-only linked spaces & external channels). */
@@ -860,6 +864,7 @@ export interface TaskProject {
 export interface TaskProjectInput {
   id?: string;
   orgId?: string;
+  spaceKey?: string;
   slug?: string;
   name: string;
   description?: string;
@@ -868,6 +873,7 @@ export interface TaskProjectInput {
   wikiDir?: string | null;
   referencePaths?: string[];
   contextUrls?: string[];
+  skillIds?: string[];
   pinnedDocIds?: string[];
   contextScopeMode?: "self" | "linked";
   linkedProjectIds?: string[];
@@ -878,6 +884,45 @@ export interface TaskProjectInput {
   defaultCwd?: string | null;
   archived?: boolean;
   sortOrder?: number;
+}
+
+export interface SpaceDeviceBinding {
+  spaceKey: string;
+  deviceId: string;
+  projectId: string;
+  localCwd?: string;
+  localWikiDir?: string;
+  localReferencePaths?: string[];
+  allowRemoteExec: boolean;
+  execPolicy?: Record<string, unknown>;
+  capabilities?: Record<string, unknown>;
+  updatedAt: number;
+}
+
+export interface SpaceDeviceBindingInput {
+  spaceKey: string;
+  deviceId?: string;
+  projectId?: string;
+  localCwd?: string | null;
+  localWikiDir?: string | null;
+  localReferencePaths?: string[] | null;
+  allowRemoteExec?: boolean;
+  execPolicy?: Record<string, unknown> | null;
+  capabilities?: Record<string, unknown> | null;
+}
+
+export interface SpacePeerNodeSummary {
+  deviceId: string;
+  deviceName: string;
+  os?: string;
+  arch?: string;
+  online: boolean;
+  isCurrentDevice?: boolean;
+  allowRemoteExec: boolean;
+  hasLocalCwd: boolean;
+  engines?: string[];
+  toolchains?: string[];
+  lastSeenAt?: number;
 }
 
 export type ProjectWikiEntrySource = "wiki" | "repo_agents" | "reference";
@@ -1635,6 +1680,36 @@ export interface AgentMcpPolicy {
   serverIds?: string[];
   /** Optional inline server overrides (merged with shared `serverIds` at runtime). */
   servers?: AgentMcpServerConfig[];
+}
+
+export type SkillRequiresOs = "darwin" | "win32" | "linux";
+
+export interface SkillRequires {
+  os?: SkillRequiresOs[];
+  bins?: string[];
+  connectors?: string[];
+  spaceBound?: boolean;
+}
+
+export type SkillAvailabilityStatus = "active" | "reference_only" | "hidden";
+
+export interface SkillAvailabilityResult {
+  status: SkillAvailabilityStatus;
+  missingOs?: SkillRequiresOs[];
+  missingBins?: string[];
+  missingConnectors?: string[];
+  missingSpaceBinding?: boolean;
+  reason?: string;
+}
+
+export interface DeviceCapabilitySnapshot {
+  os: string;
+  arch: string;
+  engines: string[];
+  connectors: string[];
+  binsCache: Record<string, boolean>;
+  toolchains: string[];
+  probedAt: number;
 }
 
 export interface SkillPackageFile {

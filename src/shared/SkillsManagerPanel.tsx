@@ -373,14 +373,16 @@ export function SkillsManagerPanel({
     setConfirmDialog(null);
     setAddOpen(false);
     const sourceLabel = res.upstream?.kind === "skillhub" ? "SkillHub" : "GitHub";
+    const warnSuffix = res.warnings?.length ? ` ${res.warnings[0]}` : "";
     showNotice(
       res.upstream
         ? tr(
           "已导入「{name}」（已自动识别 {source} 来源，后续可追踪更新）。",
           "Imported \"{name}\" ({source} source detected; updates will be tracked).",
           { name: res.name, source: sourceLabel },
-        )
-        : tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }),
+        ) + warnSuffix
+        : tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }) + warnSuffix,
+      res.warnings?.length ? { tone: "info" } : undefined,
     );
   };
 
@@ -406,7 +408,11 @@ export function SkillsManagerPanel({
     if (mode === "partner") onBindSkill?.(res.id);
     setConfirmDialog(null);
     setAddOpen(false);
-    showNotice(tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }));
+    const warnSuffix = res.warnings?.length ? ` ${res.warnings[0]}` : "";
+    showNotice(
+      tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }) + warnSuffix,
+      res.warnings?.length ? { tone: "info" } : undefined,
+    );
   };
 
   const handleFetchGitUrl = async () => {
@@ -616,6 +622,26 @@ export function SkillsManagerPanel({
     const isSyncing = syncingId === skill.id;
     const hasMultiFiles = (skill.fileCount ?? 1) > 1;
     const displayName = skill.name || skill.id;
+    const avail = skill.requires ? skill.availability : undefined;
+    const availBadge = avail
+      ? (avail.status === "hidden"
+        ? {
+            cls: "skm-pill skm-pill-unavailable",
+            label: tr("本机不适用", "Unavailable"),
+            title: avail.reason || tr("当前设备不满足此技能运行条件", "Current device does not meet this skill's prerequisites"),
+          }
+        : avail.status === "reference_only"
+          ? {
+              cls: "skm-pill skm-pill-degraded",
+              label: tr("缺依赖·仅参考", "Ref only"),
+              title: avail.reason || tr("缺少可选运行依赖，仅作流程参考", "Missing optional dependencies; reference only"),
+            }
+          : {
+              cls: "skm-pill skm-pill-ready",
+              label: tr("就绪", "Ready"),
+              title: tr("本机环境已满足此技能声明的全部依赖", "All declared prerequisites are satisfied on this device"),
+            })
+      : null;
 
     return (
       <div key={skill.id} className="skm-row">
@@ -630,6 +656,19 @@ export function SkillsManagerPanel({
             <span className="skm-row-title">{displayName}</span>
             {hasMultiFiles && (
               <span className="skm-row-meta">{tr("{count} 个文件", "{count} files", { count: skill.fileCount })}</span>
+            )}
+            {availBadge && (
+              <span className={availBadge.cls} title={availBadge.title}>
+                {availBadge.label}
+              </span>
+            )}
+            {skill.warnings && skill.warnings.length > 0 && (
+              <span
+                className="skm-pill skm-pill-warn"
+                title={skill.warnings.join("；")}
+              >
+                {tr("路径提醒", "Path notice")}
+              </span>
             )}
             {upstream?.updateAvailable && (
               <span

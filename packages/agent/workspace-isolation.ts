@@ -5,7 +5,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-import type { AgentMcpServerConfig, Artifact, WorkspacePolicy } from "./protocol.ts";
+import type { AgentMcpServerConfig, Artifact, SkillAvailabilityResult, WorkspacePolicy } from "./protocol.ts";
 import type {
   AggregatedWorkspacePrepareResult,
   AggregatedWorkspaceResolveResult,
@@ -368,7 +368,7 @@ function makeTreeWritable(targetPath: string): void {
  */
 export function syncAgentRuntimeSkills(
   skillsRootDir: string,
-  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir">[],
+  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir" | "availability">[],
   options?: { templateVars?: Record<string, string>; readOnly?: boolean },
 ): SyncedWorkspaceSkill[] {
   if (!skillsRootDir) return [];
@@ -458,6 +458,7 @@ export function syncAgentRuntimeSkills(
       path: skillFile,
       instructions: renderedInstructions,
       supportingFiles,
+      ...(skill.availability ? { availability: skill.availability } : {}),
     });
   }
   return synced;
@@ -504,6 +505,7 @@ export interface SyncedWorkspaceSkill {
   path: string;
   instructions: string;
   supportingFiles: string[];
+  availability?: SkillAvailabilityResult;
 }
 
 export interface SyncAgentSkillsOptions {
@@ -549,7 +551,9 @@ function isForeignManagedSkill(marker: { managed: boolean; owner: string | null 
  */
 export function syncAgentSkillsToWorkspace(
   workspaceDir: string,
-  skills: readonly Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir">[],
+  skills: readonly (Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "packageDir"> & {
+    availability?: SkillAvailabilityResult;
+  })[],
   options?: SyncAgentSkillsOptions,
 ): SyncedWorkspaceSkill[] {
   if (!workspaceDir || !existsSync(workspaceDir)) return [];
@@ -595,6 +599,7 @@ export function syncAgentSkillsToWorkspace(
         path: existsSync(existingFile) ? existingFile : skillDir,
         instructions: skill.instructions,
         supportingFiles: existingSupporting,
+        ...(skill.availability ? { availability: skill.availability } : {}),
       });
       continue;
     }
@@ -657,6 +662,7 @@ export function syncAgentSkillsToWorkspace(
       path: skillFile,
       instructions: renderedInstructions,
       supportingFiles,
+      ...(skill.availability ? { availability: skill.availability } : {}),
     });
   }
   return synced;

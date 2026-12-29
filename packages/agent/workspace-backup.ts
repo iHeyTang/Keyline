@@ -151,6 +151,7 @@ export function exportWorkspaceBackup(store: AgentStore): {
   const projects = allProjects.map((p) => ({
     id: p.id,
     orgId: p.orgId,
+    ...(p.spaceKey ? { spaceKey: p.spaceKey } : {}),
     name: p.name,
     description: p.description,
     icon: p.icon,
@@ -160,6 +161,7 @@ export function exportWorkspaceBackup(store: AgentStore): {
     ...(p.linkedChannelIds?.length ? { linkedChannelIds: [...p.linkedChannelIds] } : {}),
     ...(p.runtimeProviderId ? { runtimeProviderId: p.runtimeProviderId } : {}),
     ...(p.instructions ? { instructions: p.instructions } : {}),
+    ...(p.skillIds?.length ? { skillIds: [...p.skillIds] } : {}),
     ...(p.referencePaths?.length ? { referencePaths: [...p.referencePaths] } : {}),
   }));
 
@@ -442,7 +444,13 @@ export function restoreWorkspaceBackup(
   const projectIdMap = new Map<string, string>();
   for (const proj of backup.projects ?? []) {
     const targetOrg = mapOrgId(proj.orgId);
-    const match = existingProjects.find((p) => p.id === proj.id || (p.name === proj.name && (!targetOrg || p.orgId === targetOrg)));
+    const projSpaceKey = (proj as { spaceKey?: string }).spaceKey?.trim().toLowerCase();
+    const projSkillIds = (proj as { skillIds?: string[] }).skillIds;
+    const match = existingProjects.find((p) =>
+      (projSpaceKey && p.spaceKey?.trim().toLowerCase() === projSpaceKey)
+      || p.id === proj.id
+      || (p.name === proj.name && (!targetOrg || p.orgId === targetOrg)),
+    );
     if (match) {
       projectIdMap.set(proj.id, match.id);
       skipped += 1;
@@ -451,6 +459,7 @@ export function restoreWorkspaceBackup(
     try {
       const created = store.workspace.upsertProject({
         ...(targetOrg ? { orgId: targetOrg } : {}),
+        ...(projSpaceKey ? { spaceKey: projSpaceKey } : {}),
         name: proj.name,
         description: proj.description,
         icon: proj.icon,
@@ -459,6 +468,7 @@ export function restoreWorkspaceBackup(
         ...(proj.linkedProjectIds?.length ? { linkedProjectIds: proj.linkedProjectIds } : {}),
         ...(proj.linkedChannelIds?.length ? { linkedChannelIds: proj.linkedChannelIds } : {}),
         ...(proj.instructions ? { instructions: proj.instructions } : {}),
+        ...(projSkillIds?.length ? { skillIds: projSkillIds } : {}),
         ...(proj.referencePaths?.length ? { referencePaths: proj.referencePaths } : {}),
       });
       projectIdMap.set(proj.id, created.id);

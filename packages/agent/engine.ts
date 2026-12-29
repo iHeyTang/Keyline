@@ -23,10 +23,17 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import {
   buildSkillMarkdown,
   discoverLocalFilesystemSkills,
+  discoverSpaceLocalSkills,
   renderSkillTemplateVars,
   resolveEffectiveAgentSkills,
+  resolveEffectiveRunSkills,
   type AgentSkill,
 } from "./skills.ts";
+import {
+  DeviceCapabilityProbe,
+  evaluateSkillAvailability,
+  formatReferenceOnlySkillAnnotation,
+} from "./device-capabilities.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage, normalizeReasoningEffort,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
@@ -298,6 +305,7 @@ import {
   detectHighSignalCraftSignal,
 } from "./specialist-memory-curator.ts";
 import { evaluateMemoryWriteInProjectContext } from "./memory-write-guard.ts";
+import { isCurrentDeviceMemoryScope, isDeviceMemoryScope } from "./memory-scope.ts";
 import { buildMediaRoutingPrompt } from "./media-provenance.ts";
 import { piAutonomy, piCapabilities } from "./pi-context.ts";
 import { KeylineAiAdapter, keylineProvider } from "./keyline-ai.ts";
@@ -986,6 +994,7 @@ export class AgentEngine {
   private brokerReadyPromise: Promise<RuntimeBrokerClient | null> | null = null;
   private readonly pendingResumeBriefByTaskId = new Map<string, InterruptedRunResumeBrief>();
   private readonly pendingResumeBriefByRequestId = new Map<string, InterruptedRunResumeBrief>();
+  readonly deviceCapabilities: DeviceCapabilityProbe;
 
   constructor(
     store: AgentStore,
@@ -1016,6 +1025,44 @@ export class AgentEngine {
   ) {
     this.store = store;
     this.host = host;
+    this.deviceCapabilities = new DeviceCapabilityProbe({
+      listReadyEngines: () => {
+        const ready = new Set<string>([KEYLINE_RUNTIME_ID]);
+        for (const p of this.store.workspace.listProviders()) {
+          if (p.available) ready.add(p.id);
+        }
+        return [...ready];
+      },
+      listEnabledConnectors: () => {
+        const platforms = new Set<string>();
+        try {
+          for (const ep of this.store.connectors.listEndpoints()) {
+            if (ep.enabled && ep.platform) platforms.add(ep.platform);
+          }
+          for (const pc of this.store.connectors.listPartnerConnectors()) {
+            if (pc.binding.enabled && pc.endpoint.enabled && pc.endpoint.platform) {
+              platforms.add(pc.endpoint.platform);
+            }
+          }
+        } catch {
+          // non-fatal during startup before connector store ready
+        }
+        return [...platforms];
+      },
+      listRequiredBins: () => {
+        const bins = new Set<string>();
+        try {
+          for (const skill of this.store.skills.list()) {
+            for (const bin of skill.requires?.bins ?? []) {
+              bins.add(bin);
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+        return [...bins];
+      },
+    });
     // Persist & hydrate external CLI systemContext digests across daemon/app restarts
     // so resumed ACP/CLI sessions never re-inject the full systemContext and bust prefix cache.
     setSystemContextDigestPersistence({
@@ -2586,6 +2633,7 @@ export class AgentEngine {
       store,
       hostMode: this.headlessMode ? "headless" : "desktop",
       remoteAdminEnabled: this.headlessRemoteAdmin,
+      getToolchains: () => this.deviceCapabilities.getSnapshot().toolchains,
       secrets: {
         get: async (key) => {
           const res = await host("connector.secret_get", { key }) as { value?: string | null } | string | null;
@@ -2782,6 +2830,7 @@ export class AgentEngine {
         }
         void this.cloudService.init().then(() => this.syncAiAccount()).catch(() => {});
         this.initAutoWorkspaceSync();
+        void this.deviceCapabilities.refresh().catch(() => {});
         this.updateEngineReserveQuotaRefresh();
         const restoring = this.bootstrapRuntimeBrokerAndPlannedResume(
           reattach.reattachedRunning + reattach.finalizedOnReattach,
@@ -2801,16 +2850,54 @@ export class AgentEngine {
     this.emitCustomEvent?.("plugin-capabilities-changed", {});
   }
 
-  private skillTemplateVars(): Record<string, string> {
+  private skillTemplateVars(
+    project?: Pick<TaskProject, "id" | "orgId" | "spaceKey" | "defaultCwd">,
+    org?: Pick<Organization, "id" | "slug" | "name" | "workspaceDir" | "stateDir">,
+  ): Record<string, string> {
+    const localBinding = project?.spaceKey
+      ? this.store.workspace.getSpaceDeviceBinding(project.spaceKey)
+      : undefined;
+    const spaceCwd = localBinding?.localCwd?.trim() || project?.defaultCwd?.trim() || "";
+    const activeOrgId = this.store.workspace.getActiveOrganizationId();
+    const resolvedOrg = org
+      ?? (project?.orgId ? this.store.workspace.findOrganization(project.orgId) : undefined)
+      ?? (activeOrgId ? this.store.workspace.findOrganization(activeOrgId) : undefined);
+    const orgWsDir = resolvedOrg ? this.store.workspace.ensureOrgWorkspaceDir(resolvedOrg) : undefined;
+    const orgSharedDir = orgWsDir ? join(orgWsDir, "shared") : "";
     return {
       micro_tool_sources_dir: ensureToolSourcesRoot(this.store.dataDir),
       micro_tool_packages_dir: join(this.store.dataDir, MICRO_TOOL_PACKAGES_DIR_NAME),
       micro_tool_data_dir: join(this.store.dataDir, MICRO_TOOL_DATA_DIR_NAME),
+      space_cwd: spaceCwd,
+      org_shared_dir: orgSharedDir,
+      temp_dir: tmpdir(),
     };
   }
 
   private resolveAgentBoundSkills(agent: AgentProfile): AgentSkill[] {
     return resolveEffectiveAgentSkills(this.store.skills.list(), agent);
+  }
+
+  private resolveRunSkillsPlan(
+    agent: AgentProfile,
+    project?: TaskProject | null,
+    hiddenIds?: ReadonlySet<string>,
+  ) {
+    const orgId = project?.orgId ?? agent.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+    const allProjects = this.store.workspace.listProjects(false, orgId);
+    const localBinding = project?.spaceKey
+      ? this.store.workspace.getSpaceDeviceBinding(project.spaceKey)
+      : undefined;
+    const spaceCwd = localBinding?.localCwd?.trim() || project?.defaultCwd?.trim() || "";
+    return resolveEffectiveRunSkills({
+      allSkills: this.store.skills.list(),
+      agent,
+      project,
+      allProjects,
+      spaceCwd,
+      capabilitySnapshot: this.deviceCapabilities.getSnapshot(),
+      hiddenIds,
+    });
   }
 
   private syncAgentPersistentSkills(agent: AgentProfile) {
@@ -2868,6 +2955,7 @@ export class AgentEngine {
       dirPath?: string;
       supportingFiles?: string[];
       instructions: string;
+      availability?: import("./protocol.ts").SkillAvailabilityResult;
     }[],
     resolvedMcpServers: readonly AgentMcpServerConfig[] = [],
     skillsRootDir?: string,
@@ -2877,7 +2965,8 @@ export class AgentEngine {
     compact = false,
   ): Promise<string[]> {
     const sections: string[] = [];
-    if (syncedSkills.length > 0) {
+    const promptVisibleSkills = syncedSkills.filter((skill) => skill.availability?.status !== "hidden");
+    if (promptVisibleSkills.length > 0) {
       // Keep the mount root out of this stable index. Plugin mounts are scoped
       // to a run, and the runtime supplies the correct root separately.
       const lines: string[] = [
@@ -2887,11 +2976,14 @@ export class AgentEngine {
           : "仅按需阅读 SKILL.md 及参考资料。技能中列出的工具和脚本不代表已授权。",
         "<available_skills>",
       ];
-      for (const skill of syncedSkills) {
+      for (const skill of promptVisibleSkills) {
         const rawDesc = skill.description.trim().replace(/\s+/g, " ");
         const desc = compact ? boundText(rawDesc, 96) : rawDesc;
+        const degradedNote = skill.availability?.status === "reference_only"
+          ? ` ${formatReferenceOnlySkillAnnotation(skill.availability)}`
+          : "";
         const path = skillsRootDir ? relative(skillsRootDir, skill.path) : skill.path;
-        lines.push(`- ${skill.name} (\`${skill.id}\`, ${path}): ${desc}`);
+        lines.push(`- ${skill.name} (\`${skill.id}\`, ${path}): ${desc}${degradedNote}`);
       }
       lines.push("</available_skills>");
       sections.push(lines.join("\n"));
@@ -3276,7 +3368,22 @@ export class AgentEngine {
     switch (method) {
       case "skills_list": {
         const all = this.store.skills.list();
-        if (args.forComposer !== true) return all;
+        if (args.forComposer !== true) {
+          const capSnapshot = this.deviceCapabilities.getSnapshot();
+          const projectIdArg = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+          const targetProject = projectIdArg ? this.store.workspace.findProject(projectIdArg) : undefined;
+          const spaceBound = targetProject
+            ? Boolean(
+              (targetProject.spaceKey ? this.store.workspace.getSpaceDeviceBinding(targetProject.spaceKey)?.localCwd : undefined)
+              || targetProject.defaultCwd,
+            )
+            : this.store.workspace.listProjects(false, this.store.workspace.getActiveOrganizationId() ?? undefined).some((p) => Boolean(p.defaultCwd));
+          return all.map((skill) => (
+            skill.requires
+              ? { ...skill, availability: evaluateSkillAvailability(skill, capSnapshot, { spaceBound }) }
+              : skill
+          ));
+        }
         const agent = this.store.workspace.findAgent(String(args.agentId ?? ""));
         const channelId = typeof args.channelId === "string" ? args.channelId : "";
         if (!agent || !channelId) return [];
@@ -3311,6 +3418,8 @@ export class AgentEngine {
         const imported = this.store.skills.import(args.markdown, args.replace);
         if (!("conflict" in imported)) {
           this.syncAllAgentsForSkill(imported.id);
+          this.deviceCapabilities.invalidate();
+          void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
         }
         return imported;
@@ -3322,6 +3431,8 @@ export class AgentEngine {
         return this.store.skillSync.attachDetectedLocalProvenance(imported.id, dirPath).then((finalSkill) => {
           const saved = finalSkill ?? imported;
           this.syncAllAgentsForSkill(saved.id);
+          this.deviceCapabilities.invalidate();
+          void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
           return saved;
         });
@@ -3404,6 +3515,8 @@ export class AgentEngine {
         const id = validation(args.id, "技能标识", 64);
         const removed = this.store.skills.remove(id);
         this.syncAllAgentsForSkill(id);
+        this.deviceCapabilities.invalidate();
+        void this.deviceCapabilities.refresh().catch(() => {});
         this.publish(this.snapshot());
         return removed;
       }
@@ -3891,6 +4004,8 @@ export class AgentEngine {
         const rawAgentId = typeof input?.agentId === "string" ? input.agentId.trim() : "";
         const targetAgent = this.store.workspace.resolveAgent(rawAgentId || undefined, this.store.workspace.getActiveOrganizationId());
         return this.connectors.upsertPartnerConnector({ ...input, agentId: targetAgent.id }).then((saved) => {
+          this.deviceCapabilities.invalidate();
+          void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
           return saved;
         });
@@ -3898,6 +4013,8 @@ export class AgentEngine {
       case "connector_toggle": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
         return this.connectors.toggleBinding(bindingId, Boolean(args.enabled)).then((updated) => {
+          this.deviceCapabilities.invalidate();
+          void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
           return updated;
         });
@@ -3905,6 +4022,8 @@ export class AgentEngine {
       case "connector_delete": {
         const bindingId = validation(args.bindingId, "连接绑定标识", 120);
         return this.connectors.deleteBinding(bindingId).then((result) => {
+          this.deviceCapabilities.invalidate();
+          void this.deviceCapabilities.refresh().catch(() => {});
           this.publish(this.snapshot());
           return result;
         });
@@ -4061,6 +4180,8 @@ export class AgentEngine {
         this.runtimeLifecycle.invalidateAuthCache(saved.id);
         this.runtimeQuota.invalidate(saved.id);
         this.runtimeModelCache.delete(saved.id);
+        this.deviceCapabilities.invalidate();
+        void this.deviceCapabilities.refresh().catch(() => {});
         return saved;
       }
       case "runtime_provider_delete": {
@@ -4077,6 +4198,8 @@ export class AgentEngine {
           this.runtimeModelCache.delete(id);
           this.clearQuickRuntimeHealthForProvider(id);
         }
+        this.deviceCapabilities.invalidate();
+        void this.deviceCapabilities.refresh().catch(() => {});
         return res;
       }
       case "runtime_slot_create":
@@ -4154,8 +4277,116 @@ export class AgentEngine {
         } catch {
           // Best-effort scaffold & index sync
         }
+        this.deviceCapabilities.invalidate();
+        void this.deviceCapabilities.refresh().catch(() => {});
         this.publish(this.snapshot());
         return this.decorateProjectWithRuntimeMeta(saved);
+      }
+      case "space_device_bindings_get": {
+        const projectId = validation(args.projectId, "项目标识", 64);
+        const project = this.store.workspace.getProject(projectId);
+        const spaceKey = project.spaceKey?.trim() || "";
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        const localBinding = spaceKey
+          ? (this.store.workspace.getSpaceDeviceBinding(spaceKey, localDeviceId) ?? null)
+          : null;
+        const effectiveLocalCwd = localBinding?.localCwd?.trim() || project.defaultCwd?.trim() || "";
+        const spaceLocalSkills = effectiveLocalCwd
+          ? discoverSpaceLocalSkills(effectiveLocalCwd).map((s) => ({
+              id: s.id,
+              name: s.name,
+              description: s.description,
+              fileCount: s.fileCount,
+            }))
+          : [];
+        const peerNodes: import("./protocol.ts").SpacePeerNodeSummary[] = [];
+        const cloudDevices = this.cloudService.getStatusSnapshot().devices ?? [];
+        for (const dev of cloudDevices) {
+          const caps = dev.capabilities ?? {};
+          const boundList = Array.isArray(caps.boundSpaces)
+            ? (caps.boundSpaces as Array<{ spaceKey?: string; allowRemoteExec?: boolean; hasLocalCwd?: boolean }>)
+            : [];
+          const matchedBound = spaceKey
+            ? boundList.find((b) => typeof b?.spaceKey === "string" && b.spaceKey.trim().toLowerCase() === spaceKey.toLowerCase())
+            : undefined;
+          const legacyProjList = Array.isArray(caps.projects)
+            ? (caps.projects as Array<{ id?: string; spaceKey?: string; name?: string; hasLocalCwd?: boolean }>)
+            : [];
+          const matchedLegacy = matchedBound
+            ? undefined
+            : legacyProjList.find((p) =>
+              (spaceKey && typeof p?.spaceKey === "string" && p.spaceKey.trim().toLowerCase() === spaceKey.toLowerCase())
+              || (typeof p?.name === "string" && p.name.trim().toLowerCase() === project.name.trim().toLowerCase()),
+            );
+          if (!matchedBound && !matchedLegacy) continue;
+          const engines = Array.isArray(caps.engines)
+            ? (caps.engines as Array<{ id?: string; available?: boolean }>)
+                .filter((e) => e?.available && typeof e?.id === "string")
+                .map((e) => e.id!)
+            : undefined;
+          const toolchains = Array.isArray(caps.toolchains)
+            ? (caps.toolchains as unknown[]).filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+            : undefined;
+          peerNodes.push({
+            deviceId: dev.deviceId,
+            deviceName: dev.remark?.trim() || dev.name || dev.deviceId,
+            os: typeof caps.os === "string" ? caps.os : dev.platform,
+            arch: typeof caps.arch === "string" ? caps.arch : dev.arch,
+            online: Boolean(dev.online),
+            ...(dev.isCurrentDevice || dev.deviceId === localDeviceId ? { isCurrentDevice: true } : {}),
+            allowRemoteExec: Boolean(matchedBound?.allowRemoteExec),
+            hasLocalCwd: Boolean(matchedBound?.hasLocalCwd ?? matchedLegacy?.hasLocalCwd),
+            ...(engines?.length ? { engines } : {}),
+            ...(toolchains?.length ? { toolchains } : {}),
+            lastSeenAt: dev.lastSeenAt,
+          });
+        }
+        peerNodes.sort((a, b) => (
+          Number(Boolean(b.isCurrentDevice)) - Number(Boolean(a.isCurrentDevice))
+          || Number(b.online) - Number(a.online)
+          || a.deviceName.localeCompare(b.deviceName, "zh-CN")
+        ));
+        return {
+          projectId: project.id,
+          spaceKey,
+          localDeviceId,
+          localBinding,
+          peerNodes,
+          spaceLocalSkills,
+        };
+      }
+      case "space_device_binding_update": {
+        const projectId = validation(args.projectId, "项目标识", 64);
+        const project = this.store.workspace.getProject(projectId);
+        const spaceKey = project.spaceKey?.trim();
+        if (!spaceKey) {
+          throw new Error("当前空间尚未完成初始化，请先保存一次空间设置。");
+        }
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        // Phase 1 intentionally ignores allowRemoteExec mutations (kept at DB default 0 until Phase 2).
+        const bindingInput: import("./protocol.ts").SpaceDeviceBindingInput = {
+          spaceKey,
+          deviceId: localDeviceId,
+          projectId: project.id,
+          ...(args.localCwd !== undefined ? { localCwd: typeof args.localCwd === "string" ? args.localCwd : null } : {}),
+          ...(args.localWikiDir !== undefined ? { localWikiDir: typeof args.localWikiDir === "string" ? args.localWikiDir : null } : {}),
+          ...(args.localReferencePaths !== undefined
+            ? {
+                localReferencePaths: Array.isArray(args.localReferencePaths)
+                  ? args.localReferencePaths.filter((p): p is string => typeof p === "string")
+                  : null,
+              }
+            : {}),
+        };
+        const updatedBinding = this.store.workspace.upsertSpaceDeviceBinding(bindingInput);
+        const updatedProject = this.store.workspace.getProject(project.id);
+        this.deviceCapabilities.invalidate();
+        void this.deviceCapabilities.refresh().catch(() => {});
+        this.publish(this.snapshot());
+        return {
+          project: this.decorateProjectWithRuntimeMeta(updatedProject),
+          localBinding: updatedBinding,
+        };
       }
       case "project_bootstrap_task": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
@@ -6081,6 +6312,10 @@ export class AgentEngine {
       }
       case "memory_undo_learning_receipt": {
         const scope = validation(args.scope, "记忆作用域", 128).trim();
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        if (isDeviceMemoryScope(scope) && !isCurrentDeviceMemoryScope(scope, localDeviceId)) {
+          throw new Error("无权修改其他设备的本机记忆。");
+        }
         const key = validation(args.key, "记忆键名", 128).trim();
         const receiptId = typeof args.receiptId === "string" && args.receiptId.trim() ? args.receiptId.trim() : undefined;
         const argPrev = typeof args.previousValue === "string" ? args.previousValue : undefined;
@@ -7928,7 +8163,11 @@ export class AgentEngine {
         return this.handleAutomationWebhookTrigger(args);
       case "memory_audit_conflicts": {
         const staleDays = typeof args.staleDays === "number" && args.staleDays > 0 ? args.staleDays : 30;
-        return auditMemoryHealth(this.store.listMemory(), { staleDays });
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        const visibleMemories = this.store.listMemory().filter((m) => (
+          !isDeviceMemoryScope(m.scope) || isCurrentDeviceMemoryScope(m.scope, localDeviceId)
+        ));
+        return auditMemoryHealth(visibleMemories, { staleDays });
       }
       case "memory_consolidate": {
         const op = (args.operation && typeof args.operation === "object" && !Array.isArray(args.operation)
@@ -10602,8 +10841,12 @@ export class AgentEngine {
         );
         return { ...range, base64: buffer.toString("base64") };
       }
-      case "memory_list":
-        return this.store.listMemory();
+      case "memory_list": {
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        return this.store.listMemory().filter((m) => (
+          !isDeviceMemoryScope(m.scope) || isCurrentDeviceMemoryScope(m.scope, localDeviceId)
+        ));
+      }
       case "workspace_fulltext_search": {
         const query = typeof args.query === "string" ? args.query.trim().slice(0, 120) : "";
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 8;
@@ -10621,25 +10864,43 @@ export class AgentEngine {
         return this.store.memory.graphVersions(id, version);
       }
       case "memory_update": {
-        const scope = memoryIdentifier(args.scope, "范围");
+        const rawScope = memoryIdentifier(args.scope, "范围");
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        const scope = rawScope.toLowerCase() === "device"
+          ? `device:${localDeviceId}`
+          : rawScope;
+        if (isDeviceMemoryScope(scope) && !isCurrentDeviceMemoryScope(scope, localDeviceId)) {
+          throw new Error("无权修改其他设备的本机记忆。");
+        }
         const key = memoryIdentifier(args.key, "名称");
         const { record, invalidated } = this.store.memoryUpdate(
           scope, key,
           validation(args.value, "记忆内容", 4_096), "user",
         );
         if (invalidated) this.invalidateMemory(scope, key);
-        this.markWorkspaceSyncDirty();
+        if (!isDeviceMemoryScope(scope)) {
+          this.markWorkspaceSyncDirty();
+        }
         this.publish(this.snapshot());
         return record;
       }
       case "memory_delete": {
-        const scope = memoryIdentifier(args.scope, "范围");
+        const rawScope = memoryIdentifier(args.scope, "范围");
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+        const scope = rawScope.toLowerCase() === "device"
+          ? `device:${localDeviceId}`
+          : rawScope;
+        if (isDeviceMemoryScope(scope) && !isCurrentDeviceMemoryScope(scope, localDeviceId)) {
+          throw new Error("无权修改其他设备的本机记忆。");
+        }
         const key = memoryIdentifier(args.key, "名称");
         const deleted = this.store.memoryDelete(scope, key);
         if (deleted) {
           this.invalidateMemory(scope, key);
-          recordSyncTombstone(this.store, "memory", `${scope}::${key.toLowerCase()}`);
-          this.markWorkspaceSyncDirty();
+          if (!isDeviceMemoryScope(scope)) {
+            recordSyncTombstone(this.store, "memory", `${scope}::${key.toLowerCase()}`);
+            this.markWorkspaceSyncDirty();
+          }
         }
         this.publish(this.snapshot());
         return { deleted };
@@ -14399,9 +14660,15 @@ export class AgentEngine {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry || entry.id === KEYLINE_RUNTIME_ID || !isAbsolute(command)) throw new Error("请选择本机工具的可执行文件。");
     const previous = this.store.workspace.findProvider(entry.id);
+    const prevConfig = previous?.config && typeof previous.config === "object" ? { ...previous.config } : undefined;
+    const wasSyncedPlaceholder = prevConfig?.syncedPlaceholder === true;
+    if (prevConfig) delete prevConfig.syncedPlaceholder;
+    const baseConfig = wasSyncedPlaceholder
+      ? { ...BUILTIN_CLI_PRESETS[entry.preset].config, ...prevConfig }
+      : { ...(prevConfig ?? BUILTIN_CLI_PRESETS[entry.preset].config) };
     const candidate: RuntimeProviderRecord = {
       id: entry.id, name: previous?.name ?? entry.name, preset: entry.preset, kind: entry.kind, command,
-      config: { ...(previous?.config ?? BUILTIN_CLI_PRESETS[entry.preset].config), manualCommand: true },
+      config: { ...baseConfig, manualCommand: true },
       available: false, createdAt: previous?.createdAt ?? Date.now(), updatedAt: Date.now(),
     };
     const probe = await probeLocalProvider(candidate);
@@ -14429,13 +14696,20 @@ export class AgentEngine {
     const results = [];
     for (const provider of targets) {
       const probe = provider.id === KEYLINE_RUNTIME_ID ? await this.keylineAI.probe() : await probeLocalProvider(provider);
+      let nextConfig = provider.config;
+      if (probe.available && provider.config?.syncedPlaceholder === true) {
+        const stripped = { ...provider.config };
+        delete stripped.syncedPlaceholder;
+        const presetDefaults = provider.preset ? BUILTIN_CLI_PRESETS[provider.preset]?.config : undefined;
+        nextConfig = presetDefaults ? { ...presetDefaults, ...stripped } : stripped;
+      }
       const updated = this.store.workspace.upsertProvider({
         id: provider.id,
         name: provider.name,
         kind: provider.kind,
         preset: provider.preset,
         command: probe.resolvedPath ?? provider.command,
-        config: provider.config,
+        config: nextConfig,
         available: probe.available,
         detectedVersion: probe.available ? (probe.version ?? provider.detectedVersion) : undefined,
         lastCheckedAt: now,
@@ -16332,21 +16606,72 @@ export class AgentEngine {
     const cleanExplicitProviderId = explicit?.runtimeProviderId?.trim() || undefined;
     const cleanExplicitModel = explicit?.runtimeModel?.trim() || undefined;
     const cleanExplicitEffort = normalizeReasoningEffort(explicit?.reasoningEffort);
-    const spaceProviderId = project?.runtimeProviderId?.trim() || undefined;
-    const spaceOverride = project?.runtimeOverride;
+
+    const resolveLocalOverrideFor = (
+      overrideKey: string | undefined,
+      declaredProviderId: string | undefined,
+      declaredOverride: Record<string, unknown> | undefined,
+    ): { providerId?: string; override?: Record<string, unknown>; overridden: boolean } => {
+      const localEntry = overrideKey ? this.store.workspace.getLocalRuntimeOverride(overrideKey) : undefined;
+      if (localEntry?.runtimeProviderId) {
+        if (localEntry.autoFallback && localEntry.fallbackFromSyncedProviderId) {
+          const syncedDeclared = this.store.workspace.findProvider(localEntry.fallbackFromSyncedProviderId);
+          if (syncedDeclared && syncedDeclared.available && syncedDeclared.config?.syncedPlaceholder !== true) {
+            return { providerId: declaredProviderId, override: declaredOverride, overridden: false };
+          }
+        }
+        const localProv = this.store.workspace.findProvider(localEntry.runtimeProviderId);
+        const fallbackId = (localProv && localProv.available && localProv.config?.syncedPlaceholder !== true)
+          ? localProv.id
+          : (this.listExternalProviders().find((p) => p.id === KEYLINE_RUNTIME_ID && p.available)?.id
+            ?? this.listExternalProviders().find((p) => p.available && p.config?.syncedPlaceholder !== true)?.id
+            ?? localEntry.runtimeProviderId);
+        return {
+          providerId: fallbackId,
+          override: localEntry.runtimeOverride,
+          overridden: true,
+        };
+      }
+      if (declaredProviderId) {
+        const declared = this.store.workspace.findProvider(declaredProviderId);
+        if (declared && !declared.available && declared.config?.syncedPlaceholder === true) {
+          const fallbackId = this.listExternalProviders().find((p) => p.id === KEYLINE_RUNTIME_ID && p.available)?.id
+            ?? this.listExternalProviders().find((p) => p.available && p.config?.syncedPlaceholder !== true)?.id
+            ?? KEYLINE_RUNTIME_ID;
+          return { providerId: fallbackId, override: undefined, overridden: true };
+        }
+      }
+      return { providerId: declaredProviderId, override: declaredOverride, overridden: false };
+    };
+
+    const resolvedSpaceTier = resolveLocalOverrideFor(
+      project?.spaceKey ? `space:${project.spaceKey}` : undefined,
+      project?.runtimeProviderId?.trim() || undefined,
+      project?.runtimeOverride,
+    );
+    const spaceProviderId = resolvedSpaceTier.providerId;
+    const spaceOverride = resolvedSpaceTier.override;
     const spaceModel = typeof spaceOverride?.model === "string" && spaceOverride.model.trim()
       ? spaceOverride.model.trim()
       : undefined;
     const spaceEffort = normalizeReasoningEffort(spaceOverride?.reasoningEffort);
 
-    const agentProviderId = agent.runtimeProviderId?.trim() || "";
-    const agentModel = typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim()
-      ? agent.runtimeOverride.model.trim()
+    const resolvedAgentTier = resolveLocalOverrideFor(
+      `agent:${agent.id}`,
+      agent.runtimeProviderId?.trim() || undefined,
+      agent.runtimeOverride,
+    );
+    const agentProviderId = resolvedAgentTier.providerId || "";
+    const agentOverride = resolvedAgentTier.override;
+    const agentModel = typeof agentOverride?.model === "string" && agentOverride.model.trim()
+      ? agentOverride.model.trim()
       : undefined;
-    const agentEffort = normalizeReasoningEffort(agent.reasoningEffort ?? agent.runtimeOverride?.reasoningEffort);
+    const agentEffort = normalizeReasoningEffort(
+      (resolvedAgentTier.overridden ? undefined : agent.reasoningEffort) ?? agentOverride?.reasoningEffort,
+    );
 
     const effectiveProviderId = cleanExplicitProviderId ?? spaceProviderId ?? agentProviderId;
-    const overrideProviderId = cleanExplicitProviderId ?? spaceProviderId;
+    const overrideProviderId = cleanExplicitProviderId ?? spaceProviderId ?? (resolvedAgentTier.overridden ? agentProviderId : undefined);
 
     const sameEngine = (a?: string, b?: string): boolean => {
       if (!a || !b) return false;
@@ -16369,8 +16694,8 @@ export class AgentEngine {
         ? (usesSpaceTier ? spaceEffort : usesAgentTier ? agentEffort : undefined)
         : (spaceProviderId ? spaceEffort : agentEffort));
 
-    const baseOverride: Record<string, unknown> = usesAgentTier && agent.runtimeOverride
-      ? { ...agent.runtimeOverride }
+    const baseOverride: Record<string, unknown> = usesAgentTier && agentOverride
+      ? { ...agentOverride }
       : (usesSpaceTier && spaceOverride ? { ...spaceOverride } : {});
 
     if (effectiveModel) {
@@ -19657,13 +19982,21 @@ export class AgentEngine {
           ? await this.capabilities.prepareAgent(pluginScope, readOnly) : [];
         const skills = owner ? this.capabilities.listSkills(pluginScope, readOnly) : [];
         const legacy = this.capabilities.legacyContext(owner ? pluginScope : undefined);
-        const visibleSkills = this.resolveAgentBoundSkills(currentAgent).filter(skill => !legacy.hidden.has(skill.id));
-        const runtimeSkillsDir = skills.length || legacy.hidden.size
+        const runSkillsPlan = this.resolveRunSkillsPlan(currentAgent, activeTaskProject, legacy.hidden);
+        const visibleSkills = runSkillsPlan.promptSkills;
+        const runTemplateVars = this.skillTemplateVars(activeTaskProject);
+        const runtimeSkillsDir = (
+          skills.length
+          || legacy.hidden.size
+          || runSkillsPlan.hasSpaceSpecificSkills
+          || runSkillsPlan.hasDegradedSkills
+          || Boolean(activeTaskProject)
+        )
           ? join(executionWorkspace.taskDir, "skills")
           : resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
         this.capabilities.mounts.remove(runId);
         const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, visibleSkills, {
-          templateVars: this.skillTemplateVars(), readOnly: true,
+          templateVars: runTemplateVars, readOnly: true,
         });
         if (owner) {
           syncedSkills.push(...this.capabilities.mounts.mount(
@@ -19728,11 +20061,13 @@ export class AgentEngine {
           && !privateChatTaskRouting
           && (!focusedExternalCoding || isScreenshotOrDisposableQaPrompt(intentText));
         const allMemories = this.store.listMemory();
+        const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
           provider: currentProvider,
           channelId: channel.id,
           trustScope: effectiveTrustScope,
+          deviceId: localDeviceId,
           memories: allMemories,
           memoryUpdatesPath,
           privateChatTaskRouting: Boolean(privateChatTaskRouting),
@@ -19744,6 +20079,7 @@ export class AgentEngine {
           agent: currentAgent,
           channelId: channel.id,
           trustScope: effectiveTrustScope,
+          deviceId: localDeviceId,
           memories: allMemories,
           compact: builtin || focusedExternalCoding,
           maxExtra: (builtin || focusedExternalCoding) ? 3 : undefined,
@@ -20558,6 +20894,7 @@ export class AgentEngine {
           agent,
           channelId: channel.id,
           trustScope: effectiveTrustScope,
+          deviceId: this.store.workspace.getOrCreateLocalDeviceId(),
           store: this.store,
           ...(earlyProject ? { project: earlyProject, orgWorkspaceDir } : {}),
         });

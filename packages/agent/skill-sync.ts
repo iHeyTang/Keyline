@@ -13,6 +13,7 @@ import type {
   SkillUpdateCheckResult,
 } from "./protocol.ts";
 import {
+  assertCrossPlatformSkillRelPath,
   computeSkillPackageContentHash,
   parseSkillFrontmatterPreview,
   type AgentSkill,
@@ -168,6 +169,7 @@ export function extractZipSafely(zipBuffer: Buffer, destDir: string): string {
       throw new Error("技能压缩包包含非法相对路径（..）。");
     }
     if (segs[0] === "__MACOSX" || segs[segs.length - 1] === ".DS_Store") continue;
+    assertCrossPlatformSkillRelPath(trimmed);
 
     // Reject symlinks encoded in POSIX external attributes
     const posixMode = (externalAttrs >>> 16) & 0xffff;
