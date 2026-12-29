@@ -44,9 +44,9 @@ function makeTestAgent(providerId, overrides = {}) {
   };
 }
 
-async function createBridgeForTest(t, dir) {
+async function createBridgeForTest(onCleanup, dir) {
   const store = new AgentStore(join(dir, "state"));
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const serverUrl = "http://127.0.0.1:1";
   const user = { id: "u-cli-test", email: "cli-test@example.test", name: "CLI Test" };
   store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
@@ -79,7 +79,7 @@ async function createBridgeForTest(t, dir) {
       return Response.json({ ok: true });
     },
   });
-  t.after(() => cloud.close());
+  onCleanup(() => cloud.close());
   await cloud.getValidAccessToken();
   cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_CAPABILITY] });
 
@@ -92,14 +92,14 @@ async function createBridgeForTest(t, dir) {
     requestApproval: async () => "approved",
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
   const agent = store.workspace.listAgents(false)[0];
   return { store, bridge, agent, cloud };
 }
 
 test("LocalMcpBridge returns 405 Method Not Allowed with Allow: POST for GET /mcp and 404 for unknown paths", async (t) => {
-  const { dir } = createTemporaryDirectory(t, "keyline-mcp-405-");
-  const { store, bridge, agent, cloud } = await createBridgeForTest(t, dir);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mcp-405-");
+  const { store, bridge, agent, cloud } = await createBridgeForTest(onCleanup, dir);
   const taskDir = join(dir, "task");
   mkdirSync(taskDir, { recursive: true });
   const run = store.begin({
@@ -560,8 +560,8 @@ rl.on("line", (line) => {
 });
 
 test("Pi Coding Agent injects secret-free extension via -e, calls live LocalMcpBridge tools, parses session/turn_end, and uses --exclude-tools in readonly", async (t) => {
-  const { dir } = createTemporaryDirectory(t, "keyline-pi-mcp-");
-  const { store, bridge, agent, cloud } = await createBridgeForTest(t, dir);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-pi-mcp-");
+  const { store, bridge, agent, cloud } = await createBridgeForTest(onCleanup, dir);
 
   const catalogPi = RUNTIME_CATALOG_BY_PRESET.get("pi");
   assert.equal(catalogPi.supportsMcp, true);
@@ -739,9 +739,9 @@ console.log(JSON.stringify({
 });
 
 test("Persisted legacy SQLite rows for Qoder, Crush, and Pi seamlessly upgrade while preserving user settings and respecting manualCommand", async (t) => {
-  const { dir } = createTemporaryDirectory(t, "keyline-legacy-cli-upgrade-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-legacy-cli-upgrade-");
   const store = new AgentStore(join(dir, "state"));
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const now = Date.now();
 
   const insertLegacy = (id, name, kind, preset, command, config) => {
