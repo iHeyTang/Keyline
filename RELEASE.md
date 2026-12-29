@@ -19,7 +19,7 @@ ASSETS="$PWD/installer/macos/target"
 
 ## 2. 并行构建和验收
 
-`main` 上稳定版本号递增时，[主分支 CI](.github/workflows/ci.yml) 会在 Windows 回归和 Rust 测试通过后复用前端及运行时，构建 NSIS，在一次性环境验证安装、启动、模拟登录、对话和卸载，上传通过验收的 EXE。无需再触发 Windows 构建。
+`main` 上稳定版本号递增时，[主分支 CI](.github/workflows/ci.yml) 会将 Windows 回归分片、类型检查、Rust/安装助手检查与 `windows (release)` 安装包构建并行执行；`windows (release)` 独立完成干净前端与运行时封存、构建 NSIS、在一次性环境验证安装、启动、模拟登录、对话和卸载并上传通过验收的 EXE，`Verify (windows-latest)` 对全部通道统一把关。无需再触发 Windows 构建。
 
 同时在本机执行以下命令。每个版本使用独立、干净的产物目录，避免混入旧版文件。两个 Mac 架构共用一次前端构建和一轮 Node 回归，分别校验运行时、编译本体，再并行签名和公证。脚本从最终 ZIP 验证签名、公证票据、Gatekeeper、隔离安装和替换、Agent 启动及运行时一致性。
 
@@ -33,7 +33,7 @@ npm run release:windows -- --run "$CI_RUN" --commit "$SHA" --assets "$ASSETS"
 (cd "$ASSETS" && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
-确认主分支 macOS 和 Windows 检查都成功。收包脚本核对 Mac 验收记录、Windows 工作流提交及本次安装验收、归档摘要，再提取 EXE 并生成校验清单。仅当主分支产物不可用且仍能构建同一 SHA 时，才用 `release.yml` 的 `windows_only` 补建。此时只替换收包命令的 `--run`，保留原 `CI_RUN` 供发布核对。
+确认主分支 macOS 和 Windows 检查都成功。若仅 macOS 失败而 Windows 安装包已在先前 attempt 通过实机验收并上传，直接 `gh run rerun "$CI_RUN" --failed` 重跑失败通道即可，收包与发布脚本会按提交 SHA、安装验收步骤与上传时间窗自动复用该 Windows 产物，无需补跑 `windows_only`。收包脚本核对 Mac 验收记录、Windows 工作流提交及安装验收、归档摘要，再提取 EXE 并生成校验清单。仅当主分支产物不可用且仍能构建同一 SHA 时，才用 `release.yml` 的 `windows_only` 补建。此时只替换收包命令的 `--run`，保留原 `CI_RUN` 供发布核对。
 
 ## 3. 创建草稿并发布
 

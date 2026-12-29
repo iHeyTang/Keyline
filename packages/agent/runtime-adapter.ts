@@ -445,8 +445,9 @@ export function probeRuntimeCommand(executable: string, args = ["--version"]): P
   return new Promise((resolve) => {
     const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
     const isCodeBuddy = exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code";
-    // Kimi's self-contained binary and CodeBuddy's large Node bundle can take several seconds on first launch.
-    const timeout = exeName === "kimi" || (isCodeBuddy && process.platform === "win32") ? 8_000 : 3_000;
+    // Kimi's self-contained binary and CodeBuddy's large Node bundle can take several seconds on first launch;
+    // keep a generous floor for all CLIs so parallel test/high-CPU contention does not trigger false timeouts.
+    const timeout = exeName === "kimi" || (isCodeBuddy && process.platform === "win32") ? 12_000 : 8_000;
     const probeEnv = extendedEnv(isCodeBuddy ? { CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" } : {});
     execRuntimeFile(executable, args, { timeout, env: probeEnv }, (error, stdout, stderr) => {
       if (error) {
@@ -923,7 +924,7 @@ function readCodexModelsCacheFallback(extraEnv?: Record<string, string>): Runtim
 
 export function probeCodexAppServerModels(
   executable: string,
-  timeoutMs = 3_000,
+  timeoutMs = 8_000,
   extraEnv?: Record<string, string>,
 ): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
@@ -1127,7 +1128,7 @@ function readQwenModels(home: string): RuntimeModelOption[] {
 
 function probeGrokModels(executable: string, extraEnv: Record<string, string>): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execRuntimeFile(executable, ["--no-auto-update", "models"], { timeout: 5_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
+    execRuntimeFile(executable, ["--no-auto-update", "models"], { timeout: 8_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
       if (error || !stdout) return resolve([]);
       const text = stdout.replace(ANSI_ESCAPE_RE, "");
       // A signed-out CLI can still list local models, or just a synthetic "* default (default)".
@@ -1453,7 +1454,7 @@ export async function discoverRuntimeModels(
   if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
     const configuredDefault = readCodexConfiguredDefault(providerExtraEnv);
     if (executable) {
-      const liveModels = await probeCodexAppServerModels(executable, 3_000, providerExtraEnv);
+      const liveModels = await probeCodexAppServerModels(executable, undefined, providerExtraEnv);
       if (liveModels.length > 0) {
         return {
           providerId: provider.id,
@@ -2109,12 +2110,22 @@ export function clearQuickCliFlagsCache(): void {
   codexQuickFlagsCache.clear();
 }
 
+export function resolveCliHelpProbeTimeoutMs(
+  preset?: RuntimePreset,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (preset === "codebuddy") {
+    return platform === "win32" ? 12_000 : 8_000;
+  }
+  return platform === "win32" ? 10_000 : 8_000;
+}
+
 export function detectClaudeQuickFlags(executable: string): ClaudeQuickCliFlags {
   const cached = claudeQuickFlagsCache.get(executable);
   if (cached) return cached;
   const plan = runtimeCommand(executable, ["--help"]);
   const res = spawnSync(plan.executable, plan.args, {
-    timeout: 2_000,
+    timeout: resolveCliHelpProbeTimeoutMs("claude"),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     env: extendedEnv({}),
@@ -2142,7 +2153,7 @@ export function detectCodexQuickFlags(executable: string): CodexQuickCliFlags {
   if (cached) return cached;
   const plan = runtimeCommand(executable, ["exec", "--help"]);
   const res = spawnSync(plan.executable, plan.args, {
-    timeout: 2_000,
+    timeout: resolveCliHelpProbeTimeoutMs("codex"),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     env: extendedEnv({}),
@@ -2870,6 +2881,7 @@ export function clearCliInteractiveProtocolCache(): void {
 export function detectCliInteractiveProtocol(
   executable: string,
   preset?: RuntimePreset,
+  options?: { timeoutMs?: number },
 ): CliInteractiveProtocol {
   const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
   const effectivePreset = preset && preset !== "custom"
@@ -2900,9 +2912,7 @@ export function detectCliInteractiveProtocol(
   }
 
   const plan = runtimeCommand(executable, ["--help"]);
-  const helpTimeoutMs = effectivePreset === "codebuddy"
-    ? (process.platform === "win32" ? 8_000 : 5_000)
-    : 2_500;
+  const helpTimeoutMs = options?.timeoutMs ?? resolveCliHelpProbeTimeoutMs(effectivePreset);
   // CodeBuddy runs AuthenticationManager.doInitInternal() even on `--help`,
   // which fires an immediate single-use refresh-token rotation and exits before
   // persistence finishes. Force in-memory credentials so `--help` never touches

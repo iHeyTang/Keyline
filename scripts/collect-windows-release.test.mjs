@@ -35,7 +35,7 @@ function fixture(t) {
     path: ".github/workflows/ci.yml", event: "push",
   };
   const job = {
-    run_id: 42, run_attempt: 2, head_sha: commit, ...success,
+    name: "windows (release)", run_id: 42, run_attempt: 2, head_sha: commit, ...success,
     steps: [
       { ...success, number: 12, name: "Install, launch the Windows desktop, verify Agent sign-in and uninstall",
         completed_at: "2026-12-22T06:33:34Z" },
@@ -43,17 +43,39 @@ function fixture(t) {
         started_at: "2026-12-22T06:33:34Z", completed_at: "2026-12-22T06:33:37Z" },
     ],
   };
+  const macJobWithSkippedUpload = {
+    name: "macos (build)", run_id: 42, run_attempt: 2, head_sha: commit, ...success,
+    steps: [
+      { status: "completed", conclusion: "skipped", number: 24,
+        name: "Install, launch the Windows desktop, verify Agent sign-in and uninstall" },
+      { status: "completed", conclusion: "skipped", number: 25,
+        name: "Upload the verified installer as a workflow artifact" },
+    ],
+  };
   const artifact = {
     id: 17, name: `Keyline-v${version}-windows-x64`, expired: false, created_at: "2026-12-22T06:33:37Z",
     expires_at: "2999-01-01T00:00:00Z", digest: "sha256:" + sha(archive), size_in_bytes: archive.length,
     workflow_run: { id: 42, repository_id: 12, head_repository_id: 12, head_sha: commit, head_branch: "main" },
   };
-  const state = { run, job, artifact, zip: archive, downloads: 0, total: 1, rerun: false };
+  const state = {
+    run, job, macJobWithSkippedUpload, artifact, zip: archive, downloads: 0, total: 1, rerun: false,
+    attemptJobs: null, artifacts: null,
+  };
   function api(path, binary) {
     switch (path) {
       case "runs/42": return state.rerun && state.downloads ? { ...run, run_attempt: 3 } : run;
-      case "runs/42/attempts/2/jobs?per_page=100": return { jobs: [job] };
-      case "runs/42/artifacts?per_page=100": return { artifacts: Array(state.total).fill(artifact), total_count: state.total };
+      case "runs/42/attempts/2/jobs?per_page=100": {
+        const jobs = state.attemptJobs?.[2] ?? [macJobWithSkippedUpload, job];
+        return { jobs, total_count: jobs.length };
+      }
+      case "runs/42/attempts/1/jobs?per_page=100": {
+        const jobs = state.attemptJobs?.[1] ?? [];
+        return { jobs, total_count: jobs.length };
+      }
+      case "runs/42/artifacts?per_page=100": {
+        const list = state.artifacts ?? Array(state.total).fill(artifact);
+        return { artifacts: list, total_count: state.artifacts ? list.length : state.total };
+      }
       case "artifacts/17/zip":
         assert.equal(binary, true);
         state.downloads++;
@@ -80,6 +102,7 @@ test("main CI and manual releases return the tested installer unchanged and gene
     files: { [exe]: sha(installer) },
   });
   Object.assign(f.run, { path: ".github/workflows/release.yml", event: "workflow_dispatch" });
+  f.job.name = "Verify Windows x64 installer";
   assert.equal(f.collect().sums, expected);
 });
 
@@ -125,7 +148,8 @@ test("unrelated runs, skipped checks, expired, ambiguous or stale artifacts neve
     [f => f.run.conclusion = "failure", /successful run/],
     [f => f.run.event = "pull_request", /main CI/],
     [f => f.run.path = ".github/workflows/release.yml", /main CI/],
-    [f => f.job.run_attempt--, /upload job/],
+    [f => f.job.run_attempt++, /upload job/],
+    [f => f.job.run_attempt = 0, /upload job/],
     [f => f.job.steps[0].conclusion = "skipped", /smoke/],
     [f => f.job.steps[1].number = 11, /smoke/],
     [f => f.job.steps[1].conclusion = "failure", /upload job/],
@@ -165,6 +189,49 @@ test("archive digest, exact ZIP contents and workflow stability are checked befo
   assert.equal(existsSync(f.installer), false);
   assert.equal(existsSync(f.manifest), false);
   assert.equal(existsSync(f.winReceipt), false);
+});
+
+test("reuses a verified Windows artifact from an earlier attempt on the same commit after macOS reruns", t => {
+  // Case 1: GitHub carries the attempt-1 Windows job into attempt-2's job list with its original run_attempt=1.
+  const carried = fixture(t);
+  carried.job.run_attempt = 1;
+  const carriedResult = carried.collect();
+  assert.equal(carriedResult.attempt, 1);
+  assert.equal(JSON.parse(readFileSync(carried.winReceipt, "utf8")).attempt, 1);
+
+  // Case 2: Attempt 2 only lists rerun macOS/Windows shard jobs (with skipped upload steps from shared YAML anchor);
+  // fallback ignores them and locates attempt 1's verified Windows upload.
+  const fallback = fixture(t);
+  const winShardWithSkippedUpload = {
+    ...fallback.macJobWithSkippedUpload, name: "windows (1/3)",
+  };
+  fallback.job.run_attempt = 1;
+  fallback.attemptJobs = { 2: [fallback.macJobWithSkippedUpload, winShardWithSkippedUpload], 1: [fallback.job] };
+  const fallbackResult = fallback.collect();
+  assert.equal(fallbackResult.attempt, 1);
+  assert.equal(fallback.downloads, 1);
+
+  // Case 2b: If attempt 2 actually re-ran windows (release) and failed before upload, never fall back to attempt 1.
+  const failedLatest = fixture(t);
+  const failedWinRelease = {
+    name: "windows (release)", run_id: 42, run_attempt: 2, head_sha: commit,
+    status: "completed", conclusion: "failure", steps: [],
+  };
+  failedLatest.job.run_attempt = 1;
+  failedLatest.attemptJobs = { 2: [failedLatest.macJobWithSkippedUpload, failedWinRelease], 1: [failedLatest.job] };
+  assert.throws(failedLatest.collect, /upload job/);
+  assert.equal(failedLatest.downloads, 0);
+
+  // Case 3: Attempt 1 and attempt 2 both uploaded artifacts; only the artifact matching attempt 2's upload window is selected.
+  const multi = fixture(t);
+  const priorArtifact = {
+    ...multi.artifact, id: 16, created_at: "2026-12-22T06:10:00Z", expired: true,
+    digest: "sha256:" + "1".repeat(64),
+  };
+  multi.artifacts = [priorArtifact, multi.artifact];
+  const multiResult = multi.collect();
+  assert.equal(multiResult.artifact, 17);
+  assert.equal(multiResult.attempt, 2);
 });
 
 test("conflicting outputs never replace an existing release, even a different verification record", t => {

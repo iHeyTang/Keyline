@@ -26,22 +26,33 @@ test("Windows main CI and recovery dispatch gate one installer on the same build
   assert.equal(detection.run, "node scripts/release-preflight.mjs --detect");
   assert.equal(plan.steps[0].with["fetch-depth"], 2);
   assert.equal(plan.outputs.tag, "${{ steps.release.outputs.tag }}");
-  assert.match(windows.strategy.matrix.lane, /needs\.plan\.outputs\.tag && '\["release"\]' \|\|/);
+  assert.match(
+    windows.strategy.matrix.lane,
+    /needs\.plan\.outputs\.tag && '\["native","build","installer","1\/3","2\/3","3\/3","release"\]' \|\|/,
+  );
   assert.match(ci.concurrency.group, /github.sha/);
+  assert.equal(ci.jobs["verify-windows"].needs, "windows");
+  assert.equal(ci.jobs["verify-windows"].steps[0].run, 'test "${{ needs.windows.result }}" = success');
   for (const job of [windows, release.jobs["windows-only"]]) {
     const steps = job.steps.filter(step => !step.if?.includes("runner.os == 'macOS'"));
     const commands = steps.map(step => step.run).join("\n");
-    assert.equal(commands.match(/npm run build\b/g)?.length, 1);
     assert.equal(commands.match(/npm run prepare:runtime/g)?.length, 1);
     assert.doesNotMatch(commands, /test:core/);
-    const positions = [/--seal/, /run-tests.mjs all/, /cargo check --locked --all-targets/, /installer:windows -- --check/,
+    const buildRe = job === windows ? /npm exec --no -- vite build/ : /npm run build\b/;
+    assert.equal(commands.match(buildRe)?.length, 1);
+    const positions = [buildRe, /--seal/, /run-tests.mjs all/, /cargo check --locked --all-targets/, /installer:windows -- --check/,
       /--config src-tauri\/tauri.release-prebuilt.conf.json/, /verify-windows-installer.ps1/, /upload-artifact/]
       .map(re => steps.findIndex(step => re.test(step.run || step.uses)));
     assert.match(commands, /cargo check[\s\S]+cargo test[\s\S]+installer:windows -- --check/);
     assert(positions.every((v, i) => v >= 0 && (!i || v >= positions[i - 1])));
     if (job === windows) {
-      for (const i of [positions[0], ...positions.slice(-3)]) assert.equal(steps[i].if, "matrix.lane == 'release'");
-      assert.match(steps[positions[1]].run, /matrix.lane != 'release' && format\('--test-shard=/);
+      for (const i of [positions[0], positions[1], ...positions.slice(-3)]) {
+        assert.equal(steps[i].if, "matrix.lane == 'release'");
+      }
+      assert.equal(steps[positions[2]].if, "contains(matrix.lane, '/')");
+      assert.match(steps[positions[2]].run, /--test-shard=\$\{\{ matrix\.lane \}\}/);
+      assert.equal(steps[positions[3]].if, "matrix.lane == 'native'");
+      assert.equal(steps[positions[4]].if, "runner.os == 'Windows' && matrix.lane == 'installer'");
       assert.equal(steps[positions.at(-2)].env.TAG, "${{ needs.plan.outputs.tag }}");
       assert.equal(steps[positions.at(-1)].with.name, "Keyline-${{ needs.plan.outputs.tag }}-windows-x64");
     }

@@ -84,7 +84,7 @@ jobs:
         if: matrix.lane == 'native' || matrix.lane == 'installer' || matrix.lane == 'release'
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: verify-${{ matrix.lane }}
+          shared-key: verify-${{ matrix.lane == 'release' && 'release-v2' || matrix.lane }}
           cache-bin: false
           workspaces: |
             ${{ matrix.lane != 'installer' && 'src-tauri -> target' || '' }}
@@ -131,7 +131,7 @@ jobs:
 
       - name: Clean build for release
         if: matrix.lane == 'release'
-        run: npm run build
+        run: npm exec --no -- vite build
 
       - name: Record release build outputs
         if: matrix.lane == 'release'
@@ -142,8 +142,8 @@ jobs:
         run: node scripts/prepare-runtime.mjs --runner-only
 
       - name: Run standalone Keyline regression suite
-        if: contains(matrix.lane, '/') || matrix.lane == 'release'
-        run: node scripts/run-tests.mjs all ${{ matrix.lane != 'release' && format('--test-shard={0}', matrix.lane) || '' }}
+        if: contains(matrix.lane, '/')
+        run: node scripts/run-tests.mjs all --test-shard=${{ matrix.lane }}
         timeout-minutes: 20
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
@@ -151,13 +151,13 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/keyline-node-cache
 
       - name: Rust check (zero warnings)
-        if: matrix.lane == 'native' || matrix.lane == 'release'
+        if: matrix.lane == 'native'
         run: cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
 
       - name: Run Rust unit tests
-        if: matrix.lane == 'native' || matrix.lane == 'release'
+        if: matrix.lane == 'native'
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
@@ -185,7 +185,7 @@ jobs:
           key: ${{ steps.ts.outputs.cache-primary-key }}
 
       - name: Verify Windows setup
-        if: runner.os == 'Windows' && (matrix.lane == 'installer' || matrix.lane == 'release')
+        if: runner.os == 'Windows' && matrix.lane == 'installer'
         run: >-
           npm run installer:windows -- --check &&
           cargo test --locked --manifest-path installer/windows/Cargo.toml --target x86_64-pc-windows-msvc
@@ -238,8 +238,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A release must seal, test and package the very same checkout and build.
-        lane: ${{ fromJSON(needs.plan.outputs.tag && '["release"]' || '["native","build","installer","1/3","2/3","3/3"]') }}
+        # Keep tests, typecheck, Rust checks, and setup checks parallel during a
+        # release bump while the release lane seals, builds, and smoke-tests the
+        # NSIS installer; append "release" last so shard job-index cache keys stay stable.
+        lane: ${{ fromJSON(needs.plan.outputs.tag && '["native","build","installer","1/3","2/3","3/3","release"]' || '["native","build","installer","1/3","2/3","3/3"]') }}
     steps: *checks
 
   # Required checks must fail even if a dependency was cancelled or skipped.
