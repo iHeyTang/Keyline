@@ -246,6 +246,18 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]\[data-collapsed="true"\]/);
   assert.match(shellCss, /\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav/);
   assert.doesNotMatch(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary\s*\{[^}]*grid-template-columns:\s*repeat\(6/s);
+  const primaryNavItemRule = shellCss.match(/\.pp-sidebar-nav-primary\s+\.pp-nav-item\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.match(primaryNavItemRule, /font-size:\s*14px;/);
+  assert.match(primaryNavItemRule, /font-weight:\s*var\(--keyline-font-weight-semibold\);/);
+  assert.match(primaryNavItemRule, /color:\s*var\(--pp-nav-primary-ink\b/);
+  assert.match(
+    shellCss,
+    /\.pp-sidebar-nav-primary\s+\.pp-nav-item:hover\s*\{[^}]*color:\s*var\(--keyline-text-primary\);/s,
+  );
+  assert.match(
+    shellCss,
+    /\.pp-sidebar-nav-primary\s+\.pp-nav-item\[aria-current="page"\]\s*\{[^}]*font-weight:\s*var\(--keyline-font-weight-semibold\);/s,
+  );
   assert.match(railCss, /\.pp-tasks-split-layout\[data-unified-sidebar="true"\]/);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-alternate-rails\]:has\(\.pp-ws-drawer\[data-open\]\)/);
 });
