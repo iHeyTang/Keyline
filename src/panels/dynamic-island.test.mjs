@@ -760,3 +760,112 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   });
   assert.deepEqual(bareHoverMatches, [], "Found bare :hover selector without passive hover pairing");
 });
+
+test("summarizeRuntimeQuotaRings cleans CodeBuddy/WorkBuddy fallback labels and renders live credits window", () => {
+  const provider = {
+    id: "rt:codebuddy",
+    name: "CodeBuddy / WorkBuddy CLI",
+    preset: "codebuddy",
+    kind: "cli_process",
+    available: true,
+    config: {},
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const fallback = summarizeRuntimeQuotaRings(
+    [provider],
+    [{
+      providerId: provider.id,
+      preset: "codebuddy",
+      coverage: "official_plan",
+      source: "WorkBuddy 本地状态",
+      billingMode: "subscription",
+      planLabel: "腾讯云 CodeBuddy",
+      windows: [],
+      localUsage: {
+        providerId: provider.id,
+        todayRuns: 0,
+        todayInputTokens: 0,
+        todayOutputTokens: 0,
+        todayEstimatedCostUsd: 0,
+        monthRuns: 0,
+        monthInputTokens: 0,
+        monthOutputTokens: 0,
+        monthEstimatedCostUsd: 0,
+      },
+      checkedAt: 1,
+    }],
+    6,
+    [{ providerId: provider.id, status: "authenticated", checkedAt: 1 }],
+  );
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0]?.valueText, "就绪");
+
+  const enterprise = summarizeRuntimeQuotaRings(
+    [provider],
+    [{
+      providerId: provider.id,
+      preset: "codebuddy",
+      coverage: "live_quota",
+      source: "WorkBuddy 企业实时额度",
+      billingMode: "enterprise",
+      planLabel: "CodeBuddy 企业版",
+      creditsBalance: "无限额",
+      windows: [],
+      localUsage: {
+        providerId: provider.id,
+        todayRuns: 0,
+        todayInputTokens: 0,
+        todayOutputTokens: 0,
+        todayEstimatedCostUsd: 0,
+        monthRuns: 0,
+        monthInputTokens: 0,
+        monthOutputTokens: 0,
+        monthEstimatedCostUsd: 0,
+      },
+      checkedAt: 1,
+    }],
+    6,
+    [{ providerId: provider.id, status: "authenticated", checkedAt: 1 }],
+  );
+  assert.equal(enterprise[0]?.valueText, "企业版");
+
+  const live = summarizeRuntimeQuotaRings(
+    [provider],
+    [{
+      providerId: provider.id,
+      preset: "codebuddy",
+      coverage: "live_quota",
+      source: "WorkBuddy 官方实时额度",
+      billingMode: "subscription",
+      planLabel: "专业版",
+      creditsBalance: "1,750 / 2,500",
+      windows: [{
+        id: "codebuddy-credits",
+        label: "周期额度",
+        usedPercent: 30,
+        remainingPercent: 70,
+        limit: 2500,
+        used: 750,
+        remaining: 1750,
+        status: "ok",
+      }],
+      localUsage: {
+        providerId: provider.id,
+        todayRuns: 1,
+        todayInputTokens: 0,
+        todayOutputTokens: 0,
+        todayEstimatedCostUsd: 0,
+        monthRuns: 3,
+        monthInputTokens: 0,
+        monthOutputTokens: 0,
+        monthEstimatedCostUsd: 0,
+      },
+      checkedAt: 1,
+    }],
+    6,
+    [{ providerId: provider.id, status: "authenticated", checkedAt: 1 }],
+  );
+  assert.equal(live[0]?.valueText, "70%");
+  assert.equal(live[0]?.percent, 70);
+});

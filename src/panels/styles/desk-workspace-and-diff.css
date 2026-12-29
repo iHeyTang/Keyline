@@ -2521,6 +2521,10 @@
   background: transparent;
 }
 
+.pp-set-card > .pp-memory-panel[data-compact] {
+  padding: 14px 16px;
+}
+
 .pp-memory-toolbar {
   display: flex;
   align-items: center;

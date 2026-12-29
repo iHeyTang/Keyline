@@ -1040,3 +1040,308 @@ test("v36 upgrade adds execution_plan_json to background_tasks without disturbin
     unregisterUpgradedCleanup();
   }
 });
+
+test("v37 upgrade merges legacy grouped async_wakeup_watches into single wakeup_waits with triggers and preserves signal tokens", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v37-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const now = 1_700_000_000_000;
+
+  before.db.exec(`
+    DROP TABLE IF EXISTS wakeup_triggers;
+    DROP TABLE IF EXISTS wakeup_waits;
+    CREATE TABLE IF NOT EXISTS async_wakeup_watches (
+      id TEXT PRIMARY KEY,
+      group_id TEXT,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      label TEXT NOT NULL,
+      reason TEXT,
+      channel_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      target_agent_id TEXT NOT NULL,
+      task_id TEXT,
+      root_task_id TEXT,
+      created_by_run_id TEXT,
+      config_json TEXT NOT NULL,
+      wake_prompt TEXT NOT NULL,
+      interval_sec INTEGER,
+      max_triggers INTEGER NOT NULL DEFAULT 1,
+      trigger_count INTEGER NOT NULL DEFAULT 0,
+      check_count INTEGER NOT NULL DEFAULT 0,
+      consecutive_errors INTEGER NOT NULL DEFAULT 0,
+      max_consecutive_errors INTEGER NOT NULL DEFAULT 5,
+      baseline_hash TEXT,
+      last_output_preview TEXT,
+      last_summary TEXT,
+      last_error TEXT,
+      last_checked_at INTEGER,
+      next_check_at INTEGER,
+      last_triggered_at INTEGER,
+      expires_at INTEGER,
+      on_timeout TEXT NOT NULL DEFAULT 'wake',
+      cancel_group_on_trigger INTEGER NOT NULL DEFAULT 1,
+      signal_token TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+  `);
+
+  const insertLegacy = before.db.prepare(`INSERT INTO async_wakeup_watches (
+    id, group_id, kind, status, label, channel_id, agent_id, target_agent_id,
+    task_id, root_task_id, config_json, wake_prompt, interval_sec, max_triggers,
+    check_count, expires_at, on_timeout, cancel_group_on_trigger, signal_token, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+
+  // Grouped active pair where progress row (cancel_group_on_trigger=0) was created BEFORE terminal row (cancel_group_on_trigger=1)
+  insertLegacy.run(
+    "aw_mr780_feishu", "mr-780", "connector_event", "active",
+    "监听知擎 A2A 群 @砚仔 回复", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ platform: "feishu", textPattern: "780" }),
+    "收到进展回复时先同步给用户", null, 8, 0, now + 7_200_000, "wake", 0, null, now - 5_000, now + 1_000,
+  );
+  insertLegacy.run(
+    "aw_mr780_poll", "mr-780", "command_poll", "active",
+    "监听 uxarts-agents MR !780 合入 master", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ command: "echo opened", matchMode: "regex_match", matchPattern: "merged" }),
+    "核实 MR !780 合并并清理工作树", 60, 1, 6, now + 3_600_000, "wake", 1, null, now, now + 10_000,
+  );
+  // Standalone webhook watch with live token
+  insertLegacy.run(
+    "aw_ci_hook", null, "webhook_signal", "active",
+    "等待 CI 回调", "channel:general", "agent:sec", "agent:sec",
+    "matter-ci", "matter-ci", JSON.stringify({ signalToken: "tok_live_secret_123" }),
+    "处理 CI 回调", null, 1, 0, now + 3_600_000, "wake", 1, "tok_live_secret_123", now + 2_000, now + 2_000,
+  );
+  // Historical completed watch
+  insertLegacy.run(
+    "aw_old_done", "mr-780", "timer", "triggered",
+    "旧定时任务", "channel:general", "agent:sec", "agent:sec",
+    "matter-780", "matter-780", JSON.stringify({ wakeAt: now - 5_000 }),
+    "旧提示", null, 1, 1, null, "wake", 1, null, now - 60_000, now - 5_000,
+  );
+
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 36;
+    UPDATE schema_meta SET value = '36' WHERE key = 'schema_version';
+    PRAGMA user_version = 36;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 37).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const mrWaits = upgraded.asyncWakeups.listWaits({ onlyActive: true, rootTaskId: "matter-780" });
+    assert.equal(mrWaits.length, 1);
+    assert.equal(mrWaits[0].id, "aw_mr780_poll", "must pick terminal cancel_group_on_trigger=1 row as primary anchor even if created later");
+    assert.equal(mrWaits[0].expiresAt, now + 7_200_000);
+    assert.equal(mrWaits[0].maxProgressWakeups, 8, "must preserve legacy progress row max_triggers");
+    const mrTriggers = upgraded.asyncWakeups.listTriggersForWait(mrWaits[0].id);
+    assert.equal(mrTriggers.length, 2);
+    const pollTrig = mrTriggers.find((tr) => tr.legacyWatchId === "aw_mr780_poll");
+    const feishuTrig = mrTriggers.find((tr) => tr.legacyWatchId === "aw_mr780_feishu");
+    assert.equal(pollTrig?.role, "primary");
+    assert.equal(pollTrig?.checkCount, 6);
+    assert.equal(feishuTrig?.role, "progress");
+    assert.equal(feishuTrig?.maxTriggers, 8);
+    assert.ok(feishuTrig?.branchHint?.includes("收到进展回复"));
+
+    const hookTrig = upgraded.asyncWakeups.findActiveTriggerBySignalToken("tok_live_secret_123");
+    assert.ok(hookTrig);
+    assert.equal(hookTrig.legacyWatchId, "aw_ci_hook");
+
+    const oldWait = upgraded.asyncWakeups.getWait("aw_old_done");
+    assert.equal(oldWait?.status, "triggered");
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("migration v38 normalizes legacy planning/triaged matters to running and retires plan document approval statuses", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v38-");
+  const now = Date.now();
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v37空间", activate: true }, now);
+  const partner = before.workspace.upsertAgent({ orgId: org.id, name: "幕僚长" }, now);
+  const channelId = before.workspace.listChannels(false, org.id)[0]?.id ?? "channel:general";
+
+  const mPlan = before.createBackgroundTask({
+    requestId: "req:legacy-planning",
+    orgId: org.id,
+    title: "旧规划中任务",
+    text: "测试旧 planning 任务",
+    channelId,
+    assigneeAgentId: partner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const mTriaged = before.createBackgroundTask({
+    requestId: "req:legacy-triaged",
+    orgId: org.id,
+    title: "旧已立项任务",
+    text: "测试旧 triaged 任务",
+    channelId,
+    assigneeAgentId: partner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  });
+  const docProposed = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan",
+    title: "旧待审计划",
+    kind: "plan",
+    content: "# Legacy Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docApproved = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-approved.md",
+    title: "旧已批计划",
+    kind: "plan",
+    content: "# Legacy Approved Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docChanges = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-changes.md",
+    title: "旧待改计划",
+    kind: "plan",
+    content: "# Legacy Changes Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docArchived = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "old.md",
+    title: "旧归档文档",
+    kind: "doc",
+    status: "archived",
+    content: "# Archived",
+    authorType: "user",
+  }, now);
+
+  before.db.prepare("UPDATE background_tasks SET matter_phase = 'planning' WHERE id = ?").run(mPlan.id);
+  before.db.prepare("UPDATE background_tasks SET matter_phase = 'triaged' WHERE id = ?").run(mTriaged.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'proposed' WHERE id = ?").run(docProposed.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'approved' WHERE id = ?").run(docApproved.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'changes_requested' WHERE id = ?").run(docChanges.id);
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 37;
+    UPDATE schema_meta SET value = '37' WHERE key = 'schema_version';
+    PRAGMA user_version = 37;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 38).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.equal(upgraded.background.findTask(mPlan.id)?.matterPhase, "running");
+    assert.equal(upgraded.background.findTask(mTriaged.id)?.matterPhase, "running");
+    const migratedDoc = upgraded.workspace.getDocument(docProposed.id);
+    assert.equal(migratedDoc.status, "draft");
+    assert.equal(migratedDoc.content, "# Legacy Plan");
+    assert.equal(upgraded.workspace.getDocument(docApproved.id).status, "draft");
+    assert.equal(upgraded.workspace.getDocument(docChanges.id).status, "draft");
+    assert.equal(upgraded.workspace.getDocument(docArchived.id).status, "archived");
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v39 upgrade adds triggers_json to signal_flow_rules, creates signal_trigger_states, and backfills primary cursor/state", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v39-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const now = 1_700_000_100_000;
+
+  const flow = before.signalFlows.upsertFlow({
+    title: "老版本单源连线流",
+    source: { kind: "micro_tool", toolId: "tool:poll-issues", pollIntervalSec: 120 },
+    target: { kind: "create_matter", promptTemplate: "处理问题" },
+  }, now);
+  before.signalFlows.recordPollState(flow.id, {
+    polledAt: now + 10_000,
+    cursor: "cursor-v38-42",
+    seeded: true,
+    incrementTrigger: 3,
+    lastTriggeredAt: now + 9_000,
+    lastEventTitle: "Issue #42",
+  });
+
+  // Roll DB schema back to v38 (drop triggers_json column and signal_trigger_states table)
+  before.db.exec(`
+    DROP TABLE IF EXISTS signal_trigger_states;
+    ALTER TABLE signal_flow_rules DROP COLUMN triggers_json;
+    DELETE FROM schema_migrations WHERE version > 38;
+    UPDATE schema_meta SET value = '38' WHERE key = 'schema_version';
+    PRAGMA user_version = 38;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 39).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const restored = upgraded.signalFlows.getFlow(flow.id);
+    assert.ok(restored);
+    assert.equal(restored.title, "老版本单源连线流");
+    assert.equal(restored.cursor, "cursor-v38-42");
+    assert.equal(restored.seeded, true);
+    assert.equal(restored.triggerCount, 3);
+    assert.equal(restored.triggers, undefined, "legacy single-source rule keeps triggers omitted");
+
+    const backfilledState = upgraded.signalFlows.getTriggerState(flow.id, "primary");
+    assert.ok(backfilledState);
+    assert.equal(backfilledState.cursor, "cursor-v38-42");
+    assert.equal(backfilledState.seeded, true);
+    assert.equal(backfilledState.triggerCount, 3);
+
+    // Adding a fallback trigger after upgrade preserves primary cursor & attaches triggers[]
+    const multi = upgraded.signalFlows.upsertFlow({
+      ...restored,
+      triggers: [
+        { id: "primary", role: "primary", source: restored.source },
+        { id: "fallback_hook", role: "fallback", source: { kind: "webhook", pathSlug: "issues-live" } },
+      ],
+    }, now + 20_000);
+    assert.equal(multi.triggers?.length, 2);
+    assert.equal(multi.cursor, "cursor-v38-42");
+    assert.equal(upgraded.signalFlows.getTriggerState(flow.id, "primary")?.cursor, "cursor-v38-42");
+    assert.equal(upgraded.signalFlows.findWebhookFlow("issues-live")?.id, flow.id);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

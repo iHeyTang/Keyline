@@ -7,7 +7,7 @@ import { ensureLegacyColumnsForExistingTables } from "./migrations/index.ts";
 import { formatWorkbenchReference } from "./workbench-reference.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
-import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
+import { buildSkillMarkdown, discoverLocalFilesystemSkills, resolveEffectiveAgentSkills } from "./skills.ts";
 import { AgentStore } from "./store.ts";
 import {
   cleanupLegacyManagedWorkspaceSkills,
@@ -81,7 +81,7 @@ test("first agent in a new workspace gets default capability preset and enforces
   assert.equal(promoted.mcpPolicy.partnerAdmin, true);
 });
 
-test("shared external MCP catalog supports CRUD, per-agent binding via serverIds, and cleanup on delete", (t) => {
+test("shared external MCP catalog supports CRUD, global enablement for the single partner, and cleanup on delete", (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
@@ -116,21 +116,40 @@ test("shared external MCP catalog supports CRUD, per-agent binding via serverIds
   const a2 = store.workspace.upsertAgent({
     orgId: org2.id,
     name: "伙伴乙",
-    mcpPolicy: { serverIds: ["playwright"] },
+    mcpPolicy: {},
   });
 
+  // In single-partner mode, all globally enabled MCP servers resolve automatically without per-agent binding
   const resolved1 = store.workspace.resolveAgentMcpServers(a1);
   assert.deepEqual(resolved1.map((s) => s.id), ["playwright", "render-http"]);
   assert.equal(resolved1[1].transport, "http");
   assert.equal(resolved1[1].headers?.Authorization, "Bearer tok-xyz");
 
   const resolved2 = store.workspace.resolveAgentMcpServers(a2);
-  assert.deepEqual(resolved2.map((s) => s.id), ["playwright"]);
+  assert.deepEqual(resolved2.map((s) => s.id), ["playwright", "render-http"]);
 
-  // Deleting a shared MCP server cleans dangling serverIds across all agents
+  // Disabling a server globally immediately removes it from resolved servers
+  store.workspace.upsertMcpServer({ ...render, enabled: false });
+  assert.deepEqual(store.workspace.resolveAgentMcpServers(a2).map((s) => s.id), ["playwright"]);
+  store.workspace.upsertMcpServer({ ...render, enabled: true });
+
+  // Deleting a shared MCP server cleans dangling legacy serverIds across all agents
   assert.deepEqual(store.workspace.deleteMcpServer("playwright"), { deleted: true });
   assert.deepEqual(store.workspace.getAgent(a1.id).mcpPolicy.serverIds ?? [], ["render-http"]);
-  assert.deepEqual(store.workspace.getAgent(a2.id).mcpPolicy.serverIds ?? [], []);
+  assert.deepEqual(store.workspace.resolveAgentMcpServers(a2).map((s) => s.id), ["render-http"]);
+});
+
+test("resolveEffectiveAgentSkills activates all globally enabled skills for the single partner without per-partner binding", () => {
+  const skills = [
+    { id: "keyline-partner-admin", name: "Admin", description: "", instructions: "", source: "builtin", enabled: true, fileCount: 1, files: [] },
+    { id: "custom-enabled", name: "Enabled Custom", description: "", instructions: "", source: "custom", enabled: true, fileCount: 1, files: [] },
+    { id: "custom-disabled", name: "Disabled Custom", description: "", instructions: "", source: "custom", enabled: false, fileCount: 1, files: [] },
+  ];
+  const active = resolveEffectiveAgentSkills(skills, { skillIds: [], mcpPolicy: { partnerAdmin: true } });
+  assert.deepEqual(active.map((s) => s.id), ["keyline-partner-admin", "custom-enabled"]);
+
+  const nonAdmin = resolveEffectiveAgentSkills(skills, { skillIds: [], mcpPolicy: { partnerAdmin: false } });
+  assert.deepEqual(nonAdmin.map((s) => s.id), ["custom-enabled"]);
 });
 
 test("legacy mcp_servers table without env_json / headers_json migrates cleanly", (t) => {

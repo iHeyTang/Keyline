@@ -554,9 +554,14 @@ export class LocalMcpBridge {
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse) {
-    if (req.method !== "POST" || (req.url && req.url !== "/mcp")) {
+    if (req.url && req.url !== "/mcp") {
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Not found" }));
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { "content-type": "application/json", allow: "POST" });
+      res.end(JSON.stringify({ error: "Method not allowed" }));
       return;
     }
     const auth = req.headers.authorization ?? "";
@@ -942,7 +947,7 @@ export class LocalMcpBridge {
         return {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "keyline-local-mcp", version: "0.5.0" },
+          serverInfo: { name: "keyline-local-mcp", version: "0.5.1" },
         };
       case "ping":
         return {};

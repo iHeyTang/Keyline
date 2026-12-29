@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { SignalFlowRuleInput, SignalPluginBinding, SignalTargetConfig } from "../protocol.ts";
 import type { SignalFlowStore } from "../signal-flow-store.ts";
 import { isRecord, requireCapability as check } from "./capability-manifest.ts";
@@ -51,10 +52,19 @@ function validateTemplate(value: unknown, depth = 0): void {
 
 /** Revalidated before each dispatch so a restored or old record cannot bypass today's policy. */
 export function validatePluginFlow(flow: SignalFlowRuleInput) {
-  const { source, target } = flow;
+  const { source, target, triggers } = flow;
   check(isPluginTarget(target) && isRecord(target.plugin) && target.stageForReview === true &&
     flow.effectPolicy?.defaultWriteMode !== "auto" && !flow.effectPolicy?.autoApproveActions?.length,
     "插件写入必须交给本体审批。");
+  if (triggers !== undefined) {
+    check(
+      Array.isArray(triggers)
+      && triggers.length === 1
+      && (triggers[0]?.role === undefined || triggers[0]?.role === "primary")
+      && isDeepStrictEqual(triggers[0]?.source, source),
+      "插件动作仅支持单一受信任业务事件源，禁止配置多触发源。",
+    );
+  }
   const binding = staticBinding(target.plugin);
   check(source?.kind === "connector_event" && fixed(source.platform) && source.endpointId === binding.endpointId &&
     Array.isArray(source.sourceKinds) && source.sourceKinds.length === 1 && source.sourceKinds[0] === "feed" &&

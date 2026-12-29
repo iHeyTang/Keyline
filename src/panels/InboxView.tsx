@@ -114,12 +114,11 @@ function formatClockStamp(timestamp: number): string {
 function summarizePendingKinds(items: InboxItem[]): string {
   let decisions = 0;
   let stagedActions = 0;
-  let plans = 0;
   let deliveries = 0;
   for (const item of items) {
+    if (item.kind === "plan_review") continue;
     if (item.kind === "decision") decisions += 1;
     else if (item.kind === "staged_action") stagedActions += 1;
-    else if (item.kind === "plan_review") plans += 1;
     else deliveries += 1;
   }
   const parts: string[] = [];
@@ -128,9 +127,6 @@ function summarizePendingKinds(items: InboxItem[]): string {
   }
   if (stagedActions > 0) {
     parts.push(tr("{count} 项待执行动作", stagedActions === 1 ? "1 staged action" : "{count} staged actions", { count: stagedActions }));
-  }
-  if (plans > 0) {
-    parts.push(tr("{count} 份待审方案", plans === 1 ? "1 plan review" : "{count} plan reviews", { count: plans }));
   }
   if (deliveries > 0) {
     parts.push(tr("{count} 项待验收", "{count} pending review", { count: deliveries }));
@@ -229,9 +225,14 @@ export function InboxView({
     [agentsById, channelsById, externalChannelLinksById, mattersById, locale],
   );
 
+  const visiblePendingItems = useMemo(
+    () => pendingItems.filter((i) => i.kind !== "plan_review"),
+    [pendingItems],
+  );
+
   useEffect(() => {
     if (filter !== "history") {
-      setAllItems(pendingItems);
+      setAllItems(visiblePendingItems);
       return;
     }
     let active = true;
@@ -243,14 +244,15 @@ export function InboxView({
         if (active && Array.isArray(list)) setAllItems(list);
       })
       .catch(() => {
-        if (active) setAllItems(pendingItems);
+        if (active) setAllItems(visiblePendingItems);
       });
     return () => { active = false; };
-  }, [filter, pendingItems]);
+  }, [filter, visiblePendingItems]);
 
   const tabItems = useMemo(() => {
-    if (filter === "history") return allItems.filter((i) => i.status === "resolved");
-    return allItems.filter((i) => i.status === "pending");
+    const visible = allItems.filter((i) => i.kind !== "plan_review");
+    if (filter === "history") return visible.filter((i) => i.status === "resolved");
+    return visible.filter((i) => i.status === "pending");
   }, [allItems, filter]);
 
   const filteredItems = useMemo(() => {
@@ -410,7 +412,7 @@ export function InboxView({
     onOpenChannel(source.target);
   };
 
-  const pendingBreakdown = useMemo(() => summarizePendingKinds(pendingItems), [pendingItems, locale]);
+  const pendingBreakdown = useMemo(() => summarizePendingKinds(visiblePendingItems), [visiblePendingItems, locale]);
 
   return (
     <div className="pp-view-shell">
@@ -472,7 +474,7 @@ export function InboxView({
             <div className="pp-inbox-rail-controls">
               <div className="pp-inbox-segment" role="tablist" aria-label={t("筛选收件箱分类", "Filter inbox category")}>
                 {([
-                  ["pending", t("待处理", "Pending"), pendingItems.length],
+                  ["pending", t("待处理", "Pending"), visiblePendingItems.length],
                   ["history", t("已处理", "Handled"), 0],
                 ] as const).map(([key, label, count]) => (
                   <button
@@ -742,7 +744,7 @@ export function InboxView({
                   {searchQuery.trim()
                     ? t("换个关键词试试，或清空搜索条件。", "Try a different keyword or clear the search filter.")
                     : filter === "history"
-                      ? t("已拍板、已审阅或已验收的事项会归档在这里。", "Decided, reviewed, and accepted Matters are archived here.")
+                      ? t("已拍板或已验收的事项会归档在这里。", "Decided and accepted Matters are archived here.")
                       : t("伙伴完成交付或需要你确认时，会自动出现在这里。", "When Partners finish deliverables or need your confirmation, they will appear here automatically.")}
                 </p>
               </div>

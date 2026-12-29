@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   ReasoningEffortLevel,
@@ -9,18 +10,23 @@ import {
   clampReasoningEffortForModel,
   formatReasoningEffortLabel,
   providerSupportsReasoningEffort,
+  readProviderReasoningEffort,
   resolveModelReasoningEffortSpec,
 } from "../../packages/agent/reasoning-effort.ts";
 import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { useI18n } from "../shared/i18n";
 import {
+  buildRuntimeHoverSummary,
   formatCompactModelLabel,
+  resolveProviderDefaultModel,
   resolveRuntimeInheritance,
+  resolveRuntimeTriggerLabel,
   type RuntimeSelectionValue,
 } from "../shared/runtime-inheritance";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { useRuntimeModelCatalog } from "./RuntimeModelSelect";
+import "./composer-runtime-tooltip.css";
 import {
   groupRuntimeProvidersByEngine,
   isExternalRuntimeProvider,
@@ -121,6 +127,19 @@ function compactEngineName(provider?: RuntimeProviderRecord): string {
   return findRuntimeCatalogEntry(provider)?.shortName ?? providerDisplayLabel(provider);
 }
 
+function ensureSelectedVisible(container: HTMLElement | null) {
+  if (!container) return;
+  const selected = container.querySelector<HTMLElement>('[data-selected="true"]');
+  if (!selected) return;
+  const top = selected.offsetTop;
+  const bottom = top + selected.offsetHeight;
+  if (top < container.scrollTop) {
+    container.scrollTop = Math.max(0, top - 4);
+  } else if (bottom > container.scrollTop + container.clientHeight) {
+    container.scrollTop = bottom - container.clientHeight + 4;
+  }
+}
+
 export function ComposerRuntimePicker({
   providers,
   value,
@@ -138,9 +157,12 @@ export function ComposerRuntimePicker({
   const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const resolvedScopeLabel = scopeLabel ?? tr("当前任务", "this task");
   const [open, setOpen] = useState(false);
+  const [catalogRequested, setCatalogRequested] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [recentSelections, setRecentSelections] = useState<RecentRuntimeSelection[]>(() => loadRecentRuntimeSelections());
   const rootRef = useRef<HTMLDivElement>(null);
+  const engineListRef = useRef<HTMLDivElement>(null);
+  const modelListRef = useRef<HTMLDivElement>(null);
   const searchIme = useImeCompositionGuard();
 
   const externalProviders = useMemo(
@@ -170,7 +192,13 @@ export function ComposerRuntimePicker({
     ?? visibleGroups[0]?.primary
     ?? externalProviders[0];
 
-  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(open ? activeProvider : undefined);
+  const { catalog, loading, fetchCatalog } = useRuntimeModelCatalog(
+    (open || catalogRequested) ? activeProvider : undefined,
+  );
+
+  useEffect(() => {
+    if (open) setCatalogRequested(true);
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -191,11 +219,24 @@ export function ComposerRuntimePicker({
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
+    const frameId = window.requestAnimationFrame(() => {
+      ensureSelectedVisible(engineListRef.current);
+      ensureSelectedVisible(modelListRef.current);
+    });
     return () => {
+      window.cancelAnimationFrame(frameId);
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frameId = window.requestAnimationFrame(() => {
+      ensureSelectedVisible(modelListRef.current);
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [open, activeProvider?.id, catalog?.providerId]);
 
   const providerById = useMemo(
     () => new Map(externalProviders.map((p) => [p.id, p])),
@@ -239,6 +280,7 @@ export function ComposerRuntimePicker({
     ? (clampReasoningEffortForModel(resolved.effectiveReasoningEffort, activeEffortSpec.supported) ?? "")
     : "";
 
+  const builtin = isKeylineRuntime(activeProvider);
   const engineLabel = compactEngineName(activeProvider) || tr("选择引擎", "Select engine");
   const modelMatch = models.find((m) => m.id === resolved.effectiveModel);
   const compactModel = resolved.effectiveModel
@@ -247,25 +289,76 @@ export function ComposerRuntimePicker({
   const effortShort = effectiveEffort
     ? formatReasoningEffortLabel(effectiveEffort, shortLocale)
     : "";
+  const providerDefaultEffort = supportsEffort
+    ? clampReasoningEffortForModel(
+        readProviderReasoningEffort(activeProvider) ?? activeEffortSpec.defaultEffort,
+        activeEffortSpec.supported,
+      )
+    : undefined;
+  const providerDefaultEffortShort = providerDefaultEffort
+    ? formatReasoningEffortLabel(providerDefaultEffort, shortLocale)
+    : "";
 
-  const triggerParts = [engineLabel, compactModel, effortShort].filter(Boolean);
-  const triggerText = triggerParts.join(" · ");
+  const triggerText = resolveRuntimeTriggerLabel({
+    variant,
+    engineLabel,
+    compactModel,
+    effortLabel: effortShort,
+  });
 
   const inheritedLabel = resolved.inheritedSource === "space" && resolved.spaceName
     ? tr("跟随空间「{name}」", "Space: {name}", { name: resolved.spaceName })
     : tr("跟随全局默认", "Global default");
 
-  const tooltipTitle = resolved.isOverridden
-    ? tr(
-        "当前大脑：{current}（{scopeLabel}已指定 · 默认{inherited}）",
-        "Active brain: {current} (custom for {scopeLabel} · default: {inherited})",
-        { current: triggerText, scopeLabel: resolvedScopeLabel, inherited: inheritedLabel },
-      )
-    : tr(
-        "当前大脑：{current}（{inherited}）· 点击随时切换引擎与基模",
-        "Active brain: {current} ({inherited}) · Click to switch runtime & model",
-        { current: triggerText, inherited: inheritedLabel },
-      );
+  const defaultModelHint = activeChoice.defaultHint || resolveProviderDefaultModel(activeProvider);
+  const hoverSummary = buildRuntimeHoverSummary({
+    engineLabel,
+    effectiveModel: resolved.effectiveModel,
+    modelDisplayName: modelMatch?.displayName,
+    defaultModelHint,
+    hideModelId: builtin,
+    effectiveEffortLabel: effortShort,
+    defaultEffortLabel: providerDefaultEffortShort,
+    supportsEffort,
+    isOverridden: resolved.isOverridden,
+    scopeLabel: resolvedScopeLabel,
+    inheritedLabel,
+    locale: shortLocale,
+  });
+
+  const tooltipContent = (
+    <span className="pp-runtime-tooltip-card">
+      <span className="pp-runtime-tooltip-head">
+        <span className="pp-runtime-tooltip-engine">
+          {activeProvider && (
+            <span className="pp-runtime-tooltip-engine-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={activeProvider} size={12} />
+            </span>
+          )}
+          <span>{hoverSummary.engineLabel}</span>
+        </span>
+        <span
+          className="pp-runtime-tooltip-source"
+          data-overridden={hoverSummary.isOverridden || undefined}
+        >
+          {hoverSummary.sourceLabel}
+        </span>
+      </span>
+      <span className="pp-runtime-tooltip-rows">
+        {hoverSummary.rows.map((row) => (
+          <span key={row.id} className="pp-runtime-tooltip-row">
+            <span className="pp-runtime-tooltip-key">{row.label}</span>
+            <span className="pp-runtime-tooltip-val" data-mono={row.mono || undefined}>
+              <span>{row.value}</span>
+              {row.secondary && (
+                <span className="pp-runtime-tooltip-sub">{row.secondary}</span>
+              )}
+            </span>
+          </span>
+        ))}
+      </span>
+    </span>
+  );
 
   const emitRuntimeChange = (next: {
     providerId: string;
@@ -345,47 +438,61 @@ export function ComposerRuntimePicker({
     setOpen(false);
   };
 
-  const builtin = isKeylineRuntime(activeProvider);
   const exactModelMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
 
   return (
-    <div className="pp-runtime-picker" data-variant={variant} ref={rootRef}>
-      <button
-        type="button"
-        className="pp-runtime-trigger"
-        data-open={open || undefined}
-        data-overridden={resolved.isOverridden || undefined}
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={tooltipTitle}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        {activeProvider && (
-          <span className="pp-runtime-trigger-icon" aria-hidden="true">
-            <RuntimeEngineIcon provider={activeProvider} size={13} />
-          </span>
+    <div
+      className="pp-runtime-picker"
+      data-variant={variant}
+      data-open={open || undefined}
+      onPointerEnter={() => setCatalogRequested(true)}
+      ref={rootRef}
+    >
+      <Tooltip
+        className="pp-runtime-tooltip-anchor"
+        placement="up"
+        delay={180}
+        content={tooltipContent}
+        renderAnchor={(tooltipProps) => (
+          <button
+            {...tooltipProps}
+            type="button"
+            className="pp-runtime-trigger"
+            data-open={open || undefined}
+            data-overridden={resolved.isOverridden || undefined}
+            disabled={disabled}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onFocus={() => setCatalogRequested(true)}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setOpen((prev) => !prev)}
+          >
+            {activeProvider && (
+              <span className="pp-runtime-trigger-icon" aria-hidden="true">
+                <RuntimeEngineIcon provider={activeProvider} size={13} />
+              </span>
+            )}
+            <span className="pp-runtime-trigger-label">{triggerText}</span>
+            {resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
+            <svg
+              className="pp-safety-trigger-chevron"
+              width="11"
+              height="11"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
+            </svg>
+          </button>
         )}
-        <span className="pp-runtime-trigger-label">{triggerText}</span>
-        {resolved.isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
-        <svg
-          className="pp-safety-trigger-chevron"
-          width="11"
-          height="11"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
-        </svg>
-      </button>
+      />
 
       {open && (
         <div
@@ -442,188 +549,230 @@ export function ComposerRuntimePicker({
             </div>
           )}
 
-          <div className="pp-runtime-popover-section">
-            <div className="pp-runtime-section-label">{tr("引擎", "Engine")}</div>
-            <div className="pp-runtime-engine-grid" role="listbox" aria-label={tr("选择执行引擎", "Choose runtime engine")}>
-              {visibleGroups.map((group) => {
-                const prov = group.primary;
-                const isSelected = Boolean(
-                  activeProvider
-                  && (group.slots.some((s) => s.id === activeProvider.id)
-                    || runtimeEngineKey(prov) === runtimeEngineKey(activeProvider)),
-                );
-                const ready = group.slots.some(isRuntimeProviderReady);
-                return (
-                  <button
-                    key={group.key}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    className="pp-runtime-engine-pill"
-                    data-selected={isSelected || undefined}
-                    data-unavailable={!ready || undefined}
-                    onClick={() => handleSelectEngine(prov)}
-                  >
-                    <RuntimeEngineIcon provider={prov} size={13} monochrome={!isSelected} />
-                    <span className="pp-runtime-engine-pill-name">{compactEngineName(prov)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {activeProvider && (
-            <div className="pp-runtime-popover-section">
-              <div className="pp-runtime-section-head">
-                <span className="pp-runtime-section-label">{tr("模型", "Model")}</span>
-                <button
-                  type="button"
-                  className="pp-runtime-refresh-link"
-                  disabled={loading}
-                  onClick={() => fetchCatalog(true)}
-                >
-                  {loading ? tr("读取中…", "Loading…") : tr("刷新", "Refresh")}
-                </button>
+          <div className="pp-runtime-popover-body" data-single-pane={!activeProvider || undefined}>
+            <div className="pp-runtime-engine-pane">
+              <div className="pp-runtime-section-head pp-runtime-pane-head">
+                <span className="pp-runtime-section-label">{tr("引擎", "Engine")}</span>
               </div>
-              {(models.length >= 6 || !builtin) && (
-                <input
-                  type="text"
-                  className="pp-runtime-model-search"
-                  value={modelQuery}
-                  placeholder={builtin
-                    ? tr("筛选模型…", "Filter models…")
-                    : tr("筛选或输入模型 ID…", "Filter or enter model ID…")}
-                  aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
-                  onChange={(e) => setModelQuery(e.target.value)}
-                  onCompositionStart={searchIme.onCompositionStart}
-                  onCompositionEnd={searchIme.onCompositionEnd}
-                  onBlur={searchIme.onBlur}
-                  onKeyDown={(e) => {
-                    if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
-                    if (e.key !== "Enter") return;
-                    e.preventDefault();
-                    const picked = runtimeModelFromSearch(activeProvider, filteredModels, trimmedQuery);
-                    if (picked) {
-                      handleSelectModel(picked);
-                      setModelQuery("");
-                    }
-                  }}
-                />
-              )}
-              <div className="pp-runtime-model-list" role="listbox" aria-label={tr("选择模型", "Choose model")}>
-                {!trimmedQuery && !activeChoice.defaultUnavailable && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={!activeChoice.id}
-                    className="pp-runtime-model-option"
-                    data-selected={!activeChoice.id || undefined}
-                    onClick={() => handleSelectModel("")}
-                  >
-                    <span className="pp-runtime-model-option-copy">
-                      <span className="pp-runtime-model-option-name">{tr("沿用引擎默认", "Engine default")}</span>
-                      {activeChoice.defaultHint && (
-                        <span className="pp-runtime-model-option-id pp-mono">{activeChoice.defaultHint}</span>
-                      )}
-                    </span>
-                    {!activeChoice.id && <span className="pp-runtime-option-check" aria-hidden="true">✓</span>}
-                  </button>
-                )}
-
-                {!builtin && activeChoice.id && !models.some((m) => m.id === activeChoice.id) && !trimmedQuery && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected
-                    className="pp-runtime-model-option"
-                    data-selected="true"
-                    onClick={() => handleSelectModel(activeChoice.id)}
-                  >
-                    <span className="pp-runtime-model-option-copy">
-                      <span className="pp-runtime-model-option-name pp-mono">{activeChoice.id}</span>
-                      <span className="pp-runtime-model-option-id">{tr("自定义", "Custom")}</span>
-                    </span>
-                    <span className="pp-runtime-option-check" aria-hidden="true">✓</span>
-                  </button>
-                )}
-
-                {filteredModels.map((model) => {
-                  const isSelected = activeChoice.id === model.id;
-                  const showId = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
+              <div
+                ref={engineListRef}
+                className="pp-runtime-engine-list"
+                role="listbox"
+                aria-label={tr("选择执行引擎", "Choose runtime engine")}
+              >
+                {visibleGroups.map((group) => {
+                  const prov = group.primary;
+                  const engineName = compactEngineName(prov);
+                  const isSelected = Boolean(
+                    activeProvider
+                    && (group.slots.some((s) => s.id === activeProvider.id)
+                      || runtimeEngineKey(prov) === runtimeEngineKey(activeProvider)),
+                  );
+                  const ready = group.slots.some(isRuntimeProviderReady);
                   return (
                     <button
-                      key={model.id}
+                      key={group.key}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
-                      className="pp-runtime-model-option"
+                      className="pp-runtime-engine-item"
                       data-selected={isSelected || undefined}
-                      onClick={() => handleSelectModel(model.id)}
+                      data-unavailable={!ready || undefined}
+                      title={engineName}
+                      onClick={() => handleSelectEngine(prov)}
                     >
-                      <span className="pp-runtime-model-option-copy">
-                        <span className="pp-runtime-model-option-name">{model.displayName}</span>
-                        {showId && <span className="pp-runtime-model-option-id pp-mono">{model.id}</span>}
+                      <span className="pp-runtime-engine-item-icon" aria-hidden="true">
+                        <RuntimeEngineIcon provider={prov} size={14} monochrome={!isSelected} />
                       </span>
-                      {isSelected && <span className="pp-runtime-option-check" aria-hidden="true">✓</span>}
+                      <span className="pp-runtime-engine-item-name">{engineName}</span>
+                      {isSelected && (
+                        <svg
+                          className="pp-runtime-engine-item-chevron"
+                          width="11"
+                          height="11"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="m4.5 2.75 3.25 3.25-3.25 3.25" />
+                        </svg>
+                      )}
                     </button>
                   );
                 })}
+              </div>
+            </div>
 
-                {!builtin && trimmedQuery && !exactModelMatch && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    className="pp-runtime-model-option"
-                    onClick={() => {
-                      handleSelectModel(trimmedQuery);
-                      setModelQuery("");
-                    }}
+            {activeProvider && (
+              <div className="pp-runtime-model-pane">
+                <div className="pp-runtime-model-section">
+                  <div className="pp-runtime-section-head pp-runtime-pane-head">
+                    <span className="pp-runtime-section-label">{tr("模型", "Model")}</span>
+                    <button
+                      type="button"
+                      className="pp-runtime-refresh-link"
+                      disabled={loading}
+                      onClick={() => fetchCatalog(true)}
+                    >
+                      {loading ? tr("读取中…", "Loading…") : tr("刷新", "Refresh")}
+                    </button>
+                  </div>
+                  {(models.length >= 6 || !builtin) && (
+                    <input
+                      type="text"
+                      className="pp-runtime-model-search"
+                      value={modelQuery}
+                      placeholder={builtin
+                        ? tr("筛选模型…", "Filter models…")
+                        : tr("筛选或输入模型 ID…", "Filter or enter model ID…")}
+                      aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
+                      onChange={(e) => setModelQuery(e.target.value)}
+                      onCompositionStart={searchIme.onCompositionStart}
+                      onCompositionEnd={searchIme.onCompositionEnd}
+                      onBlur={searchIme.onBlur}
+                      onKeyDown={(e) => {
+                        if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
+                        if (e.key !== "Enter") return;
+                        e.preventDefault();
+                        const picked = runtimeModelFromSearch(activeProvider, filteredModels, trimmedQuery);
+                        if (picked) {
+                          handleSelectModel(picked);
+                          setModelQuery("");
+                        }
+                      }}
+                    />
+                  )}
+                  <div
+                    ref={modelListRef}
+                    className="pp-runtime-model-list"
+                    role="listbox"
+                    aria-label={tr("选择模型", "Choose model")}
                   >
-                    <span className="pp-runtime-model-option-copy">
-                      <span className="pp-runtime-model-option-name">
-                        {tr("使用自定义模型「{id}」", "Use custom model \"{id}\"", { id: trimmedQuery })}
-                      </span>
-                    </span>
-                  </button>
+                    {!trimmedQuery && !activeChoice.defaultUnavailable && (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={!activeChoice.id}
+                        className="pp-runtime-model-option"
+                        data-selected={!activeChoice.id || undefined}
+                        onClick={() => handleSelectModel("")}
+                      >
+                        <span className="pp-runtime-model-option-copy">
+                          <span className="pp-runtime-model-option-name">{tr("沿用引擎默认", "Engine default")}</span>
+                          {activeChoice.defaultHint && (
+                            <span className="pp-runtime-model-option-id pp-mono">{activeChoice.defaultHint}</span>
+                          )}
+                        </span>
+                        {!activeChoice.id && <span className="pp-runtime-option-check" aria-hidden="true">✓</span>}
+                      </button>
+                    )}
+
+                    {!builtin && activeChoice.id && !models.some((m) => m.id === activeChoice.id) && !trimmedQuery && (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected
+                        className="pp-runtime-model-option"
+                        data-selected="true"
+                        onClick={() => handleSelectModel(activeChoice.id)}
+                      >
+                        <span className="pp-runtime-model-option-copy">
+                          <span className="pp-runtime-model-option-name pp-mono">{activeChoice.id}</span>
+                          <span className="pp-runtime-model-option-id">{tr("自定义", "Custom")}</span>
+                        </span>
+                        <span className="pp-runtime-option-check" aria-hidden="true">✓</span>
+                      </button>
+                    )}
+
+                    {filteredModels.map((model) => {
+                      const isSelected = activeChoice.id === model.id;
+                      const showId = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          className="pp-runtime-model-option"
+                          data-selected={isSelected || undefined}
+                          onClick={() => handleSelectModel(model.id)}
+                        >
+                          <span className="pp-runtime-model-option-copy">
+                            <span className="pp-runtime-model-option-name">{model.displayName}</span>
+                            {showId && <span className="pp-runtime-model-option-id pp-mono">{model.id}</span>}
+                          </span>
+                          {isSelected && <span className="pp-runtime-option-check" aria-hidden="true">✓</span>}
+                        </button>
+                      );
+                    })}
+
+                    {!builtin && trimmedQuery && !exactModelMatch && (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        className="pp-runtime-model-option"
+                        onClick={() => {
+                          handleSelectModel(trimmedQuery);
+                          setModelQuery("");
+                        }}
+                      >
+                        <span className="pp-runtime-model-option-copy">
+                          <span className="pp-runtime-model-option-name">
+                            {tr("使用自定义模型「{id}」", "Use custom model \"{id}\"", { id: trimmedQuery })}
+                          </span>
+                        </span>
+                      </button>
+                    )}
+
+                    {builtin && trimmedQuery && filteredModels.length === 0 && (
+                      <div className="pp-runtime-model-empty">
+                        {tr("没有匹配的模型", "No matching models")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {supportsEffort && (
+                  <div className="pp-runtime-effort-section">
+                    <div className="pp-runtime-section-label">{tr("思考深度", "Reasoning Effort")}</div>
+                    <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择思考深度", "Choose reasoning effort")}>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!effectiveEffort}
+                        className="pp-runtime-effort-pill"
+                        data-selected={!effectiveEffort || undefined}
+                        onClick={() => handleSelectEffort("")}
+                      >
+                        {tr("默认", "Default")}
+                      </button>
+                      {activeEffortSpec.supported.map((level) => {
+                        const selected = effectiveEffort === level;
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            className="pp-runtime-effort-pill"
+                            data-selected={selected || undefined}
+                            onClick={() => handleSelectEffort(level)}
+                          >
+                            {formatReasoningEffortLabel(level, shortLocale)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-          )}
-
-          {supportsEffort && (
-            <div className="pp-runtime-popover-section">
-              <div className="pp-runtime-section-label">{tr("思考深度", "Reasoning Effort")}</div>
-              <div className="pp-runtime-effort-row" role="radiogroup" aria-label={tr("选择思考深度", "Choose reasoning effort")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!effectiveEffort}
-                  className="pp-runtime-effort-pill"
-                  data-selected={!effectiveEffort || undefined}
-                  onClick={() => handleSelectEffort("")}
-                >
-                  {tr("默认", "Default")}
-                </button>
-                {activeEffortSpec.supported.map((level) => {
-                  const selected = effectiveEffort === level;
-                  return (
-                    <button
-                      key={level}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className="pp-runtime-effort-pill"
-                      data-selected={selected || undefined}
-                      onClick={() => handleSelectEffort(level)}
-                    >
-                      {formatReasoningEffortLabel(level, shortLocale)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <div className="pp-runtime-popover-foot">
             <span

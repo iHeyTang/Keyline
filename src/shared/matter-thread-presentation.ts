@@ -409,7 +409,7 @@ function classifyBossInstruction(
   ) {
     const actionLabel = asTrimmedString(meta?.actionLabel);
     const fallbackLabel = AUTO_QA_REVIEW_LEGACY_RE.test(body)
-      ? tr("已发起审校复核", "Requested independent review")
+      ? tr("已发起成果核查", "Requested review")
       : CONTINUE_AFTER_DEP_LEGACY_RE.test(body)
         ? tr("前置任务完成后已继续推进", "Resumed after prerequisite task completed")
         : tr("已触发下一步推进", "Triggered next step");

@@ -1229,7 +1229,7 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     const focus = typeof rec?.focusPoints === "string" && rec.focusPoints.trim()
       ? rec.focusPoints.trim()
       : (typeof rec?.objective === "string" ? rec.objective.trim() : "");
-    return focus ? `独立复核 · ${truncateText(focus, 48)}` : "独立复核";
+    return focus ? `检查成果 · ${truncateText(focus, 48)}` : "检查成果";
   }
 
   if (lower === "team_handoff" || lower.endsWith("__team_handoff")) {
@@ -1252,7 +1252,10 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
 
   if (lower.startsWith("mcp__")) {
     const parts = name.split("__").filter(Boolean);
-    if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join("__")}`;
+    if (parts.length >= 3) {
+      const serverLabel = /^keyline-[0-9a-f]{8}$/i.test(parts[1]!) ? "keyline" : parts[1]!;
+      return `${serverLabel} · ${parts.slice(2).join("__")}`;
+    }
   }
 
   return name;
@@ -1772,8 +1775,10 @@ export function parseStructuredCliLine(
   }
 
   if (type === "init" || type === "session") {
-    // Gemini CLI stream-json init / DeepSeek Harness (dsh --json) session
-    actions.push({ type: "session", sessionId: topSessionId, model: topModel });
+    // Gemini CLI stream-json init / DeepSeek Harness (dsh --json) / Pi Coding Agent (--mode json) session
+    const sessionId = topSessionId
+      ?? (type === "session" && typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : undefined);
+    actions.push({ type: "session", sessionId, model: topModel });
     return actions;
   }
 
@@ -1875,6 +1880,17 @@ export function parseStructuredCliLine(
     } else if (evt.type === "thinking_delta" && typeof evt.delta === "string" && evt.delta) {
       actions.push({ type: "thinking", text: evt.delta, final: false });
     }
+    return actions;
+  }
+
+  if (type === "turn_end" && asRecord(obj.message)) {
+    const message = asRecord(obj.message)!;
+    const msgModel = typeof message.model === "string" && message.model.trim() ? message.model.trim() : topModel;
+    const usageObj = asRecord(message.usage);
+    const costObj = asRecord(usageObj?.cost);
+    const costUsd = asNumber(costObj?.total);
+    const usage = extractUsageObject(usageObj, msgModel, costUsd);
+    if (usage) actions.push({ type: "usage", usage });
     return actions;
   }
 

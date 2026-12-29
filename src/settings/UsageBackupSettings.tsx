@@ -470,8 +470,8 @@ function WebBackupPreferences(props: BackupPageProps) {
           ? tr("「{name}」已离线", "“{name}” is offline", {name: deviceDisplayName(device) || device.deviceId})
           : tr("请先选择一台在线电脑", "Select an online computer first")}
         description={tr(
-          "备份和同步设置保存在各台电脑上。请打开目标电脑上的 Keyline，或直接在该电脑的「设置 → 备份与恢复」中操作。",
-          "Backups and sync settings belong to each computer. Open Keyline on the target computer or use Settings → Backup & Restore there.",
+          "备份和同步设置保存在各台电脑上。请打开目标电脑上的 Keyline，或直接在该电脑的「设置 → 高级设置 → 数据与浏览器」中操作。",
+          "Backups and sync settings belong to each computer. Open Keyline on the target computer or use Settings → Advanced → Data & Browser there.",
         )}
       />
     </SettingsGroup>

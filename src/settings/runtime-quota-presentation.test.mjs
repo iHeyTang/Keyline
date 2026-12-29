@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildLocalUsageMetrics,
+  formatQuotaWindowTooltip,
   groupQuotaWindows,
   quotaWindowTone,
   shouldShowPlanBadge,
@@ -169,4 +170,33 @@ test("buildLocalUsageMetrics produces structured items and omits empty usage", (
     { key: "monthCost", label: "估算", value: "$1.25" },
     { key: "todayRuns", label: "今日", value: "10 次" },
   ]);
+});
+
+test("formatQuotaWindowTooltip shows exact credit counts when limit/remaining are present and falls back to percent", () => {
+  const withCounts = formatQuotaWindowTooltip(
+    {
+      id: "codebuddy-credits",
+      label: "周期额度",
+      usedPercent: 30,
+      remainingPercent: 70,
+      limit: 2500,
+      used: 750,
+      remaining: 1750,
+      status: "ok",
+    },
+    "01/25 00:00 重置",
+  );
+  assert.equal(withCounts, "周期额度：剩余 1,750 / 2,500（70%）· 已用 750（01/25 00:00 重置）");
+
+  const percentOnly = formatQuotaWindowTooltip(
+    {
+      id: "primary",
+      label: "7 天窗口",
+      usedPercent: 15,
+      remainingPercent: 85,
+      status: "ok",
+    },
+    "周三 08:00 重置",
+  );
+  assert.equal(percentOnly, "7 天窗口：已用 15% · 剩余 85%（周三 08:00 重置）");
 });

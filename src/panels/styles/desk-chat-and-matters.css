@@ -4213,6 +4213,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pp-autowork-engine-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1;
+  color: var(--keyline-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-autowork-engine-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pp-autowork-step-tag {
   flex: none;
   display: inline-flex;
@@ -4247,6 +4273,11 @@
 .pp-autowork-step-tag[data-tone="accent"] {
   color: var(--keyline-accent);
   opacity: 0.88;
+}
+
+.pp-autowork-step-tag[data-tone="ready"] {
+  color: var(--keyline-status-success, #22c55e);
+  opacity: 0.9;
 }
 
 .pp-autowork-step-tag[data-tone="warn"] {

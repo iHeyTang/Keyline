@@ -7,7 +7,9 @@ import {
   inspectCodeBuddy,
   logoutCodeBuddy,
   readLocalCodeBuddyAuthStatus,
+  readLocalCodeBuddySession,
   resolveCodeBuddyAuthFilePath,
+  resolveCodeBuddyBillingEndpoint,
   signInCodeBuddy,
 } from "./codebuddy-control.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
@@ -267,4 +269,80 @@ test("WorkBuddy resolves cross-platform auth paths and reads local credentials r
   assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when logout marker exists");
 
   rmSync(`${authPath}.logged-out`, { force: true });
+});
+
+test("WorkBuddy readLocalCodeBuddySession and billing endpoint allowlist enforce safe hosts and encrypted detection", t => {
+  const { dir } = createTemporaryDirectory(t, "keyline-codebuddy-session-");
+  const env = { HOME: dir };
+  const now = 1_800_000_000_000;
+  const authPath = resolveCodeBuddyAuthFilePath(env);
+
+  assert.deepEqual(readLocalCodeBuddySession(env, { nowMs: now }), { kind: "missing" });
+  assert.deepEqual(readLocalCodeBuddySession({ ...env, CODEBUDDY_API_KEY: "sk-1" }, { nowMs: now }), {
+    kind: "api_key",
+    source: "api_key",
+  });
+  assert.deepEqual(readLocalCodeBuddySession({ ...env, CODEBUDDY_AUTH_TOKEN: "tok-1" }, { nowMs: now }), {
+    kind: "api_key",
+    source: "auth_token",
+  });
+
+  mkdirSync(dirname(authPath), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: {
+      uid: "uid-1",
+      nickname: "余闲",
+      phoneNumber: "135****4779",
+      type: "personal",
+    },
+    auth: {
+      accessToken: "plain-jwt",
+      refreshToken: "plain-refresh",
+      domain: "www.codebuddy.cn",
+      expiresAt: now + 60_000,
+      refreshExpiresAt: now + 300_000,
+    },
+  }));
+  const plain = readLocalCodeBuddySession(env, { nowMs: now });
+  assert.equal(plain.kind, "session");
+  if (plain.kind === "session") {
+    assert.equal(plain.session.uid, "uid-1");
+    assert.equal(plain.session.nickname, "余闲");
+    assert.equal(plain.session.domain, "www.codebuddy.cn");
+    assert.equal(plain.session.accessToken, "plain-jwt");
+    assert.equal(plain.session.tokenEncrypted, false);
+    assert.equal(plain.session.authenticated, true);
+  }
+
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "uid-2", enterpriseId: "ent-99", enterpriseName: "Acme Corp", type: "enterprise" },
+    auth: {
+      accessToken: { $wbEncrypted: 1, scheme: "asym-v1", envelope: "enc-payload" },
+      domain: "www.codebuddy.ai",
+      expiresAt: now + 60_000,
+    },
+  }));
+  const encrypted = readLocalCodeBuddySession(env, { nowMs: now });
+  assert.equal(encrypted.kind, "session");
+  if (encrypted.kind === "session") {
+    assert.equal(encrypted.session.tokenEncrypted, true);
+    assert.equal(encrypted.session.accessToken, undefined);
+    assert.equal(encrypted.session.enterpriseId, "ent-99");
+    assert.equal(encrypted.session.enterpriseName, "Acme Corp");
+    assert.equal(encrypted.session.authenticated, true);
+  }
+
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.cn")?.apiOrigin, "https://www.codebuddy.cn");
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.cn")?.fallbackApiOrigin, "https://copilot.tencent.com");
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.cn")?.usagePageUrl, "https://www.codebuddy.cn/profile/plan");
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.ai")?.apiOrigin, "https://www.codebuddy.ai");
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.ai")?.isOversea, true);
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.ai")?.usagePageUrl, "https://www.codebuddy.ai/profile/plan");
+  assert.equal(resolveCodeBuddyBillingEndpoint(undefined)?.apiOrigin, "https://copilot.tencent.com");
+  // Non-official / self-hosted / malformed / prototype-key domains must be rejected to prevent token exfiltration
+  assert.equal(resolveCodeBuddyBillingEndpoint("ai.private.internal"), null);
+  assert.equal(resolveCodeBuddyBillingEndpoint("www.codebuddy.cn.evil.com"), null);
+  assert.equal(resolveCodeBuddyBillingEndpoint("https://www.codebuddy.cn:8443/evil"), null);
+  assert.equal(resolveCodeBuddyBillingEndpoint("constructor"), null);
+  assert.equal(resolveCodeBuddyBillingEndpoint("toString"), null);
 });

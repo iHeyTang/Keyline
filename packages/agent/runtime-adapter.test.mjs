@@ -815,7 +815,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   });
   assert.deepEqual(doubaoResume, ["--resume", SAMPLE_VARS.sessionId, "-p", SAMPLE_VARS.prompt]);
 
-  // Droid, Qoder, Pi, Aider presets
+  // Droid, Pi, Aider CLI presets + Qoder/Crush ACP presets
   const droidArgs = buildCliProcessArgs({
     executable: "/usr/local/bin/droid",
     provider: { preset: "droid", command: "/usr/local/bin/droid" },
@@ -826,16 +826,20 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.ok(droidArgs.includes("--session-id"));
   assert.deepEqual(droidArgs.slice(-2), ["-m", "claude-sonnet-4-5"]);
 
-  const qoderArgs = buildCliProcessArgs({
-    executable: "/usr/local/bin/qodercli",
-    provider: { preset: "qoder", command: "/usr/local/bin/qodercli" },
-    cfg: BUILTIN_CLI_PRESETS.qoder.config,
+  const piResumeArgs = buildCliProcessArgs({
+    executable: "/usr/local/bin/pi",
+    provider: { preset: "pi", command: "/usr/local/bin/pi" },
+    cfg: BUILTIN_CLI_PRESETS.pi.config,
     vars: SAMPLE_VARS,
     useResume: true,
+    piSessionDir: "/tmp/pi-sessions",
+    safetyMode: "readonly",
   });
-  assert.ok(qoderArgs.includes("-r"));
-  assert.ok(qoderArgs.includes("-w"));
-  assert.ok(qoderArgs.includes(SAMPLE_VARS.cwd));
+  assert.ok(piResumeArgs.includes("--session-id"));
+  assert.ok(piResumeArgs.includes(SAMPLE_VARS.sessionId));
+  assert.ok(piResumeArgs.includes("--session-dir"));
+  assert.ok(piResumeArgs.includes("--exclude-tools"));
+  assert.ok(piResumeArgs.includes("edit,write,bash,powershell"));
 
   // ACP default launch args across all ACP-based domestic & global engines (including legacy opencode with preset:"acp")
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:opencode", preset: "acp", command: "opencode", name: "OpenCode (ACP)" }, { args: [] }), ["acp"]);
@@ -847,6 +851,13 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:goose", preset: "goose", command: "goose", name: "Goose Agent" }, {}), ["acp"]);
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:cline", preset: "cline", command: "cline", name: "Cline CLI" }, {}), ["--acp"]);
   assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:auggie", preset: "auggie", command: "auggie", name: "Auggie CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:qoder", preset: "qoder", command: "qodercli", name: "Qoder CLI" }, {}), ["--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:qoder", preset: "qoder", command: "qodercli", name: "Qoder CLI" }, { model: "fast" }), ["--model", "fast", "--acp"]);
+  assert.deepEqual(resolveAcpLaunchArgs({ id: "rt:crush", preset: "crush", command: "crush", name: "Crush CLI" }, {}), ["acp", "--normal"]);
+  assert.deepEqual(
+    resolveAcpLaunchArgs({ id: "rt:crush", preset: "crush", command: "crush", name: "Crush CLI" }, {}, { crushDataDir: "/tmp/crush-data" }),
+    ["acp", "-D", "/tmp/crush-data", "--normal"],
+  );
 });
 
 test("parseStructuredCliLine parses Cursor tool_call subtypes, Pi JSON events, and OpenCode/Crush step frames", () => {
@@ -3311,4 +3322,68 @@ console.log(JSON.stringify({ argv: process.argv.slice(2) }));
   const argvRo = JSON.parse(compRo.finalText.trim()).argv;
   assert.equal(argvRo.includes(larkConfigDir), false, "readonly mode must exclude request.extraWritableDirs");
   assert.equal(argvRo.includes(larkTokenDir), false, "readonly mode must exclude request.extraWritableDirs");
+});
+
+test("buildCliProcessArgs applies stripped-down lightweight flags in quickMode for Claude, Codex, and Agy (OAuth-safe)", () => {
+  // 1. Claude text quickMode: replaces system prompt, disables built-in tools & external MCP checks, skips session persistence & project settings, omits plan mode
+  const claudeTextArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/claude",
+    provider: { preset: "claude", command: "/opt/homebrew/bin/claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    appendSystemPrompt: "你是翻译助手",
+    safetyMode: "readonly",
+    quickMode: true,
+  });
+  assert.ok(claudeTextArgs.includes("--system-prompt"));
+  assert.equal(claudeTextArgs.includes("--append-system-prompt"), false);
+  assert.equal(claudeTextArgs.includes("--permission-mode"), false, "quickMode must not enter plan mode");
+  assert.equal(claudeTextArgs.includes("--bare"), false, "quickMode must stay OAuth-compatible and avoid --bare");
+  assert.ok(claudeTextArgs.includes("--strict-mcp-config"));
+  assert.ok(claudeTextArgs.includes("--no-session-persistence"));
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--setting-sources") + 1], "user");
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--tools") + 1], "");
+  assert.equal(claudeTextArgs[claudeTextArgs.indexOf("--effort") + 1], "low");
+
+  // 2. Claude image quickMode: enables Read tool so Claude can inspect the staged image file
+  const claudeImageArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/claude",
+    provider: { preset: "claude", command: "/opt/homebrew/bin/claude" },
+    cfg: BUILTIN_CLI_PRESETS.claude.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    appendSystemPrompt: "提取文字",
+    inlineImages: [{ name: "shot.png", mimeType: "image/png", base64: "AA==", filePath: "/tmp/shot.png" }],
+    safetyMode: "readonly",
+    quickMode: true,
+  });
+  assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--tools") + 1], "Read");
+  assert.equal(claudeImageArgs[claudeImageArgs.indexOf("--allowedTools") + 1], "Read");
+
+  // 3. Agy quickMode: uses --effort low + --disable-slash-commands
+  const agyQuickArgs = buildCliProcessArgs({
+    executable: "/Users/test/.local/bin/agy",
+    provider: { preset: "agy", command: "agy" },
+    cfg: BUILTIN_CLI_PRESETS.agy.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    quickMode: true,
+  });
+  assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "low");
+  assert.ok(agyQuickArgs.includes("--disable-slash-commands"));
+
+  // 4. Codex exec quickMode: disables web search, reasoning summary, and persists nothing (--ephemeral)
+  const codexQuickArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: SAMPLE_VARS,
+    useResume: false,
+    quickMode: true,
+  });
+  assert.ok(codexQuickArgs.includes('model_reasoning_effort="low"'));
+  assert.ok(codexQuickArgs.includes('model_reasoning_summary="none"'));
+  assert.ok(codexQuickArgs.includes('web_search="disabled"'));
+  assert.ok(codexQuickArgs.includes("--ephemeral"));
 });

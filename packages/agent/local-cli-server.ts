@@ -23,6 +23,11 @@ export interface LocalCliServerOptions {
     payload: unknown,
     meta: { source: string },
   ) => { ok: boolean; watch?: unknown; error?: string };
+  onSignalWebhook?: (
+    slug: string,
+    payload: Record<string, unknown>,
+    meta: { secretToken?: string; authenticatedByBearer: boolean; source: string },
+  ) => Promise<{ ok: boolean; status?: number; [key: string]: unknown }> | { ok: boolean; status?: number; [key: string]: unknown };
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -156,7 +161,13 @@ export class LocalCliServer {
       && (req.method === "POST" || req.method === "GET")
       && urlPath.startsWith("/wake/")
     ) {
-      const token = decodeURIComponent(urlPath.slice("/wake/".length)).trim();
+      let token = "";
+      try {
+        token = decodeURIComponent(urlPath.slice("/wake/".length)).trim();
+      } catch {
+        writeJson(400, { ok: false, error: "Invalid wake signal token encoding." });
+        return;
+      }
       if (!token || token.includes("/")) {
         writeJson(400, { ok: false, error: "Invalid wake signal token." });
         return;
@@ -193,6 +204,69 @@ export class LocalCliServer {
         writeJson(result.ok ? 200 : 404, result);
       } catch (err) {
         writeJson(500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    // Dedicated SignalFlow webhook route: POST /api/webhooks/signal/<slug> or POST /webhook/<slug>
+    const webhookPrefix = urlPath.startsWith("/api/webhooks/signal/")
+      ? "/api/webhooks/signal/"
+      : urlPath.startsWith("/webhook/")
+        ? "/webhook/"
+        : null;
+    if (this.options.onSignalWebhook && req.method === "POST" && webhookPrefix) {
+      let slug = "";
+      try {
+        slug = decodeURIComponent(urlPath.slice(webhookPrefix.length)).trim();
+      } catch {
+        writeJson(400, { ok: false, error: "Invalid webhook slug encoding." });
+        return;
+      }
+      if (!slug || slug.includes("/")) {
+        writeJson(400, { ok: false, error: "Invalid webhook slug." });
+        return;
+      }
+      const authenticatedByBearer = verifyBearerToken(req.headers.authorization, this.token);
+      const rawSecretHeader = req.headers["x-keyline-secret"];
+      const secretToken = typeof rawSecretHeader === "string" && rawSecretHeader.trim()
+        ? rawSecretHeader.trim()
+        : undefined;
+      if (!authenticatedByBearer && !secretToken) {
+        writeJson(401, { ok: false, error: "Unauthorized: provide Authorization Bearer token or X-Keyline-Secret header." });
+        return;
+      }
+      try {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > MAX_WAKE_BODY_BYTES) {
+            writeJson(413, { ok: false, error: "Webhook payload exceeds 256KB limit." });
+            return;
+          }
+          chunks.push(buf);
+        }
+        const rawText = Buffer.concat(chunks).toString("utf8").trim();
+        let payload: Record<string, unknown> = {};
+        if (rawText) {
+          const parsed = JSON.parse(rawText) as unknown;
+          payload = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : { value: parsed };
+        }
+        const result = await this.options.onSignalWebhook(slug, payload, {
+          ...(secretToken ? { secretToken } : {}),
+          authenticatedByBearer,
+          source: `http:POST ${webhookPrefix}`,
+        });
+        const status = typeof result.status === "number" ? result.status : (result.ok ? 200 : 400);
+        writeJson(status, result);
+      } catch (err) {
+        writeJson(400, {
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });

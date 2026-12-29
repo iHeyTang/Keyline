@@ -17,29 +17,28 @@ function getMemoryKindLabel(kind: MemoryKind): string {
 }
 
 export type MemoryScopeFilter = "all" | "partner" | "global" | "other";
-type ScopeFilter = MemoryScopeFilter;
+type KindFilter = "all" | "preference" | "rule" | "fact" | "constraint" | "other";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-function classifyScope(scope: string, agentId?: string): Exclude<ScopeFilter, "all"> {
-  if (scope === "global") return "global";
-  if (agentId && scope === `agent:${agentId}`) return "partner";
+function classifyKindFilter(memory: Memory): Exclude<KindFilter, "all"> {
+  if (
+    memory.kind === "preference"
+    || memory.kind === "rule"
+    || memory.kind === "fact"
+    || memory.kind === "constraint"
+  ) {
+    return memory.kind;
+  }
   return "other";
 }
 
-function scopeDisplayLabel(scope: string, agentId?: string, agentName?: string): string {
-  if (scope === "global") return trLive("全局共享", "Global");
-  if (agentId && scope === `agent:${agentId}`) {
-    return trLive("{name}专属", "{name} only", {
-      name: agentName || trLive("当前伙伴", "This Partner"),
-    });
-  }
-  if (scope.startsWith("agent:")) return trLive("伙伴 · {id}", "Partner · {id}", { id: scope.slice(6) });
-  if (scope.startsWith("channel:")) return trLive("对话约定", "Chat note");
-  if (scope.startsWith("project:")) return trLive("项目 · {id}", "Project · {id}", { id: scope.slice(8) });
-  return scope;
+function subtleScopeBadge(scope: string): string | null {
+  if (scope.startsWith("channel:")) return trLive("会话约定", "Chat note");
+  if (scope.startsWith("project:")) return trLive("空间记忆", "Space memory");
+  return null;
 }
 
 function formatMemoryTime(ts: number): string {
@@ -82,16 +81,17 @@ export function PartnerMemoryPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ScopeFilter>(() => initialFilter ?? "all");
+  const [kindFilter, setKindFilter] = useState<KindFilter>(() => (initialFilter === "other" ? "other" : "all"));
 
   useEffect(() => {
-    if (initialFilter) {
-      setFilter(initialFilter);
+    if (initialFilter === "other") {
+      setKindFilter("other");
+    } else if (initialFilter) {
+      setKindFilter("all");
     }
   }, [initialFilter, agent?.id]);
 
   const [adding, setAdding] = useState(false);
-  const [newScope, setNewScope] = useState<"partner" | "global">("partner");
   const [newKind, setNewKind] = useState<MemoryKind>("preference");
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
@@ -118,39 +118,38 @@ export function PartnerMemoryPanel({
     void loadMemories();
   }, [loadMemories, agent?.id, refreshKey]);
 
-  // Filter to memories relevant to this partner (its own + global if readable, plus other scopes on demand)
-  const scopedMemories = useMemo(() => {
+  // Unified long-term memory for the single workspace partner (excludes unrelated retired agent:* entries)
+  const relevantMemories = useMemo(
+    () => memories.filter((m) => (
+      !agent?.id
+      || !m.scope.startsWith("agent:")
+      || m.scope === `agent:${agent.id}`
+    )),
+    [agent?.id, memories],
+  );
+
+  const filteredMemories = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return memories
+    return relevantMemories
       .filter((m) => {
-        const cls = classifyScope(m.scope, agent?.id);
-        if (filter !== "all" && cls !== filter) return false;
-        // When scoped to a specific partner and filter === "all", prioritize this partner + global + channel/project
-        if (filter === "all" && agent?.id && m.scope.startsWith("agent:") && m.scope !== `agent:${agent.id}`) {
-          return false;
-        }
+        if (kindFilter !== "all" && classifyKindFilter(m) !== kindFilter) return false;
         if (!q) return true;
         return (
           m.key.toLowerCase().includes(q)
           || m.value.toLowerCase().includes(q)
-          || m.scope.toLowerCase().includes(q)
+          || (m.kind?.toLowerCase().includes(q) ?? false)
         );
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [agent?.id, filter, memories, query]);
+  }, [kindFilter, query, relevantMemories]);
 
   const counts = useMemo(() => {
-    let partner = 0;
-    let global = 0;
-    let other = 0;
-    for (const m of memories) {
-      const cls = classifyScope(m.scope, agent?.id);
-      if (cls === "partner") partner += 1;
-      else if (cls === "global") global += 1;
-      else if (!m.scope.startsWith("agent:")) other += 1;
+    const out = { all: relevantMemories.length, preference: 0, rule: 0, fact: 0, constraint: 0, other: 0 };
+    for (const m of relevantMemories) {
+      out[classifyKindFilter(m)] += 1;
     }
-    return { all: partner + global + other, partner, global, other };
-  }, [agent?.id, memories]);
+    return out;
+  }, [relevantMemories]);
 
   const handleCreate = async () => {
     const value = newValue.trim();
@@ -158,9 +157,8 @@ export function PartnerMemoryPanel({
     setSavingNew(true);
     setError("");
     try {
-      const targetScope = newScope === "partner" && agent?.id ? `agent:${agent.id}` : "global";
       const key = newKey.trim() || autoMemoryKey(value);
-      await workspaceRpc("memory_update", { scope: targetScope, key, value, kind: newKind });
+      await workspaceRpc("memory_update", { scope: "global", key, value, kind: newKind });
       setNewKey("");
       setNewValue("");
       setAdding(false);
@@ -199,6 +197,18 @@ export function PartnerMemoryPanel({
     }
   };
 
+  const activeKindTabs: readonly (readonly [KindFilter, string, number])[] = [
+    ...(counts.preference > 0 ? [["preference", getMemoryKindLabel("preference"), counts.preference] as const] : []),
+    ...(counts.rule > 0 ? [["rule", getMemoryKindLabel("rule"), counts.rule] as const] : []),
+    ...(counts.fact > 0 ? [["fact", getMemoryKindLabel("fact"), counts.fact] as const] : []),
+    ...(counts.constraint > 0 ? [["constraint", getMemoryKindLabel("constraint"), counts.constraint] as const] : []),
+    ...(counts.other > 0 ? [["other", tr("其他", "Other"), counts.other] as const] : []),
+  ];
+  const filterTabs: readonly (readonly [KindFilter, string, number])[] = [
+    ["all", tr("全部", "All"), counts.all],
+    ...(activeKindTabs.length > 1 ? activeKindTabs : []),
+  ];
+
   return (
     <div
       className="pp-memory-panel"
@@ -206,20 +216,15 @@ export function PartnerMemoryPanel({
       data-sidebar={sidebar || undefined}
     >
       <div className="pp-memory-toolbar">
-        <div className="pp-memory-filters" role="tablist" aria-label={tr("按记忆范围筛选", "Filter memories by scope")}>
-          {([
-            ["all", tr("全部", "All"), counts.all],
-            ...(agent?.id ? [["partner", tr("伙伴专属", "Partner"), counts.partner] as const] : []),
-            ["global", tr("全局共享", "Global"), counts.global],
-            ...(counts.other > 0 ? [["other", tr("其他约定", "Other"), counts.other] as const] : []),
-          ] as const).map(([key, label, count]) => (
+        <div className="pp-memory-filters" role="tablist" aria-label={tr("按记忆类型筛选", "Filter memories by type")}>
+          {filterTabs.map(([key, label, count]) => (
             <button
               key={key}
               type="button"
               role="tab"
-              aria-selected={filter === key}
+              aria-selected={kindFilter === key}
               className="pp-memory-filter-pill"
-              onClick={() => setFilter(key)}
+              onClick={() => setKindFilter(key)}
             >
               <span>{label}</span>
               {count > 0 && <span className="pp-memory-filter-count">{count}</span>}
@@ -244,10 +249,7 @@ export function PartnerMemoryPanel({
               data-active={adding || undefined}
               aria-label={adding ? tr("取消新增记忆", "Cancel adding memory") : tr("新增记忆", "Add memory")}
               aria-expanded={adding}
-              onClick={() => {
-                setAdding((v) => !v);
-                setNewScope(agent?.id ? "partner" : "global");
-              }}
+              onClick={() => setAdding((v) => !v)}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
                 <path d="M8 3.2v9.6M3.2 8h9.6" />
@@ -260,26 +262,6 @@ export function PartnerMemoryPanel({
       {adding && (
         <div className="pp-memory-add-card">
           <div className="pp-memory-add-head">
-            <div className="pp-set-pills" role="group" aria-label={tr("记忆作用范围", "Memory scope")}>
-              {agent?.id && (
-                <button
-                  type="button"
-                  className="pp-set-pill"
-                  aria-pressed={newScope === "partner"}
-                  onClick={() => setNewScope("partner")}
-                >
-                  {tr("仅「{name}」记住", "Only for \"{name}\"", { name: agent.name })}
-                </button>
-              )}
-              <button
-                type="button"
-                className="pp-set-pill"
-                aria-pressed={newScope === "global"}
-                onClick={() => setNewScope("global")}
-              >
-                {tr("所有伙伴共享（全局）", "Shared by all Partners (Global)")}
-              </button>
-            </div>
             <div className="pp-set-pills" role="group" aria-label={tr("记忆类型", "Memory type")}>
               {(["preference", "rule", "fact", "constraint"] as const).map((k) => (
                 <button
@@ -318,7 +300,7 @@ export function PartnerMemoryPanel({
           />
           <div className="pp-memory-add-actions">
             <span className="pp-memory-hint">
-              {tr("记住后会在后续对话与任务中自动生效 · 已存 {count} / 1024", "Applies automatically in future chats & tasks · {count} / 1024 saved", { count: memories.length })}
+              {tr("记住后会在后续对话与任务中自动生效 · 已存 {count} / 1024", "Applies automatically in future chats & tasks · {count} / 1024 saved", { count: relevantMemories.length })}
             </span>
             <Button
               variant="filled"
@@ -336,25 +318,31 @@ export function PartnerMemoryPanel({
 
       {loading ? (
         <div className="pp-memory-empty">{tr("读取中…", "Loading…")}</div>
-      ) : scopedMemories.length === 0 ? (
+      ) : filteredMemories.length === 0 ? (
         <div className="pp-memory-empty">
           {query.trim() ? tr("无匹配记忆", "No matching memories") : tr("暂无记忆", "No memories yet")}
         </div>
       ) : (
         <div className="pp-memory-list">
-          {scopedMemories.map((memory) => {
+          {filteredMemories.map((memory) => {
             const id = `${memory.scope}::${memory.key}`;
             const isEditing = editingId === id;
-            const cls = classifyScope(memory.scope, agent?.id);
+            const extraScope = subtleScopeBadge(memory.scope);
             return (
               <div key={id} className="pp-memory-card">
                 <div className="pp-memory-card-head">
-                  <span className="pp-memory-scope-badge" data-scope={cls}>
-                    {scopeDisplayLabel(memory.scope, agent?.id, agent?.name)}
-                  </span>
-                  {memory.kind && (
-                    <span className="pp-memory-scope-badge" data-scope="other">
+                  {memory.kind ? (
+                    <span className="pp-memory-scope-badge" data-scope="global">
                       {getMemoryKindLabel(memory.kind)}
+                    </span>
+                  ) : (
+                    <span className="pp-memory-scope-badge" data-scope="global">
+                      {tr("记忆", "Memory")}
+                    </span>
+                  )}
+                  {extraScope && (
+                    <span className="pp-memory-scope-badge" data-scope="other">
+                      {extraScope}
                     </span>
                   )}
                   <span className="pp-memory-key-label">{memory.key}</span>

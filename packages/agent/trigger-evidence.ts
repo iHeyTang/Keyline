@@ -33,7 +33,7 @@ type Decision = {
 export const digest = (input:unknown) => opaque(canonicalJsonStringify(input));
 export function triggerConfigKey(rule:TriggerRule) {
   if ("source" in rule) {
-    const { updatedAt,lastTriggeredAt,triggerCount,createdAt,seeded,cursor,lastEventTitle,lastError,lastPolledAt,consecutiveErrors,...config }=rule;
+    const { updatedAt,lastTriggeredAt,triggerCount,createdAt,seeded,cursor,lastEventTitle,lastError,lastPolledAt,consecutiveErrors,triggerStates,...config }=rule;
     return digest({createdAt,...config});
   }
   const {updatedAt,lastTriggeredAt,triggerCount,lastFileName,...config}=rule;
@@ -47,6 +47,12 @@ export function triggerKey(account:string,rule:TriggerRule) {
 // Only a stable source may carry a per-object preference across edits.
 export function sourceKey(rule:TriggerRule) {
   if (!("source" in rule)) return opaque("watcher",expandWatchFolderPath(rule.folderPath));
+  if (Array.isArray(rule.triggers) && rule.triggers.length > 1) {
+    const keys = rule.triggers
+      .map((t) => t.source.kind === "folder" ? opaque("folder", expandWatchFolderPath(t.source.folderPath)) : signalSourceIdentity(t.source))
+      .sort();
+    return opaque("multi", ...keys);
+  }
   const src=rule.source;
   if (src.kind==="folder") return opaque("folder",expandWatchFolderPath(src.folderPath));
   return signalSourceIdentity(src);

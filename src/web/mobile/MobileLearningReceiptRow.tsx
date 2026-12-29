@@ -50,14 +50,15 @@ export function MobileLearningReceiptRow({
         type="button"
         className="m-learning-receipt"
         data-scope-kind={isAgentScope ? "agent" : "global"}
-        data-undone={isUndone || undefined}
         aria-haspopup="dialog"
         aria-expanded={sheetOpen}
+        data-undone={isUndone || undefined}
+        data-stream-role="receipt"
         onClick={() => setSheetOpen(true)}
       >
-        <span className={`m-pill ${isAgentScope ? "is-purple" : "is-accent"}`}>
-          {scopeLabel}
-        </span>
+        <span className="m-micro-strip-icon" data-tone={isAgentScope ? "purple" : "accent"} aria-hidden="true">✦</span>
+        <span className="m-learning-receipt-scope">{scopeLabel}</span>
+        <span className="m-micro-strip-sep" aria-hidden="true">·</span>
         <span className="m-learning-receipt-summary">{receipt.summary}</span>
         {isUndone ? (
           <span className="m-learning-undone-tag">{tr("已撤销", "Undone")}</span>

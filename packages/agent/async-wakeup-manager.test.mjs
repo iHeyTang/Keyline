@@ -226,7 +226,7 @@ test("connector_event real-time subscription matches group message and cancels s
     timestamp: Date.now(),
   }), 0);
 
-  // 3. Matching reply wakes immediately AND atomically cancels the sibling command_poll!
+  // 3. Matching reply wakes immediately AND atomically cancels the sibling command_poll trigger on the merged wait!
   const matched = manager.handleConnectorEvent({
     externalEventId: "evt-ok-1",
     platform: "feishu",
@@ -240,12 +240,17 @@ test("connector_event real-time subscription matches group message and cancels s
   });
   assert.equal(matched, 1);
   assert.equal(wakeups.length, 1);
+  assert.equal(pollWatch.watchId, eventWatch.watchId, "same active groupId merges into one unified wait");
   assert.equal(wakeups[0].watch.watchId, eventWatch.watchId);
+  assert.equal(wakeups[0].matchedTrigger?.kind, "connector_event");
   assert.ok(wakeups[0].evidence.includes("两张单都已批"));
 
-  // Sibling pollWatch must now be cancelled
-  const siblingAfter = manager.getSummary(pollWatch.watchId);
-  assert.equal(siblingAfter?.status, "cancelled");
+  // Wait is settled, matched connector trigger is triggered, and sibling command_poll trigger is cancelled
+  const settled = manager.getSummary(pollWatch.watchId);
+  assert.equal(settled?.status, "triggered");
+  assert.equal(settled?.triggers?.length, 2);
+  assert.equal(settled?.triggers?.find((tr) => tr.kind === "command_poll")?.status, "cancelled");
+  assert.equal(settled?.triggers?.find((tr) => tr.kind === "connector_event")?.status, "triggered");
   assert.equal(manager.listActiveForMatter("matter-ops").length, 0);
 });
 
@@ -662,4 +667,572 @@ test("defers Matter wakeup_watch triggers while same-partner run is active and d
   const followups = store.listFollowupsForMatter(matter.id, false);
   assert.equal(followups.length, 1);
   assert.ok(followups[0].text.includes("继续推进下一阶段"));
+});
+
+test("unified multi-trigger wait: progress trigger wakes without closing wait, primary settles and cancels siblings, unified TTL fires once", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-aw-unified-"));
+  const db = new DatabaseSync(join(dir, "test.sqlite"));
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const store = new AsyncWakeupStore(db);
+  store.initialize();
+
+  const statusFile = join(dir, "mr-status.txt");
+  writeFileSync(statusFile, "opened\n", "utf8");
+
+  const wakeups = [];
+  manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
+
+  const now = Date.now();
+  const wait = manager.create({
+    label: "等待 uxarts-agents MR !780 合入 master",
+    wakePrompt: "核实 MR !780 已合并后清理隔离工作树并交付收尾报告。",
+    channelId: "channel:general",
+    agentId: "agent:sec",
+    rootTaskId: "matter-780",
+    maxDurationSec: 3600,
+    maxProgressWakeups: 2,
+    defaultCwd: dir,
+    triggers: [
+      {
+        kind: "command_poll",
+        role: "primary",
+        label: "GitLab MR !780 状态轮询",
+        intervalSec: 60,
+        config: {
+          command: process.platform === "win32" ? "type mr-status.txt" : "cat mr-status.txt",
+          matchMode: "regex_match",
+          matchPattern: "merged|closed",
+        },
+      },
+      {
+        kind: "connector_event",
+        role: "progress",
+        label: "知擎 A2A 群 @砚仔回复",
+        branchHint: "若仅回复已通知小六，同步进展后继续等待；若明确合并或拒绝则核实结案。",
+        config: {
+          platform: "feishu",
+          externalChatId: "oc_a2a",
+          senderMatch: "砚仔",
+          textPattern: "780|合并|小六",
+        },
+      },
+    ],
+  }, now);
+
+  assert.equal(wait.triggers?.length, 2);
+  assert.equal(manager.listActiveForMatter("matter-780").length, 1);
+
+  // 1. Progress message wakes with triggerReason="progress" while keeping wait + primary poll ACTIVE!
+  const hit1 = manager.handleConnectorEvent({
+    externalEventId: "evt-ack-1",
+    platform: "feishu",
+    endpointId: "ep-feishu",
+    externalChatId: "oc_a2a",
+    chatTitle: "知擎 A2A",
+    senderName: "砚仔",
+    text: "收到，已通知小六处理 !780",
+    timestamp: now + 10_000,
+  });
+  assert.equal(hit1, 1);
+  assert.equal(wakeups.length, 1);
+  assert.equal(wakeups[0].triggerReason, "progress");
+  assert.equal(wakeups[0].matchedTrigger?.role, "progress");
+  assert.equal(wakeups[0].watch.status, "active");
+  assert.equal(wakeups[0].watch.progressWakeupCount, 1);
+  const progressPrompt = buildWakeupWatchPrompt(wakeups[0]);
+  assert.ok(progressPrompt.includes("其余触发通道仍保持值守"));
+  assert.ok(progressPrompt.includes("若仅回复已通知小六"));
+  assert.equal(manager.listActiveForMatter("matter-780").length, 1);
+
+  // 2. Second progress message exhausts maxProgressWakeups=2 on progress channel only; primary stays active!
+  manager.handleConnectorEvent({
+    externalEventId: "evt-ack-2",
+    platform: "feishu",
+    endpointId: "ep-feishu",
+    externalChatId: "oc_a2a",
+    chatTitle: "知擎 A2A",
+    senderName: "砚仔",
+    text: "小六正在看 !780",
+    timestamp: now + 20_000,
+  });
+  assert.equal(wakeups.length, 2);
+  const afterCap = manager.getSummary(wait.watchId);
+  assert.equal(afterCap?.status, "active");
+  assert.equal(afterCap?.triggers?.find((tr) => tr.role === "progress")?.status, "triggered");
+  assert.equal(afterCap?.triggers?.find((tr) => tr.role === "primary")?.status, "active");
+
+  // 3. Primary poll matches "merged" -> settles entire wait!
+  writeFileSync(statusFile, "merged\n", "utf8");
+  const primaryId = wait.triggers.find((tr) => tr.role === "primary").triggerId;
+  const res = await manager.checkNow(wait.watchId, primaryId);
+  assert.equal(res.matched, true);
+  assert.equal(wakeups.length, 3);
+  assert.equal(wakeups[2].triggerReason, "matched");
+  assert.equal(wakeups[2].watch.status, "triggered");
+  assert.equal(manager.listActiveForMatter("matter-780").length, 0);
+
+  // 4. Unified TTL on a multi-trigger wait emits ONLY ONE timeout wakeup!
+  const timeoutWait = manager.create({
+    label: "统一超时验证",
+    wakePrompt: "超时汇报",
+    channelId: "channel:general",
+    agentId: "agent:sec",
+    rootTaskId: "matter-ttl",
+    maxDurationSec: 120,
+    triggers: [
+      { kind: "webhook_signal", label: "回调通道", config: {} },
+      { kind: "connector_event", label: "群消息通道", config: { platform: "feishu", textPattern: "done" } },
+    ],
+  }, now);
+  const beforeTimeoutCount = wakeups.length;
+  await manager.tickDue(now + 125_000);
+  assert.equal(wakeups.length, beforeTimeoutCount + 1, "multi-trigger wait must emit exactly 1 timeout wakeup");
+  assert.equal(wakeups[beforeTimeoutCount].triggerReason, "timeout");
+  assert.equal(manager.getSummary(timeoutWait.watchId)?.status, "expired");
+  assert.ok(manager.getSummary(timeoutWait.watchId)?.triggers?.every((tr) => tr.status === "expired"));
+});
+
+test("convergenceMode='all' waits for all prerequisite triggers before emitting one aggregated wakeup, and per-trigger cancel works", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-aw-all-"));
+  const db = new DatabaseSync(join(dir, "test.sqlite"));
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const store = new AsyncWakeupStore(db);
+  store.initialize();
+
+  const wakeups = [];
+  manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
+
+  const wait = manager.create({
+    label: "等待双站审批均通过",
+    wakePrompt: "双站均批后开始发布",
+    convergenceMode: "all",
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    rootTaskId: "matter-dual",
+    triggers: [
+      { kind: "webhook_signal", label: "BU1 审批回调", config: {} },
+      { kind: "webhook_signal", label: "BU5 审批回调", config: {} },
+    ],
+  });
+  assert.equal(wait.triggers?.length, 2);
+
+  // Fire first trigger -> satisfied, no wakeup yet
+  const r1 = manager.signalByWatchId(wait.triggers[0].triggerId, { site: "BU1", ok: true });
+  assert.equal(r1.ok, true);
+  assert.equal(wakeups.length, 0);
+  const mid = manager.getSummary(wait.watchId);
+  assert.equal(mid?.status, "active");
+  assert.equal(mid?.triggers?.[0].status, "satisfied");
+  assert.equal(mid?.triggers?.[1].status, "active");
+
+  // Fire second trigger -> both satisfied -> single aggregated wakeup!
+  const r2 = manager.signalByWatchId(wait.triggers[1].triggerId, { site: "BU5", ok: true });
+  assert.equal(r2.ok, true);
+  assert.equal(wakeups.length, 1);
+  assert.equal(wakeups[0].watch.status, "triggered");
+  assert.ok(wakeups[0].evidence?.includes("BU1"));
+  assert.ok(wakeups[0].evidence?.includes("BU5"));
+
+  // Per-trigger disable keeps wait active until last active trigger is disabled
+  const wait2 = manager.create({
+    label: "按通道停用验证",
+    wakePrompt: "继续",
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [
+      { kind: "webhook_signal", label: "通道 A", config: {} },
+      { kind: "webhook_signal", label: "通道 B", config: {} },
+    ],
+  });
+  const afterDisableOne = manager.cancel(wait2.watchId, "停用通道 A", { triggerId: wait2.triggers[0].triggerId });
+  assert.equal(afterDisableOne?.status, "active");
+  assert.equal(afterDisableOne?.triggers?.[0].status, "cancelled");
+  assert.equal(afterDisableOne?.triggers?.[1].status, "active");
+
+  const afterDisableLast = manager.cancel(wait2.watchId, "停用通道 B", { triggerId: wait2.triggers[1].triggerId });
+  assert.equal(afterDisableLast?.status, "cancelled");
+});
+
+test("MCP wakeup_watch_create supports multi-trigger triggers[], waitId append, per-trigger cancel, and readonly guard on nested command_poll", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-aw-mcp-multi-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  const mcp = engine["mcp"];
+  t.after(async () => {
+    try {
+      await mcp.close();
+    } finally {
+      engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+  const secretary = store.workspace.getSecretaryAgent();
+  const orgId = store.workspace.getActiveOrganizationId();
+  const matter = store.createBackgroundTask({
+    requestId: "req-mcp-multi",
+    orgId,
+    title: "MCP 多触发器验证",
+    text: "测试多触发器",
+    channelId: "channel:general",
+    ownerAgentId: secretary.id,
+    assigneeAgentId: secretary.id,
+    taskKind: "matter",
+  });
+  const issued = await mcp.issueToken({
+    runId: "run-mcp-multi-1",
+    channelId: "channel:general",
+    agentId: secretary.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    role: "member",
+    agent: secretary,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+
+  // 1. Single MCP call creates 1 wait with 2 triggers
+  const created = parseMcpToolResult(await mcpRpc(issued.url, issued.token, "tools/call", {
+    name: "wakeup_watch_create",
+    arguments: {
+      label: "等待 MR !780 合入",
+      wakePrompt: "核实合并并收尾",
+      triggers: [
+        { kind: "command_poll", role: "primary", label: "MR 轮询", command: "echo opened", matchMode: "regex_match", matchPattern: "merged" },
+        { kind: "connector_event", role: "progress", label: "飞书回执", platform: "feishu", textPattern: "780" },
+      ],
+    },
+  }));
+  assert.equal(created.ok, true);
+  assert.equal(created.watch.triggers.length, 2);
+  assert.equal(created.watch.triggers[0].role, "primary");
+  assert.equal(created.watch.triggers[1].role, "progress");
+
+  // 2. Append a 3rd webhook trigger onto the same wait via waitId
+  const appended = parseMcpToolResult(await mcpRpc(issued.url, issued.token, "tools/call", {
+    name: "wakeup_watch_create",
+    arguments: {
+      waitId: created.watch.watchId,
+      triggers: [{ kind: "webhook_signal", role: "fallback", label: "CI 回调" }],
+    },
+  }));
+  assert.equal(appended.ok, true);
+  assert.equal(appended.watch.watchId, created.watch.watchId);
+  assert.equal(appended.watch.triggers.length, 3);
+
+  // 3. Cancel a single trigger via triggerId while keeping the wait active
+  const progressTrigId = created.watch.triggers[1].triggerId;
+  const cancelledOne = parseMcpToolResult(await mcpRpc(issued.url, issued.token, "tools/call", {
+    name: "wakeup_watch_cancel",
+    arguments: { watchId: created.watch.watchId, triggerId: progressTrigId },
+  }));
+  assert.equal(cancelledOne.cancelled, true);
+  assert.equal(cancelledOne.watch.status, "active");
+  assert.equal(cancelledOne.watch.triggers.find((tr) => tr.triggerId === progressTrigId).status, "cancelled");
+
+  // 4. Readonly agent is blocked even when command_poll is nested inside triggers[]
+  const readonlyAgent = { ...secretary, executionSafetyMode: "readonly" };
+  const roIssued = await mcp.issueToken({
+    runId: "run-ro-multi",
+    channelId: "channel:general",
+    agentId: readonlyAgent.id,
+    role: "member",
+    agent: readonlyAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(roIssued.url, roIssued.token, "tools/call", {
+      name: "wakeup_watch_create",
+      arguments: {
+        label: "只读拦截嵌套命令",
+        wakePrompt: "继续",
+        triggers: [
+          { kind: "connector_event", platform: "feishu", textPattern: "ok" },
+          { kind: "command_poll", command: "echo hi" },
+        ],
+      },
+    }));
+  }, /readonly/);
+
+  // 5. Cross-Matter IDOR isolation: a second Matter sharing channel:general cannot attach to or cancel Matter 1's wait/triggers
+  const matter2 = store.createBackgroundTask({
+    requestId: "req-mcp-multi-2",
+    orgId,
+    title: "另一个隔离任务",
+    text: "隔离测试",
+    channelId: "channel:general",
+    ownerAgentId: secretary.id,
+    assigneeAgentId: secretary.id,
+    taskKind: "matter",
+  });
+  const issued2 = await mcp.issueToken({
+    runId: "run-mcp-multi-2",
+    channelId: "channel:general",
+    agentId: secretary.id,
+    taskId: matter2.id,
+    rootTaskId: matter2.id,
+    role: "member",
+    agent: secretary,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const waitOnMatter2 = parseMcpToolResult(await mcpRpc(issued2.url, issued2.token, "tools/call", {
+    name: "wakeup_watch_create",
+    arguments: {
+      label: "任务2等待",
+      wakePrompt: "继续任务2",
+      triggers: [{ kind: "webhook_signal", label: "任务2回调" }],
+    },
+  }));
+  assert.equal(waitOnMatter2.ok, true);
+
+  // Matter 2 cannot append a trigger to Matter 1's waitId even though both share channel:general
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(issued2.url, issued2.token, "tools/call", {
+      name: "wakeup_watch_create",
+      arguments: {
+        waitId: created.watch.watchId,
+        triggers: [{ kind: "webhook_signal", label: "越权挂载" }],
+      },
+    }));
+  }, /无权|不在当前/);
+
+  // Matter 2 cannot cancel Matter 1's waitId directly
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(issued2.url, issued2.token, "tools/call", {
+      name: "wakeup_watch_cancel",
+      arguments: { watchId: created.watch.watchId },
+    }));
+  }, /无权|不在当前/);
+
+  // Matter 2 cannot cancel Matter 1's triggerId by passing Matter 2's own watchId (cross-wait triggerId IDOR)
+  const victimTriggerId = created.watch.triggers[0].triggerId;
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(issued2.url, issued2.token, "tools/call", {
+      name: "wakeup_watch_cancel",
+      arguments: { watchId: waitOnMatter2.watch.watchId, triggerId: victimTriggerId },
+    }));
+  }, /无权|不存在|不属于/);
+  assert.equal(
+    engine.asyncWakeups.getSummary(created.watch.watchId)?.triggers?.find((tr) => tr.triggerId === victimTriggerId)?.status,
+    "active",
+    "victim trigger must remain active after cross-wait cancel attempt",
+  );
+  await assert.rejects(
+    () => engine.asyncWakeups.checkNow(waitOnMatter2.watch.watchId, victimTriggerId),
+    /不属于/,
+  );
+
+  // 5b. Direct-chat <-> Matter strict isolation on shared channel:general
+  const directIssued = await mcp.issueToken({
+    runId: "run-mcp-direct-1",
+    channelId: "channel:general",
+    agentId: secretary.id,
+    role: "member",
+    agent: secretary,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const directWait = parseMcpToolResult(await mcpRpc(directIssued.url, directIssued.token, "tools/call", {
+    name: "wakeup_watch_create",
+    arguments: {
+      label: "直聊等待单",
+      wakePrompt: "继续直聊",
+      triggers: [{ kind: "webhook_signal", label: "直聊回调" }],
+    },
+  }));
+  assert.equal(directWait.ok, true);
+
+  // Direct-chat wakeup_watch_list MUST NOT leak Matter waits sharing channel:general
+  const directListed = parseMcpToolResult(await mcpRpc(directIssued.url, directIssued.token, "tools/call", {
+    name: "wakeup_watch_list",
+    arguments: {},
+  }));
+  assert.deepEqual(directListed.watches.map((w) => w.watchId), [directWait.watch.watchId]);
+
+  // Matter 1 MUST NOT attach to or cancel Direct-chat wait even though both share channel:general
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(issued.url, issued.token, "tools/call", {
+      name: "wakeup_watch_create",
+      arguments: {
+        waitId: directWait.watch.watchId,
+        triggers: [{ kind: "webhook_signal", label: "跨作用域挂载" }],
+      },
+    }));
+  }, /无权|不在当前/);
+  await assert.rejects(async () => {
+    parseMcpToolResult(await mcpRpc(issued.url, issued.token, "tools/call", {
+      name: "wakeup_watch_cancel",
+      arguments: { watchId: directWait.watch.watchId },
+    }));
+  }, /无权|不在当前/);
+
+  // 6. Organization purge cleans up wakeup_waits and cascades to wakeup_triggers
+  const extraOrg = store.workspace.upsertOrganization({ name: "临时待删空间", activate: false });
+  const extraAgent = store.workspace.upsertAgent({ orgId: extraOrg.id, name: "待删伙伴" });
+  const extraChannel = store.workspace.ensureAgentDirectChannel(extraAgent);
+  const extraWait = engine.asyncWakeups.create({
+    label: "随空间删除的等待",
+    wakePrompt: "继续",
+    channelId: extraChannel.id,
+    agentId: extraAgent.id,
+    triggers: [{ kind: "webhook_signal", label: "回调", config: {} }],
+  });
+  assert.ok(store.asyncWakeups.getWait(extraWait.watchId));
+  assert.equal(store.asyncWakeups.listTriggersForWait(extraWait.watchId).length, 1);
+  store.purgeOrganization(extraOrg.id);
+  assert.equal(store.asyncWakeups.getWait(extraWait.watchId), undefined);
+  assert.equal(store.asyncWakeups.listTriggersForWait(extraWait.watchId).length, 0);
+});
+
+test("prerequisite gating under 'any', 'all' settlement on cancel/error, wait-level progress cap, and timer waitId TTL extension", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-aw-edge-"));
+  const db = new DatabaseSync(join(dir, "test.sqlite"));
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const store = new AsyncWakeupStore(db);
+  store.initialize();
+
+  const wakeups = [];
+  manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
+  const now = Date.now();
+
+  // 1. Prerequisite + primary + fallback under convergenceMode='any':
+  //    primary fires first -> waits for prerequisite; prerequisite fires -> settles & cancels fallback while keeping prerequisite & primary satisfied.
+  const prereqWait = manager.create({
+    label: "前置条件门槛验证",
+    wakePrompt: "CI 与审批均通过后继续",
+    convergenceMode: "any",
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [
+      { kind: "webhook_signal", role: "prerequisite", label: "CI 绿灯", config: {} },
+      { kind: "webhook_signal", role: "primary", label: "人工批准", config: {} },
+      { kind: "webhook_signal", role: "fallback", label: "兜底回调", config: {} },
+    ],
+  }, now);
+  const [preTrig, priTrig, fbTrig] = prereqWait.triggers;
+  manager.signalByWatchId(priTrig.triggerId, { approved: true });
+  assert.equal(wakeups.length, 0, "primary must wait for unmet prerequisite under convergenceMode='any'");
+  assert.equal(manager.getSummary(prereqWait.watchId)?.status, "active");
+  assert.equal(manager.getSummary(prereqWait.watchId)?.triggers?.find((tr) => tr.triggerId === priTrig.triggerId)?.status, "satisfied");
+
+  manager.signalByWatchId(preTrig.triggerId, { ci: "passed" });
+  assert.equal(wakeups.length, 1, "wait must settle once prerequisite completes after primary");
+  assert.equal(wakeups[0].triggerReason, "matched");
+  const settledPrereq = manager.getSummary(prereqWait.watchId);
+  assert.equal(settledPrereq?.status, "triggered");
+  assert.equal(settledPrereq?.triggers?.find((tr) => tr.triggerId === preTrig.triggerId)?.status, "triggered");
+  assert.equal(settledPrereq?.triggers?.find((tr) => tr.triggerId === priTrig.triggerId)?.status, "triggered");
+  assert.equal(settledPrereq?.triggers?.find((tr) => tr.triggerId === fbTrig.triggerId)?.status, "cancelled");
+
+  // 2. convergenceMode='all' settles cleanly when remaining unmet trigger is cancelled
+  const allCancelWait = manager.create({
+    label: "全量汇聚取消单通道验证",
+    wakePrompt: "继续发布",
+    convergenceMode: "all",
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [
+      { kind: "webhook_signal", role: "primary", label: "通道1", config: {} },
+      { kind: "webhook_signal", role: "primary", label: "通道2", config: {} },
+    ],
+  }, now);
+  manager.signalByWatchId(allCancelWait.triggers[0].triggerId, { step1: "ok" });
+  assert.equal(wakeups.length, 1);
+  const afterCancelSecond = manager.cancel(allCancelWait.watchId, "跳过通道2", {
+    triggerId: allCancelWait.triggers[1].triggerId,
+  });
+  assert.equal(afterCancelSecond?.status, "triggered", "cancelling last remaining required trigger when others are satisfied must settle the wait");
+  assert.equal(wakeups.length, 2);
+  assert.equal(wakeups[1].triggerReason, "matched");
+
+  // 3. convergenceMode='all' transitions to failed when a required trigger hits error_threshold
+  const allErrWait = manager.create({
+    label: "全量汇聚失败收敛验证",
+    wakePrompt: "处理故障",
+    convergenceMode: "all",
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    defaultCwd: dir,
+    triggers: [
+      { kind: "webhook_signal", role: "primary", label: "已满足通道", config: {} },
+      {
+        kind: "command_poll",
+        role: "primary",
+        label: "坏命令轮询",
+        intervalSec: 60,
+        maxConsecutiveErrors: 1,
+        config: { command: "exit 2", matchMode: "regex_match", matchPattern: "ready" },
+      },
+    ],
+  }, now);
+  manager.signalByWatchId(allErrWait.triggers[0].triggerId, { ready: true });
+  await manager.checkNow(allErrWait.watchId, allErrWait.triggers[1].triggerId);
+  assert.equal(wakeups.length, 3);
+  assert.equal(wakeups[2].triggerReason, "error_threshold");
+  assert.equal(manager.getSummary(allErrWait.watchId)?.status, "failed");
+
+  // 4. Wait-level maxProgressWakeups caps combined hits across multiple progress triggers
+  const multiProgWait = manager.create({
+    label: "双进展通道上限验证",
+    wakePrompt: "继续",
+    maxProgressWakeups: 2,
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [
+      { kind: "webhook_signal", role: "primary", label: "主完成通道", config: {} },
+      { kind: "webhook_signal", role: "progress", label: "进展A", config: {} },
+      { kind: "webhook_signal", role: "progress", label: "进展B", config: {} },
+    ],
+  }, now);
+  manager.signalByWatchId(multiProgWait.triggers[1].triggerId, { msg: "a1" });
+  manager.signalByWatchId(multiProgWait.triggers[2].triggerId, { msg: "b1" });
+  const afterProgCap = manager.getSummary(multiProgWait.watchId);
+  assert.equal(afterProgCap?.status, "active");
+  assert.equal(afterProgCap?.progressWakeupCount, 2);
+  assert.equal(afterProgCap?.triggers?.[1].status, "triggered");
+  assert.equal(afterProgCap?.triggers?.[2].status, "triggered");
+  assert.equal(afterProgCap?.triggers?.[0].status, "active");
+
+  // 5. Appending a timer via waitId extends wait.expiresAt past wakeAt
+  const baseWait = manager.create({
+    label: "追加定时器延长过期时间",
+    wakePrompt: "兜底检查",
+    maxDurationSec: 300,
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [{ kind: "webhook_signal", role: "primary", label: "回调", config: {} }],
+  }, now);
+  const originalExpiresAt = baseWait.expiresAt;
+  const extended = manager.create({
+    waitId: baseWait.watchId,
+    label: baseWait.label,
+    wakePrompt: baseWait.wakePrompt,
+    channelId: "channel:general",
+    agentId: "agent:ops",
+    triggers: [{ kind: "timer", role: "fallback", label: "1小时兜底定时", config: { delaySec: 3600 } }],
+  }, now);
+  assert.ok((extended.expiresAt ?? 0) > (originalExpiresAt ?? 0), "appending a longer timer trigger must extend wait expiresAt");
+  const timerTrig = extended.triggers?.find((tr) => tr.kind === "timer");
+  assert.ok((extended.expiresAt ?? 0) > (timerTrig?.nextCheckAt ?? 0));
 });

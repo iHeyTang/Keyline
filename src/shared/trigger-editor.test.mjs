@@ -107,3 +107,97 @@ test("a legacy knowledge target keeps its overrides until changing its source",(
   assert.equal(merge(base,moved).target.stageForReview,true);
   assert.throws(()=>merge(base,{...moved,effectPolicy:{defaultWriteMode:"auto"}}),/草稿|review/i);
 });
+
+test("multi-trigger edits preserve primary and secondary hidden settings and guard adding new sources to restricted rules",()=>{
+  const baseWithHidden = {
+    ...original,
+    source:{kind:"connector_event",endpointId:"ep-1",platform:"feishu",externalChatId:"oc_ops",sourceKinds:["group"],ignoreLocalBots:false},
+    triggers:[
+      {id:"primary",role:"primary",source:{kind:"connector_event",endpointId:"ep-1",platform:"feishu",externalChatId:"oc_ops",sourceKinds:["group"],ignoreLocalBots:false}},
+      {id:"fb_web",role:"fallback",source:{kind:"web_url",url:"https://status.example.test",selector:"main",extractMode:"links",pollIntervalSec:300}},
+      {id:"fb_tool",role:"fallback",source:{kind:"micro_tool",toolId:"toolA",toolInput:{secret:1},pollIntervalSec:180}},
+    ],
+  };
+  const draftEdit = {
+    ...visible,
+    source:{kind:"connector_event",endpointId:"ep-1",platform:"feishu",externalChatId:"oc_ops",includeNonMention:true,ignoreLocalBots:true},
+    triggers:[
+      {id:"primary",role:"primary",source:{kind:"connector_event",endpointId:"ep-1",platform:"feishu",externalChatId:"oc_ops",includeNonMention:true,ignoreLocalBots:true}},
+      {id:"fb_web",role:"fallback",source:{kind:"web_url",url:"https://status.example.test",extractMode:"text",pollIntervalSec:600}},
+      {id:"fb_tool",role:"fallback",source:{kind:"micro_tool",toolId:"toolA",pollIntervalSec:240}},
+    ],
+  };
+  const saved = merge(baseWithHidden, draftEdit);
+  assert.equal(saved.triggers.length, 3);
+  assert.deepEqual(saved.source, baseWithHidden.source, "primary hidden sourceKinds & ignoreLocalBots preserved");
+  assert.deepEqual(saved.triggers[0].source, baseWithHidden.source);
+  assert.equal(saved.triggers[1].source.selector, "main", "secondary hidden selector preserved");
+  assert.equal(saved.triggers[1].source.extractMode, "links", "secondary hidden extractMode must not be clobbered by hardcoded text default");
+  assert.equal(saved.triggers[1].source.pollIntervalSec, 600, "secondary edited interval applied");
+  assert.deepEqual(saved.triggers[2].source.toolInput, {secret:1}, "same micro_tool preserves hidden toolInput");
+
+  // Switching secondary micro_tool to another toolId must NOT leak previous tool's hidden toolInput
+  const plainBase = {
+    ...baseWithHidden,
+    filter:{textPattern:"报价"},
+    target:{kind:"wake_or_create_matter",ownerAgentId:"amy",promptTemplate:"处理 {{title}}",projectId:"target-project"},
+    effectPolicy:{defaultWriteMode:"stage_for_review"},
+  };
+  const switchedTool = merge(plainBase, {
+    ...draftEdit,
+    triggers:[
+      draftEdit.triggers[0],
+      draftEdit.triggers[1],
+      {id:"fb_tool",role:"fallback",source:{kind:"micro_tool",toolId:"toolB",pollIntervalSec:240}},
+    ],
+  });
+  assert.equal(switchedTool.triggers[2].source.toolInput, undefined, "changing secondary toolId must not leak old toolInput");
+
+  // Adding a fallback trigger to a rule WITH hidden source-specific settings must be rejected
+  assert.throws(() => merge(original, {
+    ...visible,
+    triggers:[
+      {id:"primary",role:"primary",source:visible.source},
+      {id:"fb_hook",role:"fallback",source:{kind:"webhook",pathSlug:"quote-hook"}},
+    ],
+  }), /专用|source-specific/i);
+
+  // Adding a fallback trigger to a rule with defaultWriteMode="auto" must require enabling draft review first
+  const autoBase = {
+    ...plainBase,
+    source:{kind:"folder",folderPath:"/报价"},
+    triggers:undefined,
+    effectPolicy:{defaultWriteMode:"auto",autoApproveActions:["send_message"]},
+  };
+  assert.throws(() => merge(autoBase, {
+    ...visible,
+    effectPolicy:{defaultWriteMode:"auto"},
+    triggers:[
+      {id:"primary",role:"primary",source:visible.source},
+      {id:"fb_hook",role:"fallback",source:{kind:"webhook",pathSlug:"quote-hook"}},
+    ],
+  }), /草稿|review/i);
+
+  // Adding a fallback trigger to an ordinary stage_for_review rule works seamlessly and clears autoApproveActions
+  const normalBase = {
+    ...autoBase,
+    effectPolicy:{defaultWriteMode:"stage_for_review",autoApproveActions:["send_message"]},
+  };
+  const addedFallback = merge(normalBase, {
+    ...visible,
+    triggers:[
+      {id:"primary",role:"primary",source:visible.source},
+      {id:"fb_hook",role:"fallback",source:{kind:"webhook",pathSlug:"quote-hook"}},
+    ],
+  });
+  assert.equal(addedFallback.triggers.length, 2);
+  assert.equal(addedFallback.effectPolicy.autoApproveActions, undefined, "adding a new trigger clears prior autoApproveActions");
+
+  // Removing all extra triggers cleanly drops triggers back to single-source
+  const removedFallback = merge(baseWithHidden, {
+    ...visible,
+    source:draftEdit.source,
+    triggers:undefined,
+  });
+  assert.equal(removedFallback.triggers, undefined);
+});

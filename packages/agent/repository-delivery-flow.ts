@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
@@ -266,7 +267,15 @@ export class RepositoryDeliveryFlow {
   }
 
   private binding(flow: SignalFlowRuleInput, policy: IssuePolicy) {
-    const { source, target, orgId, projectId } = flow;
+    const { source, target, orgId, projectId, triggers } = flow;
+    check(
+      triggers === undefined
+        || (Array.isArray(triggers)
+          && triggers.length === 1
+          && (triggers[0]?.role === undefined || triggers[0]?.role === "primary")
+          && isDeepStrictEqual(triggers[0]?.source, source)),
+      "本机自动交付规则仅支持单一仓库触发源。",
+    );
     check(
       orgId &&
         orgId === this.store.workspace.getActiveOrganizationId() &&
@@ -688,7 +697,7 @@ export class RepositoryDeliveryFlow {
       taskKind: "matter",
       assigneeAgentId: agent.id,
       executionSafetyMode: "readonly",
-      matterPhase: "planning",
+      matterPhase: "running",
       bossSummary: "正在分类新 Issue，等待结果后执行授权的操作。",
     });
     const directory = join(realpathSync(this.store.orgWorkspaceRoot(orgId)), "deliveries", id.slice(0, 24));

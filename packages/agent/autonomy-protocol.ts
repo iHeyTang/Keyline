@@ -466,7 +466,7 @@ export function buildAutonomyProtocolLines(params: {
       lines.push("可复用偏好只问一次，用 memory_write 保存。决策卡按需附 preferenceKey 和 preferenceRule。");
     }
     if (params.mode !== "matter_recovery" && !fanout) {
-      lines.push("等待外部条件时先用 wakeup_watch_create 自动续跑。优先 connector_event、webhook_signal、file_event 或 matter_event，其次 command_poll、http_poll 或 tool_poll，最后用 timer 定时复检。同 groupId 首个命中撤销其余。wakePrompt 写明核实项和通过、驳回、超时分支，告知监听方式后结束本轮。无法自动复查才说明原因交还用户。");
+      lines.push("等待外部条件时先用 wakeup_watch_create 创建 1 个等待单自动续跑（同一目标挂多路信号如消息订阅+轮询兜底时，用 triggers 数组一次挂载，共享 wakePrompt 与统一超时；仅同步中间进展的通道设 role='progress'）。优先 connector_event、webhook_signal、file_event 或 matter_event，其次 command_poll、http_poll 或 tool_poll，最后用 timer 定时复检。wakePrompt 写明核实项和通过、驳回、超时分支，告知监听方式后结束本轮。无法自动复查才说明原因交还用户。");
     }
     if (!subtask && params.mode !== "matter_recovery") {
       lines.push(

@@ -333,7 +333,7 @@ test("AgentEngine schedules background auto-title on matter_create, respects set
 test("UI surfaces wire autoGenerateTitle toggle, free-form autoTitle flags, and matter_rename consistently", () => {
   const settingsSrc = readFileSync(join(REPO_ROOT, "src/settings/AgentRuntimeSettings.tsx"), "utf8");
   assert.match(settingsSrc, /label=(?:"自动生成任务标题"|\{tr\("自动生成任务标题",)/);
-  assert.match(settingsSrc, /autoGenerateTitle:\s*checked/);
+  assert.match(settingsSrc, /autoGenerateTitle:\s*(?:e\.target\.)?checked/);
 
   const workspaceSrc = readFileSync(join(REPO_ROOT, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   assert.match(workspaceSrc, /workspaceRpc<MatterSummary>\("matter_rename"/);

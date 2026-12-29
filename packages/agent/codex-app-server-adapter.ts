@@ -320,6 +320,9 @@ export function buildCodexAppServerSpawnArgs(params: {
   if (codexEffort) {
     args.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
   }
+  if (params.quickMode) {
+    args.push("-c", 'model_reasoning_summary="none"', "-c", 'web_search="disabled"');
+  }
   if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
     args.push(
       "-c",
@@ -2207,7 +2210,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.5.0" },
+        clientInfo: { name: "keyline", version: "0.5.1" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
@@ -2222,12 +2225,14 @@ export async function runCodexViaAppServer(
       const threadConfig: Record<string, unknown> = {
         "sandbox_workspace_write.network_access": true,
         ...(codexEffort ? { model_reasoning_effort: codexEffort } : {}),
+        ...(request.quickMode ? { model_reasoning_summary: "none", web_search: "disabled" } : {}),
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
       const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode, safetyMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
       let useTurnEffort = Boolean(codexEffort);
+      let useEphemeralThread = Boolean(request.quickMode && !request.resumeSessionId && !request.forkSessionId);
       const isReviewerRejection = (err: unknown): boolean => {
         const msg = errorMessage(err).toLowerCase();
         return msg.includes("approvalsreviewer")
@@ -2246,16 +2251,25 @@ export async function runCodexViaAppServer(
         return msg.includes("effort")
           && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
       };
+      const isEphemeralRejection = (err: unknown): boolean => {
+        const msg = errorMessage(err).toLowerCase();
+        return msg.includes("ephemeral")
+          && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
+      };
       const rpcWithReviewerFallback = async (
         method: "thread/resume" | "thread/fork" | "thread/start" | "turn/start",
         paramsBuilder: (
           reviewer: "user" | "auto_review" | undefined,
           withDevInstructions: boolean,
           withTurnEffort: boolean,
+          withEphemeral: boolean,
         ) => Record<string, unknown>,
       ): Promise<Record<string, unknown> | undefined> => {
         try {
-          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useTurnEffort)));
+          return asRecord(await rpc(
+            method,
+            paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useTurnEffort, useEphemeralThread),
+          ));
         } catch (err) {
           if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
             activeApprovalsReviewer = "user";
@@ -2263,6 +2277,10 @@ export async function runCodexViaAppServer(
           }
           if (useDeveloperInstructions && method !== "turn/start" && isDeveloperInstructionsRejection(err)) {
             useDeveloperInstructions = false;
+            return rpcWithReviewerFallback(method, paramsBuilder);
+          }
+          if (useEphemeralThread && method === "thread/start" && isEphemeralRejection(err)) {
+            useEphemeralThread = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
           if (useTurnEffort && method === "turn/start" && isEffortRejection(err)) {
@@ -2321,13 +2339,14 @@ export async function runCodexViaAppServer(
       if (!threadResult) {
         turnUsageState.baseline = undefined;
         turnUsageState.baselineLocked = false;
-        threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
+        threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions, _withEffort, withEphemeral) => ({
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
           sandbox: policy.sandbox,
           approvalPolicy: policy.approvalPolicy,
           ...(reviewer ? { approvalsReviewer: reviewer } : {}),
           ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
+          ...(withEphemeral ? { ephemeral: true } : {}),
           config: threadConfig,
         }));
       }

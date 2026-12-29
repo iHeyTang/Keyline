@@ -1107,6 +1107,9 @@ export function MobileComposer({
   placeholder,
   disabled,
   running,
+  runningSendModeLabel,
+  runningSendMode,
+  onToggleRunningSendMode,
   hintText,
   topAccessory,
   onSend,
@@ -1118,6 +1121,9 @@ export function MobileComposer({
   placeholder: string;
   disabled?: boolean;
   running?: boolean;
+  runningSendModeLabel?: string;
+  runningSendMode?: "queue" | "insert";
+  onToggleRunningSendMode?: () => void;
   hintText?: string;
   topAccessory?: ReactNode;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
@@ -1269,6 +1275,21 @@ export function MobileComposer({
             }}
           />
         </div>
+
+        {running && runningSendMode && onToggleRunningSendMode && (
+          <button
+            type="button"
+            className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
+            data-send-mode={runningSendMode}
+            aria-label={runningSendMode === "insert"
+              ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
+              : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
+            onClick={onToggleRunningSendMode}
+          >
+            <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
+            <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
+          </button>
+        )}
 
         {canStop && (
           <button

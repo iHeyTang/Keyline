@@ -92,6 +92,11 @@ export type ChannelKind = "direct" | "team";
 export type ChannelRole = "leader" | "worker" | "reviewer";
 export type ChannelSessionStatus = "active" | "reset" | "expired";
 export type TaskKind = "matter" | "subtask" | "review" | "recovery" | "followup";
+/**
+ * Lifecycle phase of a top-level Matter.
+ * Legacy `"triaged"` and `"planning"` values are retained only for reading old databases / older clients
+ * and are normalized to `"running"` at runtime.
+ */
 export type MatterPhase =
   | "triaged"
   | "planning"
@@ -765,6 +770,11 @@ export interface ExtensionCommandDescriptor {
 
 export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
 export type MatterDocumentFormat = "markdown" | "text" | "json";
+/**
+ * Versioned document lifecycle status.
+ * Active documents use `"draft"` or `"archived"`; legacy `"proposed" | "approved" | "changes_requested"`
+ * values are retained for additive backwards compatibility only and normalize to `"draft"`.
+ */
 export type MatterDocumentStatus = "draft" | "proposed" | "approved" | "changes_requested" | "archived";
 
 export type CloudSpaceRole = "owner" | "admin" | "member";
@@ -1139,6 +1149,7 @@ export interface MatterDocumentRevision {
   createdAt: number;
 }
 
+/** Legacy `"plan_review"` is retained for additive compatibility only and is no longer emitted by the inbox. */
 export type InboxItemKind = "decision" | "plan_review" | "matter_completed" | "staged_action";
 
 export interface InboxItem {
@@ -2394,6 +2405,52 @@ export type WakeupWatchStatus =
   | "failed"
   | "cancelled";
 
+export type WakeupTriggerRole =
+  | "primary"
+  | "fallback"
+  | "progress"
+  | "prerequisite";
+
+export type WakeupConvergenceMode =
+  | "any"
+  | "all"
+  | "recurring";
+
+export type WakeupTriggerStatus =
+  | "active"
+  | "satisfied"
+  | "triggered"
+  | "paused"
+  | "cancelled"
+  | "expired"
+  | "failed";
+
+export interface ActiveWakeupTriggerSummary {
+  triggerId: string;
+  legacyWatchId?: string;
+  role: WakeupTriggerRole;
+  kind: WakeupWatchKind;
+  status: WakeupTriggerStatus;
+  label: string;
+  branchHint?: string;
+  intervalSec?: number;
+  maxTriggers: number;
+  triggerCount: number;
+  checkCount: number;
+  consecutiveErrors: number;
+  maxConsecutiveErrors: number;
+  lastCheckedAt?: number;
+  nextCheckAt?: number;
+  lastTriggeredAt?: number;
+  lastSummary?: string;
+  lastOutputPreview?: string;
+  lastError?: string;
+  configSummary: string;
+  signalUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type WakeupMatchMode =
   | "exit_zero"
   | "exit_nonzero"
@@ -2467,6 +2524,10 @@ export interface ActiveWakeupWatchSummary {
   expiresAt?: number;
   onTimeout: WakeupTimeoutAction;
   cancelGroupOnTrigger: boolean;
+  convergenceMode?: WakeupConvergenceMode;
+  maxProgressWakeups?: number;
+  progressWakeupCount?: number;
+  triggers?: ActiveWakeupTriggerSummary[];
   wakePrompt: string;
   configSummary: string;
   signalUrl?: string;
@@ -3106,10 +3167,48 @@ export type SignalSourceKind =
   | "folder"
   | "webhook";
 
+export type SignalTriggerRole = "primary" | "fallback";
+
+export interface SignalTriggerBindingInput {
+  id?: string;
+  role?: SignalTriggerRole;
+  label?: string;
+  source: SignalSourceConfig;
+}
+
+export interface SignalTriggerBinding {
+  id: string;
+  role: SignalTriggerRole;
+  label?: string;
+  source: SignalSourceConfig;
+}
+
+export interface SignalTriggerRuntimeState {
+  triggerId: string;
+  cursor?: string;
+  seeded: boolean;
+  triggerCount: number;
+  consecutiveErrors: number;
+  lastPolledAt?: number;
+  lastTriggeredAt?: number;
+  lastError?: string;
+}
+
+export function getSignalFlowTriggers(
+  flow: Pick<SignalFlowRule, "source" | "triggers">,
+): SignalTriggerBinding[] {
+  if (Array.isArray(flow.triggers) && flow.triggers.length > 0) {
+    return flow.triggers;
+  }
+  return [{ id: "primary", role: "primary", source: flow.source }];
+}
+
 export interface ExternalSignal {
   id: string;
   sourceKind: SignalSourceKind;
   sourceId: string;
+  triggerId?: string;
+  triggerRole?: SignalTriggerRole;
   entityKey: string;
   fingerprint: string;
   eventType: "created" | "updated" | "triggered";
@@ -3340,6 +3439,8 @@ export interface SignalFlowRuleInput {
   description?: string;
   enabled?: boolean;
   source: SignalSourceConfig;
+  /** Optional multi-trigger bindings (primary + fallback/supplementary sources). When present, triggers[0].source mirrors `source`. */
+  triggers?: SignalTriggerBindingInput[];
   filter?: SignalFilterConfig;
   governor?: SignalGovernorConfig;
   target: SignalTargetConfig;
@@ -3356,6 +3457,10 @@ export interface SignalFlowRule {
   description?: string;
   enabled: boolean;
   source: SignalSourceConfig;
+  /** Populated when the rule binds multiple trigger sources (length > 1). Legacy single-source rules omit this and fall back to `source`. */
+  triggers?: SignalTriggerBinding[];
+  /** Per-trigger runtime state hydrated from `signal_trigger_states` for multi-trigger rules. */
+  triggerStates?: Record<string, SignalTriggerRuntimeState>;
   filter: SignalFilterConfig;
   governor: Required<Pick<SignalGovernorConfig, "dedupMode" | "maxConcurrentActive" | "maxDispatchPerRun" | "dailyDispatchLimit" | "cooldownSec" | "batchWindowSec">>;
   target: SignalTargetConfig;

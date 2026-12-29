@@ -1,8 +1,15 @@
-import type { ActiveWakeupWatchSummary, WakeupWatchKind } from "../../packages/agent/protocol.ts";
+import type {
+  ActiveWakeupTriggerSummary,
+  ActiveWakeupWatchSummary,
+  WakeupConvergenceMode,
+  WakeupTriggerRole,
+  WakeupWatchKind,
+} from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
 
 export interface WakeupWatchCheckNowResponse {
   watch: ActiveWakeupWatchSummary;
+  trigger?: ActiveWakeupTriggerSummary;
   matched: boolean;
   summary: string;
   outputPreview?: string;
@@ -22,6 +29,23 @@ export function formatWakeupKindShortLabel(kind: WakeupWatchKind): string {
   }
 }
 
+export function formatWakeupTriggerRoleLabel(role: WakeupTriggerRole): string {
+  switch (role) {
+    case "primary": return tr("主触发", "Primary");
+    case "fallback": return tr("兜底", "Fallback");
+    case "progress": return tr("进展", "Progress");
+    case "prerequisite": return tr("前置", "Required");
+  }
+}
+
+export function formatWakeupConvergenceLabel(mode: WakeupConvergenceMode | undefined): string {
+  switch (mode) {
+    case "all": return tr("全部就绪后唤醒", "Wake when all match");
+    case "recurring": return tr("持续多轮唤醒", "Recurring wake");
+    default: return tr("任一命中即唤醒", "Wake on first match");
+  }
+}
+
 export function supportsWakeupManualCheck(kind: WakeupWatchKind): boolean {
   return (
     kind === "command_poll"
@@ -30,6 +54,43 @@ export function supportsWakeupManualCheck(kind: WakeupWatchKind): boolean {
     || kind === "file_event"
     || kind === "matter_event"
   );
+}
+
+/**
+ * Normalize a wait summary into its trigger channel list.
+ * Legacy single-trigger summaries (without `triggers[]`) seamlessly synthesize a single primary trigger.
+ */
+export function resolveWakeupWatchTriggers(
+  watch: ActiveWakeupWatchSummary,
+): readonly ActiveWakeupTriggerSummary[] {
+  if (Array.isArray(watch.triggers) && watch.triggers.length > 0) {
+    return watch.triggers;
+  }
+  return [
+    {
+      triggerId: watch.watchId,
+      role: "primary",
+      kind: watch.kind,
+      status: watch.status,
+      label: watch.label,
+      ...(watch.intervalSec !== undefined ? { intervalSec: watch.intervalSec } : {}),
+      maxTriggers: watch.maxTriggers,
+      triggerCount: watch.triggerCount,
+      checkCount: watch.checkCount,
+      consecutiveErrors: watch.consecutiveErrors,
+      maxConsecutiveErrors: watch.maxConsecutiveErrors,
+      ...(watch.lastCheckedAt !== undefined ? { lastCheckedAt: watch.lastCheckedAt } : {}),
+      ...(watch.nextCheckAt !== undefined ? { nextCheckAt: watch.nextCheckAt } : {}),
+      ...(watch.lastTriggeredAt !== undefined ? { lastTriggeredAt: watch.lastTriggeredAt } : {}),
+      ...(watch.lastSummary ? { lastSummary: watch.lastSummary } : {}),
+      ...(watch.lastOutputPreview ? { lastOutputPreview: watch.lastOutputPreview } : {}),
+      ...(watch.lastError ? { lastError: watch.lastError } : {}),
+      configSummary: watch.configSummary,
+      ...(watch.signalUrl ? { signalUrl: watch.signalUrl } : {}),
+      createdAt: watch.createdAt,
+      updatedAt: watch.updatedAt,
+    },
+  ];
 }
 
 export function formatWakeupDurationBrief(ms: number): string {
@@ -72,10 +133,11 @@ export function formatWakeupAgoLabel(atMs: number | undefined, nowMs: number): s
 
 export function buildWakeupWatchDockSummary(
   watches: readonly ActiveWakeupWatchSummary[],
-  partnerName?: string,
+  _partnerName?: string,
 ): {
   headline: string;
   modeChip: string;
+  triggerCount: number;
   wakeBadge: string;
   oldestCreatedAt: number;
   soonestNextCheckAt?: number;
@@ -86,33 +148,51 @@ export function buildWakeupWatchDockSummary(
     (min, w) => (w.createdAt < min ? w.createdAt : min),
     list[0]?.createdAt ?? Date.now(),
   );
-  const nextChecks = list
-    .map((w) => w.nextCheckAt)
-    .filter((t): t is number => typeof t === "number" && Number.isFinite(t));
+
+  const allActiveTriggers = list.flatMap((w) => {
+    const resolved = resolveWakeupWatchTriggers(w);
+    const activeTrigs = resolved.filter((t) => t.status === "active");
+    return activeTrigs.length > 0 ? activeTrigs : resolved;
+  });
+
+  const nextChecks = list.flatMap((w) => {
+    if (Array.isArray(w.triggers) && w.triggers.length > 0) {
+      return w.triggers
+        .filter((t) => t.status === "active")
+        .map((t) => t.nextCheckAt);
+    }
+    return [w.nextCheckAt];
+  }).filter((t): t is number => typeof t === "number" && Number.isFinite(t));
   const soonestNextCheckAt = nextChecks.length > 0 ? Math.min(...nextChecks) : undefined;
-  const targetLabel = partnerName?.trim() ? partnerName.trim() : tr("伙伴", "Partner");
+
+  const modeChip = allActiveTriggers.length > 1
+    ? tr("{count} 路触发", "{count} triggers", { count: allActiveTriggers.length })
+    : (allActiveTriggers[0] ? formatWakeupKindShortLabel(allActiveTriggers[0].kind) : "");
+  const wakeBadge = tr("命中后自动唤醒", "Auto-wake on match");
 
   if (list.length === 1) {
     const only = list[0]!;
+    const label = only.label?.trim() || tr("异步监听", "Async watch");
     return {
-      headline: tr("等待唤醒中 · {label}", "Awaiting wakeup · {label}", { label: only.label }),
-      modeChip: formatWakeupKindShortLabel(only.kind),
-      wakeBadge: tr("命中后自动唤醒{target}", "Auto-wakes {target} on match", { target: targetLabel }),
+      headline: tr("等待唤醒中 · {label}", "Awaiting wakeup · {label}", { label }),
+      modeChip: modeChip || formatWakeupKindShortLabel(only.kind),
+      triggerCount: allActiveTriggers.length,
+      wakeBadge,
       oldestCreatedAt,
       ...(soonestNextCheckAt !== undefined ? { soonestNextCheckAt } : {}),
     };
   }
 
   const first = list[0];
-  const uniqueKinds = [...new Set(list.map((w) => formatWakeupKindShortLabel(w.kind)))];
   return {
     headline: tr(
       "等待唤醒中（{count} 项）· {label} 等",
       "Awaiting wakeup ({count}) · {label} & more",
-      { count: list.length, label: first?.label ?? tr("异步监听", "Async watch") },
+      { count: list.length, label: first?.label?.trim() || tr("异步监听", "Async watch") },
     ),
-    modeChip: uniqueKinds.slice(0, 2).join(" + "),
-    wakeBadge: tr("命中后自动唤醒{target}", "Auto-wakes {target} on match", { target: targetLabel }),
+    modeChip,
+    triggerCount: allActiveTriggers.length,
+    wakeBadge,
     oldestCreatedAt,
     ...(soonestNextCheckAt !== undefined ? { soonestNextCheckAt } : {}),
   };

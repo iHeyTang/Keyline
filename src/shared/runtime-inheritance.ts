@@ -140,7 +140,7 @@ export function resolveRuntimeInheritance(params: {
 }
 
 /**
- * Formats a concise model label suitable for a single-line composer capsule.
+ * Formats a concise model label suitable for a single-line field summary.
  */
 export function formatCompactModelLabel(modelId: string, displayName?: string): string {
   const preferred = (displayName?.trim() || modelId.trim());
@@ -153,4 +153,122 @@ export function formatCompactModelLabel(modelId: string, displayName?: string): 
     .replace(/^openai\//i, "")
     .replace(/^google\//i, "");
   return trimmed.length <= 24 ? trimmed : `${trimmed.slice(0, 22)}…`;
+}
+
+export function resolveProviderDefaultModel(
+  provider?: Pick<RuntimeProviderRecord, "config"> | null,
+): string {
+  const cfg = provider?.config;
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return "";
+  return cleanString((cfg as Record<string, unknown>).model);
+}
+
+/**
+ * Composer triggers show only the engine name so footer controls stay legible and uncluttered;
+ * full-width form fields (`variant="field"`) keep the full `engine · model · effort` summary.
+ */
+export function resolveRuntimeTriggerLabel(params: {
+  variant: "composer" | "field";
+  engineLabel: string;
+  compactModel?: string;
+  effortLabel?: string;
+}): string {
+  const engine = params.engineLabel.trim();
+  if (params.variant === "composer") {
+    return engine;
+  }
+  return [engine, params.compactModel?.trim() || "", params.effortLabel?.trim() || ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export interface RuntimePickerHoverRow {
+  id: "model" | "effort";
+  label: string;
+  value: string;
+  secondary?: string;
+  mono?: boolean;
+}
+
+export interface RuntimePickerHoverSummary {
+  engineLabel: string;
+  sourceLabel: string;
+  isOverridden: boolean;
+  rows: RuntimePickerHoverRow[];
+}
+
+export function buildRuntimeHoverSummary(params: {
+  engineLabel: string;
+  effectiveModel: string;
+  modelDisplayName?: string;
+  defaultModelHint?: string;
+  hideModelId?: boolean;
+  effectiveEffortLabel?: string;
+  defaultEffortLabel?: string;
+  supportsEffort: boolean;
+  isOverridden: boolean;
+  scopeLabel: string;
+  inheritedLabel: string;
+  locale: "zh" | "en";
+}): RuntimePickerHoverSummary {
+  const isEn = params.locale === "en";
+  const engineLabel = params.engineLabel.trim();
+  const effectiveModel = params.effectiveModel.trim();
+  const displayName = params.modelDisplayName?.trim() || "";
+  const defaultModelHint = params.defaultModelHint?.trim() || "";
+  const effectiveEffort = params.effectiveEffortLabel?.trim() || "";
+  const defaultEffort = params.defaultEffortLabel?.trim() || "";
+  const scopeLabel = params.scopeLabel.trim();
+  const inheritedLabel = params.inheritedLabel.trim();
+
+  const sourceLabel = params.isOverridden
+    ? (isEn ? `Custom for ${scopeLabel}` : `${scopeLabel}已指定`)
+    : inheritedLabel;
+
+  const rows: RuntimePickerHoverRow[] = [];
+
+  if (effectiveModel) {
+    const hasDistinctDisplayName = Boolean(
+      displayName && displayName.toLowerCase() !== effectiveModel.toLowerCase(),
+    );
+    rows.push({
+      id: "model",
+      label: isEn ? "Model" : "模型",
+      value: hasDistinctDisplayName ? displayName : effectiveModel,
+      ...(hasDistinctDisplayName && !params.hideModelId ? { secondary: effectiveModel } : {}),
+      mono: !hasDistinctDisplayName && !params.hideModelId,
+    });
+  } else {
+    rows.push({
+      id: "model",
+      label: isEn ? "Model" : "模型",
+      value: defaultModelHint
+        ? (isEn ? `Engine default (${defaultModelHint})` : `沿用引擎默认（${defaultModelHint}）`)
+        : (isEn ? "Engine default" : "沿用引擎默认"),
+      mono: false,
+    });
+  }
+
+  if (effectiveEffort) {
+    rows.push({
+      id: "effort",
+      label: isEn ? "Reasoning" : "思考深度",
+      value: effectiveEffort,
+    });
+  } else if (params.supportsEffort) {
+    rows.push({
+      id: "effort",
+      label: isEn ? "Reasoning" : "思考深度",
+      value: defaultEffort
+        ? (isEn ? `Default (${defaultEffort})` : `沿用默认（${defaultEffort}）`)
+        : (isEn ? "Default" : "沿用默认"),
+    });
+  }
+
+  return {
+    engineLabel,
+    sourceLabel,
+    isOverridden: params.isOverridden,
+    rows,
+  };
 }

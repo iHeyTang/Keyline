@@ -5,6 +5,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  readLocalCodeBuddySession,
+  resolveCodeBuddyBillingEndpoint,
+  type CodeBuddyBillingEndpoint,
+  type LocalCodeBuddyAccountInfo,
+} from "./codebuddy-control.ts";
+import {
   formatQuotaWindowLabel,
   getCodexQuotaAccess,
   normalizeQuotaTimestampMs,
@@ -35,6 +41,7 @@ const QUOTA_CACHE_TTL_MS = 60_000;
 const CODEX_APP_SERVER_TIMEOUT_MS = 5_500;
 const CLAUDE_AUTH_TIMEOUT_MS = 4_500;
 const AGY_USAGE_TIMEOUT_MS = 12_000;
+const CODEBUDDY_BILLING_TIMEOUT_MS = 5_000;
 const ALERT_FALLBACK_TTL_MS = 6 * 60 * 60 * 1000;
 const STREAM_WINDOW_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
 const STREAM_LIMIT_MESSAGE = "当前已触发官方周期限额，请等待额度重置或切换引擎";
@@ -79,6 +86,11 @@ export interface RuntimeQuotaServiceOptions {
   codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  codebuddyProbeOverride?: (
+    provider: RuntimeProviderRecord,
+    session: LocalCodeBuddyAccountInfo,
+    endpoint: CodeBuddyBillingEndpoint,
+  ) => Promise<CodeBuddyBillingProbeResult | null>;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   nowFn?: () => number;
@@ -728,6 +740,544 @@ export function parseAgyUsagePayload(
   };
 }
 
+export type CodeBuddyBillingProbeResult =
+  | { ok: true; kind: "personal"; summary: Record<string, unknown>; packages?: Record<string, unknown>[] }
+  | { ok: true; kind: "enterprise"; usage: Record<string, unknown> }
+  | { ok: false; reason: "unauthorized" | "http_error" | "network_error" | "invalid_payload"; httpStatus?: number };
+
+export interface ParsedCodeBuddyQuota {
+  coverage: RuntimeQuotaCoverage;
+  source: string;
+  billingMode: RuntimeBillingMode;
+  planLabel?: string;
+  accountLabel?: string;
+  windows: RuntimeQuotaWindow[];
+  creditsBalance?: string;
+  limitReached?: boolean;
+  usagePageUrl?: string;
+  note?: string;
+}
+
+const CODEBUDDY_PAID_PACKAGE_CODES: readonly string[] = [
+  "TCACA_code_002_AkiJS3ZHF5", // proMon
+  "TCACA_code_005_maRGyrHhw1", // proMonPlus
+  "TCACA_code_003_FAnt7lcmRT", // proYear
+  "TCACA_code_023_4xbGhMrE6q", // youth
+  "TCACA_code_026_BaESVICNoi", // advanced
+  "TCACA_code_027_0FCGVA6vSa", // flagship
+  "TCACA_code_043_6oIkxT7Z0S", // buddyOneVip
+  "TCACA_code_009_0XmEQc2xOf", // extra
+  "TCACA_code_038_OhvqZtiPKr", // extra38
+  "TCACA_code_036_lupO5WgNdG", // extraIntl
+];
+
+const CODEBUDDY_FREE_PACKAGE_CODES: readonly string[] = [
+  "TCACA_code_001_PqouKr6QWV", // free (daily)
+  "TCACA_code_008_cfWoLwvjU4", // freeMon
+  "TCACA_code_035_ArVxJcGDsm", // freeMonIntl
+  "TCACA_code_006_DbXS0lrypC", // gift
+  "TCACA_code_039_KRcQj7wUat", // proTrialMon
+  "TCACA_code_040_mi9rCYg46x", // proTrialYear
+  "TCACA_code_007_nzdH5h4Nl0", // activity
+  "TCACA_code_028_NtpWi0jzXs", // bonus28
+  "TCACA_code_037_WxOD3MpI2o", // bonusIntl
+  "TCACA_code_029_6wCGEWquYy", // bonus29
+  "TCACA_code_030_BjSt89qTvr", // bonus30
+];
+
+const CODEBUDDY_DAILY_FREE_CODE = "TCACA_code_001_PqouKr6QWV";
+
+const CODEBUDDY_PLAN_BY_CODE: Readonly<Record<string, { planLabel: string; billingMode: RuntimeBillingMode; priority: number }>> = {
+  TCACA_code_043_6oIkxT7Z0S: { planLabel: "BuddyOne VIP", billingMode: "subscription", priority: 1 },
+  TCACA_code_027_0FCGVA6vSa: { planLabel: "旗舰版", billingMode: "subscription", priority: 2 },
+  TCACA_code_026_BaESVICNoi: { planLabel: "进阶版", billingMode: "subscription", priority: 3 },
+  TCACA_code_003_FAnt7lcmRT: { planLabel: "专业版 · 年付", billingMode: "subscription", priority: 4 },
+  TCACA_code_005_maRGyrHhw1: { planLabel: "专业版", billingMode: "subscription", priority: 5 },
+  TCACA_code_002_AkiJS3ZHF5: { planLabel: "专业版", billingMode: "subscription", priority: 5 },
+  TCACA_code_023_4xbGhMrE6q: { planLabel: "青春版", billingMode: "subscription", priority: 6 },
+  TCACA_code_040_mi9rCYg46x: { planLabel: "专业版 · 试用", billingMode: "subscription", priority: 7 },
+  TCACA_code_039_KRcQj7wUat: { planLabel: "专业版 · 试用", billingMode: "subscription", priority: 7 },
+  TCACA_code_035_ArVxJcGDsm: { planLabel: "免费版", billingMode: "free", priority: 8 },
+  TCACA_code_008_cfWoLwvjU4: { planLabel: "免费版", billingMode: "free", priority: 8 },
+  TCACA_code_006_DbXS0lrypC: { planLabel: "体验版", billingMode: "free", priority: 9 },
+  TCACA_code_001_PqouKr6QWV: { planLabel: "免费版", billingMode: "free", priority: 10 },
+};
+
+function toFiniteNonNegative(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return undefined;
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function maskPhoneNumber(raw?: string | null): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.includes("*")) return trimmed.length > 24 ? `${trimmed.slice(0, 23)}…` : trimmed;
+  const digits = trimmed.replace(/[^\d+]/g, "");
+  if (digits.length >= 7) {
+    return `${digits.slice(0, 3)}****${digits.slice(-4)}`;
+  }
+  return trimmed.length > 24 ? `${trimmed.slice(0, 23)}…` : trimmed;
+}
+
+function lookupCodeBuddyPlanByCode(code: string) {
+  return Object.hasOwn(CODEBUDDY_PLAN_BY_CODE, code) ? CODEBUDDY_PLAN_BY_CODE[code] : undefined;
+}
+
+function isPhoneLikeLabel(value: string): boolean {
+  if (value.includes("*")) return false;
+  if (!/^\+?[\d\s\-()]+$/.test(value)) return false;
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 7;
+}
+
+function resolveCodeBuddyAccountLabel(session?: LocalCodeBuddyAccountInfo): string | undefined {
+  if (!session) return undefined;
+  if (session.enterpriseName?.trim()) return session.enterpriseName.trim();
+  if (session.nickname?.trim()) {
+    const nick = session.nickname.trim();
+    if (nick.includes("@")) return maskAccountEmail(nick);
+    if (isPhoneLikeLabel(nick) || (session.phoneNumber && nick === session.phoneNumber.trim())) {
+      return maskPhoneNumber(nick);
+    }
+    return nick.length > 32 ? `${nick.slice(0, 31)}…` : nick;
+  }
+  return maskAccountEmail(session.email) ?? maskPhoneNumber(session.phoneNumber);
+}
+
+function parseCodeBuddyTimestampMs(raw: unknown, now: number, isOversea = false): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === "number") {
+    const ts = normalizeQuotaTimestampMs(raw);
+    return ts !== undefined && ts >= MIN_VALID_QUOTA_RESET_MS && ts > now ? ts : undefined;
+  }
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const ts = normalizeQuotaTimestampMs(Number(trimmed));
+    return ts !== undefined && ts >= MIN_VALID_QUOTA_RESET_MS && ts > now ? ts : undefined;
+  }
+  const bareDatetime = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/.exec(trimmed);
+  if (bareDatetime) {
+    const tz = isOversea ? "Z" : "+08:00";
+    const ts = Date.parse(`${bareDatetime[1]}T${bareDatetime[2]}${tz}`);
+    return Number.isFinite(ts) && ts >= MIN_VALID_QUOTA_RESET_MS && ts > now ? ts : undefined;
+  }
+  const ts = normalizeQuotaTimestampMs(trimmed);
+  return ts !== undefined && ts >= MIN_VALID_QUOTA_RESET_MS && ts > now ? ts : undefined;
+}
+
+function formatCodeBuddyCreditsRatio(remaining: number, total: number): string {
+  const fmt = (n: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Math.round(n * 100) / 100);
+  return `${fmt(Math.max(0, remaining))} / ${fmt(Math.max(0, total))}`;
+}
+
+function pickCodeBuddyResetAt(
+  packages: readonly Record<string, unknown>[] | undefined,
+  subscriptionPackageCode: string,
+  now: number,
+  isOversea: boolean,
+): number | undefined {
+  if (!packages?.length) return undefined;
+  const candidates: Array<{ priority: number; resetsAt: number }> = [];
+  for (const pkg of packages) {
+    const code = typeof pkg.PackageCode === "string" ? pkg.PackageCode.trim() : "";
+    const resetsAt = parseCodeBuddyTimestampMs(pkg.CycleEndTime ?? pkg.cycleEndTime, now, isOversea);
+    if (resetsAt === undefined) continue;
+    let priority = 50;
+    const planMeta = code ? lookupCodeBuddyPlanByCode(code) : undefined;
+    if (subscriptionPackageCode && code === subscriptionPackageCode) {
+      priority = 0;
+    } else if (code === CODEBUDDY_DAILY_FREE_CODE) {
+      priority = 90;
+    } else if (planMeta) {
+      priority = planMeta.priority;
+    }
+    candidates.push({ priority, resetsAt });
+  }
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => (a.priority - b.priority) || (a.resetsAt - b.resetsAt));
+  return candidates[0]?.resetsAt;
+}
+
+function resolveCodeBuddyPersonalPlan(
+  summary: Record<string, unknown>,
+  packages: readonly Record<string, unknown>[] | undefined,
+): { planLabel: string; billingMode: RuntimeBillingMode } {
+  const subCode = typeof summary.SubscriptionPackageCode === "string" ? summary.SubscriptionPackageCode.trim() : "";
+  const subName = typeof summary.SubscriptionPackageName === "string" ? summary.SubscriptionPackageName.trim() : "";
+  const isPaid = summary.IsPaidUser === true;
+
+  let matchedMeta = subCode ? lookupCodeBuddyPlanByCode(subCode) : undefined;
+  if (!matchedMeta) {
+    const allCodes: string[] = [];
+    if (Array.isArray(summary.Packages)) {
+      for (const item of summary.Packages) {
+        const rec = asRecord(item);
+        if (typeof rec?.PackageCode === "string" && rec.PackageCode.trim()) {
+          allCodes.push(rec.PackageCode.trim());
+        }
+      }
+    }
+    for (const item of packages ?? []) {
+      if (typeof item.PackageCode === "string" && item.PackageCode.trim()) {
+        allCodes.push(item.PackageCode.trim());
+      }
+    }
+    for (const code of allCodes) {
+      const meta = lookupCodeBuddyPlanByCode(code);
+      if (meta && (!matchedMeta || meta.priority < matchedMeta.priority)) {
+        matchedMeta = meta;
+      }
+    }
+  }
+
+  const billingMode: RuntimeBillingMode = matchedMeta?.billingMode ?? (isPaid ? "subscription" : "free");
+  if (subName) {
+    const cleanName = subName.length > 28 ? `${subName.slice(0, 27)}…` : subName;
+    return { planLabel: cleanName, billingMode };
+  }
+  if (matchedMeta) {
+    return { planLabel: matchedMeta.planLabel, billingMode };
+  }
+  return isPaid
+    ? { planLabel: "专业版", billingMode: "subscription" }
+    : { planLabel: "免费版", billingMode: "free" };
+}
+
+export function parseCodeBuddyQuotaPayload(
+  probe: CodeBuddyBillingProbeResult,
+  session?: LocalCodeBuddyAccountInfo,
+  options: { now?: number; isOversea?: boolean; usagePageUrl?: string } = {},
+): ParsedCodeBuddyQuota {
+  const now = options.now ?? Date.now();
+  const isOversea = options.isOversea ?? false;
+  const accountLabel = resolveCodeBuddyAccountLabel(session);
+  const isEnterprise = Boolean(session?.enterpriseId);
+  const fallbackPlanLabel = isEnterprise ? "企业版" : "腾讯云 CodeBuddy";
+  const fallbackBillingMode: RuntimeBillingMode = isEnterprise ? "enterprise" : "subscription";
+  const baseFields = {
+    ...(accountLabel ? { accountLabel } : {}),
+    ...(options.usagePageUrl ? { usagePageUrl: options.usagePageUrl } : {}),
+  };
+
+  if (!probe.ok) {
+    const note = probe.reason === "unauthorized"
+      ? "WorkBuddy 登录会话已过期或已退出，请重新登录后重试"
+      : "暂未能读取 WorkBuddy 实时 Credits，可稍后点击重试";
+    return {
+      coverage: "official_plan",
+      source: "WorkBuddy 本地状态",
+      billingMode: fallbackBillingMode,
+      planLabel: fallbackPlanLabel,
+      ...baseFields,
+      windows: [],
+      note,
+    };
+  }
+
+  if (probe.kind === "enterprise") {
+    const root = probe.usage;
+    const nested = asRecord(root.data);
+    const data = asRecord(nested?.data) ?? nested ?? root;
+    const limitNum = toFiniteNumber(data.limitNum ?? data.limit_num);
+    const usedRaw = toFiniteNonNegative(data.credit ?? data.used_num) ?? 0;
+    const resetsAt = parseCodeBuddyTimestampMs(data.cycleResetTime ?? data.cycle_reset_time, now, isOversea);
+
+    if (limitNum === -1) {
+      return {
+        coverage: "live_quota",
+        source: "WorkBuddy 企业实时额度",
+        billingMode: "enterprise",
+        planLabel: "企业版",
+        ...baseFields,
+        windows: [],
+        creditsBalance: formatCreditsBalance(undefined, true),
+      };
+    }
+
+    if (limitNum !== undefined && limitNum > 0) {
+      const used = Math.min(limitNum, Math.max(0, usedRaw));
+      const remaining = Math.max(0, limitNum - used);
+      const remainingPercent = Math.max(0, Math.min(100, Math.round((remaining / limitNum) * 1000) / 10));
+      const usedPercent = Math.max(0, Math.min(100, Math.round((100 - remainingPercent) * 10) / 10));
+      const limitReached = remaining <= 0;
+      const status: RuntimeQuotaWindow["status"] = limitReached
+        ? "limit_reached"
+        : remainingPercent <= 20
+          ? "warning"
+          : "ok";
+      return {
+        coverage: "live_quota",
+        source: "WorkBuddy 企业实时额度",
+        billingMode: "enterprise",
+        planLabel: "企业版",
+        ...baseFields,
+        windows: [{
+          id: "codebuddy-credits",
+          label: "周期额度",
+          usedPercent,
+          remainingPercent,
+          limit: limitNum,
+          used,
+          remaining,
+          ...(resetsAt !== undefined ? { resetsAt } : {}),
+          status,
+        }],
+        creditsBalance: formatCodeBuddyCreditsRatio(remaining, limitNum),
+        ...(limitReached ? { limitReached: true } : {}),
+      };
+    }
+
+    return {
+      coverage: "official_plan",
+      source: "WorkBuddy 企业状态",
+      billingMode: "enterprise",
+      planLabel: "企业版",
+      ...baseFields,
+      windows: [],
+      note: "暂未能读取 WorkBuddy 企业额度明细，可稍后点击重试",
+    };
+  }
+
+  // Personal account resource summary
+  const summaryRoot = probe.summary;
+  const summary = asRecord(summaryRoot.data) ?? summaryRoot;
+  const resolvedPlan = resolveCodeBuddyPersonalPlan(summary, probe.packages);
+  const rawPackages = Array.isArray(summary.Packages) ? summary.Packages : [];
+
+  let total = 0;
+  let remainSum = 0;
+
+  for (const item of rawPackages) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const pkgTotal = toFiniteNonNegative(rec.CycleTotalCapacity ?? rec.cycleTotalCapacity) ?? 0;
+    if (pkgTotal <= 0) continue;
+    const pkgRemainRaw = toFiniteNonNegative(rec.CycleRemainCapacity ?? rec.cycleRemainCapacity) ?? 0;
+    total += pkgTotal;
+    remainSum += Math.min(pkgTotal, pkgRemainRaw);
+  }
+
+  const subCode = typeof summary.SubscriptionPackageCode === "string" ? summary.SubscriptionPackageCode.trim() : "";
+  const resetsAt = pickCodeBuddyResetAt(probe.packages, subCode, now, isOversea);
+
+  if (total > 0) {
+    const remaining = Math.min(total, Math.max(0, remainSum));
+    const used = Math.max(0, total - remaining);
+    const remainingPercent = Math.max(0, Math.min(100, Math.round((remaining / total) * 1000) / 10));
+    const usedPercent = Math.max(0, Math.min(100, Math.round((100 - remainingPercent) * 10) / 10));
+    const limitReached = remaining <= 0;
+    const status: RuntimeQuotaWindow["status"] = limitReached
+      ? "limit_reached"
+      : remainingPercent <= 20
+        ? "warning"
+        : "ok";
+    return {
+      coverage: "live_quota",
+      source: "WorkBuddy 官方实时额度",
+      billingMode: resolvedPlan.billingMode,
+      planLabel: resolvedPlan.planLabel,
+      ...baseFields,
+      windows: [{
+        id: "codebuddy-credits",
+        label: "周期额度",
+        usedPercent,
+        remainingPercent,
+        limit: total,
+        used,
+        remaining,
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+        status,
+      }],
+      creditsBalance: formatCodeBuddyCreditsRatio(remaining, total),
+      ...(limitReached ? { limitReached: true } : {}),
+    };
+  }
+
+  return {
+    coverage: "official_plan",
+    source: "WorkBuddy 套餐状态",
+    billingMode: resolvedPlan.billingMode,
+    planLabel: resolvedPlan.planLabel,
+    ...baseFields,
+    windows: [],
+  };
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: number; data?: Record<string, unknown>; networkError?: boolean }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    const text = await res.text().catch(() => "");
+    let parsed: Record<string, unknown> | undefined;
+    if (text) {
+      try {
+        parsed = asRecord(JSON.parse(text));
+      } catch {
+        parsed = undefined;
+      }
+    }
+    return { status: res.status, data: parsed };
+  } catch {
+    return { status: 0, networkError: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeCodeBuddyBillingAtOrigin(
+  origin: string,
+  session: LocalCodeBuddyAccountInfo,
+  isOversea: boolean,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CodeBuddyBillingProbeResult> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${session.accessToken}`,
+    ...(session.uid ? { "X-User-Id": session.uid } : {}),
+    ...(session.domain ? { "X-Domain": session.domain } : {}),
+    ...(session.enterpriseId
+      ? { "X-Enterprise-Id": session.enterpriseId, "X-Tenant-Id": session.enterpriseId }
+      : {}),
+    "Accept-Language": isOversea ? "en" : "zh",
+  };
+
+  if (session.enterpriseId) {
+    const res = await fetchJsonWithTimeout(
+      `${origin}/v2/billing/meter/get-enterprise-user-usage`,
+      headers,
+      {},
+      timeoutMs,
+      fetchImpl,
+    );
+    if (res.networkError) return { ok: false, reason: "network_error" };
+    const apiCode = toFiniteNumber(res.data?.code);
+    if (res.status === 401 || apiCode === 401) {
+      return { ok: false, reason: "unauthorized", httpStatus: res.status || 401 };
+    }
+    if (res.status < 200 || res.status >= 300 || (apiCode !== undefined && apiCode !== 0)) {
+      return { ok: false, reason: "http_error", httpStatus: res.status };
+    }
+    if (!res.data) return { ok: false, reason: "invalid_payload", httpStatus: res.status };
+    return { ok: true, kind: "enterprise", usage: res.data };
+  }
+
+  const summaryRes = await fetchJsonWithTimeout(
+    `${origin}/billing/meter/get-user-resource-summary`,
+    headers,
+    {},
+    timeoutMs,
+    fetchImpl,
+  );
+  if (summaryRes.networkError) return { ok: false, reason: "network_error" };
+  const summaryApiCode = toFiniteNumber(summaryRes.data?.code);
+  if (summaryRes.status === 401 || summaryApiCode === 401) {
+    return { ok: false, reason: "unauthorized", httpStatus: summaryRes.status || 401 };
+  }
+  if (summaryRes.status < 200 || summaryRes.status >= 300 || (summaryApiCode !== undefined && summaryApiCode !== 0)) {
+    return { ok: false, reason: "http_error", httpStatus: summaryRes.status };
+  }
+  const summaryData = asRecord(summaryRes.data?.data);
+  if (!summaryData) return { ok: false, reason: "invalid_payload", httpStatus: summaryRes.status };
+
+  // Opportunistically fetch active resource package pages to enrich exact cycle reset times.
+  // Failure here is strictly non-fatal because summary already carries plan + remaining credits.
+  const isPaidUser = summaryData.IsPaidUser === true;
+  const detailTimeoutMs = Math.max(1_500, Math.min(3_000, timeoutMs));
+  const detailTasks: Array<Promise<{ status: number; data?: Record<string, unknown> }>> = [
+    fetchJsonWithTimeout(
+      `${origin}/billing/meter/get-user-resource-free-packages`,
+      headers,
+      { PageNumber: 1, PageSize: 50, PackageCodes: CODEBUDDY_FREE_PACKAGE_CODES, Status: [0, 3] },
+      detailTimeoutMs,
+      fetchImpl,
+    ),
+  ];
+  if (isPaidUser || isOversea) {
+    detailTasks.push(
+      fetchJsonWithTimeout(
+        `${origin}/billing/meter/get-user-resource-paid-packages`,
+        headers,
+        { PageNumber: 1, PageSize: 50, PackageCodes: CODEBUDDY_PAID_PACKAGE_CODES, Status: [0, 3], NeedRenewInfo: true },
+        detailTimeoutMs,
+        fetchImpl,
+      ),
+    );
+  }
+  const detailResults = await Promise.allSettled(detailTasks);
+  const packages: Record<string, unknown>[] = [];
+  for (const item of detailResults) {
+    if (item.status !== "fulfilled" || item.value.status < 200 || item.value.status >= 300) continue;
+    const dataRec = asRecord(item.value.data?.data);
+    if (!Array.isArray(dataRec?.Accounts)) continue;
+    for (const acc of dataRec.Accounts) {
+      const rec = asRecord(acc);
+      if (rec) packages.push(rec);
+    }
+  }
+
+  return {
+    ok: true,
+    kind: "personal",
+    summary: summaryData,
+    ...(packages.length > 0 ? { packages } : {}),
+  };
+}
+
+export async function probeCodeBuddyBilling(
+  session: LocalCodeBuddyAccountInfo,
+  endpoint: CodeBuddyBillingEndpoint,
+  timeoutMs = CODEBUDDY_BILLING_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CodeBuddyBillingProbeResult> {
+  const primary = await probeCodeBuddyBillingAtOrigin(endpoint.apiOrigin, session, endpoint.isOversea, timeoutMs, fetchImpl);
+  if (primary.ok || primary.reason === "unauthorized" || !endpoint.fallbackApiOrigin) {
+    return primary;
+  }
+  const shouldFallback = primary.reason === "network_error"
+    || primary.httpStatus === 404
+    || (primary.httpStatus !== undefined && ((primary.httpStatus >= 300 && primary.httpStatus < 400) || primary.httpStatus >= 500));
+  if (!shouldFallback) {
+    return primary;
+  }
+  return probeCodeBuddyBillingAtOrigin(endpoint.fallbackApiOrigin, session, endpoint.isOversea, timeoutMs, fetchImpl);
+}
+
 const RATE_LIMIT_ERROR_RE = /(?:\b(?:http|status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|resource[_\s-]*exhausted|rate[_\s-]*limit(?:ed|s|\s*exceeded)?|too\s+many\s+requests|quota[_\s-]*(?:exceeded|reached)|insufficient[_\s-]*quota|exceeded\s+your\s+current\s+quota|usage\s+limit|hit\s+your\s+(?:\d+\s*(?:hour|day)\s+)?limit|usage\s+cap|配额已用尽|额度已用完|额度不足|请求过于频繁|触发限流)/i;
 
 const INSUFFICIENT_CREDITS_RE = /AI 积分不足|\bAI credits balance is too low to continue\b/i;
@@ -1181,7 +1731,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.5.0" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.5.1" }, capabilities: null },
     });
   });
 }
@@ -1299,6 +1849,7 @@ export class RuntimeQuotaService {
   private readonly codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   private readonly claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   private readonly agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  private readonly codebuddyProbeOverride?: RuntimeQuotaServiceOptions["codebuddyProbeOverride"];
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly homeDir: string;
   private readonly nowFn: () => number;
@@ -1315,6 +1866,7 @@ export class RuntimeQuotaService {
     this.codexProbeOverride = options.codexProbeOverride;
     this.claudeProbeOverride = options.claudeProbeOverride;
     this.agyProbeOverride = options.agyProbeOverride;
+    this.codebuddyProbeOverride = options.codebuddyProbeOverride;
     this.baseEnv = options.env ?? process.env;
     this.homeDir = options.homeDir ?? homedir();
     this.nowFn = options.nowFn ?? (() => Date.now());
@@ -1751,6 +2303,171 @@ export class RuntimeQuotaService {
       }, localUsageMap, now);
     }
 
+    // L1/L2: WorkBuddy / CodeBuddy CLI via read-only local session + same-account billing endpoints
+    if (preset === "codebuddy") {
+      const hasProviderHome = Boolean(providerExtraEnv.HOME?.trim() || providerExtraEnv.USERPROFILE?.trim());
+      const codebuddyEnv: NodeJS.ProcessEnv = hasProviderHome
+        ? providerEnv
+        : {
+          ...providerEnv,
+          HOME: this.homeDir,
+          ...(process.platform === "win32" ? { USERPROFILE: this.homeDir } : {}),
+        };
+      const local = readLocalCodeBuddySession(codebuddyEnv, { nowMs: now });
+
+      if (local.kind === "api_key") {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "official_plan",
+          source: "环境变量检测",
+          billingMode: "api_key",
+          planLabel: "API 按量",
+          windows: [],
+          ...(usagePageUrl ? { usagePageUrl } : {}),
+          note: "当前通过 CodeBuddy API Key / Token 按量计费，实际用量请查看官方控制台",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      if (local.kind === "in_memory") {
+        // Never invoke `this.getAuthState` here: spawning `codebuddy` triggers background
+        // single-use refresh-token rotation if a session exists.
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "official_plan",
+          source: "本机环境检测",
+          billingMode: "subscription",
+          planLabel: "腾讯云 CodeBuddy",
+          windows: [],
+          ...(usagePageUrl ? { usagePageUrl } : {}),
+          note: "当前会话凭据仅驻留内存，暂不读取本地实时 Credits",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      if (local.kind === "logged_out" || local.kind === "missing") {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "local_only",
+          source: "Keyline 本地用量统计",
+          billingMode: "unknown",
+          windows: [],
+          ...(usagePageUrl ? { usagePageUrl } : {}),
+          note: "尚未登录 WorkBuddy / CodeBuddy 账号，登录后可查看套餐与 Credits 额度",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      const { session } = local;
+      const accountLabel = resolveCodeBuddyAccountLabel(session);
+      const isEnterprise = Boolean(session.enterpriseId);
+      const fallbackPlanLabel = isEnterprise ? "企业版" : "腾讯云 CodeBuddy";
+      const fallbackBillingMode: RuntimeBillingMode = isEnterprise ? "enterprise" : "subscription";
+      const billingEndpoint = resolveCodeBuddyBillingEndpoint(session.domain);
+      const resolvedUsagePageUrl = billingEndpoint?.usagePageUrl ?? usagePageUrl;
+
+      if (!session.authenticated) {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "local_only",
+          source: "WorkBuddy 本地状态",
+          billingMode: "unknown",
+          ...(accountLabel ? { accountLabel } : {}),
+          windows: [],
+          ...(resolvedUsagePageUrl ? { usagePageUrl: resolvedUsagePageUrl } : {}),
+          note: "WorkBuddy 登录会话已过期，请重新登录后重试",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      if (!billingEndpoint) {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "official_plan",
+          source: "WorkBuddy 本地状态",
+          billingMode: isEnterprise ? "enterprise" : "subscription",
+          planLabel: isEnterprise ? "私有部署" : fallbackPlanLabel,
+          ...(accountLabel ? { accountLabel } : {}),
+          windows: [],
+          ...(usagePageUrl ? { usagePageUrl } : {}),
+          note: "当前使用自定义企业站点，请以站点控制台显示的额度为准",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      if (session.tokenEncrypted) {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "official_plan",
+          source: "WorkBuddy 本地状态",
+          billingMode: fallbackBillingMode,
+          planLabel: fallbackPlanLabel,
+          ...(accountLabel ? { accountLabel } : {}),
+          windows: [],
+          ...(resolvedUsagePageUrl ? { usagePageUrl: resolvedUsagePageUrl } : {}),
+          note: "当前凭据已由 WorkBuddy 客户端加密保护，请在官方用量页查看实时 Credits",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      if (!session.accessToken || session.accessExpired) {
+        return this.hydrateSnapshot({
+          providerId: provider.id,
+          preset: "codebuddy",
+          coverage: "official_plan",
+          source: "WorkBuddy 本地状态",
+          billingMode: fallbackBillingMode,
+          planLabel: fallbackPlanLabel,
+          ...(accountLabel ? { accountLabel } : {}),
+          windows: [],
+          ...(resolvedUsagePageUrl ? { usagePageUrl: resolvedUsagePageUrl } : {}),
+          note: "本地令牌待刷新，发起一次 WorkBuddy 对话后可重试刷新实时 Credits",
+          localUsage,
+          checkedAt: now,
+        }, localUsageMap, now);
+      }
+
+      let probeResult: CodeBuddyBillingProbeResult | null = null;
+      if (this.codebuddyProbeOverride) {
+        probeResult = await this.codebuddyProbeOverride(provider, session, billingEndpoint).catch(() => null);
+      } else {
+        probeResult = await probeCodeBuddyBilling(session, billingEndpoint, CODEBUDDY_BILLING_TIMEOUT_MS).catch(() => null);
+      }
+      const parsed = parseCodeBuddyQuotaPayload(
+        probeResult ?? { ok: false, reason: "network_error" },
+        session,
+        { now, isOversea: billingEndpoint.isOversea, usagePageUrl: resolvedUsagePageUrl },
+      );
+      return this.hydrateSnapshot({
+        providerId: provider.id,
+        preset: "codebuddy",
+        coverage: parsed.coverage,
+        source: parsed.source,
+        billingMode: parsed.billingMode,
+        ...(parsed.planLabel ? { planLabel: parsed.planLabel } : {}),
+        ...(parsed.accountLabel ? { accountLabel: parsed.accountLabel } : {}),
+        windows: parsed.windows,
+        ...(parsed.creditsBalance ? { creditsBalance: parsed.creditsBalance } : {}),
+        ...(parsed.limitReached ? { limitReached: true } : {}),
+        ...(parsed.usagePageUrl ? { usagePageUrl: parsed.usagePageUrl } : {}),
+        ...(parsed.note ? { note: parsed.note } : {}),
+        localUsage,
+        checkedAt: now,
+      }, localUsageMap, now);
+    }
+
     // L2/L3: Other external CLI & ACP engines
     const authInfo = await this.getAuthState?.(provider);
     const generic = probeGenericRuntimePlan(provider, authInfo, providerEnv, this.homeDir);
@@ -1785,7 +2502,7 @@ export class RuntimeQuotaService {
     const startProbe = () => {
       const existing = this.inflightProbes.get(provider.id);
       if (!options.force && existing) return existing;
-      const hardTimeoutMs = Math.max(AGY_USAGE_TIMEOUT_MS, CODEX_APP_SERVER_TIMEOUT_MS) + 5_000;
+      const hardTimeoutMs = Math.max(AGY_USAGE_TIMEOUT_MS, CODEX_APP_SERVER_TIMEOUT_MS, CODEBUDDY_BILLING_TIMEOUT_MS) + 5_000;
       let hardTimer: NodeJS.Timeout | undefined;
       const fallbackSnapshot = (): RuntimeQuotaSnapshot => {
         const entry = findRuntimeCatalogEntry(provider);

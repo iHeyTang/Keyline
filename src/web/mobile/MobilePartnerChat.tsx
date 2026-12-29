@@ -5,7 +5,6 @@ import type {
   Artifact,
   ConversationMessage,
   MatterDocument,
-  MatterDocumentStatus,
   MatterSummary,
   Run,
   Snapshot,
@@ -332,6 +331,8 @@ export function MobilePartnerChatStream({
       {activeRuns.map((run) => {
         const activeTool = [...(run.tools ?? [])].reverse().find((tool) => tool.status === "running");
         const phase = formatLiveChatPhaseLabel(run.phase);
+        const traceProps = executionTraceForChat(run);
+        const hasVisibleTools = Boolean(run.tools?.length || run.thinking?.length);
         return (
           <MobileAssistantMessage
             key={run.id}
@@ -341,8 +342,9 @@ export function MobilePartnerChatStream({
                 <strong>{target.title}</strong>
               </>
             )}
-            time={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
-            trace={executionTraceForChat(run)}
+            fallbackSubtitle={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
+            time={hasVisibleTools ? phase : undefined}
+            trace={traceProps}
           >
             {run.draftText?.trim() ? (
               <MobileMarkdown text={run.draftText} streaming onOpenLink={onOpenLink} />
@@ -907,9 +909,9 @@ export function MobilePartnerChat({
             watches={directWakeupWatches}
             partnerName={agent?.name ?? target.title}
             workstationOnline={store.workstationOnline}
-            onCheckWatchNow={async (watchId) => {
+            onCheckWatchNow={async (watchId, triggerId) => {
               try {
-                const res = await store.checkWakeupWatchNow(watchId);
+                const res = await store.checkWakeupWatchNow(watchId, triggerId);
                 await loadSnapshot(true);
                 return res;
               } catch (err) {
@@ -931,9 +933,9 @@ export function MobilePartnerChat({
                 );
               }
             }}
-            onCancelWatch={async (watchId) => {
+            onCancelWatch={async (watchId, triggerId) => {
               try {
-                await store.cancelWakeupWatch(watchId);
+                await store.cancelWakeupWatch(watchId, triggerId);
                 await loadSnapshot(true);
               } catch (err) {
                 store.showToast(
@@ -965,16 +967,6 @@ export function MobilePartnerChat({
         workstationOnline={store.workstationOnline}
         onClose={closeDocument}
         onRetryLoad={(doc) => { void openDocument(doc); }}
-        onSetStatus={async (doc, status: MatterDocumentStatus, note?: string) => {
-          try {
-            const updated = await store.setDocumentStatus(doc.id, status, note);
-            setActiveDoc((curr) => (curr?.id === updated.id ? { ...curr, ...updated } : curr));
-            setChannelDocs((prev) => prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)));
-            await loadSnapshot(true);
-          } catch (err) {
-            store.showToast(err instanceof Error ? err.message : tr("更新文档状态失败", "Failed to update document status"), "error");
-          }
-        }}
         onOpenLink={handleOpenChatLink}
       />
 

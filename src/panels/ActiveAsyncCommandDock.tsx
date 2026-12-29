@@ -23,7 +23,6 @@ export interface ActiveAsyncCommandDockProps {
 export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
   commands,
   className,
-  partnerName,
   onCancelCommand,
   onFetchStatus,
   pluginActions,
@@ -120,7 +119,7 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
 
   if (commands.length === 0) return null;
 
-  const summary = buildAsyncCommandDockSummary(commands, partnerName);
+  const summary = buildAsyncCommandDockSummary(commands);
   const singleCommand = commands.length === 1 ? commands[0] : undefined;
   const elapsedLabel = formatAsyncElapsed(nowMs - summary.oldestStartedAt);
 
@@ -231,18 +230,17 @@ export const ActiveAsyncCommandDock = memo(function ActiveAsyncCommandDock({
                   {cmd.wakeOnComplete
                     ? (cmd.wakeNote
                         ? tr(
-                            "命令结束或异常退出后将自动唤醒 {partner} 继续推进（{note}）。",
-                            "Will automatically wake {partner} to continue when the command finishes or exits with an error ({note}).",
-                            { partner: partnerName?.trim() || tr("伙伴", "Partner"), note: cmd.wakeNote },
+                            "命令结束或异常退出后将自动唤醒并继续推进（{note}）。",
+                            "Will automatically wake and continue when the command finishes or exits with an error ({note}).",
+                            { note: cmd.wakeNote },
                           )
                         : tr(
-                            "命令结束或异常退出后将自动唤醒 {partner} 继续推进。",
-                            "Will automatically wake {partner} to continue when the command finishes or exits with an error.",
-                            { partner: partnerName?.trim() || tr("伙伴", "Partner") },
+                            "命令结束或异常退出后将自动唤醒并继续推进。",
+                            "Will automatically wake and continue when the command finishes or exits with an error.",
                           ))
                     : tr(
-                        "仅在宿主后台执行，完成后不会自动唤醒伙伴。",
-                        "Running in the host background only; will not automatically wake the Partner when done.",
+                        "仅在宿主后台执行，完成后不会自动唤醒。",
+                        "Running in the host background only; will not automatically wake when done.",
                       )}
                 </div>
 

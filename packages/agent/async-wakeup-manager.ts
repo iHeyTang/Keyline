@@ -1,28 +1,48 @@
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readdirSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { stripAnsi } from "./async-command-manager.ts";
-import { evaluateTwoStageGate } from "./automation-pipeline.ts";
 import {
   boundText,
-  errorMessage,
+  type ActiveWakeupTriggerSummary,
   type ActiveWakeupWatchSummary,
-  type WakeupMatchMode,
+  type WakeupConvergenceMode,
   type WakeupTimeoutAction,
+  type WakeupTriggerRole,
+  type WakeupTriggerStatus,
   type WakeupWatchConfig,
   type WakeupWatchKind,
   type WakeupWatchStatus,
 } from "./protocol.ts";
-import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
-import { computeWebDiffSummary, extractWebWatcherContent } from "./web-watcher.ts";
+import {
+  buildTriggerConfigSummary,
+  DEFAULT_FILE_FALLBACK_INTERVAL_SEC,
+  DEFAULT_MAX_DURATION_SEC,
+  DEFAULT_POLL_INTERVAL_SEC,
+  formatDurationCompact,
+  formatTriggerKindLabel,
+  formatTriggerRoleLabel,
+  isTriggerRole,
+  isWakeupTriggerKind,
+  matchConnectorEventTrigger,
+  MAX_DURATION_SEC,
+  MAX_TRIGGER_PREVIEW_CHARS,
+  normalizeAndValidateTriggerSpec,
+  probeCommandTrigger,
+  probeFileTrigger,
+  probeHttpTrigger,
+  probeMatterTrigger,
+  probeToolTrigger,
+  safeSignalTokenEqual,
+  SharedTriggerRuntime,
+  type ConnectorEventObservation,
+  type TriggerEvalDeps,
+  type TriggerProbeOutcome,
+} from "./triggers/index.ts";
 
-export interface WakeupWatchRecord {
+export type { ConnectorEventObservation };
+
+export interface WakeupWaitRecord {
   id: string;
   groupId?: string;
-  kind: WakeupWatchKind;
   status: WakeupWatchStatus;
   label: string;
   reason?: string;
@@ -32,8 +52,32 @@ export interface WakeupWatchRecord {
   taskId?: string;
   rootTaskId?: string;
   createdByRunId?: string;
-  config: WakeupWatchConfig;
   wakePrompt: string;
+  convergenceMode: WakeupConvergenceMode;
+  maxWakeups: number;
+  wakeupCount: number;
+  maxProgressWakeups: number;
+  progressWakeupCount: number;
+  lastSummary?: string;
+  lastError?: string;
+  lastTriggeredAt?: number;
+  expiresAt?: number;
+  onTimeout: WakeupTimeoutAction;
+  cancelGroupOnTrigger: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WakeupTriggerRecord {
+  id: string;
+  waitId: string;
+  legacyWatchId?: string;
+  role: WakeupTriggerRole;
+  label: string;
+  branchHint?: string;
+  kind: WakeupWatchKind;
+  status: WakeupTriggerStatus;
+  config: WakeupWatchConfig;
   intervalSec?: number;
   maxTriggers: number;
   triggerCount: number;
@@ -47,28 +91,53 @@ export interface WakeupWatchRecord {
   lastCheckedAt?: number;
   nextCheckAt?: number;
   lastTriggeredAt?: number;
-  expiresAt?: number;
-  onTimeout: WakeupTimeoutAction;
-  cancelGroupOnTrigger: boolean;
   signalToken?: string;
   createdAt: number;
   updatedAt: number;
 }
 
-export interface CreateWakeupWatchInput {
+/** @deprecated Prefer WakeupWaitRecord. Kept for backward compatibility. */
+export type WakeupWatchRecord = WakeupWaitRecord;
+
+export interface CreateWakeupTriggerInput {
   kind: WakeupWatchKind;
+  role?: WakeupTriggerRole;
+  label?: string;
+  branchHint?: string;
+  config: WakeupWatchConfig;
+  intervalSec?: number;
+  maxTriggers?: number;
+  maxConsecutiveErrors?: number;
+  baselineText?: string;
+  defaultCwd?: string;
+}
+
+export interface CreateWakeupWatchInput {
+  /** Attach new trigger(s) to an existing active wait instead of creating a new one. */
+  waitId?: string;
+  /** Single-trigger shorthand kind (optional when `triggers` array is supplied). */
+  kind?: WakeupWatchKind;
+  /** Single-trigger shorthand role (defaults to "primary", or "progress" when cancelGroupOnTrigger === false on grouped attach). */
+  role?: WakeupTriggerRole;
+  /** Single-trigger shorthand branch hint. */
+  branchHint?: string;
+  /** Multi-trigger declaration: attach 1..6 triggers under a single wait goal. */
+  triggers?: CreateWakeupTriggerInput[];
   label: string;
   wakePrompt: string;
   reason?: string;
   groupId?: string;
   cancelGroupOnTrigger?: boolean;
+  convergenceMode?: WakeupConvergenceMode;
+  maxWakeups?: number;
+  maxProgressWakeups?: number;
   channelId: string;
   agentId: string;
   targetAgentId?: string;
   taskId?: string;
   rootTaskId?: string;
   createdByRunId?: string;
-  config: WakeupWatchConfig;
+  config?: WakeupWatchConfig;
   intervalSec?: number;
   maxDurationSec?: number;
   expiresAt?: number;
@@ -81,12 +150,14 @@ export interface CreateWakeupWatchInput {
 
 export type AsyncWakeupTriggerReason =
   | "matched"
+  | "progress"
   | "timeout"
   | "error_threshold"
   | "manual_trigger";
 
 export interface AsyncWakeupEvent {
   watch: ActiveWakeupWatchSummary;
+  matchedTrigger?: ActiveWakeupTriggerSummary;
   triggerReason: AsyncWakeupTriggerReason;
   triggerSequence: number;
   summary: string;
@@ -95,267 +166,44 @@ export interface AsyncWakeupEvent {
   triggeredAt: number;
 }
 
-export interface ConnectorEventObservation {
-  sourceId?: string;
-  /** Provider-normalized resource key. Keep external chat/message IDs unchanged for links. */
-  resourceId?: string;
-  filters?: Record<string, string | string[]>;
-  /** Local receipt only. Does not cross the connector RPC boundary. */
-  flowDelivery?: { completed(id: string): boolean; complete(id: string): void };
-  externalEventId: string;
-  platform: string;
-  endpointId: string;
-  externalChatId: string;
-  externalMessageId?: string;
-  sourceKind?: string;
-  mentionsBotSelf?: boolean;
-  chatTitle?: string;
-  senderName?: string;
-  senderOpenId?: string;
-  senderType?: "user" | "bot" | "app";
-  isLocalManagedBot?: boolean;
-  text: string;
-  sourceUrl?: string;
-  replyContext?: Record<string, unknown>;
-  timestamp: number;
-}
-
 export interface WakeupCheckNowResult {
   watch: ActiveWakeupWatchSummary;
+  trigger?: ActiveWakeupTriggerSummary;
   matched: boolean;
   summary: string;
   outputPreview?: string;
   error?: string;
 }
 
-export interface AsyncWakeupManagerDeps {
+export interface AsyncWakeupManagerDeps extends TriggerEvalDeps {
   store: AsyncWakeupStore;
+  triggerRuntime?: SharedTriggerRuntime;
   onWakeup: (event: AsyncWakeupEvent) => void;
   onStateChanged?: (channelId: string, rootTaskId?: string) => void;
   onSilentExpire?: (watch: ActiveWakeupWatchSummary) => void;
-  runMicroTool?: (
-    toolId: string,
-    input: Record<string, unknown>,
-    scope: { agentId: string; channelId: string; rootTaskId?: string },
-  ) => Promise<{ outputText: string; rawOutput: unknown }>;
-  isMatterReady?: (matterId: string) => { ready: boolean; title: string; summary: string };
   getSignalBaseUrl?: () => string | undefined;
-  fetcher?: (
-    url: string,
-    init: RequestInit,
-  ) => Promise<{ ok: boolean; status: number; text: string }>;
   maxActivePerScope?: number;
   maxActiveGlobal?: number;
   tickIntervalMs?: number;
 }
 
-const VALID_KINDS = new Set<WakeupWatchKind>([
-  "command_poll",
-  "http_poll",
-  "tool_poll",
-  "connector_event",
-  "file_event",
-  "webhook_signal",
-  "timer",
-  "matter_event",
-]);
-
-const DEFAULT_POLL_INTERVAL_SEC = 60;
-const MIN_POLL_INTERVAL_SEC = 15;
-const MAX_POLL_INTERVAL_SEC = 86_400;
-const DEFAULT_FILE_FALLBACK_INTERVAL_SEC = 30;
-const DEFAULT_MAX_DURATION_SEC = 86_400; // 24 hours
-const MAX_DURATION_SEC = 30 * 86_400;    // 30 days
-const DEFAULT_PROBE_TIMEOUT_SEC = 30;
-const MAX_PROBE_TIMEOUT_SEC = 120;
 const DEFAULT_MAX_CONSECUTIVE_ERRORS = 5;
+const DEFAULT_MAX_PROGRESS_WAKEUPS = 5;
+const MAX_TRIGGERS_PER_WAIT = 6;
 const DEFAULT_MAX_ACTIVE_PER_SCOPE = 12;
 const DEFAULT_MAX_ACTIVE_GLOBAL = 64;
-const MAX_CONCURRENT_PROBES = 8;
-const MAX_PROBE_CAPTURE_BYTES = 64 * 1024;
-const MAX_PREVIEW_CHARS = 3_600;
-const MAX_SEEN_CONNECTOR_EVENTS = 512;
+const WAKEUP_FILE_PREFIX = "wakeup";
 
 export function isWakeupWatchKind(raw: unknown): raw is WakeupWatchKind {
-  return typeof raw === "string" && VALID_KINDS.has(raw as WakeupWatchKind);
+  return isWakeupTriggerKind(raw);
 }
 
 export function formatWakeupWatchKindLabel(kind: WakeupWatchKind): string {
-  switch (kind) {
-    case "command_poll": return "命令轮询";
-    case "http_poll": return "接口轮询";
-    case "tool_poll": return "小工具预筛";
-    case "connector_event": return "外部消息订阅";
-    case "file_event": return "文件监听";
-    case "webhook_signal": return "回调信号";
-    case "timer": return "定时复检";
-    case "matter_event": return "前置任务依赖";
-  }
+  return formatTriggerKindLabel(kind);
 }
 
 export function formatWakeupDurationCompact(ms: number): string {
-  const safe = Math.max(0, Math.round(ms));
-  if (safe < 1_000) return "不足 1 秒";
-  const totalSec = Math.floor(safe / 1_000);
-  if (totalSec < 60) return `${totalSec} 秒`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  if (mins < 60) return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分钟`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  if (hours < 24) return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `${days} 天 ${remHours} 小时` : `${days} 天`;
-}
-
-function sha1Normalized(text: string): string {
-  return createHash("sha1").update(text.replace(/\r\n/g, "\n").trim()).digest("hex");
-}
-
-function safeTokenEqual(candidate: string, expected: string): boolean {
-  const a = Buffer.from(candidate, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
-function expandHomePath(raw: string, baseCwd?: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (trimmed === "~") return homedir();
-  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    return resolve(join(homedir(), trimmed.slice(2)));
-  }
-  if (isAbsolute(trimmed)) return resolve(trimmed);
-  return baseCwd ? resolve(baseCwd, trimmed) : resolve(trimmed);
-}
-
-function compileRegex(pattern: string, flags = "i"): RegExp {
-  const cleanedFlags = flags.replace(/[^gimsu]/g, "") || "i";
-  if (pattern.length > 500) {
-    throw new Error("匹配正则表达式过长（上限 500 字符）。");
-  }
-  try {
-    return new RegExp(pattern, cleanedFlags);
-  } catch (err) {
-    throw new Error(`匹配正则表达式无效：${errorMessage(err)}`);
-  }
-}
-
-function matchesPatternOrSubstring(target: string, pattern: string, flags = "i"): boolean {
-  try {
-    return new RegExp(pattern, flags.replace(/[^gimsu]/g, "") || "i").test(target);
-  } catch {
-    return target.toLowerCase().includes(pattern.toLowerCase());
-  }
-}
-
-function globToRegExp(glob: string): RegExp {
-  const escaped = glob
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${escaped}$`, "i");
-}
-
-function resolvePosixShell(): string {
-  const preferred = process.env.SHELL?.trim();
-  if (preferred && (preferred.endsWith("/zsh") || preferred.endsWith("/bash") || preferred.endsWith("/sh")) && existsSync(preferred)) {
-    return preferred;
-  }
-  for (const candidate of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return "/bin/sh";
-}
-
-function terminateProbeTree(pid: number | undefined, child: ReturnType<typeof spawn> | undefined): void {
-  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
-    try {
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
-    } catch { /* ignore */ }
-    return;
-  }
-  if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
-    try {
-      process.kill(-pid, "SIGTERM");
-      const force = setTimeout(() => {
-        try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
-      }, 1_000);
-      force.unref?.();
-      return;
-    } catch { /* fall back */ }
-  }
-  try { child?.kill("SIGTERM"); } catch { /* ignore */ }
-}
-
-async function runShellProbe(params: {
-  command: string;
-  cwd: string;
-  timeoutSec: number;
-}): Promise<{ exitCode: number | null; signal: string | null; output: string; timedOut: boolean }> {
-  const env = buildEnhancedShellEnv({ CI: process.env.CI ?? "1" });
-  const isWin = process.platform === "win32";
-  const child = isWin
-    ? spawn(process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", params.command], {
-      cwd: params.cwd,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-    : spawn(resolvePosixShell(), ["-c", params.command], {
-      cwd: params.cwd,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-  return new Promise((resolvePromise, rejectPromise) => {
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let timedOut = false;
-    let settled = false;
-
-    const onChunk = (chunk: Buffer) => {
-      if (totalBytes >= MAX_PROBE_CAPTURE_BYTES) return;
-      const take = chunk.subarray(0, Math.max(0, MAX_PROBE_CAPTURE_BYTES - totalBytes));
-      if (take.byteLength > 0) {
-        chunks.push(take);
-        totalBytes += take.byteLength;
-      }
-    };
-
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminateProbeTree(child.pid, child);
-    }, Math.max(1_000, params.timeoutSec * 1_000));
-    timer.unref?.();
-
-    child.once("error", (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rejectPromise(err);
-    });
-
-    child.once("close", (code, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const raw = Buffer.concat(chunks).toString("utf8");
-      const output = stripAnsi(raw).trim();
-      resolvePromise({
-        exitCode: code,
-        signal,
-        output,
-        timedOut,
-      });
-    });
-  });
+  return formatDurationCompact(ms);
 }
 
 export function buildWakeupConfigSummary(
@@ -363,102 +211,87 @@ export function buildWakeupConfigSummary(
   config: WakeupWatchConfig,
   intervalSec?: number,
 ): string {
-  const everyText = intervalSec
-    ? (intervalSec >= 60 ? `每 ${Math.round(intervalSec / 60)} 分钟` : `每 ${intervalSec} 秒`)
-    : "";
-  switch (kind) {
-    case "command_poll": {
-      const cmd = boundText((config.command ?? "").replace(/\s+/g, " ").trim(), 120);
-      const mode = config.matchMode ?? "exit_zero";
-      return `${everyText ? `${everyText} · ` : ""}${cmd}（条件：${mode}${config.matchPattern ? ` / ${boundText(config.matchPattern, 40)}` : ""}）`;
-    }
-    case "http_poll": {
-      const url = boundText((config.url ?? "").trim(), 120);
-      const mode = config.matchMode ?? "output_change";
-      return `${everyText ? `${everyText} · ` : ""}${config.method ?? "GET"} ${url}（${mode}）`;
-    }
-    case "tool_poll": {
-      const mode = config.matchMode ?? "on_non_empty";
-      return `${everyText ? `${everyText} · ` : ""}小工具 ${config.toolId ?? ""}（${mode}）`;
-    }
-    case "connector_event": {
-      const parts: string[] = [];
-      if (config.platform) parts.push(config.platform);
-      if (config.chatTitleContains) parts.push(`群/会话含「${config.chatTitleContains}」`);
-      else if (config.externalChatId) parts.push(`chat:${boundText(config.externalChatId, 28)}`);
-      if (config.senderMatch) parts.push(`发送人匹配「${boundText(config.senderMatch, 32)}」`);
-      if (config.textPattern) parts.push(`内容匹配 /${boundText(config.textPattern, 40)}/`);
-      return parts.join(" · ") || "监听已连接外部渠道的新消息";
-    }
-    case "file_event": {
-      const modeLabel = config.fileEventMode === "exists"
-        ? "等待文件出现"
-        : config.fileEventMode === "modified"
-          ? "监听文件变更"
-          : "监听新文件";
-      return `${modeLabel} · ${boundText(config.targetPath ?? "", 120)}`;
-    }
-    case "webhook_signal":
-      return "等待本地 HTTP 回调或 CLI 信号触发";
-    case "timer": {
-      if (config.wakeAt) {
-        const dt = new Date(config.wakeAt);
-        const hh = String(dt.getHours()).padStart(2, "0");
-        const mm = String(dt.getMinutes()).padStart(2, "0");
-        return `定时唤醒 · ${dt.getMonth() + 1}/${dt.getDate()} ${hh}:${mm}${everyText ? `（间隔 ${everyText}）` : ""}`;
-      }
-      return everyText ? `定时复检 · ${everyText}` : "定时唤醒";
-    }
-    case "matter_event": {
-      const count = config.waitForMatterIds?.length ?? 0;
-      const mode = config.waitMode === "any" ? "任意一个" : "全部";
-      return `等待 ${count} 个前置任务${mode}完成`;
-    }
-  }
+  return buildTriggerConfigSummary(kind, config, intervalSec);
 }
 
 export function buildWakeupWatchTriggerLabel(event: AsyncWakeupEvent): string {
-  const kindLabel = formatWakeupWatchKindLabel(event.watch.kind);
+  const effectiveKind = event.matchedTrigger?.kind ?? event.watch.kind;
+  const kindLabel = formatWakeupWatchKindLabel(effectiveKind);
+  const triggerCount = event.watch.triggers?.length ?? 1;
+  const triggerSuffix = triggerCount > 1 && event.matchedTrigger?.label && event.matchedTrigger.label !== event.watch.label
+    ? ` · ${event.matchedTrigger.label}`
+    : "";
+
   if (event.triggerReason === "timeout") {
     return `异步监听已达等待上限（${event.watch.label}），已自动唤醒处理`;
   }
   if (event.triggerReason === "error_threshold") {
-    return `异步监听连续检测异常（${event.watch.label}），已自动唤醒排查`;
+    return `异步监听连续检测异常（${event.watch.label}${triggerSuffix}），已自动唤醒排查`;
   }
   if (event.triggerReason === "manual_trigger") {
     return `已手动提前唤醒（${event.watch.label}）`;
   }
-  return `${kindLabel}命中（${event.watch.label}），已自动唤醒续跑`;
+  if (event.triggerReason === "progress") {
+    return `进展通知命中（${event.watch.label}${triggerSuffix}），已自动唤醒同步（其余监听继续保持）`;
+  }
+  return `${kindLabel}命中（${event.watch.label}${triggerSuffix}），已自动唤醒续跑`;
 }
 
 export function buildWakeupWatchPrompt(event: AsyncWakeupEvent): string {
-  const { watch } = event;
-  const kindLabel = formatWakeupWatchKindLabel(watch.kind);
+  const { watch, matchedTrigger } = event;
+  const effectiveKind = matchedTrigger?.kind ?? watch.kind;
+  const kindLabel = formatWakeupWatchKindLabel(effectiveKind);
   const waitedMs = Math.max(0, event.triggeredAt - watch.createdAt);
   const reasonHeadline = event.triggerReason === "timeout"
     ? "已达到你预设的最长等待时间（超时唤醒）"
     : event.triggerReason === "error_threshold"
-      ? `连续 ${watch.consecutiveErrors} 次探测异常，已停止该监听并唤醒你排查`
+      ? `触发通道连续 ${matchedTrigger?.consecutiveErrors ?? watch.consecutiveErrors} 次探测异常，已暂停该通道并唤醒你排查`
       : event.triggerReason === "manual_trigger"
         ? "用户主动点击「立即唤醒」提前恢复执行"
-        : `监听条件已命中（第 ${event.triggerSequence}/${watch.maxTriggers} 次触发）`;
+        : event.triggerReason === "progress"
+          ? `进展通道触发（第 ${watch.progressWakeupCount ?? event.triggerSequence}/${watch.maxProgressWakeups ?? DEFAULT_MAX_PROGRESS_WAKEUPS} 次进展同步，本等待单与其余终态监听仍在运行）`
+          : `监听条件已命中（第 ${event.triggerSequence}/${watch.maxTriggers} 次触发）`;
 
   const lines: string[] = [
-    `【Keyline 长周期异步唤醒通知】`,
-    `- 监听名称：${watch.label}（watchId: ${watch.watchId}${watch.groupId ? ` · groupId: ${watch.groupId}` : ""}）`,
-    `- 监测方式：${kindLabel}（${watch.configSummary}）`,
+    "【Keyline 长周期异步唤醒通知】",
+    `- 等待目标：${watch.label}（waitId: ${watch.watchId}${watch.groupId ? ` · groupId: ${watch.groupId}` : ""}）`,
+    matchedTrigger
+      ? `- 触发通道：${matchedTrigger.label}（${kindLabel} · ${formatTriggerRoleLabel(matchedTrigger.role)} · triggerId: ${matchedTrigger.triggerId} · ${matchedTrigger.configSummary}）`
+      : `- 监测方式：${kindLabel}（${watch.configSummary}）`,
     `- 唤醒原因：${reasonHeadline}`,
     `- 等待耗时：${formatWakeupDurationCompact(waitedMs)}${watch.checkCount > 0 ? `（共 0-Token 检测 ${watch.checkCount} 次）` : ""}`,
     `- 触发摘要：${event.summary}`,
   ];
 
+  // Report sibling trigger status when wait has multiple triggers
+  const allTriggers = watch.triggers ?? [];
+  if (allTriggers.length > 1) {
+    const activeSiblings = allTriggers.filter(
+      (t) => t.status === "active" && t.triggerId !== matchedTrigger?.triggerId,
+    );
+    if (activeSiblings.length > 0) {
+      const siblingDesc = activeSiblings
+        .map((t) => `${t.label}（${formatWakeupWatchKindLabel(t.kind)} · ${formatTriggerRoleLabel(t.role)}${t.lastSummary ? ` · ${boundText(t.lastSummary, 60)}` : ""}）`)
+        .join("；");
+      lines.push(`- 其余触发通道仍保持值守（${activeSiblings.length} 路）：${siblingDesc}`);
+    } else if (watch.status === "triggered") {
+      lines.push("- 同单其余触发通道已随本等待单结案自动撤销。");
+    }
+  }
+
+  if (matchedTrigger?.branchHint?.trim()) {
+    lines.push(`该触发通道补充说明：\n${matchedTrigger.branchHint.trim()}`);
+  }
+
   if (event.evidence?.trim()) {
-    lines.push(`触发证据 / 最新探测内容：\n\`\`\`\n${boundText(event.evidence.trim(), 3_600)}\n\`\`\``);
+    lines.push(`触发证据 / 最新探测内容：\n\`\`\`\n${boundText(event.evidence.trim(), MAX_TRIGGER_PREVIEW_CHARS)}\n\`\`\``);
   }
 
   lines.push(`你挂起监听时留下的唤醒指令：\n${watch.wakePrompt}`);
 
-  if (event.triggerReason === "timeout") {
+  if (event.triggerReason === "progress") {
+    lines.push("本轮为进展型中间唤醒，原等待单与其余终态监听仍在继续值守。请结合最新触发证据核实：若事件已意味着最终完成或驳回，请处理完后调用 `wakeup_watch_cancel({ watchId })` 结案；若仍需继续等待，简明向用户同步最新进展并确认监听仍在运行，随后直接结束本轮继续等待（不要重复创建相同等待单，也不要发推进卡）。");
+  } else if (event.triggerReason === "timeout") {
     lines.push("请先核查当前外部实际状态，并自主决定下一步：如仍需继续等待（例如先催办再续挂监听），调用 `wakeup_watch_create` 挂载新一轮监听后，只需用一句话简述当前进展与后续等待即可结束本轮；若确认无法继续或需老板决策，再向老板完整汇报。");
   } else if (event.triggerReason === "error_threshold") {
     lines.push("请先排查探测失败原因（如凭据过期、命令报错或接口变化）；若可修复并改用更稳妥的监测方式，重新调用 `wakeup_watch_create` 后一句话说明即可结束本轮；若确实需要老板介入，再向老板说明。");
@@ -469,28 +302,53 @@ export function buildWakeupWatchPrompt(event: AsyncWakeupEvent): string {
   return lines.join("\n\n");
 }
 
+export function formatActiveWakeupBossSummary(
+  watches: ReadonlyArray<{
+    label: string;
+    status?: string;
+    triggers?: ReadonlyArray<{ status?: string }>;
+  }>,
+): string {
+  const active = watches.filter((w) => !w.status || w.status === "active");
+  if (active.length === 1) {
+    const only = active[0]!;
+    const activeTriggerCount = (only.triggers ?? []).filter((t) => !t.status || t.status === "active").length;
+    return activeTriggerCount > 1
+      ? `等待唤醒中：${only.label}（${activeTriggerCount} 路监听，命中后自动续跑）`
+      : `等待唤醒中：${only.label}（命中后自动续跑）`;
+  }
+  return `等待唤醒中（${active.length} 项监听，命中后自动续跑）`;
+}
+
 export function buildActiveWakeupWatchesContextNote(
   watches: readonly ActiveWakeupWatchSummary[],
 ): string | undefined {
   const active = watches.filter((w) => w.status === "active");
   if (active.length === 0) return undefined;
   const lines = active.slice(0, 6).map((w) => {
+    const activeTriggers = (w.triggers ?? []).filter((t) => t.status === "active");
+    if (activeTriggers.length > 1) {
+      const channelText = activeTriggers
+        .map((t) => `${formatWakeupWatchKindLabel(t.kind)}[${formatTriggerRoleLabel(t.role)}]`)
+        .join(" + ");
+      const checks = w.checkCount > 0 ? `已检 ${w.checkCount} 次` : "实时值守";
+      return `- [${w.watchId}] ${w.label}（${activeTriggers.length} 路触发：${channelText} · ${checks}）`;
+    }
     const kindLabel = formatWakeupWatchKindLabel(w.kind);
     const checks = w.checkCount > 0 ? `已检 ${w.checkCount} 次` : "等待中";
     const last = w.lastSummary ? ` · 最近：${boundText(w.lastSummary, 80)}` : "";
     return `- [${w.watchId}] ${w.label}（${kindLabel} · ${checks}${last}）`;
   });
   return [
-    `【当前任务已有 ${active.length} 个正在值守的异步唤醒监听】`,
+    `【当前任务已有 ${active.length} 个正在值守的异步唤醒等待】`,
     ...lines,
     "如用户本轮要求取消等待、调整条件或状态已人工完结，可调用 `wakeup_watch_cancel` 清理不再需要的监听，避免重复唤醒。",
   ].join("\n");
 }
 
-interface WatchRow {
+interface WaitRow {
   id: string;
   group_id: string | null;
-  kind: string;
   status: string;
   label: string;
   reason: string | null;
@@ -500,8 +358,32 @@ interface WatchRow {
   task_id: string | null;
   root_task_id: string | null;
   created_by_run_id: string | null;
-  config_json: string;
   wake_prompt: string;
+  convergence_mode: string;
+  max_wakeups: number;
+  wakeup_count: number;
+  max_progress_wakeups: number;
+  progress_wakeup_count: number;
+  last_summary: string | null;
+  last_error: string | null;
+  last_triggered_at: number | null;
+  expires_at: number | null;
+  on_timeout: string;
+  cancel_group_on_trigger: number;
+  created_at: number;
+  updated_at: number;
+}
+
+interface TriggerRow {
+  id: string;
+  wait_id: string;
+  legacy_watch_id: string | null;
+  role: string;
+  label: string;
+  branch_hint: string | null;
+  kind: string;
+  status: string;
+  config_json: string;
   interval_sec: number | null;
   max_triggers: number;
   trigger_count: number;
@@ -515,15 +397,47 @@ interface WatchRow {
   last_checked_at: number | null;
   next_check_at: number | null;
   last_triggered_at: number | null;
-  expires_at: number | null;
-  on_timeout: string;
-  cancel_group_on_trigger: number;
   signal_token: string | null;
   created_at: number;
   updated_at: number;
 }
 
-function rowToRecord(row: WatchRow): WakeupWatchRecord {
+function normalizeConvergenceMode(raw: unknown): WakeupConvergenceMode {
+  if (raw === "all" || raw === "recurring") return raw;
+  return "any";
+}
+
+function rowToWaitRecord(row: WaitRow): WakeupWaitRecord {
+  return {
+    id: row.id,
+    ...(row.group_id ? { groupId: row.group_id } : {}),
+    status: (row.status as WakeupWatchStatus) || "active",
+    label: row.label,
+    ...(row.reason ? { reason: row.reason } : {}),
+    channelId: row.channel_id,
+    agentId: row.agent_id,
+    targetAgentId: row.target_agent_id,
+    ...(row.task_id ? { taskId: row.task_id } : {}),
+    ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
+    ...(row.created_by_run_id ? { createdByRunId: row.created_by_run_id } : {}),
+    wakePrompt: row.wake_prompt,
+    convergenceMode: normalizeConvergenceMode(row.convergence_mode),
+    maxWakeups: row.max_wakeups,
+    wakeupCount: row.wakeup_count,
+    maxProgressWakeups: row.max_progress_wakeups,
+    progressWakeupCount: row.progress_wakeup_count,
+    ...(row.last_summary !== null ? { lastSummary: row.last_summary } : {}),
+    ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+    ...(row.last_triggered_at !== null ? { lastTriggeredAt: row.last_triggered_at } : {}),
+    ...(row.expires_at !== null ? { expiresAt: row.expires_at } : {}),
+    onTimeout: row.on_timeout === "expire" ? "expire" : "wake",
+    cancelGroupOnTrigger: Boolean(row.cancel_group_on_trigger),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToTriggerRecord(row: TriggerRow): WakeupTriggerRecord {
   let config: WakeupWatchConfig = {};
   try {
     const parsed = JSON.parse(row.config_json);
@@ -534,19 +448,14 @@ function rowToRecord(row: WatchRow): WakeupWatchRecord {
 
   return {
     id: row.id,
-    ...(row.group_id ? { groupId: row.group_id } : {}),
-    kind: (isWakeupWatchKind(row.kind) ? row.kind : "timer"),
-    status: (row.status as WakeupWatchStatus) || "active",
+    waitId: row.wait_id,
+    ...(row.legacy_watch_id ? { legacyWatchId: row.legacy_watch_id } : {}),
+    role: isTriggerRole(row.role) ? row.role : "primary",
     label: row.label,
-    ...(row.reason ? { reason: row.reason } : {}),
-    channelId: row.channel_id,
-    agentId: row.agent_id,
-    targetAgentId: row.target_agent_id,
-    ...(row.task_id ? { taskId: row.task_id } : {}),
-    ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
-    ...(row.created_by_run_id ? { createdByRunId: row.created_by_run_id } : {}),
+    ...(row.branch_hint !== null ? { branchHint: row.branch_hint } : {}),
+    kind: isWakeupTriggerKind(row.kind) ? row.kind : "timer",
+    status: (row.status as WakeupTriggerStatus) || "active",
     config,
-    wakePrompt: row.wake_prompt,
     ...(row.interval_sec !== null ? { intervalSec: row.interval_sec } : {}),
     maxTriggers: row.max_triggers,
     triggerCount: row.trigger_count,
@@ -560,9 +469,6 @@ function rowToRecord(row: WatchRow): WakeupWatchRecord {
     ...(row.last_checked_at !== null ? { lastCheckedAt: row.last_checked_at } : {}),
     ...(row.next_check_at !== null ? { nextCheckAt: row.next_check_at } : {}),
     ...(row.last_triggered_at !== null ? { lastTriggeredAt: row.last_triggered_at } : {}),
-    ...(row.expires_at !== null ? { expiresAt: row.expires_at } : {}),
-    onTimeout: row.on_timeout === "expire" ? "expire" : "wake",
-    cancelGroupOnTrigger: Boolean(row.cancel_group_on_trigger),
     ...(row.signal_token ? { signalToken: row.signal_token } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -578,10 +484,9 @@ export class AsyncWakeupStore {
 
   initialize(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS async_wakeup_watches (
+      CREATE TABLE IF NOT EXISTS wakeup_waits (
         id TEXT PRIMARY KEY,
         group_id TEXT,
-        kind TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active',
         label TEXT NOT NULL,
         reason TEXT,
@@ -591,8 +496,40 @@ export class AsyncWakeupStore {
         task_id TEXT,
         root_task_id TEXT,
         created_by_run_id TEXT,
-        config_json TEXT NOT NULL,
         wake_prompt TEXT NOT NULL,
+        convergence_mode TEXT NOT NULL DEFAULT 'any',
+        max_wakeups INTEGER NOT NULL DEFAULT 1,
+        wakeup_count INTEGER NOT NULL DEFAULT 0,
+        max_progress_wakeups INTEGER NOT NULL DEFAULT 5,
+        progress_wakeup_count INTEGER NOT NULL DEFAULT 0,
+        last_summary TEXT,
+        last_error TEXT,
+        last_triggered_at INTEGER,
+        expires_at INTEGER,
+        on_timeout TEXT NOT NULL DEFAULT 'wake',
+        cancel_group_on_trigger INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS wakeup_waits_status_expires_idx
+        ON wakeup_waits(status, expires_at);
+      CREATE INDEX IF NOT EXISTS wakeup_waits_root_idx
+        ON wakeup_waits(root_task_id, status);
+      CREATE INDEX IF NOT EXISTS wakeup_waits_channel_idx
+        ON wakeup_waits(channel_id, status);
+      CREATE INDEX IF NOT EXISTS wakeup_waits_group_idx
+        ON wakeup_waits(group_id, status);
+
+      CREATE TABLE IF NOT EXISTS wakeup_triggers (
+        id TEXT PRIMARY KEY,
+        wait_id TEXT NOT NULL REFERENCES wakeup_waits(id) ON DELETE CASCADE,
+        legacy_watch_id TEXT,
+        role TEXT NOT NULL DEFAULT 'primary',
+        label TEXT NOT NULL,
+        branch_hint TEXT,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        config_json TEXT NOT NULL,
         interval_sec INTEGER,
         max_triggers INTEGER NOT NULL DEFAULT 1,
         trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -606,101 +543,183 @@ export class AsyncWakeupStore {
         last_checked_at INTEGER,
         next_check_at INTEGER,
         last_triggered_at INTEGER,
-        expires_at INTEGER,
-        on_timeout TEXT NOT NULL DEFAULT 'wake',
-        cancel_group_on_trigger INTEGER NOT NULL DEFAULT 1,
         signal_token TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS async_wakeup_watches_status_next_idx
-        ON async_wakeup_watches(status, next_check_at);
-      CREATE INDEX IF NOT EXISTS async_wakeup_watches_root_idx
-        ON async_wakeup_watches(root_task_id, status);
-      CREATE INDEX IF NOT EXISTS async_wakeup_watches_channel_idx
-        ON async_wakeup_watches(channel_id, status);
-      CREATE INDEX IF NOT EXISTS async_wakeup_watches_token_idx
-        ON async_wakeup_watches(signal_token);
-      CREATE INDEX IF NOT EXISTS async_wakeup_watches_group_idx
-        ON async_wakeup_watches(group_id, status);
+      CREATE INDEX IF NOT EXISTS wakeup_triggers_wait_idx
+        ON wakeup_triggers(wait_id, created_at);
+      CREATE INDEX IF NOT EXISTS wakeup_triggers_status_next_idx
+        ON wakeup_triggers(status, next_check_at);
+      CREATE INDEX IF NOT EXISTS wakeup_triggers_kind_status_idx
+        ON wakeup_triggers(kind, status);
+      CREATE INDEX IF NOT EXISTS wakeup_triggers_token_idx
+        ON wakeup_triggers(signal_token);
+      CREATE INDEX IF NOT EXISTS wakeup_triggers_legacy_idx
+        ON wakeup_triggers(legacy_watch_id);
     `);
   }
 
-  insert(record: WakeupWatchRecord): WakeupWatchRecord {
-    this.db.prepare(`INSERT INTO async_wakeup_watches (
-      id, group_id, kind, status, label, reason, channel_id, agent_id, target_agent_id,
-      task_id, root_task_id, created_by_run_id, config_json, wake_prompt,
+  insertWait(wait: WakeupWaitRecord, triggers: WakeupTriggerRecord[]): {
+    wait: WakeupWaitRecord;
+    triggers: WakeupTriggerRecord[];
+  } {
+    this.db.prepare(`INSERT INTO wakeup_waits (
+      id, group_id, status, label, reason, channel_id, agent_id, target_agent_id,
+      task_id, root_task_id, created_by_run_id, wake_prompt,
+      convergence_mode, max_wakeups, wakeup_count, max_progress_wakeups, progress_wakeup_count,
+      last_summary, last_error, last_triggered_at, expires_at,
+      on_timeout, cancel_group_on_trigger, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      wait.id,
+      wait.groupId ?? null,
+      wait.status,
+      wait.label,
+      wait.reason ?? null,
+      wait.channelId,
+      wait.agentId,
+      wait.targetAgentId,
+      wait.taskId ?? null,
+      wait.rootTaskId ?? null,
+      wait.createdByRunId ?? null,
+      wait.wakePrompt,
+      wait.convergenceMode,
+      wait.maxWakeups,
+      wait.wakeupCount,
+      wait.maxProgressWakeups,
+      wait.progressWakeupCount,
+      wait.lastSummary ?? null,
+      wait.lastError ?? null,
+      wait.lastTriggeredAt ?? null,
+      wait.expiresAt ?? null,
+      wait.onTimeout,
+      wait.cancelGroupOnTrigger ? 1 : 0,
+      wait.createdAt,
+      wait.updatedAt,
+    );
+    const insertedTriggers = triggers.map((t) => this.insertTrigger(t));
+    return {
+      wait: this.getWait(wait.id)!,
+      triggers: insertedTriggers,
+    };
+  }
+
+  insertTrigger(trigger: WakeupTriggerRecord): WakeupTriggerRecord {
+    this.db.prepare(`INSERT INTO wakeup_triggers (
+      id, wait_id, legacy_watch_id, role, label, branch_hint, kind, status, config_json,
       interval_sec, max_triggers, trigger_count, check_count, consecutive_errors, max_consecutive_errors,
       baseline_hash, last_output_preview, last_summary, last_error,
-      last_checked_at, next_check_at, last_triggered_at, expires_at,
-      on_timeout, cancel_group_on_trigger, signal_token, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      record.id,
-      record.groupId ?? null,
-      record.kind,
-      record.status,
-      record.label,
-      record.reason ?? null,
-      record.channelId,
-      record.agentId,
-      record.targetAgentId,
-      record.taskId ?? null,
-      record.rootTaskId ?? null,
-      record.createdByRunId ?? null,
-      JSON.stringify(record.config),
-      record.wakePrompt,
-      record.intervalSec ?? null,
-      record.maxTriggers,
-      record.triggerCount,
-      record.checkCount,
-      record.consecutiveErrors,
-      record.maxConsecutiveErrors,
-      record.baselineHash ?? null,
-      record.lastOutputPreview ?? null,
-      record.lastSummary ?? null,
-      record.lastError ?? null,
-      record.lastCheckedAt ?? null,
-      record.nextCheckAt ?? null,
-      record.lastTriggeredAt ?? null,
-      record.expiresAt ?? null,
-      record.onTimeout,
-      record.cancelGroupOnTrigger ? 1 : 0,
-      record.signalToken ?? null,
-      record.createdAt,
-      record.updatedAt,
+      last_checked_at, next_check_at, last_triggered_at, signal_token, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      trigger.id,
+      trigger.waitId,
+      trigger.legacyWatchId ?? null,
+      trigger.role,
+      trigger.label,
+      trigger.branchHint ?? null,
+      trigger.kind,
+      trigger.status,
+      JSON.stringify(trigger.config),
+      trigger.intervalSec ?? null,
+      trigger.maxTriggers,
+      trigger.triggerCount,
+      trigger.checkCount,
+      trigger.consecutiveErrors,
+      trigger.maxConsecutiveErrors,
+      trigger.baselineHash ?? null,
+      trigger.lastOutputPreview ?? null,
+      trigger.lastSummary ?? null,
+      trigger.lastError ?? null,
+      trigger.lastCheckedAt ?? null,
+      trigger.nextCheckAt ?? null,
+      trigger.lastTriggeredAt ?? null,
+      trigger.signalToken ?? null,
+      trigger.createdAt,
+      trigger.updatedAt,
     );
-    return this.get(record.id)!;
+    return this.getTrigger(trigger.id)!;
   }
 
-  get(id: string): WakeupWatchRecord | undefined {
-    const row = this.db.prepare("SELECT * FROM async_wakeup_watches WHERE id = ?").get(id) as unknown as WatchRow | undefined;
-    return row ? rowToRecord(row) : undefined;
+  getWait(waitId: string): WakeupWaitRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM wakeup_waits WHERE id = ?").get(waitId) as unknown as WaitRow | undefined;
+    return row ? rowToWaitRecord(row) : undefined;
   }
 
-  findActiveBySignalToken(token: string): WakeupWatchRecord | undefined {
+  getTrigger(triggerId: string): WakeupTriggerRecord | undefined {
+    const row = this.db.prepare(
+      "SELECT * FROM wakeup_triggers WHERE id = ? OR legacy_watch_id = ? LIMIT 1",
+    ).get(triggerId, triggerId) as unknown as TriggerRow | undefined;
+    return row ? rowToTriggerRecord(row) : undefined;
+  }
+
+  listTriggersForWait(waitId: string): WakeupTriggerRecord[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM wakeup_triggers WHERE wait_id = ? ORDER BY created_at ASC, rowid ASC",
+    ).all(waitId) as unknown as TriggerRow[];
+    return rows.map(rowToTriggerRecord);
+  }
+
+  listTriggersForWaitIds(waitIds: readonly string[]): Map<string, WakeupTriggerRecord[]> {
+    const map = new Map<string, WakeupTriggerRecord[]>();
+    if (waitIds.length === 0) return map;
+    const placeholders = waitIds.map(() => "?").join(",");
+    const rows = this.db.prepare(
+      `SELECT * FROM wakeup_triggers WHERE wait_id IN (${placeholders}) ORDER BY created_at ASC, rowid ASC`,
+    ).all(...waitIds) as unknown as TriggerRow[];
+    for (const row of rows) {
+      const rec = rowToTriggerRecord(row);
+      const list = map.get(rec.waitId) ?? [];
+      list.push(rec);
+      map.set(rec.waitId, list);
+    }
+    return map;
+  }
+
+  findActiveWaitByGroup(
+    groupId: string,
+    scope: { rootTaskId?: string; channelId: string },
+  ): WakeupWaitRecord | undefined {
+    const row = scope.rootTaskId
+      ? (this.db.prepare(
+          `SELECT * FROM wakeup_waits
+           WHERE status = 'active' AND group_id = ? AND (root_task_id = ? OR task_id = ?)
+           ORDER BY created_at ASC LIMIT 1`,
+        ).get(groupId, scope.rootTaskId, scope.rootTaskId) as unknown as WaitRow | undefined)
+      : (this.db.prepare(
+          `SELECT * FROM wakeup_waits
+           WHERE status = 'active' AND group_id = ? AND channel_id = ? AND root_task_id IS NULL
+           ORDER BY created_at ASC LIMIT 1`,
+        ).get(groupId, scope.channelId) as unknown as WaitRow | undefined);
+    return row ? rowToWaitRecord(row) : undefined;
+  }
+
+  findActiveTriggerBySignalToken(token: string): WakeupTriggerRecord | undefined {
     const trimmed = token.trim();
     if (!trimmed) return undefined;
     const rows = this.db.prepare(
-      "SELECT * FROM async_wakeup_watches WHERE status = 'active' AND kind = 'webhook_signal' AND signal_token IS NOT NULL",
-    ).all() as unknown as WatchRow[];
+      `SELECT t.* FROM wakeup_triggers t
+       INNER JOIN wakeup_waits w ON w.id = t.wait_id
+       WHERE t.status = 'active' AND w.status = 'active'
+         AND t.kind = 'webhook_signal' AND t.signal_token IS NOT NULL`,
+    ).all() as unknown as TriggerRow[];
     for (const row of rows) {
-      if (row.signal_token && safeTokenEqual(trimmed, row.signal_token)) {
-        return rowToRecord(row);
+      if (row.signal_token && safeSignalTokenEqual(trimmed, row.signal_token)) {
+        return rowToTriggerRecord(row);
       }
     }
     return undefined;
   }
 
-  list(filter?: {
+  listWaits(filter?: {
     status?: WakeupWatchStatus;
     onlyActive?: boolean;
     rootTaskId?: string;
     channelId?: string;
+    excludeMatters?: boolean;
     agentId?: string;
-    kind?: WakeupWatchKind;
     groupId?: string;
     limit?: number;
-  }): WakeupWatchRecord[] {
+  }): WakeupWaitRecord[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
     if (filter?.onlyActive) {
@@ -715,14 +734,13 @@ export class AsyncWakeupStore {
     } else if (filter?.channelId) {
       clauses.push("channel_id = ?");
       params.push(filter.channelId);
+      if (filter.excludeMatters) {
+        clauses.push("root_task_id IS NULL AND task_id IS NULL");
+      }
     }
     if (filter?.agentId) {
       clauses.push("(agent_id = ? OR target_agent_id = ?)");
       params.push(filter.agentId, filter.agentId);
-    }
-    if (filter?.kind) {
-      clauses.push("kind = ?");
-      params.push(filter.kind);
     }
     if (filter?.groupId) {
       clauses.push("group_id = ?");
@@ -732,42 +750,89 @@ export class AsyncWakeupStore {
     const cap = Math.max(1, Math.min(200, filter?.limit ?? 100));
     params.push(cap);
     const rows = this.db.prepare(
-      `SELECT * FROM async_wakeup_watches ${where} ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
-    ).all(...params) as unknown as WatchRow[];
-    return rows.map(rowToRecord);
+      `SELECT * FROM wakeup_waits ${where} ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
+    ).all(...params) as unknown as WaitRow[];
+    return rows.map(rowToWaitRecord);
+  }
+
+  listActiveTriggersByKind(kind: WakeupWatchKind): WakeupTriggerRecord[] {
+    // Prioritize terminal roles before progress roles so a single event matching both
+    // settles the wait cleanly without emitting a redundant progress wakeup first.
+    const rows = this.db.prepare(
+      `SELECT t.* FROM wakeup_triggers t
+       INNER JOIN wakeup_waits w ON w.id = t.wait_id
+       WHERE t.status = 'active' AND w.status = 'active' AND t.kind = ?
+       ORDER BY CASE t.role WHEN 'primary' THEN 0 WHEN 'fallback' THEN 1 WHEN 'prerequisite' THEN 2 ELSE 3 END, t.created_at ASC, t.rowid ASC`,
+    ).all(kind) as unknown as TriggerRow[];
+    return rows.map(rowToTriggerRecord);
   }
 
   countActive(scope?: { rootTaskId?: string; channelId?: string }): { global: number; scope: number } {
-    const globalRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM async_wakeup_watches WHERE status = 'active'").get() as { cnt: number };
+    const globalRow = this.db.prepare(
+      "SELECT COUNT(*) AS cnt FROM wakeup_waits WHERE status = 'active'",
+    ).get() as { cnt: number };
     let scopeCount = 0;
     if (scope?.rootTaskId) {
       const row = this.db.prepare(
-        "SELECT COUNT(*) AS cnt FROM async_wakeup_watches WHERE status = 'active' AND (root_task_id = ? OR task_id = ?)",
+        "SELECT COUNT(*) AS cnt FROM wakeup_waits WHERE status = 'active' AND (root_task_id = ? OR task_id = ?)",
       ).get(scope.rootTaskId, scope.rootTaskId) as { cnt: number };
       scopeCount = Number(row?.cnt ?? 0);
     } else if (scope?.channelId) {
       const row = this.db.prepare(
-        "SELECT COUNT(*) AS cnt FROM async_wakeup_watches WHERE status = 'active' AND channel_id = ? AND root_task_id IS NULL",
+        "SELECT COUNT(*) AS cnt FROM wakeup_waits WHERE status = 'active' AND channel_id = ? AND root_task_id IS NULL",
       ).get(scope.channelId) as { cnt: number };
       scopeCount = Number(row?.cnt ?? 0);
     }
     return { global: Number(globalRow?.cnt ?? 0), scope: scopeCount };
   }
 
-  listDueOrExpired(now: number): WakeupWatchRecord[] {
+  listExpiredWaits(now: number): WakeupWaitRecord[] {
     const rows = this.db.prepare(
-      `SELECT * FROM async_wakeup_watches
-       WHERE status = 'active'
-         AND ((expires_at IS NOT NULL AND expires_at <= ?)
-              OR (next_check_at IS NOT NULL AND next_check_at <= ?))
-       ORDER BY COALESCE(expires_at, next_check_at, created_at) ASC
-       LIMIT 64`,
-    ).all(now, now) as unknown as WatchRow[];
-    return rows.map(rowToRecord);
+      `SELECT * FROM wakeup_waits
+       WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?
+       ORDER BY expires_at ASC LIMIT 64`,
+    ).all(now) as unknown as WaitRow[];
+    return rows.map(rowToWaitRecord);
   }
 
-  recordCheck(
-    id: string,
+  listDueTriggers(now: number): WakeupTriggerRecord[] {
+    const rows = this.db.prepare(
+      `SELECT t.* FROM wakeup_triggers t
+       INNER JOIN wakeup_waits w ON w.id = t.wait_id
+       WHERE t.status = 'active' AND w.status = 'active'
+         AND t.next_check_at IS NOT NULL AND t.next_check_at <= ?
+       ORDER BY t.next_check_at ASC LIMIT 64`,
+    ).all(now) as unknown as TriggerRow[];
+    return rows.map(rowToTriggerRecord);
+  }
+
+  updateWaitMetadata(
+    waitId: string,
+    update: {
+      expiresAt?: number;
+      lastSummary?: string;
+      lastError?: string | null;
+      updatedAt: number;
+    },
+  ): WakeupWaitRecord | undefined {
+    this.db.prepare(`UPDATE wakeup_waits SET
+      expires_at = COALESCE(?, expires_at),
+      last_summary = COALESCE(?, last_summary),
+      last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END,
+      updated_at = ?
+      WHERE id = ? AND status = 'active'`).run(
+      update.expiresAt ?? null,
+      update.lastSummary ?? null,
+      update.lastError !== undefined ? 1 : 0,
+      update.lastError ?? null,
+      update.updatedAt,
+      waitId,
+    );
+    return this.getWait(waitId);
+  }
+
+  recordTriggerCheck(
+    triggerId: string,
     update: {
       checkedAt: number;
       nextCheckAt?: number | null;
@@ -778,8 +843,8 @@ export class AsyncWakeupStore {
       consecutiveErrors: number;
       incrementCheckCount?: boolean;
     },
-  ): WakeupWatchRecord | undefined {
-    this.db.prepare(`UPDATE async_wakeup_watches SET
+  ): WakeupTriggerRecord | undefined {
+    this.db.prepare(`UPDATE wakeup_triggers SET
       check_count = CASE WHEN ? = 1 THEN check_count + 1 ELSE check_count END,
       consecutive_errors = ?,
       baseline_hash = COALESCE(?, baseline_hash),
@@ -800,269 +865,400 @@ export class AsyncWakeupStore {
       update.nextCheckAt !== undefined ? 1 : 0,
       update.nextCheckAt ?? null,
       update.checkedAt,
-      id,
+      triggerId,
     );
-    return this.get(id);
+    return this.getTrigger(triggerId);
   }
 
-  markTriggered(
-    id: string,
+  markTriggerState(
+    triggerId: string,
     update: {
-      triggeredAt: number;
-      lastSummary: string;
+      status: WakeupTriggerStatus;
+      at: number;
+      incrementTriggerCount?: boolean;
+      incrementCheckCount?: boolean;
+      lastSummary?: string;
       lastOutputPreview?: string;
       baselineHash?: string;
-      nextStatus: WakeupWatchStatus;
+      lastError?: string | null;
+      consecutiveErrors?: number;
       nextCheckAt?: number | null;
-      incrementCheckCount?: boolean;
     },
-  ): WakeupWatchRecord | undefined {
-    const res = this.db.prepare(`UPDATE async_wakeup_watches SET
+  ): WakeupTriggerRecord | undefined {
+    const res = this.db.prepare(`UPDATE wakeup_triggers SET
       status = ?,
-      trigger_count = trigger_count + 1,
+      trigger_count = CASE WHEN ? = 1 THEN trigger_count + 1 ELSE trigger_count END,
       check_count = CASE WHEN ? = 1 THEN check_count + 1 ELSE check_count END,
-      consecutive_errors = 0,
+      consecutive_errors = COALESCE(?, consecutive_errors),
       baseline_hash = COALESCE(?, baseline_hash),
       last_output_preview = COALESCE(?, last_output_preview),
-      last_summary = ?,
-      last_error = NULL,
-      last_checked_at = ?,
-      last_triggered_at = ?,
+      last_summary = COALESCE(?, last_summary),
+      last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END,
+      last_checked_at = CASE WHEN ? = 1 OR ? = 1 THEN ? ELSE last_checked_at END,
+      last_triggered_at = CASE WHEN ? = 1 THEN ? ELSE last_triggered_at END,
       next_check_at = ?,
       updated_at = ?
       WHERE id = ? AND status = 'active'`).run(
-      update.nextStatus,
+      update.status,
+      update.incrementTriggerCount ? 1 : 0,
       update.incrementCheckCount ? 1 : 0,
+      update.consecutiveErrors ?? null,
       update.baselineHash ?? null,
       update.lastOutputPreview ?? null,
-      update.lastSummary,
-      update.triggeredAt,
-      update.triggeredAt,
+      update.lastSummary ?? null,
+      update.lastError !== undefined ? 1 : 0,
+      update.lastError ?? null,
+      update.incrementCheckCount ? 1 : 0,
+      update.incrementTriggerCount ? 1 : 0,
+      update.at,
+      update.incrementTriggerCount ? 1 : 0,
+      update.at,
       update.nextCheckAt ?? null,
-      update.triggeredAt,
-      id,
+      update.at,
+      triggerId,
     );
     if (res.changes !== 1) return undefined;
-    return this.get(id);
+    return this.getTrigger(triggerId);
   }
 
-  markTerminal(
-    id: string,
+  markWaitWakeup(
+    waitId: string,
+    update: {
+      nextStatus: WakeupWatchStatus;
+      isProgress?: boolean;
+      lastSummary: string;
+      at: number;
+    },
+  ): WakeupWaitRecord | undefined {
+    const res = this.db.prepare(`UPDATE wakeup_waits SET
+      status = ?,
+      wakeup_count = CASE WHEN ? = 1 THEN wakeup_count ELSE wakeup_count + 1 END,
+      progress_wakeup_count = CASE WHEN ? = 1 THEN progress_wakeup_count + 1 ELSE progress_wakeup_count END,
+      last_summary = ?,
+      last_error = NULL,
+      last_triggered_at = ?,
+      updated_at = ?
+      WHERE id = ? AND status = 'active'`).run(
+      update.nextStatus,
+      update.isProgress ? 1 : 0,
+      update.isProgress ? 1 : 0,
+      update.lastSummary,
+      update.at,
+      update.at,
+      waitId,
+    );
+    if (res.changes !== 1) return undefined;
+    return this.getWait(waitId);
+  }
+
+  markWaitTerminal(
+    waitId: string,
     status: Exclude<WakeupWatchStatus, "active">,
     update: {
       at: number;
       lastSummary?: string;
       lastError?: string | null;
-      consecutiveErrors?: number;
+      triggerStatus?: Exclude<WakeupTriggerStatus, "active">;
+      triggerReason?: string;
     },
-  ): WakeupWatchRecord | undefined {
-    const res = this.db.prepare(`UPDATE async_wakeup_watches SET
+  ): WakeupWaitRecord | undefined {
+    const res = this.db.prepare(`UPDATE wakeup_waits SET
       status = ?,
-      consecutive_errors = COALESCE(?, consecutive_errors),
       last_summary = COALESCE(?, last_summary),
       last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END,
-      next_check_at = NULL,
       updated_at = ?
       WHERE id = ? AND status = 'active'`).run(
       status,
-      update.consecutiveErrors ?? null,
       update.lastSummary ?? null,
       update.lastError !== undefined ? 1 : 0,
       update.lastError ?? null,
       update.at,
-      id,
+      waitId,
     );
     if (res.changes !== 1) return undefined;
-    return this.get(id);
+    const childStatus = update.triggerStatus ?? status;
+    this.db.prepare(`UPDATE wakeup_triggers SET
+      status = ?,
+      last_summary = COALESCE(?, last_summary),
+      next_check_at = NULL,
+      updated_at = ?
+      WHERE wait_id = ? AND status IN ('active', 'satisfied')`).run(
+      childStatus,
+      update.triggerReason ?? update.lastSummary ?? null,
+      update.at,
+      waitId,
+    );
+    return this.getWait(waitId);
   }
 
-  cancelGroupSiblings(
+  cancelSiblingTriggersOnWait(waitId: string, excludeTriggerId: string, reason: string, at: number): number {
+    const res = this.db.prepare(`UPDATE wakeup_triggers SET
+      status = 'cancelled',
+      last_summary = ?,
+      next_check_at = NULL,
+      updated_at = ?
+      WHERE wait_id = ? AND id != ? AND status = 'active'`).run(
+      reason,
+      at,
+      waitId,
+      excludeTriggerId,
+    );
+    return Number(res.changes ?? 0);
+  }
+
+  exhaustProgressTriggersOnWait(waitId: string, reason: string, at: number): WakeupTriggerRecord[] {
+    const activeProgress = this.listTriggersForWait(waitId).filter(
+      (t) => t.status === "active" && t.role === "progress",
+    );
+    if (activeProgress.length === 0) return [];
+    this.db.prepare(`UPDATE wakeup_triggers SET
+      status = 'triggered',
+      last_summary = ?,
+      next_check_at = NULL,
+      updated_at = ?
+      WHERE wait_id = ? AND role = 'progress' AND status = 'active'`).run(
+      reason,
+      at,
+      waitId,
+    );
+    return activeProgress;
+  }
+
+  finalizeSatisfiedTriggersOnWait(waitId: string, at: number): void {
+    this.db.prepare(`UPDATE wakeup_triggers SET
+      status = 'triggered',
+      next_check_at = NULL,
+      updated_at = ?
+      WHERE wait_id = ? AND status = 'satisfied'`).run(at, waitId);
+  }
+
+  cancelGroupSiblingWaits(
     groupId: string,
-    excludeId: string,
+    excludeWaitId: string,
     scope: { rootTaskId?: string; channelId: string },
     reason: string,
     at: number,
-  ): number {
-    if (scope.rootTaskId) {
-      const res = this.db.prepare(`UPDATE async_wakeup_watches SET
-        status = 'cancelled', last_summary = ?, next_check_at = NULL, updated_at = ?
-        WHERE status = 'active' AND group_id = ? AND id != ? AND (root_task_id = ? OR task_id = ?)`).run(
-        reason,
-        at,
-        groupId,
-        excludeId,
-        scope.rootTaskId,
-        scope.rootTaskId,
-      );
-      return Number(res.changes ?? 0);
-    }
-    const res = this.db.prepare(`UPDATE async_wakeup_watches SET
-      status = 'cancelled', last_summary = ?, next_check_at = NULL, updated_at = ?
-      WHERE status = 'active' AND group_id = ? AND id != ? AND channel_id = ? AND root_task_id IS NULL`).run(
-      reason,
-      at,
+  ): WakeupWaitRecord[] {
+    const siblings = this.listWaits({
+      onlyActive: true,
       groupId,
-      excludeId,
-      scope.channelId,
-    );
-    return Number(res.changes ?? 0);
+      ...(scope.rootTaskId ? { rootTaskId: scope.rootTaskId } : { channelId: scope.channelId }),
+    }).filter((w) => w.id !== excludeWaitId && (scope.rootTaskId ? true : !w.rootTaskId));
+    for (const s of siblings) {
+      this.markWaitTerminal(s.id, "cancelled", { at, lastSummary: reason, triggerStatus: "cancelled" });
+    }
+    return siblings;
   }
 
   cancelForMatter(rootTaskId: string, reason: string, at: number): number {
-    const res = this.db.prepare(`UPDATE async_wakeup_watches SET
-      status = 'cancelled', last_summary = ?, next_check_at = NULL, updated_at = ?
-      WHERE status = 'active' AND (root_task_id = ? OR task_id = ?)`).run(
-      reason,
-      at,
-      rootTaskId,
-      rootTaskId,
-    );
-    return Number(res.changes ?? 0);
+    const active = this.listWaits({ onlyActive: true, rootTaskId });
+    let count = 0;
+    for (const w of active) {
+      if (this.markWaitTerminal(w.id, "cancelled", { at, lastSummary: reason, triggerStatus: "cancelled" })) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   cancelForChannel(channelId: string, reason: string, at: number): number {
-    const res = this.db.prepare(`UPDATE async_wakeup_watches SET
-      status = 'cancelled', last_summary = ?, next_check_at = NULL, updated_at = ?
-      WHERE status = 'active' AND channel_id = ? AND root_task_id IS NULL`).run(
-      reason,
-      at,
-      channelId,
-    );
-    return Number(res.changes ?? 0);
-  }
-}
-
-interface FileBaselineSnapshot {
-  mode: "exists" | "modified" | "new_file";
-  exists?: boolean;
-  sig?: string;
-  files?: string[];
-}
-
-function listMatchingDirFiles(dirPath: string, extensions?: string[], globPattern?: string): string[] {
-  if (!existsSync(dirPath)) return [];
-  const extSet = extensions && extensions.length > 0
-    ? new Set(extensions.map((e) => (e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`)))
-    : null;
-  const globRe = globPattern?.trim() ? globToRegExp(globPattern.trim()) : null;
-  try {
-    return readdirSync(dirPath, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
-      .map((entry) => entry.name)
-      .filter((name) => {
-        if (extSet && !extSet.has(extname(name).toLowerCase())) return false;
-        if (globRe && !globRe.test(name)) return false;
-        return true;
-      })
-      .sort();
-  } catch {
-    return [];
-  }
-}
-
-function captureFileBaseline(targetPath: string, mode: "exists" | "modified" | "new_file", extensions?: string[], globPattern?: string): FileBaselineSnapshot {
-  if (mode === "new_file") {
-    return {
-      mode,
-      files: listMatchingDirFiles(targetPath, extensions, globPattern).slice(0, 500),
-    };
-  }
-  if (!existsSync(targetPath)) {
-    return { mode, exists: false };
-  }
-  try {
-    const st = statSync(targetPath);
-    return { mode, exists: true, sig: `${Math.round(st.mtimeMs)}:${st.size}` };
-  } catch {
-    return { mode, exists: false };
+    const active = this.listWaits({ onlyActive: true, channelId }).filter((w) => !w.rootTaskId);
+    let count = 0;
+    for (const w of active) {
+      if (this.markWaitTerminal(w.id, "cancelled", { at, lastSummary: reason, triggerStatus: "cancelled" })) {
+        count += 1;
+      }
+    }
+    return count;
   }
 }
 
 export class AsyncWakeupManager {
   private readonly deps: AsyncWakeupManagerDeps;
   private readonly store: AsyncWakeupStore;
+  private readonly triggerRuntime: SharedTriggerRuntime;
+  private readonly ownsTriggerRuntime: boolean;
   private readonly maxActivePerScope: number;
   private readonly maxActiveGlobal: number;
   private readonly tickIntervalMs: number;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private readonly inflight = new Set<string>();
-  private readonly fileWatchers = new Map<string, { watcher: FSWatcher; debounce?: ReturnType<typeof setTimeout> }>();
-  private readonly seenConnectorEventIds: string[] = [];
-  private readonly seenConnectorEventSet = new Set<string>();
+  private unsubscribePeriodicTick?: () => void;
+  private unsubscribeConnectorBus?: () => void;
+  private unsubscribeWebhook?: () => void;
   private closed = false;
 
   constructor(deps: AsyncWakeupManagerDeps) {
     this.deps = deps;
     this.store = deps.store;
+    this.ownsTriggerRuntime = !deps.triggerRuntime;
+    this.triggerRuntime = deps.triggerRuntime ?? new SharedTriggerRuntime();
     this.maxActivePerScope = deps.maxActivePerScope ?? DEFAULT_MAX_ACTIVE_PER_SCOPE;
     this.maxActiveGlobal = deps.maxActiveGlobal ?? DEFAULT_MAX_ACTIVE_GLOBAL;
     this.tickIntervalMs = Math.max(500, deps.tickIntervalMs ?? 5_000);
+
+    if (deps.triggerRuntime) {
+      this.unsubscribeConnectorBus = deps.triggerRuntime.subscribeConnectorEvents(
+        "async-wakeup",
+        (obs) => {
+          this.processConnectorEvent(obs);
+        },
+        { deduplicate: true, propagateErrors: false },
+      );
+    }
+    this.unsubscribeWebhook = this.triggerRuntime.registerWebhookHandler(
+      "wakeup_signal",
+      (req) => this.handleWebhookSignal(req.slugOrToken, req.payload, { source: req.source ?? "webhook" }),
+    );
   }
 
   start(): void {
     if (this.closed) return;
-    if (!this.timer) {
-      this.timer = setInterval(() => {
-        void this.tickDue();
-      }, this.tickIntervalMs);
-      this.timer.unref?.();
+    if (!this.unsubscribePeriodicTick) {
+      this.unsubscribePeriodicTick = this.triggerRuntime.registerPeriodicJob({
+        id: "async_wakeups",
+        intervalMs: this.tickIntervalMs,
+        onTick: () => this.tickDue(),
+      });
     }
     this.syncFileWatchers();
   }
 
   stop(): void {
     this.closed = true;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+    this.unsubscribePeriodicTick?.();
+    this.unsubscribePeriodicTick = undefined;
+    this.unsubscribeConnectorBus?.();
+    this.unsubscribeConnectorBus = undefined;
+    this.unsubscribeWebhook?.();
+    this.unsubscribeWebhook = undefined;
+    this.triggerRuntime.unsubscribeFilePrefix(WAKEUP_FILE_PREFIX);
+    if (this.ownsTriggerRuntime) {
+      this.triggerRuntime.stop();
     }
-    for (const entry of this.fileWatchers.values()) {
-      if (entry.debounce) clearTimeout(entry.debounce);
-      try { entry.watcher.close(); } catch { /* ignore */ }
-    }
-    this.fileWatchers.clear();
   }
 
-  toSummary(record: WakeupWatchRecord): ActiveWakeupWatchSummary {
-    const baseUrl = record.kind === "webhook_signal" && record.signalToken
+  toTriggerSummary(trigger: WakeupTriggerRecord): ActiveWakeupTriggerSummary {
+    const baseUrl = trigger.kind === "webhook_signal" && trigger.signalToken
       ? this.deps.getSignalBaseUrl?.()
       : undefined;
-    const signalUrl = baseUrl && record.signalToken
-      ? `${baseUrl.replace(/\/+$/, "")}/wake/${record.signalToken}`
+    const signalUrl = baseUrl && trigger.signalToken
+      ? `${baseUrl.replace(/\/+$/, "")}/wake/${trigger.signalToken}`
       : undefined;
 
     return {
-      watchId: record.id,
-      ...(record.groupId ? { groupId: record.groupId } : {}),
-      kind: record.kind,
-      status: record.status,
-      label: record.label,
-      ...(record.reason ? { reason: record.reason } : {}),
-      agentId: record.agentId,
-      targetAgentId: record.targetAgentId,
-      channelId: record.channelId,
-      ...(record.taskId ? { taskId: record.taskId } : {}),
-      ...(record.rootTaskId ? { rootTaskId: record.rootTaskId } : {}),
-      ...(record.intervalSec !== undefined ? { intervalSec: record.intervalSec } : {}),
-      maxTriggers: record.maxTriggers,
-      triggerCount: record.triggerCount,
-      checkCount: record.checkCount,
-      consecutiveErrors: record.consecutiveErrors,
-      maxConsecutiveErrors: record.maxConsecutiveErrors,
-      ...(record.lastCheckedAt !== undefined ? { lastCheckedAt: record.lastCheckedAt } : {}),
-      ...(record.nextCheckAt !== undefined ? { nextCheckAt: record.nextCheckAt } : {}),
-      ...(record.lastTriggeredAt !== undefined ? { lastTriggeredAt: record.lastTriggeredAt } : {}),
-      ...(record.lastSummary ? { lastSummary: record.lastSummary } : {}),
-      ...(record.lastOutputPreview ? { lastOutputPreview: record.lastOutputPreview } : {}),
-      ...(record.lastError ? { lastError: record.lastError } : {}),
-      ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
-      onTimeout: record.onTimeout,
-      cancelGroupOnTrigger: record.cancelGroupOnTrigger,
-      wakePrompt: record.wakePrompt,
-      configSummary: buildWakeupConfigSummary(record.kind, record.config, record.intervalSec),
+      triggerId: trigger.id,
+      ...(trigger.legacyWatchId ? { legacyWatchId: trigger.legacyWatchId } : {}),
+      role: trigger.role,
+      kind: trigger.kind,
+      status: trigger.status,
+      label: trigger.label,
+      ...(trigger.branchHint ? { branchHint: trigger.branchHint } : {}),
+      ...(trigger.intervalSec !== undefined ? { intervalSec: trigger.intervalSec } : {}),
+      maxTriggers: trigger.maxTriggers,
+      triggerCount: trigger.triggerCount,
+      checkCount: trigger.checkCount,
+      consecutiveErrors: trigger.consecutiveErrors,
+      maxConsecutiveErrors: trigger.maxConsecutiveErrors,
+      ...(trigger.lastCheckedAt !== undefined ? { lastCheckedAt: trigger.lastCheckedAt } : {}),
+      ...(trigger.nextCheckAt !== undefined ? { nextCheckAt: trigger.nextCheckAt } : {}),
+      ...(trigger.lastTriggeredAt !== undefined ? { lastTriggeredAt: trigger.lastTriggeredAt } : {}),
+      ...(trigger.lastSummary ? { lastSummary: trigger.lastSummary } : {}),
+      ...(trigger.lastOutputPreview ? { lastOutputPreview: trigger.lastOutputPreview } : {}),
+      ...(trigger.lastError ? { lastError: trigger.lastError } : {}),
+      configSummary: buildTriggerConfigSummary(trigger.kind, trigger.config, trigger.intervalSec),
       ...(signalUrl ? { signalUrl } : {}),
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
+      createdAt: trigger.createdAt,
+      updatedAt: trigger.updatedAt,
+    };
+  }
+
+  toSummary(wait: WakeupWaitRecord, triggersInput?: WakeupTriggerRecord[]): ActiveWakeupWatchSummary {
+    const triggers = triggersInput ?? this.store.listTriggersForWait(wait.id);
+    const triggerSummaries = triggers.map((t) => this.toTriggerSummary(t));
+    const activeTriggers = triggerSummaries.filter((t) => t.status === "active");
+    const primary = activeTriggers.find((t) => t.role === "primary")
+      ?? activeTriggers[0]
+      ?? triggerSummaries.find((t) => t.role === "primary")
+      ?? triggerSummaries[0];
+
+    const checkCount = triggerSummaries.reduce((sum, t) => sum + t.checkCount, 0);
+    const consecutiveErrors = triggerSummaries.reduce(
+      (max, t) => (t.status === "active" || t.status === "failed" ? Math.max(max, t.consecutiveErrors) : max),
+      0,
+    );
+    const maxConsecutiveErrors = primary?.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_ERRORS;
+
+    const checkedTimes = triggerSummaries
+      .map((t) => t.lastCheckedAt)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const lastCheckedAt = checkedTimes.length > 0 ? Math.max(...checkedTimes) : undefined;
+
+    const nextChecks = activeTriggers
+      .map((t) => t.nextCheckAt)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const nextCheckAt = nextChecks.length > 0 ? Math.min(...nextChecks) : undefined;
+
+    const lastTriggeredAt = wait.lastTriggeredAt ?? (() => {
+      const times = triggerSummaries
+        .map((t) => t.lastTriggeredAt)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+      return times.length > 0 ? Math.max(...times) : undefined;
+    })();
+
+    const latestCheckedTrigger = [...triggerSummaries]
+      .filter((t) => t.lastCheckedAt !== undefined || t.lastTriggeredAt !== undefined)
+      .sort((a, b) => Math.max(b.lastCheckedAt ?? 0, b.lastTriggeredAt ?? 0) - Math.max(a.lastCheckedAt ?? 0, a.lastTriggeredAt ?? 0))[0];
+
+    const lastSummary = wait.status !== "active"
+      ? (wait.lastSummary ?? latestCheckedTrigger?.lastSummary ?? primary?.lastSummary)
+      : (latestCheckedTrigger?.lastSummary ?? wait.lastSummary ?? primary?.lastSummary);
+    const lastOutputPreview = latestCheckedTrigger?.lastOutputPreview ?? primary?.lastOutputPreview;
+    const lastError = activeTriggers.find((t) => t.lastError)?.lastError
+      ?? triggerSummaries.find((t) => t.status === "failed" && t.lastError)?.lastError
+      ?? wait.lastError;
+    const signalUrl = activeTriggers.find((t) => t.signalUrl)?.signalUrl
+      ?? triggerSummaries.find((t) => t.signalUrl)?.signalUrl;
+    const configSummary = triggerSummaries.length <= 1
+      ? (primary?.configSummary ?? "")
+      : (activeTriggers.length > 0 ? activeTriggers : triggerSummaries)
+          .map((t) => `${formatTriggerKindLabel(t.kind)}：${t.configSummary}`)
+          .join(" ｜ ");
+
+    return {
+      watchId: wait.id,
+      ...(wait.groupId ? { groupId: wait.groupId } : {}),
+      kind: primary?.kind ?? "timer",
+      status: wait.status,
+      label: wait.label,
+      ...(wait.reason ? { reason: wait.reason } : {}),
+      agentId: wait.agentId,
+      targetAgentId: wait.targetAgentId,
+      channelId: wait.channelId,
+      ...(wait.taskId ? { taskId: wait.taskId } : {}),
+      ...(wait.rootTaskId ? { rootTaskId: wait.rootTaskId } : {}),
+      ...(primary?.intervalSec !== undefined ? { intervalSec: primary.intervalSec } : {}),
+      maxTriggers: wait.maxWakeups,
+      triggerCount: wait.wakeupCount,
+      checkCount,
+      consecutiveErrors,
+      maxConsecutiveErrors,
+      ...(lastCheckedAt !== undefined ? { lastCheckedAt } : {}),
+      ...(nextCheckAt !== undefined ? { nextCheckAt } : {}),
+      ...(lastTriggeredAt !== undefined ? { lastTriggeredAt } : {}),
+      ...(lastSummary ? { lastSummary } : {}),
+      ...(lastOutputPreview ? { lastOutputPreview } : {}),
+      ...(lastError ? { lastError } : {}),
+      ...(wait.expiresAt !== undefined ? { expiresAt: wait.expiresAt } : {}),
+      onTimeout: wait.onTimeout,
+      cancelGroupOnTrigger: wait.cancelGroupOnTrigger,
+      convergenceMode: wait.convergenceMode,
+      maxProgressWakeups: wait.maxProgressWakeups,
+      progressWakeupCount: wait.progressWakeupCount,
+      triggers: triggerSummaries,
+      wakePrompt: wait.wakePrompt,
+      configSummary,
+      ...(signalUrl ? { signalUrl } : {}),
+      createdAt: wait.createdAt,
+      updatedAt: wait.updatedAt,
     };
   }
 
@@ -1070,9 +1266,161 @@ export class AsyncWakeupManager {
     if (this.closed) {
       throw new Error("Keyline 正在关闭，无法创建异步唤醒监听。");
     }
-    if (!isWakeupWatchKind(input.kind)) {
-      throw new Error(`不支持的异步唤醒方式：${String(input.kind)}`);
+
+    // Build normalized list of trigger definitions (supports multi-trigger `triggers[]` or legacy flat form)
+    const rawTriggers: CreateWakeupTriggerInput[] = Array.isArray(input.triggers) && input.triggers.length > 0
+      ? input.triggers
+      : (input.kind
+        ? [{
+            kind: input.kind,
+            role: input.role,
+            label: input.label,
+            branchHint: input.branchHint,
+            config: input.config ?? {},
+            intervalSec: input.intervalSec,
+            maxTriggers: input.maxTriggers,
+            maxConsecutiveErrors: input.maxConsecutiveErrors,
+            baselineText: input.baselineText,
+            defaultCwd: input.defaultCwd,
+          }]
+        : []);
+
+    if (rawTriggers.length === 0) {
+      throw new Error("请提供触发方式（kind）或 triggers 触发源列表。");
     }
+    if (rawTriggers.length > MAX_TRIGGERS_PER_WAIT) {
+      throw new Error(`单个等待单最多挂载 ${MAX_TRIGGERS_PER_WAIT} 路触发源。`);
+    }
+
+    const groupId = input.groupId?.trim() ? boundText(input.groupId.trim(), 64) : undefined;
+    const cancelGroupOnTrigger = input.cancelGroupOnTrigger !== false;
+
+    // Resolve target wait if attaching via explicit waitId or auto-merging by active groupId
+    let existingWait: WakeupWaitRecord | undefined;
+    if (input.waitId?.trim()) {
+      const found = this.store.getWait(input.waitId.trim());
+      if (!found || found.status !== "active") {
+        throw new Error(`找不到活跃的异步唤醒等待单：${input.waitId}`);
+      }
+      existingWait = found;
+    } else if (groupId) {
+      existingWait = this.store.findActiveWaitByGroup(groupId, {
+        rootTaskId: input.rootTaskId,
+        channelId: input.channelId,
+      });
+    }
+
+    const defaultProgressCap = Math.max(1, Math.min(20, Math.round(Number(input.maxProgressWakeups) || DEFAULT_MAX_PROGRESS_WAKEUPS)));
+
+    const buildTriggerRecords = (
+      waitId: string,
+      existingCount: number,
+      waitLabel: string,
+      waitWakePrompt: string,
+      waitConvergence: WakeupConvergenceMode,
+      waitMaxWakeups: number,
+    ): WakeupTriggerRecord[] => {
+      if (existingCount + rawTriggers.length > MAX_TRIGGERS_PER_WAIT) {
+        throw new Error(`单个等待单最多挂载 ${MAX_TRIGGERS_PER_WAIT} 路触发源（当前已有 ${existingCount} 路）。`);
+      }
+      return rawTriggers.map((raw, idx) => {
+        const defaultRole: WakeupTriggerRole = waitConvergence === "all"
+          ? "prerequisite"
+          : (existingCount > 0 && !cancelGroupOnTrigger
+            ? "progress"
+            : (existingCount === 0 && idx === 0 ? "primary" : "fallback"));
+        const role: WakeupTriggerRole = raw.role && isTriggerRole(raw.role) ? raw.role : defaultRole;
+        const maxConsecutiveErrors = Math.max(
+          1,
+          Math.min(20, Math.round(Number(raw.maxConsecutiveErrors ?? input.maxConsecutiveErrors) || DEFAULT_MAX_CONSECUTIVE_ERRORS)),
+        );
+        const maxTriggers = role === "progress"
+          ? Math.max(1, Math.min(20, Math.round(Number(raw.maxTriggers) || defaultProgressCap)))
+          : Math.max(1, Math.min(20, Math.round(Number(raw.maxTriggers ?? waitMaxWakeups) || 1)));
+
+        const normalized = normalizeAndValidateTriggerSpec({
+          kind: raw.kind,
+          config: raw.config ?? {},
+          intervalSec: raw.intervalSec ?? input.intervalSec,
+          maxTriggers,
+          baselineText: raw.baselineText ?? input.baselineText,
+          defaultCwd: raw.defaultCwd ?? input.defaultCwd,
+          now,
+        });
+
+        const triggerLabel = boundText(
+          (raw.label?.trim() || `${formatTriggerKindLabel(raw.kind)} · ${waitLabel}`).replace(/\s+/g, " "),
+          100,
+        );
+        let branchHint = raw.branchHint?.trim() ? boundText(raw.branchHint.trim(), 800) : undefined;
+        // Preserve trigger-specific prompt instructions when merging a legacy grouped call with a different prompt
+        if (!branchHint && existingCount > 0 && input.wakePrompt?.trim() && input.wakePrompt.trim() !== waitWakePrompt.trim()) {
+          branchHint = boundText(input.wakePrompt.trim(), 800);
+        }
+
+        return {
+          id: `trg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+          waitId,
+          role,
+          label: triggerLabel,
+          ...(branchHint ? { branchHint } : {}),
+          kind: normalized.kind,
+          status: "active",
+          config: normalized.config,
+          ...(normalized.intervalSec !== undefined ? { intervalSec: normalized.intervalSec } : {}),
+          maxTriggers,
+          triggerCount: 0,
+          checkCount: 0,
+          consecutiveErrors: 0,
+          maxConsecutiveErrors,
+          ...(normalized.baselineHash !== undefined ? { baselineHash: normalized.baselineHash } : {}),
+          lastSummary: normalized.initialSummary,
+          ...(normalized.nextCheckAt !== undefined ? { nextCheckAt: normalized.nextCheckAt } : {}),
+          ...(normalized.signalToken ? { signalToken: normalized.signalToken } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+    };
+
+    // Case 1: Attach trigger(s) to an existing active Wait (via waitId or same active groupId)
+    if (existingWait) {
+      const currentTriggers = this.store.listTriggersForWait(existingWait.id);
+      const newTriggers = buildTriggerRecords(
+        existingWait.id,
+        currentTriggers.length,
+        existingWait.label,
+        existingWait.wakePrompt,
+        existingWait.convergenceMode,
+        existingWait.maxWakeups,
+      );
+      for (const t of newTriggers) {
+        this.store.insertTrigger(t);
+      }
+
+      const candidateExpiresAt = this.resolveExpiresAt(input, newTriggers, now);
+      let mergedExpiresAt = candidateExpiresAt !== undefined
+        ? (existingWait.expiresAt !== undefined ? Math.max(existingWait.expiresAt, candidateExpiresAt) : candidateExpiresAt)
+        : existingWait.expiresAt;
+      // Ensure appended timer trigger(s) are never prematurely cut off by an existing shorter TTL
+      const appendedTimerAt = Math.max(0, ...newTriggers.filter((t) => t.kind === "timer").map((t) => t.nextCheckAt ?? 0));
+      if (mergedExpiresAt !== undefined && appendedTimerAt > 0 && mergedExpiresAt < appendedTimerAt + 60_000) {
+        mergedExpiresAt = appendedTimerAt + 60_000;
+      }
+      this.store.updateWaitMetadata(existingWait.id, {
+        ...(mergedExpiresAt !== undefined ? { expiresAt: mergedExpiresAt } : {}),
+        updatedAt: now,
+      });
+
+      if (newTriggers.some((t) => t.kind === "file_event")) {
+        this.syncFileWatchers();
+      }
+      this.deps.onStateChanged?.(existingWait.channelId, existingWait.rootTaskId);
+      const refreshed = this.store.getWait(existingWait.id)!;
+      return this.toSummary(refreshed);
+    }
+
+    // Case 2: Create a brand-new WakeupWait + its 1..N triggers
     const label = boundText(input.label.replace(/\s+/g, " ").trim(), 100);
     if (!label) throw new Error("请提供简短清晰的监听名称（label）。");
     const wakePrompt = boundText(input.wakePrompt.trim(), 4_000);
@@ -1083,224 +1431,29 @@ export class AsyncWakeupManager {
       channelId: input.channelId,
     });
     if (counts.scope >= this.maxActivePerScope) {
-      throw new Error(`当前任务/会话中已有 ${counts.scope} 个活跃的异步唤醒监听（上限 ${this.maxActivePerScope} 个），请先取消不再需要的监听。`);
+      throw new Error(`当前任务/会话中已有 ${counts.scope} 个活跃的异步唤醒等待（上限 ${this.maxActivePerScope} 个），请先取消不再需要的监听。`);
     }
     if (counts.global >= this.maxActiveGlobal) {
-      throw new Error(`全局活跃的异步唤醒监听已达上限（${this.maxActiveGlobal} 个），请先清理旧监听。`);
+      throw new Error(`全局活跃的异步唤醒等待已达上限（${this.maxActiveGlobal} 个），请先清理旧监听。`);
     }
 
-    const maxTriggers = Math.max(1, Math.min(20, Math.round(Number(input.maxTriggers) || 1)));
-    const maxConsecutiveErrors = Math.max(1, Math.min(20, Math.round(Number(input.maxConsecutiveErrors) || DEFAULT_MAX_CONSECUTIVE_ERRORS)));
+    const maxWakeups = Math.max(
+      1,
+      Math.min(20, Math.round(Number(input.maxWakeups ?? input.maxTriggers) || 1)),
+    );
+    const convergenceMode: WakeupConvergenceMode = input.convergenceMode
+      ? normalizeConvergenceMode(input.convergenceMode)
+      : (maxWakeups > 1 ? "recurring" : "any");
     const onTimeout: WakeupTimeoutAction = input.onTimeout === "expire" ? "expire" : "wake";
-    const cancelGroupOnTrigger = input.cancelGroupOnTrigger !== false;
-    const groupId = input.groupId?.trim() ? boundText(input.groupId.trim(), 64) : undefined;
     const reason = input.reason?.trim() ? boundText(input.reason.replace(/\s+/g, " ").trim(), 240) : undefined;
 
-    const rawConfig: WakeupWatchConfig = { ...input.config };
-    let intervalSec: number | undefined;
-    let nextCheckAt: number | undefined;
-    let baselineHash: string | undefined;
-    let signalToken: string | undefined;
-    let initialSummary = `已启动${formatWakeupWatchKindLabel(input.kind)}，等待条件触发`;
+    const waitId = `aw_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const triggerRecords = buildTriggerRecords(waitId, 0, label, wakePrompt, convergenceMode, maxWakeups);
+    const expiresAt = this.resolveExpiresAt(input, triggerRecords, now);
 
-    const clampInterval = (raw: number | undefined, fallback: number): number => {
-      const n = typeof raw === "number" && Number.isFinite(raw) ? Math.round(raw) : fallback;
-      return Math.max(MIN_POLL_INTERVAL_SEC, Math.min(MAX_POLL_INTERVAL_SEC, n));
-    };
-
-    switch (input.kind) {
-      case "command_poll": {
-        const command = rawConfig.command?.trim() ?? "";
-        if (!command) throw new Error("command_poll 必须提供要定时探测的命令（command）。");
-        const cwd = expandHomePath(rawConfig.cwd?.trim() || input.defaultCwd || process.cwd());
-        if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
-          throw new Error(`探测命令的工作目录不存在或不是目录：${cwd}`);
-        }
-        const matchMode: WakeupMatchMode = rawConfig.matchMode ?? (rawConfig.matchPattern ? "regex_match" : "exit_zero");
-        if ((matchMode === "regex_match" || matchMode === "regex_not_match") && !rawConfig.matchPattern?.trim()) {
-          throw new Error(`matchMode="${matchMode}" 必须提供 matchPattern 正则表达式。`);
-        }
-        if (rawConfig.matchPattern?.trim()) {
-          compileRegex(rawConfig.matchPattern.trim(), rawConfig.matchFlags ?? "i");
-        }
-        rawConfig.command = command;
-        rawConfig.cwd = cwd;
-        rawConfig.matchMode = matchMode;
-        rawConfig.probeTimeoutSec = Math.max(
-          3,
-          Math.min(MAX_PROBE_TIMEOUT_SEC, Math.round(Number(rawConfig.probeTimeoutSec) || DEFAULT_PROBE_TIMEOUT_SEC)),
-        );
-        intervalSec = clampInterval(input.intervalSec, DEFAULT_POLL_INTERVAL_SEC);
-        nextCheckAt = now + intervalSec * 1_000;
-        if (input.baselineText !== undefined) {
-          baselineHash = sha1Normalized(input.baselineText);
-        }
-        initialSummary = `每 ${intervalSec >= 60 ? `${Math.round(intervalSec / 60)} 分钟` : `${intervalSec} 秒`}执行探测命令`;
-        break;
-      }
-
-      case "http_poll": {
-        const url = rawConfig.url?.trim() ?? "";
-        if (!/^https?:\/\/\S+$/i.test(url)) {
-          throw new Error("http_poll 必须提供合法的 http:// 或 https:// URL。");
-        }
-        const matchMode: WakeupMatchMode = rawConfig.matchMode ?? (rawConfig.matchPattern ? "regex_match" : "output_change");
-        if ((matchMode === "regex_match" || matchMode === "regex_not_match") && !rawConfig.matchPattern?.trim()) {
-          throw new Error(`matchMode="${matchMode}" 必须提供 matchPattern 正则表达式。`);
-        }
-        if (matchMode === "json_equals" && rawConfig.matchPattern === undefined) {
-          throw new Error('matchMode="json_equals" 必须提供期望值（matchPattern）。');
-        }
-        if ((matchMode === "regex_match" || matchMode === "regex_not_match") && rawConfig.matchPattern?.trim()) {
-          compileRegex(rawConfig.matchPattern.trim(), rawConfig.matchFlags ?? "i");
-        }
-        rawConfig.url = url;
-        rawConfig.method = rawConfig.method === "POST" || rawConfig.method === "HEAD" ? rawConfig.method : "GET";
-        rawConfig.extractMode = rawConfig.extractMode === "html" || rawConfig.extractMode === "links" || rawConfig.extractMode === "json"
-          ? rawConfig.extractMode
-          : "text";
-        rawConfig.matchMode = matchMode;
-        intervalSec = clampInterval(input.intervalSec, DEFAULT_POLL_INTERVAL_SEC);
-        nextCheckAt = now + intervalSec * 1_000;
-        if (input.baselineText !== undefined) {
-          baselineHash = sha1Normalized(input.baselineText);
-        }
-        initialSummary = `每 ${intervalSec >= 60 ? `${Math.round(intervalSec / 60)} 分钟` : `${intervalSec} 秒`}轮询接口状态`;
-        break;
-      }
-
-      case "tool_poll": {
-        const toolId = rawConfig.toolId?.trim() ?? "";
-        if (!toolId) throw new Error("tool_poll 必须提供要调用的 Keyline 小工具标识（toolId）。");
-        rawConfig.toolId = toolId;
-        rawConfig.matchMode = rawConfig.matchMode === "on_change" ? "on_change" : "on_non_empty";
-        intervalSec = clampInterval(input.intervalSec, DEFAULT_POLL_INTERVAL_SEC);
-        nextCheckAt = now + intervalSec * 1_000;
-        if (input.baselineText !== undefined) {
-          baselineHash = sha1Normalized(input.baselineText);
-        }
-        initialSummary = `每 ${intervalSec >= 60 ? `${Math.round(intervalSec / 60)} 分钟` : `${intervalSec} 秒`}运行小工具 ${toolId} 预筛`;
-        break;
-      }
-
-      case "connector_event": {
-        const hasFilter = Boolean(
-          rawConfig.platform?.trim()
-          || rawConfig.endpointId?.trim()
-          || rawConfig.externalChatId?.trim()
-          || rawConfig.chatTitleContains?.trim()
-          || rawConfig.senderMatch?.trim()
-          || rawConfig.textPattern?.trim(),
-        );
-        if (!hasFilter) {
-          throw new Error("connector_event 至少需指定一项过滤条件（platform / externalChatId / chatTitleContains / senderMatch / textPattern）。");
-        }
-        if (rawConfig.textPattern?.trim()) {
-          compileRegex(rawConfig.textPattern.trim(), rawConfig.matchFlags ?? "i");
-        }
-        if (rawConfig.senderMatch?.trim()) {
-          compileRegex(rawConfig.senderMatch.trim(), "i");
-        }
-        initialSummary = "正在实时订阅外部渠道消息，匹配后立即唤醒";
-        break;
-      }
-
-      case "file_event": {
-        const resolvedTarget = expandHomePath(rawConfig.targetPath ?? "", input.defaultCwd);
-        if (!resolvedTarget) {
-          throw new Error("file_event 必须提供本地文件或目录路径（targetPath）。");
-        }
-        let mode = rawConfig.fileEventMode;
-        if (!mode) {
-          if (existsSync(resolvedTarget) && statSync(resolvedTarget).isDirectory()) {
-            mode = "new_file";
-          } else if (existsSync(resolvedTarget)) {
-            mode = "modified";
-          } else {
-            mode = "exists";
-          }
-        }
-        rawConfig.targetPath = resolvedTarget;
-        rawConfig.fileEventMode = mode;
-        const snapshot = captureFileBaseline(resolvedTarget, mode, rawConfig.extensions, rawConfig.globPattern);
-        baselineHash = JSON.stringify(snapshot);
-        intervalSec = clampInterval(input.intervalSec, DEFAULT_FILE_FALLBACK_INTERVAL_SEC);
-        nextCheckAt = now + intervalSec * 1_000;
-        initialSummary = `正在监听本地路径：${basename(resolvedTarget) || resolvedTarget}`;
-        break;
-      }
-
-      case "webhook_signal": {
-        signalToken = randomBytes(24).toString("hex");
-        rawConfig.signalToken = signalToken;
-        initialSummary = "等待本地回调 URL 或 CLI 信号唤醒";
-        break;
-      }
-
-      case "timer": {
-        const explicitWakeAt = typeof rawConfig.wakeAt === "number" && Number.isFinite(rawConfig.wakeAt)
-          ? Math.round(rawConfig.wakeAt)
-          : undefined;
-        const delaySec = typeof rawConfig.delaySec === "number" && Number.isFinite(rawConfig.delaySec)
-          ? Math.max(5, Math.min(MAX_DURATION_SEC, Math.round(rawConfig.delaySec)))
-          : undefined;
-        const rawInterval = typeof input.intervalSec === "number" && Number.isFinite(input.intervalSec)
-          ? Math.max(15, Math.min(MAX_DURATION_SEC, Math.round(input.intervalSec)))
-          : undefined;
-
-        const targetTime = explicitWakeAt ?? (delaySec !== undefined
-          ? now + delaySec * 1_000
-          : (rawInterval !== undefined ? now + rawInterval * 1_000 : undefined));
-        if (!targetTime) {
-          throw new Error("timer 必须提供 wakeAt（时间戳）、delaySec（延迟秒数）或 intervalSec。");
-        }
-        rawConfig.wakeAt = targetTime;
-        if (delaySec !== undefined) rawConfig.delaySec = delaySec;
-        if (maxTriggers > 1) {
-          intervalSec = rawInterval ?? delaySec ?? DEFAULT_POLL_INTERVAL_SEC;
-        }
-        nextCheckAt = targetTime;
-        initialSummary = `预计 ${formatWakeupDurationCompact(Math.max(0, targetTime - now))}后唤醒`;
-        break;
-      }
-
-      case "matter_event": {
-        const deps = Array.isArray(rawConfig.waitForMatterIds)
-          ? [...new Set(rawConfig.waitForMatterIds.map((x) => String(x).trim()).filter(Boolean))]
-          : [];
-        if (deps.length === 0) {
-          throw new Error("matter_event 必须提供至少一个前置任务 ID（waitForMatterIds）。");
-        }
-        rawConfig.waitForMatterIds = deps;
-        rawConfig.waitMode = rawConfig.waitMode === "any" ? "any" : "all";
-        intervalSec = 30;
-        nextCheckAt = now + 5_000;
-        initialSummary = `等待 ${deps.length} 个前置任务完成`;
-        break;
-      }
-    }
-
-    let expiresAt: number | undefined;
-    if (typeof input.expiresAt === "number" && Number.isFinite(input.expiresAt) && input.expiresAt > now) {
-      expiresAt = Math.min(now + MAX_DURATION_SEC * 1_000, Math.round(input.expiresAt));
-    } else if (typeof input.maxDurationSec === "number" && Number.isFinite(input.maxDurationSec)) {
-      if (input.maxDurationSec > 0) {
-        const clampedSec = Math.max(30, Math.min(MAX_DURATION_SEC, Math.round(input.maxDurationSec)));
-        expiresAt = now + clampedSec * 1_000;
-      }
-    } else if (input.kind !== "timer") {
-      expiresAt = now + DEFAULT_MAX_DURATION_SEC * 1_000;
-    }
-
-    // For a one-shot timer, make sure expiresAt doesn't expire before the scheduled wakeAt.
-    if (input.kind === "timer" && nextCheckAt && expiresAt && expiresAt < nextCheckAt + 60_000) {
-      expiresAt = nextCheckAt + 60_000;
-    }
-
-    const record: WakeupWatchRecord = {
-      id: `aw_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+    const waitRecord: WakeupWaitRecord = {
+      id: waitId,
       ...(groupId ? { groupId } : {}),
-      kind: input.kind,
       status: "active",
       label,
       ...(reason ? { reason } : {}),
@@ -1310,47 +1463,80 @@ export class AsyncWakeupManager {
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
       ...(input.createdByRunId ? { createdByRunId: input.createdByRunId } : {}),
-      config: rawConfig,
       wakePrompt,
-      ...(intervalSec !== undefined ? { intervalSec } : {}),
-      maxTriggers,
-      triggerCount: 0,
-      checkCount: 0,
-      consecutiveErrors: 0,
-      maxConsecutiveErrors,
-      ...(baselineHash !== undefined ? { baselineHash } : {}),
-      lastSummary: initialSummary,
-      ...(nextCheckAt !== undefined ? { nextCheckAt } : {}),
+      convergenceMode,
+      maxWakeups,
+      wakeupCount: 0,
+      maxProgressWakeups: defaultProgressCap,
+      progressWakeupCount: 0,
+      lastSummary: triggerRecords[0]?.lastSummary ?? "已启动异步唤醒监听，等待条件触发",
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       onTimeout,
       cancelGroupOnTrigger,
-      ...(signalToken ? { signalToken } : {}),
       createdAt: now,
       updatedAt: now,
     };
 
-    const inserted = this.store.insert(record);
-    if (inserted.kind === "file_event") {
+    const { wait: insertedWait, triggers: insertedTriggers } = this.store.insertWait(waitRecord, triggerRecords);
+    if (insertedTriggers.some((t) => t.kind === "file_event")) {
       this.syncFileWatchers();
     }
-    this.deps.onStateChanged?.(inserted.channelId, inserted.rootTaskId);
-    return this.toSummary(inserted);
+    this.deps.onStateChanged?.(insertedWait.channelId, insertedWait.rootTaskId);
+    return this.toSummary(insertedWait, insertedTriggers);
   }
 
-  getSummary(watchId: string): ActiveWakeupWatchSummary | undefined {
-    const rec = this.store.get(watchId);
-    return rec ? this.toSummary(rec) : undefined;
+  private resolveExpiresAt(
+    input: CreateWakeupWatchInput,
+    triggers: readonly WakeupTriggerRecord[],
+    now: number,
+  ): number | undefined {
+    const allTimers = triggers.length > 0 && triggers.every((t) => t.kind === "timer");
+    let expiresAt: number | undefined;
+    if (typeof input.expiresAt === "number" && Number.isFinite(input.expiresAt) && input.expiresAt > now) {
+      expiresAt = Math.min(now + MAX_DURATION_SEC * 1_000, Math.round(input.expiresAt));
+    } else if (typeof input.maxDurationSec === "number" && Number.isFinite(input.maxDurationSec)) {
+      if (input.maxDurationSec > 0) {
+        const clampedSec = Math.max(30, Math.min(MAX_DURATION_SEC, Math.round(input.maxDurationSec)));
+        expiresAt = now + clampedSec * 1_000;
+      }
+    } else if (!allTimers) {
+      expiresAt = now + DEFAULT_MAX_DURATION_SEC * 1_000;
+    }
+
+    // Ensure unified expiresAt never precedes any scheduled timer trigger (timer-only or mixed wait).
+    const maxTimerAt = Math.max(0, ...triggers.filter((t) => t.kind === "timer").map((t) => t.nextCheckAt ?? 0));
+    if (expiresAt !== undefined && maxTimerAt > 0 && expiresAt < maxTimerAt + 60_000) {
+      expiresAt = maxTimerAt + 60_000;
+    }
+    return expiresAt;
+  }
+
+  getSummary(id: string): ActiveWakeupWatchSummary | undefined {
+    const wait = this.store.getWait(id);
+    if (wait) return this.toSummary(wait);
+    const trigger = this.store.getTrigger(id);
+    if (!trigger) return undefined;
+    const parent = this.store.getWait(trigger.waitId);
+    return parent ? this.toSummary(parent) : undefined;
+  }
+
+  getTriggerSummary(triggerId: string): ActiveWakeupTriggerSummary | undefined {
+    const trigger = this.store.getTrigger(triggerId);
+    return trigger ? this.toTriggerSummary(trigger) : undefined;
   }
 
   listSummaries(filter?: {
     onlyActive?: boolean;
     rootTaskId?: string;
     channelId?: string;
+    excludeMatters?: boolean;
     agentId?: string;
     groupId?: string;
     limit?: number;
   }): ActiveWakeupWatchSummary[] {
-    return this.store.list(filter).map((r) => this.toSummary(r));
+    const waits = this.store.listWaits(filter);
+    const triggersByWait = this.store.listTriggersForWaitIds(waits.map((w) => w.id));
+    return waits.map((w) => this.toSummary(w, triggersByWait.get(w.id) ?? []));
   }
 
   listActiveSummaries(filter?: {
@@ -1358,33 +1544,151 @@ export class AsyncWakeupManager {
     channelId?: string;
     agentId?: string;
   }): ActiveWakeupWatchSummary[] {
-    return this.store.list({ ...filter, onlyActive: true }).map((r) => this.toSummary(r));
+    return this.listSummaries({ ...filter, onlyActive: true });
   }
 
   listActiveForMatter(rootTaskId: string): ActiveWakeupWatchSummary[] {
     return this.listActiveSummaries({ rootTaskId });
   }
 
-  cancel(watchId: string, reason = "已取消异步唤醒监听"): ActiveWakeupWatchSummary | undefined {
-    const existing = this.store.get(watchId);
-    if (!existing) return undefined;
-    if (existing.status !== "active") return this.toSummary(existing);
-    const updated = this.store.markTerminal(watchId, "cancelled", { at: Date.now(), lastSummary: reason });
-    this.closeFileWatcher(watchId);
-    if (updated) {
-      this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-      return this.toSummary(updated);
+  cancel(
+    watchId: string,
+    reason = "已取消异步唤醒监听",
+    opts?: { triggerId?: string },
+  ): ActiveWakeupWatchSummary | undefined {
+    const now = Date.now();
+    // 1. Explicit triggerId cancellation (strictly validate parent wait ownership when watchId is provided)
+    if (opts?.triggerId?.trim()) {
+      const targetTriggerId = opts.triggerId.trim();
+      const targetTrigger = this.store.getTrigger(targetTriggerId);
+      if (!targetTrigger) return undefined;
+      if (watchId && watchId !== targetTrigger.id && watchId !== targetTrigger.legacyWatchId && targetTrigger.waitId !== watchId) {
+        throw new Error("指定的触发通道不属于该异步唤醒等待单。");
+      }
+      return this.cancelTrigger(targetTrigger.id, reason, now);
     }
-    return this.toSummary(existing);
+
+    // 2. Direct waitId cancellation (cancels entire wait + all its triggers)
+    const wait = this.store.getWait(watchId);
+    if (wait) {
+      if (wait.status !== "active") return this.toSummary(wait);
+      const triggers = this.store.listTriggersForWait(wait.id);
+      const updated = this.store.markWaitTerminal(wait.id, "cancelled", {
+        at: now,
+        lastSummary: reason,
+        triggerStatus: "cancelled",
+      });
+      for (const t of triggers) {
+        this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+      }
+      if (updated) {
+        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
+        return this.toSummary(updated);
+      }
+      return this.toSummary(wait);
+    }
+
+    // 3. Fallback: watchId matches a triggerId or legacy_watch_id
+    return this.cancelTrigger(watchId, reason, now);
+  }
+
+  cancelTrigger(
+    triggerId: string,
+    reason = "已停用该触发通道",
+    now = Date.now(),
+  ): ActiveWakeupWatchSummary | undefined {
+    const trigger = this.store.getTrigger(triggerId);
+    if (!trigger) return undefined;
+    const wait = this.store.getWait(trigger.waitId);
+    if (!wait) return undefined;
+    if (trigger.status !== "active") {
+      return this.toSummary(wait);
+    }
+
+    this.store.markTriggerState(trigger.id, {
+      status: "cancelled",
+      at: now,
+      lastSummary: reason,
+      nextCheckAt: null,
+    });
+    this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, trigger.id);
+
+    // If no active triggers remain on the wait, either settle (all remaining required satisfied) or cancel
+    const remaining = this.store.listTriggersForWait(wait.id);
+    const hasActive = remaining.some((t) => t.status === "active");
+    if (wait.status === "active" && wait.convergenceMode === "all") {
+      const remainingRequired = remaining.filter(
+        (t) => t.role !== "progress" && t.status !== "cancelled" && t.status !== "failed",
+      );
+      const satisfiedRequired = remainingRequired.filter((t) => t.status === "satisfied" || t.status === "triggered");
+      if (remainingRequired.length > 0 && satisfiedRequired.length === remainingRequired.length) {
+        const settledWait = this.store.markWaitWakeup(wait.id, {
+          nextStatus: "triggered",
+          lastSummary: `剩余 ${remainingRequired.length} 路触发条件均已满足`,
+          at: now,
+        });
+        if (settledWait) {
+          this.store.finalizeSatisfiedTriggersOnWait(wait.id, now);
+          this.store.cancelSiblingTriggersOnWait(wait.id, "", "剩余前置条件已齐备，自动撤销其余监听", now);
+          if (settledWait.cancelGroupOnTrigger && settledWait.groupId) {
+            const siblings = this.store.cancelGroupSiblingWaits(
+              settledWait.groupId,
+              settledWait.id,
+              { rootTaskId: settledWait.rootTaskId, channelId: settledWait.channelId },
+              `同组等待单「${settledWait.label}」已齐备，自动撤销`,
+              now,
+            );
+            for (const s of siblings) {
+              for (const t of this.store.listTriggersForWait(s.id)) {
+                this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+              }
+            }
+          }
+          for (const t of remaining) this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+          const evidence = remainingRequired
+            .map((t) => `[${t.label}]: ${t.lastOutputPreview || t.lastSummary || "已满足"}`)
+            .join("\n\n");
+          const summaryObj = this.toSummary(settledWait);
+          this.deps.onStateChanged?.(settledWait.channelId, settledWait.rootTaskId);
+          this.deps.onWakeup({
+            watch: summaryObj,
+            triggerReason: "matched",
+            triggerSequence: settledWait.wakeupCount,
+            summary: `剩余 ${remainingRequired.length} 路触发条件已齐备`,
+            evidence: boundText(evidence, MAX_TRIGGER_PREVIEW_CHARS),
+            triggeredAt: now,
+          });
+          return summaryObj;
+        }
+      }
+    }
+    if (!hasActive && wait.status === "active") {
+      this.store.markWaitTerminal(wait.id, "cancelled", {
+        at: now,
+        lastSummary: reason,
+        triggerStatus: "cancelled",
+      });
+    } else {
+      this.store.updateWaitMetadata(wait.id, { updatedAt: now });
+    }
+
+    const refreshed = this.store.getWait(wait.id) ?? wait;
+    this.deps.onStateChanged?.(refreshed.channelId, refreshed.rootTaskId);
+    return this.toSummary(refreshed);
   }
 
   cancelGroup(groupId: string, scope: { rootTaskId?: string; channelId: string }, reason = "已取消同组异步唤醒监听"): number {
-    const active = this.store.list({ onlyActive: true, groupId, ...(scope.rootTaskId ? { rootTaskId: scope.rootTaskId } : { channelId: scope.channelId }) });
+    const active = this.store.listWaits({
+      onlyActive: true,
+      groupId,
+      ...(scope.rootTaskId ? { rootTaskId: scope.rootTaskId } : { channelId: scope.channelId }),
+    }).filter((w) => (scope.rootTaskId ? true : !w.rootTaskId));
     let count = 0;
     const now = Date.now();
     for (const w of active) {
-      if (this.store.markTerminal(w.id, "cancelled", { at: now, lastSummary: reason })) {
-        this.closeFileWatcher(w.id);
+      const triggers = this.store.listTriggersForWait(w.id);
+      if (this.store.markWaitTerminal(w.id, "cancelled", { at: now, lastSummary: reason, triggerStatus: "cancelled" })) {
+        for (const t of triggers) this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
         count += 1;
       }
     }
@@ -1395,10 +1699,13 @@ export class AsyncWakeupManager {
   }
 
   cancelForMatter(rootTaskId: string, reason = "所属任务已关闭或取消"): number {
-    const active = this.store.list({ onlyActive: true, rootTaskId });
+    const active = this.store.listWaits({ onlyActive: true, rootTaskId });
     if (active.length === 0) return 0;
+    const triggersByWait = this.store.listTriggersForWaitIds(active.map((w) => w.id));
     const count = this.store.cancelForMatter(rootTaskId, reason, Date.now());
-    for (const w of active) this.closeFileWatcher(w.id);
+    for (const list of triggersByWait.values()) {
+      for (const t of list) this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+    }
     if (count > 0 && active[0]) {
       this.deps.onStateChanged?.(active[0].channelId, rootTaskId);
     }
@@ -1406,10 +1713,13 @@ export class AsyncWakeupManager {
   }
 
   cancelForChannel(channelId: string, reason = "所属会话监听已取消"): number {
-    const active = this.store.list({ onlyActive: true, channelId }).filter((w) => !w.rootTaskId);
+    const active = this.store.listWaits({ onlyActive: true, channelId }).filter((w) => !w.rootTaskId);
     if (active.length === 0) return 0;
+    const triggersByWait = this.store.listTriggersForWaitIds(active.map((w) => w.id));
     const count = this.store.cancelForChannel(channelId, reason, Date.now());
-    for (const w of active) this.closeFileWatcher(w.id);
+    for (const list of triggersByWait.values()) {
+      for (const t of list) this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+    }
     if (count > 0) {
       this.deps.onStateChanged?.(channelId, undefined);
     }
@@ -1418,134 +1728,229 @@ export class AsyncWakeupManager {
 
   async tickDue(now = Date.now()): Promise<number> {
     if (this.closed) return 0;
-    const due = this.store.listDueOrExpired(now);
     let processed = 0;
-    for (const watch of due) {
+
+    // Self-heal any file_event OS watcher that closed due to transient filesystem errors
+    if (this.store.listActiveTriggersByKind("file_event").length > 0) {
+      this.syncFileWatchers();
+    }
+
+    // 1. Check due timer triggers that happen to be due at/before expiration first so timers fire cleanly
+    const dueTriggers = this.store.listDueTriggers(now);
+    const dueTimerWaitIds = new Set(
+      dueTriggers.filter((t) => t.kind === "timer").map((t) => t.waitId),
+    );
+
+    // 2. Expire waits whose unified TTL has elapsed (single timeout wakeup per wait!)
+    const expiredWaits = this.store.listExpiredWaits(now);
+    for (const wait of expiredWaits) {
       if (this.closed) break;
-      if (this.inflight.has(watch.id)) continue;
-      if (this.inflight.size >= MAX_CONCURRENT_PROBES) break;
+      if (dueTimerWaitIds.has(wait.id)) continue;
+      this.handleWaitExpiration(wait, now);
+      processed += 1;
+    }
 
-      // Check expiration first (except for timers whose wakeAt <= expiresAt, which fire normally)
-      if (
-        watch.expiresAt !== undefined
-        && watch.expiresAt <= now
-        && !(watch.kind === "timer" && watch.nextCheckAt !== undefined && watch.nextCheckAt <= now)
-      ) {
-        this.handleExpiration(watch, now);
-        processed += 1;
-        continue;
-      }
-
-      if (watch.nextCheckAt !== undefined && watch.nextCheckAt <= now) {
-        processed += 1;
-        void this.evaluateWatch(watch, now).catch(() => {});
-      }
+    // 3. Evaluate due triggers through shared concurrency gate
+    for (const trigger of dueTriggers) {
+      if (this.closed) break;
+      const freshWait = this.store.getWait(trigger.waitId);
+      if (!freshWait || freshWait.status !== "active") continue;
+      if (!this.triggerRuntime.canStartProbe(trigger.id)) continue;
+      processed += 1;
+      void this.evaluateTrigger(freshWait, trigger, now).catch(() => {});
     }
     return processed;
   }
 
-  async checkNow(watchId: string): Promise<WakeupCheckNowResult> {
-    const watch = this.store.get(watchId);
-    if (!watch) throw new Error(`找不到异步唤醒监听：${watchId}`);
-    if (watch.status !== "active") {
-      return {
-        watch: this.toSummary(watch),
-        matched: watch.status === "triggered",
-        summary: watch.lastSummary ?? `监听当前状态为 ${watch.status}`,
-        ...(watch.lastOutputPreview ? { outputPreview: watch.lastOutputPreview } : {}),
-        ...(watch.lastError ? { error: watch.lastError } : {}),
-      };
+  async checkNow(id: string, triggerId?: string): Promise<WakeupCheckNowResult> {
+    const now = Date.now();
+    // Resolve target trigger or wait
+    if (triggerId?.trim()) {
+      const trigger = this.store.getTrigger(triggerId.trim());
+      if (!trigger) throw new Error(`找不到触发通道：${triggerId}`);
+      if (id && id !== trigger.id && id !== trigger.legacyWatchId && trigger.waitId !== id) {
+        throw new Error("指定的触发通道不属于该异步唤醒等待单。");
+      }
+      const wait = this.store.getWait(trigger.waitId);
+      if (!wait) throw new Error(`找不到异步唤醒等待单：${trigger.waitId}`);
+      return this.checkSingleTrigger(wait, trigger, now);
     }
-    if (watch.kind === "connector_event" || watch.kind === "webhook_signal") {
-      return {
-        watch: this.toSummary(watch),
+
+    const directWait = this.store.getWait(id);
+    if (directWait) {
+      if (directWait.status !== "active") {
+        const summaryObj = this.toSummary(directWait);
+        return {
+          watch: summaryObj,
+          matched: directWait.status === "triggered",
+          summary: summaryObj.lastSummary ?? `监听当前状态为 ${directWait.status}`,
+          ...(summaryObj.lastOutputPreview ? { outputPreview: summaryObj.lastOutputPreview } : {}),
+          ...(summaryObj.lastError ? { error: summaryObj.lastError } : {}),
+        };
+      }
+      const triggers = this.store.listTriggersForWait(directWait.id).filter((t) => t.status === "active");
+      const checkable = triggers.filter((t) => t.kind !== "connector_event" && t.kind !== "webhook_signal");
+      if (checkable.length === 0) {
+        const first = triggers[0];
+        return {
+          watch: this.toSummary(directWait),
+          ...(first ? { trigger: this.toTriggerSummary(first) } : {}),
+          matched: false,
+          summary: first?.kind === "webhook_signal"
+            ? "该监听为回调信号等待，收到本地回调或 CLI 信号时会自动触发。"
+            : "该监听为外部消息实时订阅，收到匹配消息时会自动触发。",
+        };
+      }
+      let lastResult: WakeupCheckNowResult | undefined;
+      for (const trig of checkable) {
+        const currentWait = this.store.getWait(directWait.id);
+        if (!currentWait || currentWait.status !== "active") break;
+        const freshTrig = this.store.getTrigger(trig.id);
+        if (!freshTrig || freshTrig.status !== "active") continue;
+        lastResult = await this.checkSingleTrigger(currentWait, freshTrig, Date.now());
+        if (lastResult.matched) return lastResult;
+      }
+      return lastResult ?? {
+        watch: this.toSummary(this.store.getWait(directWait.id) ?? directWait),
         matched: false,
-        summary: watch.kind === "connector_event"
-          ? "该监听为外部消息实时订阅，收到匹配消息时会自动触发。"
-          : "该监听为回调信号等待，收到本地回调或 CLI 信号时会自动触发。",
+        summary: "已完成检测，暂未命中条件",
       };
     }
-    return this.evaluateWatch(watch, Date.now(), { forceTimerCheck: false });
+
+    const directTrigger = this.store.getTrigger(id);
+    if (!directTrigger) throw new Error(`找不到异步唤醒监听：${id}`);
+    const parentWait = this.store.getWait(directTrigger.waitId);
+    if (!parentWait) throw new Error(`找不到异步唤醒等待单：${directTrigger.waitId}`);
+    return this.checkSingleTrigger(parentWait, directTrigger, now);
+  }
+
+  private async checkSingleTrigger(
+    wait: WakeupWaitRecord,
+    trigger: WakeupTriggerRecord,
+    now: number,
+  ): Promise<WakeupCheckNowResult> {
+    if (wait.status !== "active" || trigger.status !== "active") {
+      const watchSummary = this.toSummary(wait);
+      const triggerSummary = this.toTriggerSummary(trigger);
+      return {
+        watch: watchSummary,
+        trigger: triggerSummary,
+        matched: trigger.status === "triggered" || trigger.status === "satisfied",
+        summary: trigger.lastSummary ?? `通道当前状态为 ${trigger.status}`,
+        ...(trigger.lastOutputPreview ? { outputPreview: trigger.lastOutputPreview } : {}),
+        ...(trigger.lastError ? { error: trigger.lastError } : {}),
+      };
+    }
+    if (trigger.kind === "connector_event" || trigger.kind === "webhook_signal") {
+      return {
+        watch: this.toSummary(wait),
+        trigger: this.toTriggerSummary(trigger),
+        matched: false,
+        summary: trigger.kind === "connector_event"
+          ? "该触发通道为外部消息实时订阅，收到匹配消息时会自动触发。"
+          : "该触发通道为回调信号等待，收到本地回调或 CLI 信号时会自动触发。",
+      };
+    }
+    return this.evaluateTrigger(wait, trigger, now, { forceTimerCheck: false });
   }
 
   triggerNow(watchId: string, note?: string): ActiveWakeupWatchSummary {
-    const watch = this.store.get(watchId);
-    if (!watch) throw new Error(`找不到异步唤醒监听：${watchId}`);
-    if (watch.status !== "active") {
-      throw new Error(`该监听已处于非活跃状态（${watch.status}），无法再次唤醒。`);
+    const directWait = this.store.getWait(watchId)
+      ?? (() => {
+        const trig = this.store.getTrigger(watchId);
+        return trig ? this.store.getWait(trig.waitId) : undefined;
+      })();
+    if (!directWait) throw new Error(`找不到异步唤醒监听：${watchId}`);
+    if (directWait.status !== "active") {
+      throw new Error(`该监听已处于非活跃状态（${directWait.status}），无法再次唤醒。`);
     }
     const now = Date.now();
+    const triggers = this.store.listTriggersForWait(directWait.id);
+    const primary = triggers.find((t) => t.status === "active" && t.role === "primary")
+      ?? triggers.find((t) => t.status === "active")
+      ?? triggers[0];
     const summary = note?.trim() ? `手动触发唤醒：${boundText(note.trim(), 160)}` : "用户手动触发立即唤醒";
-    const fired = this.fireWakeup(watch, {
-      reason: "manual_trigger",
-      summary,
-      evidence: note?.trim(),
+
+    const updated = this.store.markWaitWakeup(directWait.id, {
+      nextStatus: "triggered",
+      lastSummary: summary,
       at: now,
-      forceComplete: true,
     });
-    return fired ? this.toSummary(fired) : this.toSummary(watch);
+    if (!updated) return this.toSummary(directWait);
+
+    this.store.finalizeSatisfiedTriggersOnWait(directWait.id, now);
+    for (const t of triggers) {
+      if (t.status === "active") {
+        this.store.markTriggerState(t.id, {
+          status: t.id === primary?.id ? "triggered" : "cancelled",
+          at: now,
+          incrementTriggerCount: t.id === primary?.id,
+          lastSummary: t.id === primary?.id ? summary : "用户手动提前唤醒整单，自动撤销",
+          nextCheckAt: null,
+        });
+      }
+      this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+    }
+
+    if (updated.cancelGroupOnTrigger && updated.groupId) {
+      const siblings = this.store.cancelGroupSiblingWaits(
+        updated.groupId,
+        updated.id,
+        { rootTaskId: updated.rootTaskId, channelId: updated.channelId },
+        `同组等待单「${updated.label}」已手动唤醒，自动撤销`,
+        now,
+      );
+      for (const s of siblings) {
+        for (const t of this.store.listTriggersForWait(s.id)) {
+          this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+        }
+      }
+    }
+
+    const summaryObj = this.toSummary(updated);
+    const matchedTrigger = primary
+      ? summaryObj.triggers?.find((t) => t.triggerId === primary.id)
+      : undefined;
+    this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
+    this.deps.onWakeup({
+      watch: summaryObj,
+      ...(matchedTrigger ? { matchedTrigger } : {}),
+      triggerReason: "manual_trigger",
+      triggerSequence: updated.wakeupCount,
+      summary,
+      ...(note?.trim() ? { evidence: note.trim() } : {}),
+      triggeredAt: now,
+    });
+    return summaryObj;
   }
 
   handleConnectorEvent(obs: ConnectorEventObservation): number {
     if (this.closed) return 0;
-    const dedupKey = `${obs.endpointId}:${obs.externalEventId}`;
-    if (this.seenConnectorEventSet.has(dedupKey)) return 0;
-    this.seenConnectorEventSet.add(dedupKey);
-    this.seenConnectorEventIds.push(dedupKey);
-    if (this.seenConnectorEventIds.length > MAX_SEEN_CONNECTOR_EVENTS) {
-      const oldest = this.seenConnectorEventIds.shift();
-      if (oldest) this.seenConnectorEventSet.delete(oldest);
-    }
+    if (!this.triggerRuntime.markConnectorEventSeen(obs)) return 0;
+    return this.processConnectorEvent(obs);
+  }
 
-    const active = this.store.list({ onlyActive: true, kind: "connector_event" });
-    if (active.length === 0) return 0;
+  private processConnectorEvent(obs: ConnectorEventObservation): number {
+    if (this.closed) return 0;
+    const activeTriggers = this.store.listActiveTriggersByKind("connector_event");
+    if (activeTriggers.length === 0) return 0;
 
     let matchedCount = 0;
     const now = Date.now();
-    for (const watch of active) {
-      const cfg = watch.config;
-      if (obs.isLocalManagedBot && !cfg.includeLocalBots) continue;
-      if (cfg.platform && cfg.platform.trim().toLowerCase() !== obs.platform.toLowerCase()) continue;
-      if (cfg.endpointId && cfg.endpointId.trim() !== obs.endpointId) continue;
-      if (cfg.externalChatId && cfg.externalChatId.trim() !== obs.externalChatId) continue;
-      if (cfg.chatTitleContains) {
-        const hay = (obs.chatTitle ?? "").toLowerCase();
-        if (!hay.includes(cfg.chatTitleContains.trim().toLowerCase())) continue;
-      }
-      if (cfg.senderMatch) {
-        const senderHay = [obs.senderName ?? "", obs.senderOpenId ?? ""].join(" ").trim();
-        if (!senderHay || !matchesPatternOrSubstring(senderHay, cfg.senderMatch.trim(), "i")) continue;
-      }
-      if (cfg.textPattern) {
-        if (!matchesPatternOrSubstring(obs.text, cfg.textPattern.trim(), cfg.matchFlags ?? "i")) continue;
-      }
+    for (const trigger of activeTriggers) {
+      // Re-verify live state because a prior higher-priority trigger on the same wait may have settled it
+      const freshTrigger = this.store.getTrigger(trigger.id);
+      if (!freshTrigger || freshTrigger.status !== "active") continue;
+      const wait = this.store.getWait(freshTrigger.waitId);
+      if (!wait || wait.status !== "active") continue;
 
-      const chatLabel = obs.chatTitle?.trim() || obs.externalChatId;
-      const senderLabel = obs.senderName?.trim() || obs.senderOpenId || "外部发送人";
-      const summary = `收到 ${obs.platform}「${chatLabel}」来自 ${senderLabel} 的匹配消息`;
-      const evidence = [
-        `平台：${obs.platform}`,
-        `会话：${chatLabel} (${obs.externalChatId})`,
-        `发送人：${senderLabel}${obs.senderOpenId ? ` (${obs.senderOpenId})` : ""}`,
-        ...(obs.sourceUrl ? [`链接：${obs.sourceUrl}`] : []),
-        `内容：\n${boundText(obs.text, 2_800)}`,
-      ].join("\n");
+      const match = matchConnectorEventTrigger(freshTrigger.config, obs);
+      if (!match.matched) continue;
 
-      const fired = this.fireWakeup(watch, {
-        reason: "matched",
-        summary,
-        evidence,
-        payload: {
-          platform: obs.platform,
-          endpointId: obs.endpointId,
-          externalChatId: obs.externalChatId,
-          chatTitle: obs.chatTitle,
-          senderName: obs.senderName,
-          senderOpenId: obs.senderOpenId,
-          text: obs.text,
-          sourceUrl: obs.sourceUrl,
-          timestamp: obs.timestamp,
-        },
+      const fired = this.fireTriggerMatch(wait, freshTrigger, {
+        summary: match.summary ?? "收到外部渠道匹配消息",
+        evidence: match.evidence,
+        payload: match.payload,
         at: now,
       });
       if (fired) matchedCount += 1;
@@ -1557,32 +1962,49 @@ export class AsyncWakeupManager {
     token: string,
     payload: unknown,
     meta?: { source?: string },
-  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; error?: string } {
+  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; trigger?: ActiveWakeupTriggerSummary; error?: string } {
     if (this.closed) return { ok: false, error: "Keyline 正在关闭。" };
-    const watch = this.store.findActiveBySignalToken(token);
-    if (!watch) return { ok: false, error: "无效或已失效的唤醒信号令牌。" };
-    return this.triggerWithSignalPayload(watch, payload, meta);
+    const trigger = this.store.findActiveTriggerBySignalToken(token);
+    if (!trigger) return { ok: false, error: "无效或已失效的唤醒信号令牌。" };
+    const wait = this.store.getWait(trigger.waitId);
+    if (!wait || wait.status !== "active") {
+      return { ok: false, error: "该等待单已结束或取消。" };
+    }
+    return this.triggerWithSignalPayload(wait, trigger, payload, meta);
   }
 
   signalByWatchId(
-    watchId: string,
+    id: string,
     payload: unknown,
     meta?: { source?: string },
-  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; error?: string } {
+  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; trigger?: ActiveWakeupTriggerSummary; error?: string } {
     if (this.closed) return { ok: false, error: "Keyline 正在关闭。" };
-    const watch = this.store.get(watchId);
-    if (!watch) return { ok: false, error: `找不到异步唤醒监听：${watchId}` };
-    if (watch.status !== "active") {
-      return { ok: false, error: `监听 ${watchId} 当前不可触发（状态：${watch.status}）。` };
+    let trigger = this.store.getTrigger(id);
+    let wait: WakeupWaitRecord | undefined;
+    if (trigger) {
+      wait = this.store.getWait(trigger.waitId);
+    } else {
+      wait = this.store.getWait(id);
+      if (wait) {
+        const list = this.store.listTriggersForWait(wait.id);
+        trigger = list.find((t) => t.status === "active" && t.kind === "webhook_signal")
+          ?? list.find((t) => t.status === "active")
+          ?? list[0];
+      }
     }
-    return this.triggerWithSignalPayload(watch, payload, meta);
+    if (!wait || !trigger) return { ok: false, error: `找不到异步唤醒监听：${id}` };
+    if (wait.status !== "active" || trigger.status !== "active") {
+      return { ok: false, error: `监听 ${id} 当前不可触发（状态：${wait.status}）。` };
+    }
+    return this.triggerWithSignalPayload(wait, trigger, payload, meta);
   }
 
   private triggerWithSignalPayload(
-    watch: WakeupWatchRecord,
+    wait: WakeupWaitRecord,
+    trigger: WakeupTriggerRecord,
     payload: unknown,
     meta?: { source?: string },
-  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; error?: string } {
+  ): { ok: boolean; watch?: ActiveWakeupWatchSummary; trigger?: ActiveWakeupTriggerSummary; error?: string } {
     const now = Date.now();
     const formattedPayload = payload === undefined || payload === null
       ? ""
@@ -1590,30 +2012,57 @@ export class AsyncWakeupManager {
     const summary = meta?.source
       ? `收到来自 ${meta.source} 的唤醒信号`
       : "收到外部回调/CLI 唤醒信号";
-    const fired = this.fireWakeup(watch, {
-      reason: "matched",
+    const fired = this.fireTriggerMatch(wait, trigger, {
       summary,
-      evidence: formattedPayload ? boundText(formattedPayload, MAX_PREVIEW_CHARS) : "(无附加载荷)",
+      evidence: formattedPayload ? boundText(formattedPayload, MAX_TRIGGER_PREVIEW_CHARS) : "(无附加载荷)",
       payload: payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as Record<string, unknown>)
         : (formattedPayload ? { raw: formattedPayload } : undefined),
       at: now,
     });
-    return fired
-      ? { ok: true, watch: this.toSummary(fired) }
-      : { ok: false, error: "该监听已被其他事件触发或取消。" };
+    if (!fired) {
+      return { ok: false, error: "该监听已被其他事件触发或取消。" };
+    }
+    const updatedWait = this.store.getWait(wait.id) ?? wait;
+    const updatedTrigger = this.store.getTrigger(trigger.id) ?? trigger;
+    return {
+      ok: true,
+      watch: this.toSummary(updatedWait),
+      trigger: this.toTriggerSummary(updatedTrigger),
+    };
   }
 
   handleMatterCompleted(completedMatterId: string): number {
     if (this.closed) return 0;
-    const active = this.store.list({ onlyActive: true, kind: "matter_event" });
+    const active = this.store.listActiveTriggersByKind("matter_event");
     let firedCount = 0;
     const now = Date.now();
-    for (const watch of active) {
-      const deps = watch.config.waitForMatterIds ?? [];
+    for (const trigger of active) {
+      const freshTrigger = this.store.getTrigger(trigger.id);
+      if (!freshTrigger || freshTrigger.status !== "active") continue;
+      const wait = this.store.getWait(freshTrigger.waitId);
+      if (!wait || wait.status !== "active") continue;
+      const deps = freshTrigger.config.waitForMatterIds ?? [];
       if (!deps.includes(completedMatterId)) continue;
-      if (this.evaluateMatterWatch(watch, now)) {
-        firedCount += 1;
+      const outcome = probeMatterTrigger(freshTrigger.config, this.deps);
+      if (outcome.outcome === "matched") {
+        if (this.fireTriggerMatch(wait, freshTrigger, {
+          summary: outcome.summary,
+          evidence: outcome.evidence,
+          payload: outcome.payload,
+          at: now,
+          incrementCheckCount: true,
+        })) {
+          firedCount += 1;
+        }
+      } else if (outcome.outcome === "pending") {
+        this.store.recordTriggerCheck(freshTrigger.id, {
+          checkedAt: now,
+          nextCheckAt: now + (outcome.nextIntervalSec ?? 30) * 1_000,
+          lastSummary: outcome.summary,
+          lastError: null,
+          consecutiveErrors: 0,
+        });
       }
     }
     return firedCount;
@@ -1621,58 +2070,43 @@ export class AsyncWakeupManager {
 
   syncFileWatchers(): void {
     if (this.closed) return;
-    const activeFiles = this.store.list({ onlyActive: true, kind: "file_event" });
-    const activeIds = new Set(activeFiles.map((w) => w.id));
-
-    for (const existingId of [...this.fileWatchers.keys()]) {
-      if (!activeIds.has(existingId)) {
-        this.closeFileWatcher(existingId);
-      }
-    }
-
-    for (const watch of activeFiles) {
-      if (this.fileWatchers.has(watch.id)) continue;
-      const targetPath = watch.config.targetPath;
-      if (!targetPath) continue;
-      const dirToWatch = existsSync(targetPath) && statSync(targetPath).isDirectory()
-        ? targetPath
-        : dirname(targetPath);
-      if (!existsSync(dirToWatch)) continue;
-      try {
-        const watcher = fsWatch(dirToWatch, { persistent: false }, () => {
-          const entry = this.fileWatchers.get(watch.id);
-          if (!entry) return;
-          if (entry.debounce) clearTimeout(entry.debounce);
-          entry.debounce = setTimeout(() => {
-            const fresh = this.store.get(watch.id);
-            if (fresh && fresh.status === "active" && !this.inflight.has(fresh.id)) {
-              void this.evaluateWatch(fresh, Date.now()).catch(() => {});
-            }
-          }, 350);
-          entry.debounce.unref?.();
-        });
-        watcher.on("error", () => {
-          this.closeFileWatcher(watch.id);
-        });
-        this.fileWatchers.set(watch.id, { watcher });
-      } catch {
-        // Fallback periodic polling still covers this file_event watch.
-      }
-    }
+    const activeFiles = this.store.listActiveTriggersByKind("file_event");
+    this.triggerRuntime.syncFileSubscriptions(
+      WAKEUP_FILE_PREFIX,
+      activeFiles
+        .filter((t) => Boolean(t.config.targetPath))
+        .map((t) => ({
+          id: t.id,
+          targetPath: t.config.targetPath!,
+          onChange: () => {
+            const freshTrigger = this.store.getTrigger(t.id);
+            if (!freshTrigger || freshTrigger.status !== "active") return;
+            const freshWait = this.store.getWait(freshTrigger.waitId);
+            if (!freshWait || freshWait.status !== "active") return;
+            if (!this.triggerRuntime.canStartProbe(freshTrigger.id)) return;
+            void this.evaluateTrigger(freshWait, freshTrigger, Date.now()).catch(() => {});
+          },
+        })),
+    );
   }
 
-  private closeFileWatcher(watchId: string): void {
-    const entry = this.fileWatchers.get(watchId);
-    if (!entry) return;
-    if (entry.debounce) clearTimeout(entry.debounce);
-    try { entry.watcher.close(); } catch { /* ignore */ }
-    this.fileWatchers.delete(watchId);
-  }
+  private handleWaitExpiration(wait: WakeupWaitRecord, now: number): void {
+    const triggers = this.store.listTriggersForWait(wait.id);
+    const totalChecks = triggers.reduce((sum, t) => sum + t.checkCount, 0);
+    const latestSummary = triggers.find((t) => t.lastSummary)?.lastSummary ?? wait.lastSummary;
+    const latestEvidence = triggers.find((t) => t.lastOutputPreview)?.lastOutputPreview
+      ?? triggers.find((t) => t.lastError)?.lastError
+      ?? wait.lastError;
+    const summary = `等待已达上限（共检测 ${totalChecks} 次${latestSummary ? `，最近：${latestSummary}` : ""}）`;
 
-  private handleExpiration(watch: WakeupWatchRecord, now: number): void {
-    const summary = `等待已达上限（共检测 ${watch.checkCount} 次${watch.lastSummary ? `，最近：${watch.lastSummary}` : ""}）`;
-    const updated = this.store.markTerminal(watch.id, "expired", { at: now, lastSummary: summary });
-    this.closeFileWatcher(watch.id);
+    const updated = this.store.markWaitTerminal(wait.id, "expired", {
+      at: now,
+      lastSummary: summary,
+      triggerStatus: "expired",
+    });
+    for (const t of triggers) {
+      this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+    }
     if (!updated) return;
 
     const summaryObj = this.toSummary(updated);
@@ -1682,9 +2116,9 @@ export class AsyncWakeupManager {
       this.deps.onWakeup({
         watch: summaryObj,
         triggerReason: "timeout",
-        triggerSequence: updated.triggerCount + 1,
+        triggerSequence: updated.wakeupCount + 1,
         summary,
-        evidence: updated.lastOutputPreview || updated.lastError,
+        ...(latestEvidence ? { evidence: latestEvidence } : {}),
         triggeredAt: now,
       });
     } else {
@@ -1692,763 +2126,523 @@ export class AsyncWakeupManager {
     }
   }
 
-  private async evaluateWatch(
-    watch: WakeupWatchRecord,
+  private async evaluateTrigger(
+    wait: WakeupWaitRecord,
+    trigger: WakeupTriggerRecord,
     now: number,
     opts?: { forceTimerCheck?: boolean },
   ): Promise<WakeupCheckNowResult> {
-    if (this.inflight.has(watch.id)) {
+    const run = await this.triggerRuntime.runProbe(trigger.id, async () => {
+      if (trigger.kind === "timer") {
+        if (opts?.forceTimerCheck === false && trigger.nextCheckAt && trigger.nextCheckAt > now) {
+          return {
+            watch: this.toSummary(wait),
+            trigger: this.toTriggerSummary(trigger),
+            matched: false,
+            summary: `距离下次定时唤醒还有 ${formatDurationCompact(trigger.nextCheckAt - now)}`,
+          };
+        }
+        const fired = this.fireTriggerMatch(wait, trigger, {
+          summary: `已到约定唤醒时间（第 ${trigger.triggerCount + 1}/${trigger.maxTriggers} 次）`,
+          at: now,
+          incrementCheckCount: true,
+        });
+        const latestWait = this.store.getWait(wait.id) ?? wait;
+        const latestTrigger = this.store.getTrigger(trigger.id) ?? trigger;
+        return {
+          watch: this.toSummary(latestWait),
+          trigger: this.toTriggerSummary(latestTrigger),
+          matched: fired,
+          summary: latestTrigger.lastSummary ?? "已到定时唤醒时间",
+        };
+      }
+
+      const probeState = {
+        baselineHash: trigger.baselineHash,
+        lastOutputPreview: trigger.lastOutputPreview,
+        intervalSec: trigger.intervalSec,
+      };
+      let outcome: TriggerProbeOutcome;
+      switch (trigger.kind) {
+        case "command_poll":
+          outcome = await probeCommandTrigger(trigger.config, probeState);
+          break;
+        case "http_poll":
+          outcome = await probeHttpTrigger(trigger.config, probeState, this.deps);
+          break;
+        case "tool_poll":
+          outcome = await probeToolTrigger(
+            trigger.config,
+            probeState,
+            { agentId: wait.agentId, channelId: wait.channelId, rootTaskId: wait.rootTaskId },
+            this.deps,
+          );
+          break;
+        case "file_event":
+          outcome = probeFileTrigger(trigger.config, probeState);
+          break;
+        case "matter_event":
+          outcome = probeMatterTrigger(trigger.config, this.deps);
+          break;
+        default:
+          return {
+            watch: this.toSummary(wait),
+            trigger: this.toTriggerSummary(trigger),
+            matched: false,
+            summary: trigger.lastSummary ?? "等待事件触发",
+          };
+      }
+
+      const defaultInterval = trigger.kind === "file_event"
+        ? DEFAULT_FILE_FALLBACK_INTERVAL_SEC
+        : DEFAULT_POLL_INTERVAL_SEC;
+      const nextCheckAt = now + ((outcome.outcome === "pending" ? outcome.nextIntervalSec : undefined) ?? trigger.intervalSec ?? defaultInterval) * 1_000;
+
+      if (outcome.outcome === "matched") {
+        const fired = this.fireTriggerMatch(wait, trigger, {
+          summary: outcome.summary,
+          evidence: outcome.evidence,
+          payload: outcome.payload,
+          baselineHash: outcome.baselineHash,
+          outputPreview: outcome.outputPreview,
+          at: now,
+          incrementCheckCount: true,
+        });
+        const latestWait = this.store.getWait(wait.id) ?? wait;
+        const latestTrigger = this.store.getTrigger(trigger.id) ?? trigger;
+        return {
+          watch: this.toSummary(latestWait),
+          trigger: this.toTriggerSummary(latestTrigger),
+          matched: fired,
+          summary: outcome.summary,
+          ...(outcome.outputPreview ? { outputPreview: outcome.outputPreview } : {}),
+        };
+      }
+
+      if (outcome.outcome === "error") {
+        return this.handleTriggerProbeError(wait, trigger, outcome.error, outcome.outputPreview, now, nextCheckAt);
+      }
+
+      // Pending (0-token skip)
+      const updatedTrigger = this.store.recordTriggerCheck(trigger.id, {
+        checkedAt: now,
+        nextCheckAt,
+        ...(outcome.baselineHash !== undefined ? { baselineHash: outcome.baselineHash } : {}),
+        ...(outcome.outputPreview !== undefined ? { lastOutputPreview: outcome.outputPreview } : {}),
+        lastSummary: outcome.summary,
+        lastError: null,
+        consecutiveErrors: 0,
+      }) ?? trigger;
+      this.store.updateWaitMetadata(wait.id, { updatedAt: now });
+      this.deps.onStateChanged?.(wait.channelId, wait.rootTaskId);
+      const latestWait = this.store.getWait(wait.id) ?? wait;
       return {
-        watch: this.toSummary(watch),
+        watch: this.toSummary(latestWait),
+        trigger: this.toTriggerSummary(updatedTrigger),
+        matched: false,
+        summary: outcome.summary,
+        ...(outcome.outputPreview ? { outputPreview: outcome.outputPreview } : {}),
+      };
+    });
+
+    if (!run.started) {
+      return {
+        watch: this.toSummary(wait),
+        trigger: this.toTriggerSummary(trigger),
         matched: false,
         summary: "正在检测中，请稍候…",
       };
     }
-    this.inflight.add(watch.id);
-    try {
-      switch (watch.kind) {
-        case "command_poll":
-          return await this.evaluateCommandPoll(watch, now);
-        case "http_poll":
-          return await this.evaluateHttpPoll(watch, now);
-        case "tool_poll":
-          return await this.evaluateToolPoll(watch, now);
-        case "file_event":
-          return this.evaluateFileEvent(watch, now);
-        case "matter_event": {
-          const matched = this.evaluateMatterWatch(watch, now);
-          const fresh = this.store.get(watch.id) ?? watch;
-          return {
-            watch: this.toSummary(fresh),
-            matched,
-            summary: fresh.lastSummary ?? (matched ? "前置任务条件已满足" : "前置任务仍在进行中"),
-          };
-        }
-        case "timer": {
-          if (opts?.forceTimerCheck === false && watch.nextCheckAt && watch.nextCheckAt > now) {
-            return {
-              watch: this.toSummary(watch),
-              matched: false,
-              summary: `距离下次定时唤醒还有 ${formatWakeupDurationCompact(watch.nextCheckAt - now)}`,
-            };
-          }
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary: `已到约定唤醒时间（第 ${watch.triggerCount + 1}/${watch.maxTriggers} 次）`,
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return {
-            watch: this.toSummary(latest),
-            matched: Boolean(fired),
-            summary: latest.lastSummary ?? "已到定时唤醒时间",
-          };
-        }
-        default:
-          return {
-            watch: this.toSummary(watch),
-            matched: false,
-            summary: watch.lastSummary ?? "等待事件触发",
-          };
-      }
-    } finally {
-      this.inflight.delete(watch.id);
-    }
+    return run.value;
   }
 
-  private async evaluateCommandPoll(watch: WakeupWatchRecord, now: number): Promise<WakeupCheckNowResult> {
-    const command = watch.config.command ?? "";
-    const cwd = watch.config.cwd || process.cwd();
-    const timeoutSec = watch.config.probeTimeoutSec ?? DEFAULT_PROBE_TIMEOUT_SEC;
-    const matchMode = watch.config.matchMode ?? "exit_zero";
-    const nextCheckAt = now + (watch.intervalSec ?? DEFAULT_POLL_INTERVAL_SEC) * 1_000;
-
-    try {
-      const res = await runShellProbe({ command, cwd, timeoutSec });
-      if (res.timedOut) {
-        return this.handleProbeError(watch, `探测命令超时（>${timeoutSec}s）`, res.output, now, nextCheckAt);
-      }
-
-      const preview = boundText(res.output, MAX_PREVIEW_CHARS);
-
-      if (matchMode === "exit_zero") {
-        if (res.exitCode === 0) {
-          const summary = "探测命令返回退出码 0，条件已满足";
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview || "(退出码 0，无标准输出)",
-            payload: { exitCode: 0, output: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `未命中（退出码 ${res.exitCode ?? "null"}${preview ? `：${boundText(preview.split("\n")[0] ?? "", 90)}` : ""}）`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (matchMode === "exit_nonzero") {
-        if (res.exitCode !== 0) {
-          const summary = `探测命令返回非零退出码（${res.exitCode ?? "null"}），条件已满足`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview || `(退出码 ${res.exitCode ?? "null"})`,
-            payload: { exitCode: res.exitCode, output: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = "未命中（退出码 0，状态未变化）";
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      // For regex_match / regex_not_match / output_change, non-zero exit code indicates a probe failure
-      // (especially critical for regex_not_match so auth/network failures never falsely wake!).
-      if (res.exitCode !== 0 && (matchMode !== "regex_match" || !res.output)) {
-        return this.handleProbeError(
-          watch,
-          `探测命令执行失败（exitCode=${res.exitCode ?? "null"}）`,
-          preview,
-          now,
-          nextCheckAt,
-        );
-      }
-
-      if (matchMode === "regex_match") {
-        const re = compileRegex(watch.config.matchPattern ?? "", watch.config.matchFlags ?? "i");
-        if (re.test(res.output)) {
-          const summary = `探测输出命中规则 /${watch.config.matchPattern}/`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview,
-            payload: { exitCode: res.exitCode, output: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `未命中正则（最新：${boundText(preview.replace(/\s+/g, " "), 80) || "无输出"}）`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (matchMode === "regex_not_match") {
-        const re = compileRegex(watch.config.matchPattern ?? "", watch.config.matchFlags ?? "i");
-        if (!re.test(res.output)) {
-          const summary = `探测输出已不再包含 /${watch.config.matchPattern}/（状态已转变）`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview || "(命令正常返回空输出)",
-            payload: { exitCode: res.exitCode, output: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `仍处于等待态（匹配 /${boundText(watch.config.matchPattern ?? "", 32)}/）`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      // output_change
-      const hash = sha1Normalized(res.output);
-      if (!watch.baselineHash) {
-        const summary = "已采集首次探测基线，继续监测后续变化";
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          baselineHash: hash,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-      if (watch.baselineHash !== hash) {
-        const diff = computeWebDiffSummary(watch.lastOutputPreview, preview);
-        const summary = "探测命令输出发生变更";
-        const evidence = `${diff}\n\n最新输出：\n${preview}`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence,
-          baselineHash: hash,
-          payload: { exitCode: res.exitCode, diff, output: preview },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-      }
-
-      const summary = "探测输出与基线一致，继续等待";
-      const updated = this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt,
-        lastOutputPreview: preview,
-        lastSummary: summary,
-        lastError: null,
-        consecutiveErrors: 0,
-      }) ?? watch;
-      this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-      return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-    } catch (err) {
-      return this.handleProbeError(watch, errorMessage(err), undefined, now, nextCheckAt);
-    }
-  }
-
-  private async evaluateHttpPoll(watch: WakeupWatchRecord, now: number): Promise<WakeupCheckNowResult> {
-    const url = watch.config.url ?? "";
-    const method = watch.config.method ?? "GET";
-    const matchMode = watch.config.matchMode ?? "output_change";
-    const nextCheckAt = now + (watch.intervalSec ?? DEFAULT_POLL_INTERVAL_SEC) * 1_000;
-
-    try {
-      const fetcher = this.deps.fetcher ?? (async (targetUrl: string, init: RequestInit) => {
-        const resp = await fetch(targetUrl, {
-          ...init,
-          signal: AbortSignal.timeout(15_000),
-        });
-        const text = method === "HEAD" ? "" : await resp.text();
-        return { ok: resp.ok, status: resp.status, text };
-      });
-
-      const headers: Record<string, string> = {
-        "User-Agent": "Keyline-AsyncWakeup/1.0",
-        Accept: "application/json, text/html, text/plain, */*",
-        ...(watch.config.headers ?? {}),
-      };
-      const init: RequestInit = {
-        method,
-        headers,
-        ...(method === "POST" && watch.config.body !== undefined ? { body: watch.config.body } : {}),
-      };
-
-      const resp = await fetcher(url, init);
-      if (matchMode === "status_ok") {
-        const preview = boundText(resp.text.trim(), MAX_PREVIEW_CHARS);
-        if (resp.ok) {
-          const summary = `HTTP ${resp.status} 就绪，条件已满足`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview || `HTTP ${resp.status}`,
-            payload: { status: resp.status, url, body: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `接口尚未就绪（HTTP ${resp.status}）`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (!resp.ok) {
-        return this.handleProbeError(watch, `HTTP ${resp.status}`, boundText(resp.text, 600), now, nextCheckAt);
-      }
-
-      const { extracted, hash } = extractWebWatcherContent(resp.text, {
-        selector: watch.config.selector,
-        extractMode: watch.config.extractMode ?? "text",
-      });
-      const preview = boundText(extracted, MAX_PREVIEW_CHARS);
-
-      if (matchMode === "json_equals") {
-        const expected = String(watch.config.matchPattern ?? "").trim();
-        let actual = extracted.trim();
-        try {
-          const parsed = JSON.parse(actual);
-          actual = typeof parsed === "string" ? parsed : JSON.stringify(parsed);
-        } catch { /* compare raw trimmed */ }
-        if (actual === expected) {
-          const summary = `接口字段值已等于「${boundText(expected, 48)}」`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview,
-            payload: { status: resp.status, url, value: actual },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `当前值「${boundText(actual, 48)}」≠ 目标「${boundText(expected, 48)}」`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (matchMode === "regex_match" || matchMode === "regex_not_match") {
-        const re = compileRegex(watch.config.matchPattern ?? "", watch.config.matchFlags ?? "i");
-        const matched = matchMode === "regex_match" ? re.test(extracted) : !re.test(extracted);
-        if (matched) {
-          const summary = matchMode === "regex_match"
-            ? `接口内容命中规则 /${watch.config.matchPattern}/`
-            : `接口内容已不再包含 /${watch.config.matchPattern}/`;
-          const fired = this.fireWakeup(watch, {
-            reason: "matched",
-            summary,
-            evidence: preview,
-            payload: { status: resp.status, url, excerpt: preview },
-            at: now,
-            incrementCheckCount: true,
-          });
-          const latest = fired ?? this.store.get(watch.id) ?? watch;
-          return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-        }
-        const summary = `接口内容未满足条件（HTTP ${resp.status}）`;
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      // output_change
-      if (!watch.baselineHash) {
-        const summary = "已采集接口初始基线，等待变更";
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          baselineHash: hash,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (watch.baselineHash !== hash) {
-        const diff = computeWebDiffSummary(watch.lastOutputPreview, preview);
-        const summary = "接口/网页目标内容发生变更";
-        const evidence = `${diff}\n\n最新摘录：\n${preview}`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence,
-          baselineHash: hash,
-          payload: { status: resp.status, url, diff, excerpt: preview },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-      }
-
-      const summary = "接口内容无变化，继续等待";
-      const updated = this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt,
-        lastOutputPreview: preview,
-        lastSummary: summary,
-        lastError: null,
-        consecutiveErrors: 0,
-      }) ?? watch;
-      this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-      return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-    } catch (err) {
-      return this.handleProbeError(watch, errorMessage(err), undefined, now, nextCheckAt);
-    }
-  }
-
-  private async evaluateToolPoll(watch: WakeupWatchRecord, now: number): Promise<WakeupCheckNowResult> {
-    const nextCheckAt = now + (watch.intervalSec ?? DEFAULT_POLL_INTERVAL_SEC) * 1_000;
-    if (!this.deps.runMicroTool) {
-      return this.handleProbeError(watch, "当前运行时未挂载小工具预筛执行器", undefined, now, nextCheckAt);
-    }
-    const toolId = watch.config.toolId ?? "";
-    const gateMode = watch.config.matchMode === "on_change" ? "on_change" : "on_non_empty";
-
-    try {
-      const res = await this.deps.runMicroTool(toolId, watch.config.toolInput ?? {}, {
-        agentId: watch.agentId,
-        channelId: watch.channelId,
-        rootTaskId: watch.rootTaskId,
-      });
-      const preview = boundText(res.outputText, MAX_PREVIEW_CHARS);
-      const gate = evaluateTwoStageGate({
-        mode: gateMode,
-        toolOutputText: res.outputText,
-        rawOutput: res.rawOutput,
-        previousHash: watch.baselineHash,
-      });
-
-      if (gateMode === "on_change" && !watch.baselineHash && gate.shouldWakeAgent) {
-        // Seed first non-empty output as baseline if no baseline was supplied
-        const summary = "已采集小工具初始基线，等待变更";
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          baselineHash: gate.hash,
-          lastOutputPreview: preview,
-          lastSummary: summary,
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-      }
-
-      if (gate.shouldWakeAgent) {
-        const summary = `小工具 ${toolId} 预筛命中唤醒条件`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence: preview,
-          baselineHash: gate.hash,
-          payload: { toolId, output: res.rawOutput },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: preview };
-      }
-
-      const summary = gate.skipReason ?? "小工具预筛未命中条件，继续等待";
-      const updated = this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt,
-        baselineHash: gate.hash,
-        lastOutputPreview: preview,
-        lastSummary: summary,
-        lastError: null,
-        consecutiveErrors: 0,
-      }) ?? watch;
-      this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-      return { watch: this.toSummary(updated), matched: false, summary, outputPreview: preview };
-    } catch (err) {
-      return this.handleProbeError(watch, errorMessage(err), undefined, now, nextCheckAt);
-    }
-  }
-
-  private evaluateFileEvent(watch: WakeupWatchRecord, now: number): WakeupCheckNowResult {
-    const targetPath = watch.config.targetPath ?? "";
-    const mode = watch.config.fileEventMode ?? "exists";
-    const nextCheckAt = now + (watch.intervalSec ?? DEFAULT_FILE_FALLBACK_INTERVAL_SEC) * 1_000;
-
-    let prev: FileBaselineSnapshot = { mode };
-    if (watch.baselineHash) {
-      try {
-        prev = JSON.parse(watch.baselineHash) as FileBaselineSnapshot;
-      } catch { /* ignore */ }
-    }
-
-    if (mode === "new_file") {
-      const currentFiles = listMatchingDirFiles(targetPath, watch.config.extensions, watch.config.globPattern);
-      const prevSet = new Set(prev.files ?? []);
-      const added = currentFiles.filter((name) => !prevSet.has(name));
-      if (added.length > 0) {
-        const addedPaths = added.slice(0, 10).map((name) => join(targetPath, name));
-        const nextSnapshot: FileBaselineSnapshot = { mode, files: currentFiles.slice(0, 500) };
-        const summary = `检测到 ${added.length} 个新文件：${added.slice(0, 3).join("、")}`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence: addedPaths.join("\n"),
-          baselineHash: JSON.stringify(nextSnapshot),
-          payload: { directory: targetPath, addedFiles: addedPaths },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary, outputPreview: addedPaths.join("\n") };
-      }
-      const updated = this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt,
-        lastSummary: `目录暂无新匹配文件（共 ${currentFiles.length} 个已有文件）`,
-        lastError: null,
-        consecutiveErrors: 0,
-      }) ?? watch;
-      return { watch: this.toSummary(updated), matched: false, summary: updated.lastSummary ?? "暂无新文件" };
-    }
-
-    const exists = existsSync(targetPath);
-    if (mode === "exists") {
-      if (exists) {
-        const st = statSync(targetPath);
-        const summary = `目标文件已出现：${basename(targetPath)}（${st.size} 字节）`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence: `${targetPath}\nsize=${st.size}\nmtime=${new Date(st.mtimeMs).toISOString()}`,
-          payload: { path: targetPath, size: st.size, mtimeMs: st.mtimeMs },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary };
-      }
-      const updated = this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt,
-        lastSummary: "目标路径尚未出现，继续等待",
-        lastError: null,
-        consecutiveErrors: 0,
-      }) ?? watch;
-      return { watch: this.toSummary(updated), matched: false, summary: updated.lastSummary ?? "等待文件出现" };
-    }
-
-    // mode === "modified"
-    if (exists) {
-      const st = statSync(targetPath);
-      const nextSig = `${Math.round(st.mtimeMs)}:${st.size}`;
-      if (prev.sig && prev.sig !== nextSig) {
-        const nextSnapshot: FileBaselineSnapshot = { mode, exists: true, sig: nextSig };
-        const summary = `目标文件已更新：${basename(targetPath)}（${st.size} 字节）`;
-        const fired = this.fireWakeup(watch, {
-          reason: "matched",
-          summary,
-          evidence: `${targetPath}\nsize=${st.size}\nmtime=${new Date(st.mtimeMs).toISOString()}`,
-          baselineHash: JSON.stringify(nextSnapshot),
-          payload: { path: targetPath, size: st.size, mtimeMs: st.mtimeMs },
-          at: now,
-          incrementCheckCount: true,
-        });
-        const latest = fired ?? this.store.get(watch.id) ?? watch;
-        return { watch: this.toSummary(latest), matched: Boolean(fired), summary };
-      }
-      if (!prev.sig) {
-        const nextSnapshot: FileBaselineSnapshot = { mode, exists: true, sig: nextSig };
-        const updated = this.store.recordCheck(watch.id, {
-          checkedAt: now,
-          nextCheckAt,
-          baselineHash: JSON.stringify(nextSnapshot),
-          lastSummary: "已记录文件基线，等待更新",
-          lastError: null,
-          consecutiveErrors: 0,
-        }) ?? watch;
-        return { watch: this.toSummary(updated), matched: false, summary: updated.lastSummary ?? "等待更新" };
-      }
-    }
-
-    const updated = this.store.recordCheck(watch.id, {
-      checkedAt: now,
-      nextCheckAt,
-      lastSummary: "目标文件未变更，继续等待",
-      lastError: null,
-      consecutiveErrors: 0,
-    }) ?? watch;
-    return { watch: this.toSummary(updated), matched: false, summary: updated.lastSummary ?? "文件未变更" };
-  }
-
-  private evaluateMatterWatch(watch: WakeupWatchRecord, now: number): boolean {
-    const depIds = watch.config.waitForMatterIds ?? [];
-    if (depIds.length === 0 || !this.deps.isMatterReady) return false;
-    const statuses = depIds.map((id) => ({ id, ...this.deps.isMatterReady!(id) }));
-    const satisfied = watch.config.waitMode === "any"
-      ? statuses.some((s) => s.ready)
-      : statuses.every((s) => s.ready);
-
-    if (!satisfied) {
-      const done = statuses.filter((s) => s.ready).length;
-      this.store.recordCheck(watch.id, {
-        checkedAt: now,
-        nextCheckAt: now + 30_000,
-        lastSummary: `前置任务进度 ${done}/${statuses.length}`,
-        lastError: null,
-        consecutiveErrors: 0,
-      });
-      return false;
-    }
-
-    const readyLines = statuses
-      .filter((s) => s.ready)
-      .map((s) => `- 「${s.title}」：${s.summary || "已完成"}`);
-    const titles = statuses.filter((s) => s.ready).map((s) => `「${s.title}」`).join("、");
-    const fired = this.fireWakeup(watch, {
-      reason: "matched",
-      summary: `前置任务${titles}已完成`,
-      evidence: readyLines.join("\n"),
-      payload: { dependencies: statuses },
-      at: now,
-      incrementCheckCount: true,
-    });
-    return Boolean(fired);
-  }
-
-  private handleProbeError(
-    watch: WakeupWatchRecord,
+  private handleTriggerProbeError(
+    wait: WakeupWaitRecord,
+    trigger: WakeupTriggerRecord,
     errText: string,
     outputPreview: string | undefined,
     now: number,
     nextCheckAt: number,
   ): WakeupCheckNowResult {
-    const nextConsecutive = watch.consecutiveErrors + 1;
+    // Re-read live state after async probe so concurrently cancelled/settled watches never emit spurious error wakeups
+    const liveWait = this.store.getWait(wait.id);
+    const liveTrigger = this.store.getTrigger(trigger.id);
+    if (!liveWait || liveWait.status !== "active" || !liveTrigger || liveTrigger.status !== "active") {
+      return {
+        watch: this.toSummary(liveWait ?? wait),
+        trigger: this.toTriggerSummary(liveTrigger ?? trigger),
+        matched: false,
+        summary: liveTrigger?.lastSummary ?? liveWait?.lastSummary ?? "监听已非活跃状态",
+      };
+    }
+
+    const nextConsecutive = liveTrigger.consecutiveErrors + 1;
     const cleanErr = boundText(errText, 400);
 
-    if (nextConsecutive >= watch.maxConsecutiveErrors) {
+    if (nextConsecutive >= liveTrigger.maxConsecutiveErrors) {
       const summary = `连续 ${nextConsecutive} 次探测失败（${cleanErr}），已暂停并唤醒排查`;
-      const updated = this.store.markTerminal(watch.id, "failed", {
+      const updatedTrigger = this.store.markTriggerState(liveTrigger.id, {
+        status: "failed",
         at: now,
         lastSummary: summary,
         lastError: cleanErr,
         consecutiveErrors: nextConsecutive,
+        ...(outputPreview ? { lastOutputPreview: outputPreview } : {}),
+        nextCheckAt: null,
       });
-      this.closeFileWatcher(watch.id);
-      if (updated) {
-        const summaryObj = this.toSummary(updated);
-        this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-        this.deps.onWakeup({
-          watch: summaryObj,
-          triggerReason: "error_threshold",
-          triggerSequence: updated.triggerCount + 1,
-          summary,
-          evidence: outputPreview ? `${cleanErr}\n\n${outputPreview}` : cleanErr,
-          triggeredAt: now,
-        });
-        return { watch: summaryObj, matched: false, summary, error: cleanErr, outputPreview };
+      if (!updatedTrigger) {
+        return {
+          watch: this.toSummary(this.store.getWait(liveWait.id) ?? liveWait),
+          trigger: this.toTriggerSummary(this.store.getTrigger(liveTrigger.id) ?? liveTrigger),
+          matched: false,
+          summary: "监听已由其他事件更新",
+        };
       }
+      this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, liveTrigger.id);
+
+      // Under convergenceMode="all", failing a required trigger makes the wait unsatisfiable -> fail wait cleanly
+      const siblings = this.store.listTriggersForWait(liveWait.id);
+      const hasRemainingActive = siblings.some((t) => t.status === "active");
+      const failsAllConvergence = liveWait.convergenceMode === "all" && liveTrigger.role !== "progress";
+      let latestWait = liveWait;
+      if (!hasRemainingActive || failsAllConvergence) {
+        latestWait = this.store.markWaitTerminal(liveWait.id, "failed", {
+          at: now,
+          lastSummary: summary,
+          lastError: cleanErr,
+          triggerStatus: "cancelled",
+          triggerReason: `同单必选通道「${liveTrigger.label}」连续异常，自动撤销`,
+        }) ?? liveWait;
+        for (const s of siblings) {
+          this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, s.id);
+        }
+      } else {
+        latestWait = this.store.updateWaitMetadata(liveWait.id, {
+          lastSummary: `${liveTrigger.label}：${summary}`,
+          lastError: cleanErr,
+          updatedAt: now,
+        }) ?? liveWait;
+      }
+
+      const summaryObj = this.toSummary(latestWait);
+      const triggerObj = this.toTriggerSummary(updatedTrigger);
+      this.deps.onStateChanged?.(latestWait.channelId, latestWait.rootTaskId);
+      this.deps.onWakeup({
+        watch: summaryObj,
+        matchedTrigger: triggerObj,
+        triggerReason: "error_threshold",
+        triggerSequence: latestWait.wakeupCount + 1,
+        summary,
+        evidence: outputPreview ? `${cleanErr}\n\n${outputPreview}` : cleanErr,
+        triggeredAt: now,
+      });
+      return {
+        watch: summaryObj,
+        trigger: triggerObj,
+        matched: false,
+        summary,
+        error: cleanErr,
+        ...(outputPreview ? { outputPreview } : {}),
+      };
     }
 
-    const summary = `第 ${nextConsecutive}/${watch.maxConsecutiveErrors} 次探测出错（${cleanErr}），稍后自动重试`;
-    const updated = this.store.recordCheck(watch.id, {
+    const summary = `第 ${nextConsecutive}/${liveTrigger.maxConsecutiveErrors} 次探测出错（${cleanErr}），稍后自动重试`;
+    const updatedTrigger = this.store.recordTriggerCheck(liveTrigger.id, {
       checkedAt: now,
       nextCheckAt,
       ...(outputPreview ? { lastOutputPreview: outputPreview } : {}),
       lastSummary: summary,
       lastError: cleanErr,
       consecutiveErrors: nextConsecutive,
-    }) ?? watch;
-    this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
-    return { watch: this.toSummary(updated), matched: false, summary, error: cleanErr, outputPreview };
+    }) ?? liveTrigger;
+    this.store.updateWaitMetadata(liveWait.id, { updatedAt: now });
+    const latestWait = this.store.getWait(liveWait.id) ?? liveWait;
+    this.deps.onStateChanged?.(latestWait.channelId, latestWait.rootTaskId);
+    return {
+      watch: this.toSummary(latestWait),
+      trigger: this.toTriggerSummary(updatedTrigger),
+      matched: false,
+      summary,
+      error: cleanErr,
+      ...(outputPreview ? { outputPreview } : {}),
+    };
   }
 
-  private fireWakeup(
-    watch: WakeupWatchRecord,
+  /**
+   * Core convergence & wakeup transition when a single trigger matches.
+   * Re-reads live wait/trigger state from SQLite to remain safe across concurrent async probes.
+   */
+  private fireTriggerMatch(
+    wait: WakeupWaitRecord,
+    trigger: WakeupTriggerRecord,
     opts: {
-      reason: AsyncWakeupTriggerReason;
       summary: string;
       evidence?: string;
       baselineHash?: string;
+      outputPreview?: string;
       payload?: Record<string, unknown>;
       at: number;
       incrementCheckCount?: boolean;
-      forceComplete?: boolean;
     },
-  ): WakeupWatchRecord | undefined {
-    const nextTriggerCount = watch.triggerCount + 1;
-    const done = opts.forceComplete || nextTriggerCount >= watch.maxTriggers;
-    const nextStatus: WakeupWatchStatus = done ? "triggered" : "active";
-    const nextCheckAt = !done && watch.intervalSec
-      ? opts.at + watch.intervalSec * 1_000
-      : null;
-
-    const updated = this.store.markTriggered(watch.id, {
-      triggeredAt: opts.at,
-      lastSummary: boundText(opts.summary, 280),
-      ...(opts.evidence ? { lastOutputPreview: boundText(opts.evidence, MAX_PREVIEW_CHARS) } : {}),
-      ...(opts.baselineHash !== undefined ? { baselineHash: opts.baselineHash } : {}),
-      nextStatus,
-      nextCheckAt,
-      incrementCheckCount: opts.incrementCheckCount,
-    });
-    if (!updated) return undefined;
-
-    if (done) {
-      this.closeFileWatcher(watch.id);
+  ): boolean {
+    const liveWait = this.store.getWait(wait.id);
+    const liveTrigger = this.store.getTrigger(trigger.id);
+    if (!liveWait || liveWait.status !== "active" || !liveTrigger || liveTrigger.status !== "active") {
+      return false;
     }
 
-    if (done && watch.cancelGroupOnTrigger && watch.groupId) {
-      const siblings = this.store.list({
-        onlyActive: true,
-        groupId: watch.groupId,
-        ...(watch.rootTaskId ? { rootTaskId: watch.rootTaskId } : { channelId: watch.channelId }),
+    const cleanSummary = boundText(opts.summary, 280);
+    const preview = opts.outputPreview ?? opts.evidence;
+    const boundedPreview = preview ? boundText(preview, MAX_TRIGGER_PREVIEW_CHARS) : undefined;
+
+    // Case A: Progress-only trigger (interim wakeup, keeps wait & sibling triggers alive!)
+    if (liveTrigger.role === "progress") {
+      const nextTrigCount = liveTrigger.triggerCount + 1;
+      const nextProgressCount = liveWait.progressWakeupCount + 1;
+      const waitProgressExhausted = nextProgressCount >= liveWait.maxProgressWakeups;
+      const triggerExhausted = nextTrigCount >= liveTrigger.maxTriggers || waitProgressExhausted;
+      const nextTriggerStatus: WakeupTriggerStatus = triggerExhausted ? "triggered" : "active";
+      const nextCheckAt = !triggerExhausted && liveTrigger.intervalSec
+        ? opts.at + liveTrigger.intervalSec * 1_000
+        : null;
+
+      const updatedTrigger = this.store.markTriggerState(liveTrigger.id, {
+        status: nextTriggerStatus,
+        at: opts.at,
+        incrementTriggerCount: true,
+        incrementCheckCount: opts.incrementCheckCount,
+        consecutiveErrors: 0,
+        lastError: null,
+        lastSummary: cleanSummary,
+        ...(boundedPreview ? { lastOutputPreview: boundedPreview } : {}),
+        ...(opts.baselineHash !== undefined ? { baselineHash: opts.baselineHash } : {}),
+        nextCheckAt,
       });
-      this.store.cancelGroupSiblings(
-        watch.groupId,
-        watch.id,
-        { rootTaskId: watch.rootTaskId, channelId: watch.channelId },
-        `同组监听「${watch.label}」已命中，自动撤销`,
+      if (!updatedTrigger) return false;
+      if (triggerExhausted) {
+        this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, liveTrigger.id);
+      }
+
+      // Enforce wait-level maxProgressWakeups across all sibling progress triggers
+      if (waitProgressExhausted) {
+        const exhaustedSiblings = this.store.exhaustProgressTriggersOnWait(
+          liveWait.id,
+          `本等待单进展唤醒已达上限（${liveWait.maxProgressWakeups} 次），已暂停进展通道`,
+          opts.at,
+        );
+        for (const s of exhaustedSiblings) {
+          this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, s.id);
+        }
+      }
+
+      const allTriggers = this.store.listTriggersForWait(liveWait.id);
+      const anyActiveLeft = allTriggers.some((t) => t.status === "active");
+      const updatedWait = this.store.markWaitWakeup(liveWait.id, {
+        nextStatus: anyActiveLeft ? "active" : "triggered",
+        isProgress: true,
+        lastSummary: cleanSummary,
+        at: opts.at,
+      });
+      if (!updatedWait) return false;
+
+      const summaryObj = this.toSummary(updatedWait);
+      const triggerObj = this.toTriggerSummary(updatedTrigger);
+      this.deps.onStateChanged?.(updatedWait.channelId, updatedWait.rootTaskId);
+      this.deps.onWakeup({
+        watch: summaryObj,
+        matchedTrigger: triggerObj,
+        // When no active triggers remain (progress-only wait reached its cap), report "matched" so prompt doesn't say wait is still active
+        triggerReason: anyActiveLeft ? "progress" : "matched",
+        triggerSequence: updatedWait.progressWakeupCount,
+        summary: cleanSummary,
+        ...(opts.evidence ? { evidence: opts.evidence } : {}),
+        ...(opts.payload ? { payload: opts.payload } : {}),
+        triggeredAt: opts.at,
+      });
+      return true;
+    }
+
+    // Check if this wait has active prerequisite triggers that must also finish before settling
+    const preTriggers = this.store.listTriggersForWait(liveWait.id);
+    const hasPendingPrerequisites = preTriggers.some(
+      (t) => t.id !== liveTrigger.id && t.role === "prerequisite" && t.status === "active",
+    );
+
+    // Case B: ConvergenceMode "all", role "prerequisite", or primary/fallback waiting on unsatisfied prerequisites
+    if (liveWait.convergenceMode === "all" || liveTrigger.role === "prerequisite" || hasPendingPrerequisites) {
+      const updatedTrigger = this.store.markTriggerState(liveTrigger.id, {
+        status: "satisfied",
+        at: opts.at,
+        incrementTriggerCount: true,
+        incrementCheckCount: opts.incrementCheckCount,
+        consecutiveErrors: 0,
+        lastError: null,
+        lastSummary: cleanSummary,
+        ...(boundedPreview ? { lastOutputPreview: boundedPreview } : {}),
+        ...(opts.baselineHash !== undefined ? { baselineHash: opts.baselineHash } : {}),
+        nextCheckAt: null,
+      });
+      if (!updatedTrigger) return false;
+      this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, liveTrigger.id);
+
+      const allTriggers = this.store.listTriggersForWait(liveWait.id);
+      const isAllSatisfied = liveWait.convergenceMode === "all"
+        ? (() => {
+            const required = allTriggers.filter(
+              (t) => t.role !== "progress" && t.status !== "cancelled" && t.status !== "failed",
+            );
+            return required.length > 0 && required.every((t) => t.status === "satisfied" || t.status === "triggered");
+          })()
+        : (() => {
+            const prereqs = allTriggers.filter((t) => t.role === "prerequisite" && t.status !== "cancelled" && t.status !== "failed");
+            const terminals = allTriggers.filter((t) => (t.role === "primary" || t.role === "fallback") && t.status !== "cancelled" && t.status !== "failed");
+            const allPrereqsDone = prereqs.every((t) => t.status === "satisfied" || t.status === "triggered");
+            const terminalDone = terminals.length === 0 || terminals.some((t) => t.status === "satisfied" || t.status === "triggered");
+            return allPrereqsDone && terminalDone;
+          })();
+
+      if (!isAllSatisfied) {
+        const required = allTriggers.filter(
+          (t) => t.role !== "progress" && t.status !== "cancelled" && t.status !== "failed",
+        );
+        const satisfiedCount = required.filter((t) => t.status === "satisfied" || t.status === "triggered").length;
+        this.store.updateWaitMetadata(liveWait.id, {
+          lastSummary: `已满足 ${satisfiedCount}/${required.length} 个触发条件（最新：${liveTrigger.label}），继续等待其余条件`,
+          updatedAt: opts.at,
+        });
+        this.deps.onStateChanged?.(liveWait.channelId, liveWait.rootTaskId);
+        return true;
+      }
+
+      // All required conditions are satisfied -> settle wait & wake once with aggregated evidence!
+      const updatedWait = this.store.markWaitWakeup(liveWait.id, {
+        nextStatus: "triggered",
+        lastSummary: "前置与触发条件已全部齐备",
+        at: opts.at,
+      });
+      if (!updatedWait) return false;
+
+      this.store.finalizeSatisfiedTriggersOnWait(liveWait.id, opts.at);
+      this.store.cancelSiblingTriggersOnWait(liveWait.id, "", "触发条件已全部齐备，自动撤销其余监听", opts.at);
+      for (const t of allTriggers) {
+        this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+      }
+      if (updatedWait.cancelGroupOnTrigger && updatedWait.groupId) {
+        const siblings = this.store.cancelGroupSiblingWaits(
+          updatedWait.groupId,
+          updatedWait.id,
+          { rootTaskId: updatedWait.rootTaskId, channelId: updatedWait.channelId },
+          `同组等待单「${updatedWait.label}」已命中，自动撤销`,
+          opts.at,
+        );
+        for (const s of siblings) {
+          for (const t of this.store.listTriggersForWait(s.id)) {
+            this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+          }
+        }
+      }
+
+      const satisfiedEntries = allTriggers.filter((t) => t.status === "satisfied" || t.status === "triggered");
+      const aggregatedEvidence = satisfiedEntries
+        .map((t) => `[${t.label}]: ${t.lastOutputPreview || t.lastSummary || "已满足"}`)
+        .join("\n\n");
+
+      const summaryObj = this.toSummary(updatedWait);
+      const triggerObj = summaryObj.triggers?.find((t) => t.triggerId === liveTrigger.id) ?? this.toTriggerSummary(updatedTrigger);
+      this.deps.onStateChanged?.(updatedWait.channelId, updatedWait.rootTaskId);
+      this.deps.onWakeup({
+        watch: summaryObj,
+        matchedTrigger: triggerObj,
+        triggerReason: "matched",
+        triggerSequence: updatedWait.wakeupCount,
+        summary: `全部 ${satisfiedEntries.length} 路触发条件已齐备（最后完成：${liveTrigger.label}）`,
+        evidence: boundText(aggregatedEvidence, MAX_TRIGGER_PREVIEW_CHARS),
+        ...(opts.payload ? { payload: opts.payload } : {}),
+        triggeredAt: opts.at,
+      });
+      return true;
+    }
+
+    // Case C: Standard terminal trigger (primary / fallback) under "any" or "recurring"
+    const nextWaitWakeups = liveWait.wakeupCount + 1;
+    const nextTriggerCount = liveTrigger.triggerCount + 1;
+    const reachedMaxWakeups = nextWaitWakeups >= liveWait.maxWakeups;
+    const triggerDone = reachedMaxWakeups || nextTriggerCount >= liveTrigger.maxTriggers;
+    const nextTriggerStatus: WakeupTriggerStatus = triggerDone ? "triggered" : "active";
+    const nextCheckAt = !triggerDone && liveTrigger.intervalSec
+      ? opts.at + liveTrigger.intervalSec * 1_000
+      : null;
+
+    const updatedTrigger = this.store.markTriggerState(liveTrigger.id, {
+      status: nextTriggerStatus,
+      at: opts.at,
+      incrementTriggerCount: true,
+      incrementCheckCount: opts.incrementCheckCount,
+      consecutiveErrors: 0,
+      lastError: null,
+      lastSummary: cleanSummary,
+      ...(boundedPreview ? { lastOutputPreview: boundedPreview } : {}),
+      ...(opts.baselineHash !== undefined ? { baselineHash: opts.baselineHash } : {}),
+      nextCheckAt,
+    });
+    if (!updatedTrigger) return false;
+    if (triggerDone) {
+      this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, liveTrigger.id);
+    }
+
+    // Never leave a wait "active" with 0 active triggers remaining (e.g. recurring wait whose triggers all exhausted)
+    const afterTriggers = this.store.listTriggersForWait(liveWait.id);
+    const hasRemainingActive = afterTriggers.some((t) => t.status === "active");
+    const waitDone = reachedMaxWakeups || !hasRemainingActive;
+
+    const updatedWait = this.store.markWaitWakeup(liveWait.id, {
+      nextStatus: waitDone ? "triggered" : "active",
+      lastSummary: cleanSummary,
+      at: opts.at,
+    });
+    if (!updatedWait) return false;
+
+    if (waitDone) {
+      this.store.finalizeSatisfiedTriggersOnWait(liveWait.id, opts.at);
+      this.store.cancelSiblingTriggersOnWait(
+        liveWait.id,
+        liveTrigger.id,
+        `同单触发通道「${liveTrigger.label}」已命中，自动撤销`,
         opts.at,
       );
-      for (const s of siblings) {
-        if (s.id !== watch.id) this.closeFileWatcher(s.id);
+      for (const t of afterTriggers) {
+        if (t.id !== liveTrigger.id) this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+      }
+
+      if (updatedWait.cancelGroupOnTrigger && updatedWait.groupId) {
+        const siblings = this.store.cancelGroupSiblingWaits(
+          updatedWait.groupId,
+          updatedWait.id,
+          { rootTaskId: updatedWait.rootTaskId, channelId: updatedWait.channelId },
+          `同组等待单「${updatedWait.label}」已命中，自动撤销`,
+          opts.at,
+        );
+        for (const s of siblings) {
+          for (const t of this.store.listTriggersForWait(s.id)) {
+            this.triggerRuntime.unsubscribeFile(WAKEUP_FILE_PREFIX, t.id);
+          }
+        }
       }
     }
 
-    const summaryObj = this.toSummary(updated);
-    this.deps.onStateChanged?.(updated.channelId, updated.rootTaskId);
+    const summaryObj = this.toSummary(updatedWait);
+    const triggerObj = this.toTriggerSummary(updatedTrigger);
+    this.deps.onStateChanged?.(updatedWait.channelId, updatedWait.rootTaskId);
     this.deps.onWakeup({
       watch: summaryObj,
-      triggerReason: opts.reason,
-      triggerSequence: updated.triggerCount,
-      summary: opts.summary,
+      matchedTrigger: triggerObj,
+      triggerReason: "matched",
+      triggerSequence: updatedWait.wakeupCount,
+      summary: cleanSummary,
       ...(opts.evidence ? { evidence: opts.evidence } : {}),
       ...(opts.payload ? { payload: opts.payload } : {}),
       triggeredAt: opts.at,
     });
-    return updated;
+    return true;
   }
 }

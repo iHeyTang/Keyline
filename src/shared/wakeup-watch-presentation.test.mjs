@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   hasActiveWakeupWatches,
   partitionTaskRailMatters,
@@ -106,11 +109,61 @@ test("Wakeup dock summary and thread presentation format cleanly", () => {
   const single = buildWakeupWatchDockSummary([w1], "superun 运维工程师");
   assert.equal(single.headline, "等待唤醒中 · 轮询双站 OPS 审批单状态");
   assert.equal(single.modeChip, "命令轮询");
-  assert.equal(single.wakeBadge, "命中后自动唤醒superun 运维工程师");
+  assert.equal(single.wakeBadge, "命中后自动唤醒");
 
   const multi = buildWakeupWatchDockSummary([w1, w2], "superun 运维工程师");
   assert.match(multi.headline, /等待唤醒中（2 项）/);
-  assert.equal(multi.modeChip, "命令轮询 + 外部消息订阅");
+  assert.equal(multi.modeChip, "2 路触发");
+
+  // Single unified wait with 2 triggers shows 1 clear goal headline + combined modeChip
+  const unifiedWait = makeWatch({
+    label: "等待 uxarts-agents MR !780 合入 master",
+    convergenceMode: "any",
+    triggers: [
+      {
+        triggerId: "trg_poll_1",
+        role: "primary",
+        kind: "command_poll",
+        status: "active",
+        label: "GitLab MR !780 状态",
+        maxTriggers: 1,
+        triggerCount: 0,
+        checkCount: 6,
+        consecutiveErrors: 0,
+        maxConsecutiveErrors: 5,
+        nextCheckAt: now + 29_000,
+        configSummary: "每 1 分钟 · glab api projects/15281/merge_requests/780",
+        createdAt: now - 360_000,
+        updatedAt: now - 30_000,
+      },
+      {
+        triggerId: "trg_feishu_2",
+        role: "progress",
+        kind: "connector_event",
+        status: "active",
+        label: "知擎 A2A 群 @砚仔 回复",
+        maxTriggers: 5,
+        triggerCount: 0,
+        checkCount: 0,
+        consecutiveErrors: 0,
+        maxConsecutiveErrors: 5,
+        configSummary: "feishu · 发送人匹配「砚仔」",
+        createdAt: now - 360_000,
+        updatedAt: now - 360_000,
+      },
+    ],
+  });
+  const unifiedSummary = buildWakeupWatchDockSummary([unifiedWait], "幕僚长");
+  assert.equal(unifiedSummary.headline, "等待唤醒中 · 等待 uxarts-agents MR !780 合入 master");
+  assert.equal(unifiedSummary.modeChip, "2 路触发");
+  assert.equal(unifiedSummary.triggerCount, 2);
+  assert.equal(unifiedSummary.soonestNextCheckAt, now + 29_000);
+
+  // Empty label falls back cleanly without trailing separator or raw placeholder
+  const emptySingle = buildWakeupWatchDockSummary([makeWatch({ label: "   " })]);
+  assert.equal(emptySingle.headline, "等待唤醒中 · 异步监听");
+  const emptyMulti = buildWakeupWatchDockSummary([makeWatch({ label: "" }), w2]);
+  assert.equal(emptyMulti.headline, "等待唤醒中（2 项）· 异步监听 等");
 
   assert.equal(formatWakeupKindShortLabel("connector_event"), "外部消息订阅");
   assert.equal(supportsWakeupManualCheck("command_poll"), true);
@@ -135,4 +188,14 @@ test("Wakeup dock summary and thread presentation format cleanly", () => {
   assert.equal(notice.icon, "clock");
   assert.equal(notice.tone, "accent");
   assert.match(notice.label, /命令轮询命中/);
+
+  // Minimalist dock copy guard: no redundant partner name in wakeup dock copy & technical config stays collapsible
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(here, "../..");
+  const desktopDockSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ActiveWakeupWatchDock.tsx"), "utf8");
+  const mobileDockSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLiveDocks.tsx"), "utf8");
+  assert.doesNotMatch(desktopDockSrc, /自动唤醒\s*\{partner\}|automatically wake\s*\{partner\}/i);
+  assert.doesNotMatch(mobileDockSrc, /唤醒\s*\{partner\}|Auto-wakes\s*\{partner\}/i);
+  assert.match(desktopDockSrc, /pp-wakeup-tech-toggle/);
+  assert.match(mobileDockSrc, /m-wakeup-tech-toggle/);
 });

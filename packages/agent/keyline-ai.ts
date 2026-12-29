@@ -324,9 +324,24 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     if (request.provider.id !== KEYLINE_RUNTIME_ID || request.provider.preset !== "keyline") {
       throw new Error("无效的 Keyline AI 引擎。");
     }
-    const { quota, probe } = await this.state();
-    if (!quota || account !== this.cloud.getAiAccountId()) throw new Error(probe.message || "请检查 Keyline 登录状态。");
     const override = request.agent.runtimeOverride?.model;
+    const cachedQuickQuota = request.quickMode && this.lastCatalogQuota?.account === account
+      ? this.lastCatalogQuota.quota
+      : undefined;
+    let quota: AiStatus | undefined;
+    let probe: RuntimeProbeResult | undefined;
+    if (cachedQuickQuota) {
+      const candidateId = (typeof override === "string" && override.trim()) || this.catalog(cachedQuickQuota).configuredDefault;
+      if (cachedQuickQuota.models.some(m => m.id === candidateId)) {
+        quota = cachedQuickQuota;
+      }
+    }
+    if (!quota) {
+      const loaded = await this.state();
+      quota = loaded.quota;
+      probe = loaded.probe;
+    }
+    if (!quota || account !== this.cloud.getAiAccountId()) throw new Error(probe?.message || "请检查 Keyline 登录状态。");
     const id = (typeof override === "string" && override.trim()) || this.catalog(quota).configuredDefault;
     const model = quota.models.find(m => m.id === id);
     if (!model) throw new Error("所选模型已不可用，请重新选择。");
@@ -341,6 +356,9 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       if (Buffer.byteLength(body) > 8 * 1024 * 1024) throw new Error("请求过大，请减少或压缩图片后重试。");
       const res = await this.cloud.requestAi(account, AbortSignal.any([request.signal, req.signal]), body);
       if (!res.ok) {
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          this.lastCatalogQuota = undefined;
+        }
         if (res.status === 429) emit({ type: "rate_limit", windows: [], limitReached: true, message: "云端额度不足或请求过于频繁。" });
         return res;
       }

@@ -823,7 +823,7 @@ function cleanPlanLabelForRing(
   const trimmed = rawPlan?.trim();
   if (!trimmed) return null;
   let cleaned = trimmed
-    .replace(/^(chatgpt|openai|claude|anthropic|cursor|github\s+copilot|copilot|antigravity|deepseek|gemini)\s+/i, "")
+    .replace(/^(chatgpt|openai|claude|anthropic|cursor|github\s+copilot|copilot|antigravity|deepseek|gemini|codebuddy|workbuddy|腾讯云)\s+/i, "")
     .trim();
   if (cleaned.toLowerCase().startsWith(shortName.toLowerCase())) {
     cleaned = cleaned.slice(shortName.length).trim();
@@ -834,6 +834,8 @@ function cleanPlanLabelForRing(
     !cleaned
     || lower === shortName.toLowerCase()
     || lower === providerLower
+    || lower === "codebuddy"
+    || lower === "workbuddy"
     || lower === "harness"
     || lower === "cli"
     || lower === "account"

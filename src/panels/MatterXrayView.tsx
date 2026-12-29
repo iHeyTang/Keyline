@@ -107,7 +107,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { MatterReplyInteractionProvider, type MatterNewTaskPrefill } from "./AgentSnippetCard";
 import { buildMatterPartnerSummonDraft } from "./matter-partner-summon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
-import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard, InlinePlanSidebarButton } from "./DocumentSidebar";
+import { DocumentSidebar, formatRelativeDay, InlineDocAttachmentCard } from "./DocumentSidebar";
 import {
   ConversationSidebar,
   ConversationSidebarDrawer,
@@ -736,8 +736,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onStopTurn?: (rootTaskId: string) => Promise<void> | void;
   onCancelAsyncCommand?: (jobId: string, rootTaskId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
-  onCancelWakeupWatch?: (watchId: string, rootTaskId: string) => Promise<void> | void;
-  onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onCancelWakeupWatch?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<void> | void;
+  onCheckWakeupWatchNow?: (watchId: string, rootTaskId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWakeupWatchNow?: (watchId: string, rootTaskId: string) => Promise<void> | void;
   onStopTask: (taskId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
@@ -1897,8 +1897,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     onResolveApproval,
     onCancelAsyncCommand: onCancelAsyncCommand && matterId ? (jobId) => onCancelAsyncCommand(jobId, matterId) : undefined,
     onFetchAsyncCommandStatus,
-    onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId) => onCancelWakeupWatch(watchId, matterId) : undefined,
-    onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId) => onCheckWakeupWatchNow(watchId, matterId) : undefined,
+    onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId, triggerId) => onCancelWakeupWatch(watchId, matterId, triggerId) : undefined,
+    onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId, triggerId) => onCheckWakeupWatchNow(watchId, matterId, triggerId) : undefined,
     onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
     onBindSideChatTab: handleBindTaskSideChatTab,
     onReferenceToMainTask: handleReferenceFromSideChat,
@@ -2478,6 +2478,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       );
       if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
       return rows.filter((row) => {
+        if (row.autonomousStep) return true;
         if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
         const entry = row.item.entry;
         const ev = entry.item;
@@ -3327,19 +3328,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   const renderInlineMatterDocs = (docs: readonly MatterDocument[] | undefined) => {
     if (!docs?.length) return null;
     return (
-      <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的计划与文档", "Plans and documents from this turn")}>
+      <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的文档", "Documents from this turn")}>
         {docs.map((doc) => {
           const isDocActive = embedded
             ? (docSidebarOpen && activeDocId === doc.id)
             : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && resolvedSidebarActiveDocId === doc.id);
-          return doc.kind === "plan" ? (
-            <InlinePlanSidebarButton
-              key={doc.id}
-              doc={doc}
-              active={isDocActive}
-              onOpen={openMatterDoc}
-            />
-          ) : (
+          return (
             <InlineDocAttachmentCard
               key={doc.id}
               doc={doc}
@@ -3396,17 +3390,18 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const activeOwnerScene: PartnerCompanionScene = matter.matterPhase === "needs_boss"
     ? "waiting"
-    : matter.matterPhase === "planning" || matter.matterPhase === "triaged"
-      ? "thinking"
-      : matter.matterPhase === "finalizing"
-        ? "responding"
-        : matter.matterPhase === "running" || matter.matterPhase === "recovering"
-          ? "tooling"
-          : isRootFailed
-            ? "failed"
-            : isRootStopped || isRootInterrupted
-              ? "interrupted"
-              : "idle";
+    : matter.matterPhase === "finalizing"
+      ? "responding"
+      : matter.matterPhase === "running"
+        || matter.matterPhase === "planning"
+        || matter.matterPhase === "triaged"
+        || matter.matterPhase === "recovering"
+        ? "tooling"
+        : isRootFailed
+          ? "failed"
+          : isRootStopped || isRootInterrupted
+            ? "interrupted"
+            : "idle";
 
   const rootReportScene: PartnerCompanionScene = isRootFailed
     ? "failed"
@@ -3862,7 +3857,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {subReviews.length > 0 && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "6px 0", fontSize: 11.5 }}>
                     {subReviews.map((rev) => {
-                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("独立复核", "Independent review");
+                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("核查", "Review");
                       const vLabel = rev.verdict === "approved"
                         ? tr("通过", "Approved")
                         : rev.verdict === "changes_requested"
@@ -4839,7 +4834,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                     provider={followupTurnProvider}
                     modelId={followupRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
                     returnToProvider={returnProv}
-                    contextMode={ev.metadata?.contextMode === "clean" || followupRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
                     status={followupStatus as BackgroundTask["status"]}
                     title={ev.title}
                     bodyText={followupBody}
@@ -5192,7 +5186,10 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
             const normalizedItemTitle = (ev.title ?? "").trim();
             const isRelayTurn = typeof ev.metadata?.relayIntent === "string" && ev.metadata.relayIntent.length > 0;
-            const redundantReviewTitle = isReviewTurn && normalizedItemTitle === `独立复核：${matter.task.title}`.trim();
+            const redundantReviewTitle = isReviewTurn && (
+              normalizedItemTitle === `独立复核：${matter.task.title}`.trim()
+              || normalizedItemTitle === `检查成果：${matter.task.title}`.trim()
+            );
             const showItemTitle = Boolean(
               normalizedItemTitle
               && normalizedItemTitle !== bodyText
@@ -5222,7 +5219,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   provider={actorTurnProvider}
                   modelId={linkedRunSummary?.runtimeModel ?? (typeof ev.metadata?.relayToModel === "string" ? ev.metadata.relayToModel : undefined)}
                   returnToProvider={returnProv}
-                  contextMode={ev.metadata?.contextMode === "clean" || linkedRunSummary?.sessionMode === "clean" ? "clean" : "continue"}
                   status={(turnStatus ?? "completed") as BackgroundTask["status"]}
                   title={normalizedItemTitle}
                   bodyText={bodyText}
@@ -5650,21 +5646,24 @@ export const MatterXrayView = memo(function MatterXrayView({
             className="pp-matter-async-dock"
             watches={activeWakeupWatches}
             partnerName={owner?.name}
-            onCancelWatch={async (watchId) => {
+            onCancelWatch={async (watchId, triggerId) => {
               if (onCancelWakeupWatch) {
-                await onCancelWakeupWatch(watchId, matter.task.id);
+                await onCancelWakeupWatch(watchId, matter.task.id, triggerId);
               } else {
-                await invoke("agent_workspace_rpc", { method: "wakeup_watch_cancel", args: { watchId } });
+                await invoke("agent_workspace_rpc", {
+                  method: "wakeup_watch_cancel",
+                  args: { watchId, ...(triggerId ? { triggerId } : {}) },
+                });
                 onRefresh(matter.task.id);
               }
             }}
-            onCheckWatchNow={async (watchId) => {
+            onCheckWatchNow={async (watchId, triggerId) => {
               if (onCheckWakeupWatchNow) {
-                return onCheckWakeupWatchNow(watchId, matter.task.id);
+                return onCheckWakeupWatchNow(watchId, matter.task.id, triggerId);
               }
               const res = await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
                 method: "wakeup_watch_check_now",
-                args: { watchId },
+                args: { watchId, ...(triggerId ? { triggerId } : {}) },
               });
               onRefresh(matter.task.id);
               return res;

@@ -337,25 +337,20 @@ export function partitionTaskRailMatters(matters: readonly MatterSummary[]): {
  * Whether a pending inbox item should surface as a standalone urgent item
  * (external task-rail row, tray urgent badge, or desktop pet alert):
  * - Pending `decision` items (approvals / escalations)
- * - Standalone `plan_review` items created outside any top-level Matter
  *
- * Matter-owned plan documents (`kind === "plan_review"` with `rootTaskId`) live
- * inside their own Matter thread and sidebar; excluding them prevents duplicate
- * "待审方案" rows in the task rail and perpetual urgent alerts when the user
- * continues or closes the Matter in conversation without clicking plan approval.
+ * Legacy `plan_review` items are retired and never surface as urgent alerts.
  */
 export function isActionableUrgentInboxItem(
   item: Pick<InboxItem, "kind" | "status" | "rootTaskId">,
 ): boolean {
   if (item.status !== "pending") return false;
   if (item.kind === "decision") return true;
-  if (item.kind === "plan_review") return !item.rootTaskId;
   return false;
 }
 
 /**
- * Pending inbox items (approvals or plan reviews) that originate outside a top-level Matter
- * (e.g. external outbound approval or partner direct chat approval/plan).
+ * Pending inbox items (approvals) that originate outside a top-level Matter
+ * (e.g. external outbound approval or partner direct chat approval).
  */
 export function selectExternalPendingInboxItems(
   inboxItems: readonly InboxItem[],
@@ -548,17 +543,26 @@ export function getMatterCurrentStateLine(matter: MatterSummary): string {
   }
   if (hasActiveWakeupWatches(matter)) {
     const watches = matter.activeWakeupWatches!.filter((w) => w.status === "active");
-    return watches.length === 1
-      ? tr(
-          "等待唤醒中：{label}（命中后自动续跑）",
-          "Waiting to wake: {label} (auto-resumes when triggered)",
-          { label: watches[0]!.label },
-        )
-      : tr(
-          "等待唤醒中（{count} 项监听，命中后自动续跑）",
-          "Waiting to wake ({count} active watches, auto-resumes when triggered)",
-          { count: watches.length },
-        );
+    if (watches.length === 1) {
+      const only = watches[0]!;
+      const activeTriggerCount = (only.triggers ?? []).filter((t) => t.status === "active").length;
+      return activeTriggerCount > 1
+        ? tr(
+            "等待唤醒中：{label}（{count} 路监听，命中后自动续跑）",
+            "Waiting to wake: {label} ({count} triggers, auto-resumes when matched)",
+            { label: only.label, count: activeTriggerCount },
+          )
+        : tr(
+            "等待唤醒中：{label}（命中后自动续跑）",
+            "Waiting to wake: {label} (auto-resumes when triggered)",
+            { label: only.label },
+          );
+    }
+    return tr(
+      "等待唤醒中（{count} 项监听，命中后自动续跑）",
+      "Waiting to wake ({count} active watches, auto-resumes when triggered)",
+      { count: watches.length },
+    );
   }
   if (matter.matterPhase === "completed") {
     return tr("本轮交付已完成，待你确认", "This round is delivered and ready for your review");

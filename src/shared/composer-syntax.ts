@@ -429,7 +429,7 @@ function localizeBuiltinCommandTitle(tokenOrId: string, fallback?: string): stri
     case "plan":
       return tr("制定方案", "Create Plan");
     case "review":
-      return tr("独立复核", "Independent Review");
+      return tr("检查成果", "Review Work");
     case "summarize":
       return tr("总结对话", "Summarize Chat");
     case "new":

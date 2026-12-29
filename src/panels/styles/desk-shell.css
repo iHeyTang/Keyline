@@ -3520,16 +3520,16 @@ button.pp-list-row[aria-selected="true"],
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 6px 8px 14px;
+  padding: 8px 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
 }
 
 .pp-settings-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .pp-settings-nav-title {
@@ -3539,13 +3539,75 @@ button.pp-list-row[aria-selected="true"],
   color: var(--pp-ink-faint);
 }
 
+.pp-settings-rail-divider {
+  height: 1px;
+  margin: 6px 10px 8px;
+  background: var(--pp-hairline);
+}
+
+.pp-settings-advanced-group {
+  gap: 0;
+}
+
+.pp-settings-advanced-toggle {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-settings-advanced-toggle:hover {
+  background: var(--pp-row-hover);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-settings-advanced-chevron {
+  flex: none;
+  transition: transform 140ms ease;
+}
+
+.pp-settings-advanced-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.pp-settings-advanced-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.pp-settings-advanced-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+.pp-settings-advanced-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
 .pp-settings-nav-item {
   appearance: none;
   width: 100%;
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 28px;
+  min-height: 31px;
   padding-inline: 10px;
   border: 0;
   border-radius: 7px;
@@ -3609,7 +3671,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-settings-page-head {
-  padding: 0 4px 18px;
+  padding: 0 4px 16px;
 }
 
 .pp-settings-page-head h2 {
@@ -3622,10 +3684,23 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-settings-page-head p {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--keyline-text-secondary);
+}
+
+.pp-settings-subtabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+}
+
+.pp-settings-subtabs .keyline-segmented-capsule {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .pp-settings-body .settings-page {
@@ -3857,10 +3932,21 @@ button.pp-list-row[aria-selected="true"],
   color: var(--keyline-text-primary);
 }
 
-.pp-quick-task-chip.keyline-select {
-  min-height: 26px;
-  font-size: 12px;
-  max-width: 170px;
+.pp-quick-task-chip.keyline-capsule-select {
+  --keyline-capsule-select-indicator-size: 15px;
+  --keyline-capsule-select-indicator-inset: 5px;
+  max-width: 164px;
+}
+
+.pp-quick-task-chip.keyline-capsule-select > :is(.keyline-select, .keyline-capsule-select-measure) {
+  min-block-size: 26px;
+  block-size: 26px;
+  padding-block: 0;
+  padding-inline: 9px 24px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
 }
 
 .pp-quick-task-modal .agent-composer-submit-label {

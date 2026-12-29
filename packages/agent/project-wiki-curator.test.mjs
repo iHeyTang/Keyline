@@ -449,8 +449,17 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
     });
     engine.orchestrator.resolveApproval(approval.id, "approved", "注意用防抖和冷却控制消耗", "realtime", "desktop");
 
-    // 3) User approves the plan doc right after
-    engine.handle("doc_set_status", { documentId: doc.id, status: "approved", note: "按这个方案推进" });
+    // 3) Agent writes a companion spec document right after (burst of 3 signals must coalesce into 1 LLM call)
+    engine.handle("doc_upsert", {
+      channelId: "channel:general",
+      rootTaskId: matter.id,
+      docKey: "spec.md",
+      title: "资料库防抖与冷却参数规范",
+      kind: "spec",
+      content: "# 资料库防抖与冷却参数规范\n\n- 推进中近实时防抖 40ms，冷却 220ms，合并批处理避免重复调用。",
+      summary: "补充防抖冷却规范",
+      authorType: "agent",
+    });
 
     // Wait for debounced coalesced curation to complete (Matter is STILL running!)
     const ranFirst = await waitFor(() => completerPrompts.length >= 1, 1_500);
@@ -721,7 +730,7 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
 test("UI surfaces wire autoCurateProjectWiki toggle and live wikiRevision/wikiCurating reactivity", () => {
   const settingsSrc = readFileSync(join(REPO_ROOT, "src/settings/AgentRuntimeSettings.tsx"), "utf8");
   assert.match(settingsSrc, /label=(?:"自动增量维护项目资料库"|\{tr\("自动增量维护项目资料库",)/);
-  assert.match(settingsSrc, /autoCurateProjectWiki:\s*checked/);
+  assert.match(settingsSrc, /autoCurateProjectWiki:\s*(?:e\.target\.)?checked/);
 
   const wikiViewSrc = readFileSync(join(REPO_ROOT, "src/panels/ProjectWikiView.tsx"), "utf8");
   assert.match(wikiViewSrc, /project\.wikiRevision/);

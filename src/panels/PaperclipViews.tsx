@@ -1,6 +1,6 @@
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Button, Tooltip } from "../../packages/ui/index.js";
+import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
@@ -32,7 +32,6 @@ import { matterAttention, pendingByMatter } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
-import { SystemPermissionsPreferences } from "../settings/SystemPermissionsPreferences";
 import { useWindowsCategories, useWindowsWorkspaceLayout } from "./windows-workspace";
 import { DeskHeader } from "./DeskHeader";
 import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
@@ -80,7 +79,17 @@ import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiVie
 import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/GeneralPreferences";
 import { useI18n, tr } from "../shared/i18n";
 import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
-import { getSettingsGroups, resolveSettingsLocation, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
+import {
+  getSettingsGroups,
+  resolveAccountTab,
+  resolveDataTab,
+  resolveDesktopTab,
+  resolveExtensionsTab,
+  resolveGeneralTab,
+  resolveSettingsLocation,
+  type SettingsLocation,
+  type SettingsPageId,
+} from "../settings/settings-navigation";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 
 const AccountSettings = lazy(() =>
@@ -113,6 +122,7 @@ const SecurityAuditSettings = lazy(() =>
 const PluginsSettings = lazy(() =>
   import("../settings/PluginsSettings").then(({ PluginsSettings }) => ({ default: PluginsSettings })),
 );
+const McpServersSettings = lazy(() => import("../settings/McpServersSettings"));
 const AppearanceSettings = lazy(() =>
   import("../settings/AppearanceSettings").then(({ AppearanceSettings }) => ({ default: AppearanceSettings })),
 );
@@ -1551,7 +1561,7 @@ export const TasksView = memo(function TasksView({
           badge={(
             <span className="pp-phase-pill" data-tone="warn">
               <span className="pp-dot" data-state="warn" />
-              <span>{activeStage.item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}</span>
+              <span>{tr("待确认", "Needs Decision")}</span>
             </span>
           )}
           actions={projectWikiHeaderButton ?? undefined}
@@ -1788,7 +1798,7 @@ export const TasksView = memo(function TasksView({
                               </div>
                               <div className="pp-task-rail-sub">
                                 <span className="pp-task-rail-tag" data-tone="warn">
-                                  {item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}
+                                  {tr("待确认", "Needs Decision")}
                                 </span>
                                 <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
                               </div>
@@ -1990,7 +2000,7 @@ export const TasksView = memo(function TasksView({
                           }
                         }}
                       >
-                        {tr("审阅方案 →", "Review Plan →")}
+                        {tr("查看文档 →", "View Document →")}
                       </Button>
                     )}
                   </div>
@@ -2529,11 +2539,45 @@ export function TeamOrgView({
    3. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
+function SettingsSubTabs<T extends string>({
+  label,
+  tabs,
+  active,
+  onSelect,
+}: {
+  label: string;
+  tabs: readonly (readonly [id: T, title: string])[];
+  active: T;
+  onSelect: (id: T) => void;
+}) {
+  return (
+    <div className="pp-settings-subtabs">
+      <SegmentedCapsule role="tablist" aria-label={label}>
+        {tabs.map(([id, title]) => (
+          <Button
+            key={id}
+            variant="capsule"
+            size="small"
+            role="tab"
+            aria-selected={active === id}
+            onClick={() => onSelect(id)}
+          >
+            {title}
+          </Button>
+        ))}
+      </SegmentedCapsule>
+    </div>
+  );
+}
+
 export function SettingsView({
   location: requestedLocation,
   cloudStatus,
   cloudInactive,
   localWorkspace,
+  primaryPartner,
+  onPartnerUpdated,
+  onOpenChannel,
   partnerConnections,
   partnerSettingsNode,
   onChangePage,
@@ -2557,6 +2601,9 @@ export function SettingsView({
   cloudStatus?: CloudStatusSnapshotView | null;
   cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
+  primaryPartner?: AgentProfile | null;
+  onPartnerUpdated?: () => void;
+  onOpenChannel?: (channelId: string) => void;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   partnerSettingsNode?: React.ReactNode;
   onChangePage: (next: SettingsPageId, target?: string) => void;
@@ -2583,6 +2630,11 @@ export function SettingsView({
   const items = useMemo(() => getSettingsGroups(locale).flatMap(group => group.items), [locale]);
   const activeMeta = items.find(item => item.id === location.page) ?? items[0]!;
   const activePage = activeMeta.id;
+  const generalTab = resolveGeneralTab(location.target);
+  const accountTab = resolveAccountTab(location.target);
+  const desktopTab = resolveDesktopTab(location.target);
+  const extensionsTab = resolveExtensionsTab(location.target);
+  const dataTab = resolveDataTab(location.target);
 
   return (
     <div className="pp-view-shell">
@@ -2613,127 +2665,223 @@ export function SettingsView({
             <div className="pp-settings-body">
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
+                {activeMeta.description && <p>{activeMeta.description}</p>}
               </header>
-              {activePage === "general" && <GeneralPreferences localWorkspace={localWorkspace} />}
-              {activePage === "account" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
-                  <AccountSettings
-                    initialCloudStatus={cloudStatus}
-                    onOpenBackup={() => onChangePage("backup")}
-                    onOpenServices={() => onChangePage("services")}
+
+              {activePage === "general" && (
+                <>
+                  <SettingsSubTabs
+                    label={tr("通用与外观分页", "General & Appearance sections")}
+                    active={generalTab}
+                    tabs={[
+                      ["general", tr("常规", "General")],
+                      ["appearance", tr("外观与主题", "Appearance & Themes")],
+                    ] as const}
+                    onSelect={(tab) => onChangePage("general", tab === "general" ? undefined : "appearance")}
                   />
-                </Suspense>
+                  {generalTab === "general" ? (
+                    <GeneralPreferences localWorkspace={localWorkspace} />
+                  ) : (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外观与主题…", "Loading Appearance & Themes…")}</p>}>
+                      <AppearanceSettings destination={location} />
+                    </Suspense>
+                  )}
+                </>
               )}
-              {activePage === "services" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取权益与用量…", "Loading benefits and usage…")}</p>}>
-                  <ServiceSettings
-                    resourceRequest={location.target === "personal-files" ? location : undefined}
-                  />
-                </Suspense>
-              )}
+
               {activePage === "runtimes" && (
                 <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取执行引擎…", "Loading Runtimes…")}</p>}>
+                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 AI 与模型…", "Loading AI & Models…")}</p>}>
                     <AgentRuntimeSettings
+                      destination={location}
                       pendingLoginRequest={pendingRuntimeLoginRequest}
                       onConsumePendingLogin={onConsumePendingRuntimeLogin}
                     />
                   </Suspense>
                 </section>
               )}
-              {activePage === "skills" && (
-                <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
-                    <AgentSkills
-                      focusSkillId={focusResource?.kind === "skill" ? focusResource.id : undefined}
-                      onConsumeFocusSkill={onConsumeResource}
-                      onDiscover={onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined}
-                    />
-                  </Suspense>
-                </section>
-              )}
-              {activePage === "plugins" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
-                  <PluginsSettings
-                    focusPluginSlug={focusResource?.kind === "plugin" ? focusResource.id : undefined}
-                    onConsumeFocusPlugin={onConsumeResource}
-                    onUpdatePlugin={onUpdatePlugin}
-                    onSharePlugin={onSharePlugin}
-                    onConnectPlatform={onRequestConnectorConnect}
-                    onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
+
+              {activePage === "account" && (
+                <>
+                  <SettingsSubTabs
+                    label={tr("账号与余额分页", "Account & Balance sections")}
+                    active={accountTab}
+                    tabs={[
+                      ["profile", tr("账号与设备", "Account & Devices")],
+                      ["benefits", tr("余额与权益", "Balance & Benefits")],
+                      ["usage", tr("用量统计", "Usage")],
+                    ] as const}
+                    onSelect={(tab) => onChangePage("account", tab === "profile" ? undefined : tab)}
                   />
-                </Suspense>
+                  {accountTab === "profile" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
+                      <AccountSettings
+                        initialCloudStatus={cloudStatus}
+                        onOpenBackup={() => onChangePage("data", "backup")}
+                        onOpenServices={() => onChangePage("account", "benefits")}
+                      />
+                    </Suspense>
+                  )}
+                  {accountTab === "benefits" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取余额与权益…", "Loading balance and benefits…")}</p>}>
+                      <ServiceSettings
+                        resourceRequest={location.target === "personal-files" ? location : undefined}
+                      />
+                    </Suspense>
+                  )}
+                  {accountTab === "usage" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取用量统计…", "Loading Usage Analytics…")}</p>}>
+                      <UsageAnalyticsPreferences />
+                    </Suspense>
+                  )}
+                </>
               )}
+
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
                   <ConnectionsSettings
+                    destination={location}
+                    primaryPartner={primaryPartner ? { id: primaryPartner.id, name: primaryPartner.name } : null}
+                    onOpenChannel={onOpenChannel}
                     onManagePlugin={onManagePlugin}
                     partnerConnections={partnerConnections}
-                    onOpenNotifications={() => onChangePage("notifications", "mobile-approval")}
+                    onOpenNotifications={() => onChangePage("desktop", "mobile-approval")}
                     onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
                     pendingConnectRequest={pendingConnectorConnectRequest}
                     onConsumePendingConnect={onConsumePendingConnectorConnect}
                   />
                 </Suspense>
               )}
-              {activePage === "browser" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取内置浏览器设置…", "Loading Built-in Browser Settings…")}</p>}>
-                  <BrowserSettings />
-                </Suspense>
-              )}
-              {activePage === "appearance" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外观与主题…", "Loading Appearance & Themes…")}</p>}>
-                  <AppearanceSettings />
-                </Suspense>
-              )}
-              {activePage === "shortcuts" && <ShortcutPreferences />}
-              {activePage === "context" && (
-                <ContextPreferences
-                  onOpenPermissions={() => onChangePage("permissions")}
-                  onOpenShortcuts={onOpenShortcuts}
-                  onOpenShortcutKeys={() => onChangePage("shortcuts")}
-                  onContentVisibilityChanged={onContentVisibilityChanged}
-                />
-              )}
-              {activePage === "notifications" && (
-                <NotificationsPreferences
-                  onOpenPermissions={() => onChangePage("permissions", "permission-notifications")}
-                  onOpenConnections={() => onChangePage("connections", "accounts")}
-                />
-              )}
-              {activePage === "permissions" && <SystemPermissionsPreferences />}
-              {activePage === "security" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全与审计…", "Loading Security Sandbox & Audit Logs…")}</p>}>
-                  <SecurityAuditSettings destination={location} />
-                </Suspense>
-              )}
-              {activePage === "dynamic-island" && (
-                <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载灵动岛设定…", "Loading Dynamic Island Settings…")}</p>}>
-                    <DynamicIslandSettings
-                      onOpenNotifications={() => onChangePage("notifications", "island-alerts")}
-                      onOpenPlugins={() => onChangePage("plugins")}
+
+              {activePage === "desktop" && (
+                <>
+                  <SettingsSubTabs
+                    label={tr("桌面与提醒分页", "Desktop & Alerts sections")}
+                    active={desktopTab}
+                    tabs={[
+                      ["shortcuts", tr("快捷键", "Hotkeys")],
+                      ["context", tr("闪派", "Quick Dispatch")],
+                      ["dynamic-island", tr("灵动岛", "Dynamic Island")],
+                      ["desktop-pet", tr("桌面宠物", "Desktop Pet")],
+                      ["notifications", tr("通知与提醒", "Notifications")],
+                    ] as const}
+                    onSelect={(tab) => onChangePage("desktop", tab)}
+                  />
+                  {desktopTab === "shortcuts" && <ShortcutPreferences />}
+                  {desktopTab === "context" && (
+                    <ContextPreferences
+                      onOpenPermissions={() => onChangePage("security", "permissions")}
+                      onOpenShortcuts={onOpenShortcuts}
+                      onOpenShortcutKeys={() => onChangePage("desktop", "shortcuts")}
+                      onContentVisibilityChanged={onContentVisibilityChanged}
                     />
-                  </Suspense>
-                </section>
+                  )}
+                  {desktopTab === "dynamic-island" && (
+                    <section className="settings-page">
+                      <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载灵动岛设定…", "Loading Dynamic Island Settings…")}</p>}>
+                        <DynamicIslandSettings
+                          onOpenNotifications={() => onChangePage("desktop", "island-alerts")}
+                          onOpenPlugins={() => onChangePage("extensions", "plugins")}
+                        />
+                      </Suspense>
+                    </section>
+                  )}
+                  {desktopTab === "desktop-pet" && (
+                    <section className="settings-page">
+                      <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载桌面宠物设定…", "Loading Desktop Pet Settings…")}</p>}>
+                        <DesktopPetSettings onOpenNotifications={() => onChangePage("desktop", "pet-alerts")} />
+                      </Suspense>
+                    </section>
+                  )}
+                  {desktopTab === "notifications" && (
+                    <NotificationsPreferences
+                      onOpenPermissions={() => onChangePage("security", "permission-notifications")}
+                      onOpenConnections={() => onChangePage("connections", "accounts")}
+                    />
+                  )}
+                </>
               )}
-              {activePage === "desktop-pet" && (
-                <section className="settings-page">
-                  <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载桌面宠物设定…", "Loading Desktop Pet Settings…")}</p>}>
-                    <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications", "pet-alerts")} />
-                  </Suspense>
-                </section>
+
+              {activePage === "extensions" && (
+                <>
+                  <SettingsSubTabs
+                    label={tr("扩展能力分页", "Extensions sections")}
+                    active={extensionsTab}
+                    tabs={[
+                      ["skills", tr("技能", "Skills")],
+                      ["plugins", tr("插件", "Plugins")],
+                      ["mcp", tr("MCP 服务", "MCP Servers")],
+                    ] as const}
+                    onSelect={(tab) => onChangePage("extensions", tab)}
+                  />
+                  {extensionsTab === "skills" && (
+                    <section className="settings-page">
+                      <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
+                        <AgentSkills
+                          focusSkillId={focusResource?.kind === "skill" ? focusResource.id : undefined}
+                          onConsumeFocusSkill={onConsumeResource}
+                          onDiscover={onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined}
+                        />
+                      </Suspense>
+                    </section>
+                  )}
+                  {extensionsTab === "plugins" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
+                      <PluginsSettings
+                        focusPluginSlug={focusResource?.kind === "plugin" ? focusResource.id : undefined}
+                        onConsumeFocusPlugin={onConsumeResource}
+                        onUpdatePlugin={onUpdatePlugin}
+                        onSharePlugin={onSharePlugin}
+                        onConnectPlatform={onRequestConnectorConnect}
+                        onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
+                      />
+                    </Suspense>
+                  )}
+                  {extensionsTab === "mcp" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 MCP 服务…", "Loading MCP Servers…")}</p>}>
+                      <McpServersSettings />
+                    </Suspense>
+                  )}
+                </>
               )}
-              {activePage === "usage" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取用量统计…", "Loading Usage Analytics…")}</p>}>
-                  <UsageAnalyticsPreferences />
+
+              {activePage === "security" && (
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载权限与安全…", "Loading Permissions & Security…")}</p>}>
+                  <SecurityAuditSettings
+                    destination={location}
+                    primaryPartner={primaryPartner}
+                    onPartnerUpdated={onPartnerUpdated}
+                  />
                 </Suspense>
               )}
-              {activePage === "backup" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与恢复…", "Loading Backup & Restore…")}</p>}>
-                  <BackupAndDeeplinkPreferences location={location} cloudInactive={cloudInactive}
-                    onOpenAccount={() => onChangePage("account")} onOpenServices={() => onChangePage("services")} />
-                </Suspense>
+
+              {activePage === "data" && (
+                <>
+                  <SettingsSubTabs
+                    label={tr("数据与浏览器分页", "Data & Browser sections")}
+                    active={dataTab}
+                    tabs={[
+                      ["backup", tr("备份与恢复", "Backup & Restore")],
+                      ["browser", tr("内置浏览器", "Built-in Browser")],
+                    ] as const}
+                    onSelect={(tab) => onChangePage("data", tab)}
+                  />
+                  {dataTab === "backup" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与恢复…", "Loading Backup & Restore…")}</p>}>
+                      <BackupAndDeeplinkPreferences
+                        location={location}
+                        cloudInactive={cloudInactive}
+                        onOpenAccount={() => onChangePage("account")}
+                        onOpenServices={() => onChangePage("account", "benefits")}
+                      />
+                    </Suspense>
+                  )}
+                  {dataTab === "browser" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取内置浏览器设置…", "Loading Built-in Browser Settings…")}</p>}>
+                      <BrowserSettings />
+                    </Suspense>
+                  )}
+                </>
               )}
             </div>
           </div>

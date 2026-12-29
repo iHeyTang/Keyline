@@ -360,16 +360,8 @@
   max-width: min(62vw, 32ch);
 }
 
-/* In card conversations a floating shortcut can intercept a tap on an input
-   or action before it gets focus. Give it its own row above the composer. */
-.m-chat-stream-stage:has(.a2ui-root, .agent-snippet-stack) .m-scroll-bottom-btn {
-  position: static;
-  flex: none;
-  align-self: center;
-  transform: none;
-  margin: 4px auto 8px;
-  box-shadow: none;
-}
+/* The "Latest" pill floats in the bottom-right gutter (mobile.css) and hides
+   automatically while an inline A2UI field or approval note has focus. */
 
 /* Each short status can share its label's line. Longer values read as a detail row. */
 .m-md .a2ui-root .a2ui-kv[data-layout="list"] .a2ui-kv-value[data-mobile-status="short"] {

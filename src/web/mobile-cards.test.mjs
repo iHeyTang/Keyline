@@ -11,8 +11,9 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `
       export { MobileCardInteraction, MobileCardWorkspace } from "./mobile/mobile-card-context.ts";
-      export { MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
+      export { MobileComposer, MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
+      export { MobileExecutionPlanRail } from "./mobile/MobileExecutionPlanRail.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobileMeTab } from "./mobile/MobileMeTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
@@ -25,14 +26,20 @@ const bundle = await build({
       export { MobileParallelCollabRow } from "./mobile/MobileParallelCollabRow.tsx";
       export { MobilePartnerChat, MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
       export { MobileExecutionTrace } from "./mobile/MobileExecutionTrace.tsx";
-      export { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
+      export { MobileAsyncCommandDock, MobileQueueTray, MobileUnifiedLiveBar, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
       export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
       export { MobileDocumentSheet, MobileInlineDocCard, MobileThreadReceiptRow, getMobileDocStatusMeta } from "./mobile/MobileThreadExtras.tsx";
       export { isMobilePreviewableArtifact } from "./mobile/MobileArtifactPreview.tsx";
       export { mobileCardSummary, normalizeMobileNewTaskProjectId, normalizeMobileRootTab, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
       export { collectFoldedRunApprovals, groupMatterDocsByThreadEntry } from "../shared/matter-thread-presentation.ts";
-      export { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
+      export {
+        buildMatterThreadReceipts,
+        buildWikiDiffCacheKey,
+        createWikiDiffLoader,
+        isMatchingPendingRollbackConflict,
+        partitionMatterWikiReceipts,
+      } from "../shared/matter-thread-receipts.ts";
       export { extractMatterQueueDockState } from "../shared/matter-queue-dock.ts";
       export { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
     `,
@@ -55,6 +62,8 @@ const bundle = await build({
 const {
   MobileApprovalCard,
   MobileApprovalDeck,
+  MobileComposer,
+  MobileExecutionPlanRail,
   MobileMarkdown,
   MobileTabBar,
   MobileCardInteraction,
@@ -70,6 +79,7 @@ const {
   MobileExecutionTrace,
   MobileAsyncCommandDock,
   MobileQueueTray,
+  MobileUnifiedLiveBar,
   MobileWakeupWatchDock,
   MobileMatterOverviewLedger,
   MobileDocumentSheet,
@@ -92,6 +102,10 @@ const {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   buildMatterThreadReceipts,
+  buildWikiDiffCacheKey,
+  createWikiDiffLoader,
+  isMatchingPendingRollbackConflict,
+  partitionMatterWikiReceipts,
   extractMatterQueueDockState,
   AI_ACCOUNT_LIMIT,
 } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
@@ -1267,28 +1281,31 @@ test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receip
       })),
   );
 
-  // Inline PLAN & DOC cards render with correct status semantics (plan shows 待批准, review doc does NOT)
+  // Inline PLAN & DOC cards render uniformly without retired approval status badges
   assert.match(html, /class="m-inline-doc-card is-plan"/);
   assert.match(html, /P2 实施计划/);
-  assert.match(html, /待批准/);
+  assert.doesNotMatch(html, /待批准/);
   assert.match(html, /排查报告/);
-  assert.equal(getMobileDocStatusMeta(planDoc)?.label, "待批准");
+  assert.equal(getMobileDocStatusMeta(planDoc), null);
   assert.equal(getMobileDocStatusMeta(reviewDoc), null);
+  assert.equal(getMobileDocStatusMeta({ ...planDoc, status: "archived" })?.label, "已归档");
 
-  // Interleaved wiki update & staged action receipts render inline
+  // Interleaved wiki update & staged action receipts render as compact borderless micro-strips
+  // (wiki revert action lives inside the Diff BottomSheet footer, not exposed in the scroll lane)
   assert.match(html, /class="m-thread-receipt" data-kind="wiki_update"/);
   assert.match(html, /wiki\/mobile\.md/);
   assert.match(html, /\+18/);
   assert.match(html, /-3/);
   assert.match(html, /查看变更/);
-  assert.match(html, /撤销改动/);
+  assert.doesNotMatch(html, /撤销改动/, "wiki revert button stays inside the Diff sheet footer");
   assert.match(html, /class="m-thread-receipt" data-kind="staged_action"/);
   assert.match(html, /创建移动端 P2 PR/);
   assert.match(html, /查看 PR ↗/);
 
-  // P2-4: Root user prompt and follow-up user bubble share identical <strong>你</strong> + <time> meta
-  const youMetaCount = html.match(/<div class="m-msg-meta"><strong>(?:你|You)<\/strong><time>/g)?.length ?? 0;
-  assert.equal(youMetaCount, 2);
+  // P0 redesign: Root user prompt and follow-up user bubble share compact bottom-right timestamp footers without redundant "你" headers
+  const userFootCount = html.match(/<div class="m-user-foot"><time>/g)?.length ?? 0;
+  assert.equal(userFootCount, 2);
+  assert.doesNotMatch(html, /<div class="m-msg-meta"><strong>(?:你|You)<\/strong>/);
 
   // Previewable artifact classification
   assert.equal(isMobilePreviewableArtifact({ name: "shot.png", mimeType: "image/png", size: 120_000 }), true);
@@ -2094,7 +2111,7 @@ test("unified workstation v2: MobileMatterThread renders review verdict actions,
   assert.match(html, /2 条意见/);
   assert.match(html, /缺少离线状态按钮禁用校验/);
   assert.doesNotMatch(html, /暗色模式下徽章对比度偏低/, "full findings list lives in review detail bottom sheet");
-  assert.match(html, /class="m-review-detail-trigger" aria-haspopup="dialog" aria-expanded="false"><span>查看 2 条复核详情</);
+  assert.match(html, /class="m-review-detail-trigger" aria-haspopup="dialog" aria-expanded="false"><span>查看 2 条核查详情</);
   assert.match(html, /按意见修订/);
   assert.match(html, /忽略，直接采用/);
 
@@ -2285,11 +2302,12 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
   }));
   assert.match(html, /role="radiogroup"/);
   assert.match(html, /role="radio"/);
-  assert.match(html, /自动选择（优先跨引擎）/);
-  assert.match(html, /将自动切换至异构引擎「Codex」在干净上下文复核/);
-  assert.match(html, /当前引擎 · 干净上下文/);
-  assert.match(html, /跨引擎/);
+  assert.match(html, /自动选择/);
+  assert.match(html, /将由「Codex」检查当前成果/);
+  assert.match(html, /当前引擎/);
+  assert.match(html, /其他引擎/);
   assert.match(html, /gpt-5\.4/);
+  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|跨引擎/);
   assert.doesNotMatch(html, /架构专家/, "single-partner cross-engine verify selects engines directly without peer specialist agents");
   assert.doesNotMatch(html, /m-verify-note/, "single-engine note stays hidden when multiple engines are available");
 
@@ -2302,8 +2320,9 @@ test("unified workstation v2 polish: MobileIndependentVerifyContent supports cro
     onSelectionChange: () => {},
     onFocusPointsChange: () => {},
   }));
-  assert.match(singleHtml, /在干净只读隔离上下文中独立检验当前交付/);
-  assert.doesNotMatch(singleHtml, /is-purple">跨引擎</);
+  assert.match(singleHtml, /对照原始要求检查当前交付/);
+  assert.doesNotMatch(singleHtml, /is-purple">其他引擎</);
+  assert.doesNotMatch(singleHtml, /独立复核|干净上下文|异构引擎|只读隔离|无偏见/);
   assert.match(singleHtml, /m-verify-note/);
   assert.match(singleHtml, /当前仅配置了 1 个可用引擎/);
 });
@@ -2749,4 +2768,582 @@ test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me
   }));
   assert.match(extManyHtml, /aria-label="搜索外部消息"/, "optional search renders when more than 5 external channels exist");
   assert.match(extManyHtml, /data-platform="dingtalk"/);
+});
+
+test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipts, execution plan rail, unified live bar, inline send mode pill, and folded approval details", () => {
+  // 1. MobileUnifiedLiveBar consolidates commands + watches + queue into ONE compact 38px bar with +N overflow count
+  const unifiedBarHtml = renderToStaticMarkup(h(MobileUnifiedLiveBar, {
+    commands: [{
+      jobId: "cmd-1",
+      label: "npm run build:web",
+      command: "npm run build:web",
+      startedAt: Date.now() - 42_000,
+      status: "running",
+    }],
+    watches: [{
+      watchId: "w-1",
+      kind: "http_poll",
+      label: "等待 CI 完成",
+      status: "active",
+      createdAt: Date.now() - 120_000,
+    }],
+    queuedItems: [{
+      taskId: "q-1",
+      displaySummary: "补充暗色验收图",
+      isSynthetic: false,
+      canRestoreToComposer: true,
+      attachments: [],
+      attachmentNames: [],
+    }],
+    partnerName: "幕僚长",
+    workstationOnline: true,
+  }));
+  assert.match(unifiedBarHtml, /class="m-live-dock m-unified-live-bar" data-primary-kind="commands"/);
+  assert.match(unifiedBarHtml, /class="m-dock-status-bar is-compact"/);
+  assert.match(unifiedBarHtml, /class="m-unified-extra-cnt"[^>]*>\+2</);
+  assert.equal(unifiedBarHtml.match(/class="m-dock-status-bar/g)?.length, 1, "must collapse 3 docks into 1 compact status bar");
+
+  // 2. MobileExecutionPlanRail renders rolling 3-row window for >4 steps with progress count and live command subtitle
+  const planRailHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: {
+      steps: [
+        { id: "s1", title: "分析现状布局", status: "completed" },
+        { id: "s2", title: "收敛信息层级与节奏", status: "completed" },
+        { id: "s3", title: "重构移动端组件与样式", status: "in_progress" },
+        { id: "s4", title: "运行构建与单测", status: "pending" },
+        { id: "s5", title: "390px 浅暗色实景验收", status: "pending" },
+      ],
+    },
+    activeCommands: [{
+      jobId: "cmd-2",
+      label: "构建检查",
+      command: "npm run build:web",
+      startedAt: Date.now() - 15_000,
+      status: "running",
+    }],
+    live: true,
+  }));
+  assert.match(planRailHtml, /class="m-exec-plan-rail" data-live="true"/);
+  assert.match(planRailHtml, /执行进度 · 2\/5/);
+  assert.match(planRailHtml, /还差 2 步/);
+  assert.match(planRailHtml, /全部 ▾/);
+  assert.equal(planRailHtml.match(/class="m-exec-plan-step"/g)?.length, 3, "plans with >4 steps show a 3-row rolling window");
+  assert.match(planRailHtml, /\$ npm run build:web/);
+  assert.doesNotMatch(planRailHtml, /390px 浅暗色实景验收/, "distant future step is folded behind All toggle");
+
+  // 3. MobileComposer embeds runningSendMode toggle inline only while running, without adding a separate bar row
+  const composerHtml = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "test-composer" },
+    placeholder: "补充要求…",
+    running: true,
+    runningSendMode: "insert",
+    runningSendModeLabel: "插入",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.match(composerHtml, /class="m-composer-mode-pill is-insert"/);
+  assert.match(composerHtml, />插入</);
+  const idleComposerHtml = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "test-composer-idle" },
+    placeholder: "补充要求…",
+    running: false,
+    runningSendMode: "insert",
+    runningSendModeLabel: "插入",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.doesNotMatch(idleComposerHtml, /m-composer-mode-pill/, "send mode pill stays hidden when task is idle");
+
+  // 4. MobileApprovalCard folds verbose command & AI script details inside closed-by-default <details> while surfacing interception inline
+  const approvalHtml = renderToStaticMarkup(h(MobileApprovalCard, {
+    store: { agentsById: new Map(), bridge: { devices: [] }, workstationOnline: true },
+    approval: {
+      id: "ap-fold-details",
+      title: "执行构建并更新开发预览",
+      actionKind: "destructive_command",
+      summary: "即将更新本地开发预览包",
+      status: "pending",
+      createdAt: 1000,
+      detail: {
+        command: "env -u CI npm run dev:mac",
+        cwd: "/Users/demo/Keyline",
+        interceptionReason: "将覆盖 ~/Applications/Keyline Dev.app",
+        aiCommandExplanation: {
+          status: "ready",
+          whatItDoes: "重新构建 macOS 开发版并替换预览包",
+          impact: "覆盖本地预览应用",
+        },
+      },
+      options: [
+        { id: "allow", label: "允许执行", tone: "primary", recommended: true },
+        { id: "deny", label: "取消", tone: "danger" },
+      ],
+    },
+  }));
+  assert.match(approvalHtml, /class="m-approval-interception-inline"/);
+  assert.match(approvalHtml, /将覆盖 ~\/Applications\/Keyline Dev\.app/);
+  assert.match(approvalHtml, /<details class="m-approval-details-fold"><summary class="m-approval-details-summary">/);
+  assert.doesNotMatch(approvalHtml, /<details class="m-approval-details-fold" open/, "technical command/script details must default closed");
+  assert.match(approvalHtml, /AI 解读/);
+
+  // 5. MobileMatterThread binds explicit wiki writes to turn tails via partitionMatterWikiReceipts & uses single-line header + avatar engine corner
+  const lead = { id: "ag-lead", name: "幕僚长", slug: "chief", runtimeProviderId: "rt:claude" };
+  const matter = {
+    task: {
+      id: "m-p0-p1",
+      title: "梳理移动端对话流",
+      text: "帮我更新移动端交互规范",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      runtimeProviderId: "rt:claude",
+      createdAt: 1_000,
+      updatedAt: 4_000,
+      result: { text: "已更新项目文档与设计规范。" },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    bossSummary: "已更新项目文档",
+  };
+  const runsByTask = {
+    "m-p0-p1": {
+      runId: "run-root-1",
+      taskId: "m-p0-p1",
+      status: "completed",
+      runtimeProviderId: "rt:claude",
+      createdAt: 1_100,
+      updatedAt: 3_500,
+      durationMs: 2_400,
+      tools: [{ id: "t1", name: "project_wiki_write", label: "写入资料库", status: "completed", startedAt: 1_500, finishedAt: 2_000 }],
+      cliLogCount: 0,
+    },
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline: [], runsByTask });
+  const providers = [{ id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", available: true }];
+  const presentationCtx = {
+    rootTaskId: matter.task.id,
+    matterTitle: matter.task.title,
+    timeline: [],
+    agentsById: new Map([[lead.id, lead]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const wikiPart = partitionMatterWikiReceipts({
+    projectId: "proj-1",
+    revisions: [{
+      seq: 42,
+      projectId: "proj-1",
+      matterId: matter.task.id,
+      runId: "run-root-1",
+      actorType: "agent",
+      reason: "同步移动端改版规范",
+      changes: [{ relativePath: "wiki/mobile-redesign.md", action: "modified", linesAdded: 12, linesRemoved: 2 }],
+      createdAt: 2_100,
+    }],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: "run-root-1",
+    runsByTask,
+    presentationCtx,
+  });
+  assert.equal(wikiPart.inlineByEntryId.size, 1, "explicit tool wiki write should bind inline to its owning turn");
+  assert.equal(wikiPart.streamReceipts.length, 0, "bound wiki write should not duplicate in stream receipts");
+
+  const threadHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: matter.task.id,
+    matter,
+    xray: {
+      matter,
+      timeline: [],
+      runsByTask,
+      decisions: [],
+      artifacts: [],
+      inputArtifacts: [],
+      documents: [],
+      subtasks: [],
+    },
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    receipts: wikiPart.streamReceipts,
+    inlineWikiReceiptsByEntryId: wikiPart.inlineByEntryId,
+    wikiLatestSeqByPath: wikiPart.latestSeqByPath,
+    wikiMatterSeqsByPath: wikiPart.matterSeqsByPath,
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: {
+      agents: [lead],
+      agentsById: new Map([[lead.id, lead]]),
+      providers,
+      workstationOnline: true,
+    },
+    onFetchWikiDiff: async () => ({ unified: "+new" }),
+  }));
+  assert.match(threadHtml, /class="m-msg-meta is-turn-head"/, "assistant turn uses single-line unified header");
+  assert.match(threadHtml, /class="m-avatar-engine-corner"/, "assistant avatar shows compact engine brand corner badge");
+  assert.match(threadHtml, /class="m-inline-wiki-receipts"/, "explicit wiki write mounts directly at the owning turn tail");
+  assert.match(threadHtml, /data-variant="inline"/);
+  assert.match(threadHtml, /wiki\/mobile-redesign\.md/);
+});
+
+test("mobile thread redesign review regressions: diff loader cache, collab hoisted wiki receipts, partner chat active header, compact mode labels, cross-engine empty states, and single-round waiting plan rail", async () => {
+  // 1. Wiki diff loader completes delayed RPC without getting stuck and invalidates cache when seqs grow on same path
+  const states = new Map();
+  let fetchCalls = 0;
+  const loader = createWikiDiffLoader({
+    fetchRange: async ({ toRevision }) => {
+      fetchCalls += 1;
+      await new Promise((r) => setTimeout(r, 5));
+      return { unified: `@@ -1 +1 @@\n+rev-${toRevision}` };
+    },
+    onStateChange: (key, state) => {
+      states.set(key, state);
+    },
+  });
+  const fileV1 = { path: "wiki/mobile.md", firstSeq: 10, lastSeq: 10, seqs: [10], added: 3, removed: 0 };
+  const fileV2 = { path: "wiki/mobile.md", firstSeq: 10, lastSeq: 12, seqs: [10, 12], added: 6, removed: 1 };
+  const keyV1 = buildWikiDiffCacheKey("proj-1", fileV1.path, [{ fromRevision: 9, toRevision: 10 }]);
+  const keyV2 = buildWikiDiffCacheKey("proj-1", fileV2.path, [{ fromRevision: 9, toRevision: 10 }, { fromRevision: 11, toRevision: 12 }]);
+  assert.notEqual(keyV1, keyV2, "cache key must change when new revisions merge onto the same path");
+  loader.ensureLoaded({ projectId: "proj-1", file: fileV1 });
+  assert.equal(states.get(keyV1)?.loading, true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(states.get(keyV1)?.loading, false);
+  assert.match(states.get(keyV1)?.segments?.[0]?.unified ?? "", /\+rev-10/);
+  loader.ensureLoaded({ projectId: "proj-1", file: fileV2 });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(states.get(keyV2)?.loading, false);
+  assert.match((states.get(keyV2)?.segments ?? []).map((s) => s.unified).join("\n"), /\+rev-12/);
+  assert.ok(fetchCalls >= 3);
+  loader.dispose();
+
+  // Scoped rollback conflict identity guard rejects stale conflicts after seqs grow
+  const conflictV1 = {
+    projectId: "proj-1",
+    matterId: "m-1",
+    receiptId: "rcpt-1",
+    seqs: [10],
+    conflicts: [{ relativePath: "wiki/mobile.md", matterLastSeq: 10, currentSeq: 11 }],
+  };
+  assert.equal(
+    isMatchingPendingRollbackConflict(conflictV1, { projectId: "proj-1", matterId: "m-1", receiptId: "rcpt-1", seqs: [10] }),
+    true,
+  );
+  assert.equal(
+    isMatchingPendingRollbackConflict(conflictV1, { projectId: "proj-1", matterId: "m-1", receiptId: "rcpt-1", seqs: [10, 12] }),
+    false,
+  );
+
+  // 2. Folded parallel collaboration subtasks hoist their explicit wiki receipts onto MobileParallelCollabRow
+  const lead = { id: "ag-lead", name: "幕僚长", slug: "chief", runtimeProviderId: "rt:claude" };
+  const dev = { id: "ag-dev", name: "研发专家", slug: "dev", runtimeProviderId: "rt:codex" };
+  const qa = { id: "ag-qa", name: "测试专家", slug: "qa", runtimeProviderId: "rt:claude" };
+  const providers = [
+    { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", available: true },
+    { id: "rt:codex", name: "Codex", preset: "codex", kind: "cli_process", available: true },
+  ];
+  const collabMatter = {
+    task: {
+      id: "m-collab-wiki",
+      title: "并行协作写入资料库回归",
+      text: "并行调研并更新资料库",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      projectId: "proj-1",
+      createdAt: 1_000,
+      updatedAt: 8_000,
+      result: { text: "已安排两位伙伴并行推进。" },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [dev.id, qa.id],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+  };
+  const collabTimeline = [
+    {
+      id: "sub:s1",
+      kind: "subtask_event",
+      subKind: "subtask_completed",
+      taskId: "sub-dev-1",
+      fromAgentId: dev.id,
+      title: "更新架构文档",
+      body: "已完成架构文档更新。",
+      at: 3_000,
+      metadata: { status: "completed", displayAt: 3_000 },
+    },
+    {
+      id: "sub:s2",
+      kind: "subtask_event",
+      subKind: "subtask_completed",
+      taskId: "sub-qa-1",
+      fromAgentId: qa.id,
+      title: "核对回归用例",
+      body: "已补齐回归用例。",
+      at: 4_000,
+      metadata: { status: "completed", displayAt: 4_000 },
+    },
+  ];
+  const collabRuns = {
+    "sub-dev-1": { runId: "run-sub-dev-1", taskId: "sub-dev-1", status: "completed", createdAt: 2_000, updatedAt: 3_000, tools: [], cliLogCount: 0 },
+    "sub-qa-1": { runId: "run-sub-qa-1", taskId: "sub-qa-1", status: "completed", createdAt: 2_200, updatedAt: 4_000, tools: [], cliLogCount: 0 },
+  };
+  const collabModel = buildMatterThreadModel({ matter: collabMatter, timeline: collabTimeline, runsByTask: collabRuns });
+  const collabCtx = {
+    rootTaskId: collabMatter.task.id,
+    matterTitle: collabMatter.task.title,
+    timeline: collabTimeline,
+    agentsById: new Map([[lead.id, lead], [dev.id, dev], [qa.id, qa]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const collabWiki = partitionMatterWikiReceipts({
+    projectId: "proj-1",
+    revisions: [{
+      seq: 88,
+      projectId: "proj-1",
+      matterId: collabMatter.task.id,
+      runId: "run-sub-dev-1",
+      actorType: "agent",
+      reason: "并行子任务补充架构记录",
+      changes: [{ relativePath: "wiki/collab-hoist.md", action: "modified", linesAdded: 19, linesRemoved: 2 }],
+      createdAt: 2_800,
+    }],
+    executedActions: [],
+    entries: collabModel.entries,
+    rootTaskId: collabMatter.task.id,
+    runsByTask: collabRuns,
+    presentationCtx: collabCtx,
+  });
+  assert.equal(collabWiki.streamReceipts.length, 0, "subtask explicit write binds inline rather than stream");
+  assert.equal(collabWiki.inlineByEntryId.size, 1);
+
+  const collabHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: collabMatter.task.id,
+    matter: collabMatter,
+    xray: { matter: collabMatter, timeline: collabTimeline, runsByTask: collabRuns, decisions: [], artifacts: [], inputArtifacts: [], documents: [], subtasks: [] },
+    threadModel: collabModel,
+    presentationCtx: collabCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    receipts: collabWiki.streamReceipts,
+    inlineWikiReceiptsByEntryId: collabWiki.inlineByEntryId,
+    wikiLatestSeqByPath: collabWiki.latestSeqByPath,
+    wikiMatterSeqsByPath: collabWiki.matterSeqsByPath,
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: {
+      agents: [lead, dev, qa],
+      agentsById: collabCtx.agentsById,
+      providers,
+      workstationOnline: true,
+    },
+    onFetchWikiDiff: async () => ({ unified: "+hoisted" }),
+  }));
+  assert.match(collabHtml, /m-collab-work-row/);
+  assert.match(collabHtml, /class="m-inline-wiki-receipts"/, "folded parallel collab subtask wiki writes must hoist onto the collab card");
+  assert.match(collabHtml, /wiki\/collab-hoist\.md/);
+
+  // 3. MobilePartnerChatStream activeRuns keeps <time> concise instead of cramming long tool labels into <time>
+  const chatHtml = renderToStaticMarkup(h(MobilePartnerChatStream, {
+    target: { channelId: "ch-p1", title: "超级长名称的专属伙伴" },
+    agent: lead,
+    messages: [],
+    runs: [],
+    activeRuns: [{
+      id: "run-live-chat",
+      channelId: "ch-p1",
+      agentId: lead.id,
+      phase: "tool",
+      startedAt: Date.now() - 5_000,
+      tools: [{ id: "t-long", name: "run_command", label: "VERY_LONG_TOOL_COMMAND_NAME_FOR_NARROW_SCREEN", status: "running", startedAt: Date.now() - 4_000 }],
+    }],
+    pendingApprovals: [],
+    artifactsById: new Map(),
+    documentsById: new Map(),
+    store: {
+      agents: [lead],
+      agentsById: new Map([[lead.id, lead]]),
+      providers,
+      workstationOnline: true,
+      bridge: { devices: [] },
+    },
+    onOpenLink: () => {},
+  }));
+  assert.doesNotMatch(chatHtml, /<time>[^<]*VERY_LONG_TOOL_COMMAND_NAME_FOR_NARROW_SCREEN/, "active partner chat <time> must not hold verbose tool names");
+
+  // 4. MobileComposer defaults to compact 2-char Chinese labels ("排队" / "插入") when runningSendModeLabel is omitted
+  const defaultQueueComposer = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "compact-q" },
+    placeholder: "排队等待本轮完成…",
+    running: true,
+    runningSendMode: "queue",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.match(defaultQueueComposer, /class="m-composer-mode-pill"[^>]*><span>排队<\/span>/);
+  const defaultInsertComposer = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "compact-i" },
+    placeholder: "立即插入当前轮次…",
+    running: true,
+    runningSendMode: "insert",
+    onToggleRunningSendMode: () => {},
+    onSend: async () => true,
+  }));
+  assert.match(defaultInsertComposer, /class="m-composer-mode-pill is-insert"[^>]*><span>插入<\/span>/);
+
+  // 5. Cross-engine step empty active/failed states render feedback + single-round waiting keeps MobileExecutionPlanRail
+  const waitingMatter = {
+    task: {
+      id: "m-single-wait",
+      title: "单轮等待与跨引擎空态回归",
+      text: "跑构建并委派核查",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      runtimeProviderId: "rt:claude",
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      result: { text: "已启动后台构建，完成后自动续跑。" },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "running",
+    disposition: "in_progress",
+    pendingDecisionCount: 0,
+    executionPlan: {
+      updatedAt: 4_000,
+      updatedByTaskId: "m-single-wait",
+      steps: [
+        { id: "p1", title: "编译 Web 包", status: "in_progress" },
+        { id: "p2", title: "运行回归测试", status: "pending" },
+      ],
+    },
+    activeAsyncCommands: [{
+      jobId: "cmd-root-wait",
+      taskId: "m-single-wait",
+      label: "构建 Web",
+      command: "npm run build:web",
+      startedAt: Date.now() - 10_000,
+      status: "running",
+      wakeOnComplete: true,
+    }],
+  };
+  const waitingModel = buildMatterThreadModel({ matter: waitingMatter, timeline: [], runsByTask: {} });
+  const waitingCtx = {
+    rootTaskId: waitingMatter.task.id,
+    matterTitle: waitingMatter.task.title,
+    timeline: [],
+    agentsById: new Map([[lead.id, lead]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const waitingHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: waitingMatter.task.id,
+    matter: waitingMatter,
+    xray: {
+      matter: waitingMatter,
+      timeline: [],
+      runsByTask: {},
+      decisions: [],
+      artifacts: [],
+      inputArtifacts: [],
+      documents: [],
+      subtasks: [],
+      activeAsyncCommands: waitingMatter.activeAsyncCommands,
+    },
+    threadModel: waitingModel,
+    presentationCtx: waitingCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "in_progress",
+    queued: false,
+    isRunning: true,
+    summary: "",
+    store: { agents: [lead], agentsById: waitingCtx.agentsById, providers, workstationOnline: true },
+  }));
+  assert.match(waitingHtml, /class="m-exec-plan-rail" data-live="true"/, "single-round root_report waiting on async command must retain MobileExecutionPlanRail");
+  assert.match(waitingHtml, /编译 Web 包/);
+
+  const crossEmptyMatter = {
+    task: {
+      id: "m-cross-empty",
+      title: "跨引擎委派空态",
+      text: "委派执行",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      finishedAt: 2_000,
+      result: { text: "已转交另一引擎处理。" },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "running",
+    disposition: "in_progress",
+    pendingDecisionCount: 0,
+  };
+  const crossTimeline = [
+    {
+      id: "followup:ce-active",
+      kind: "followup",
+      subKind: "followup_running",
+      taskId: "ce-active",
+      fromAgentId: lead.id,
+      title: "",
+      body: "",
+      at: 3_000,
+      metadata: { status: "running", relayToProviderId: "rt:codex", returnToProviderId: "rt:claude", autoReturn: false },
+    },
+    {
+      id: "followup:ce-failed",
+      kind: "followup",
+      subKind: "followup_failed",
+      taskId: "ce-failed",
+      fromAgentId: lead.id,
+      title: "",
+      body: "",
+      at: 4_000,
+      metadata: { status: "failed", error: "连接超时", relayToProviderId: "rt:codex", returnToProviderId: "rt:claude", autoReturn: false },
+    },
+  ];
+  const crossModel = buildMatterThreadModel({ matter: crossEmptyMatter, timeline: crossTimeline, runsByTask: {} });
+  const crossCtx = {
+    rootTaskId: crossEmptyMatter.task.id,
+    matterTitle: crossEmptyMatter.task.title,
+    timeline: crossTimeline,
+    agentsById: new Map([[lead.id, lead]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const crossHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: crossEmptyMatter.task.id,
+    matter: crossEmptyMatter,
+    xray: { matter: crossEmptyMatter, timeline: crossTimeline, runsByTask: {}, decisions: [], artifacts: [], inputArtifacts: [], documents: [], subtasks: [] },
+    threadModel: crossModel,
+    presentationCtx: crossCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: { agents: [lead], agentsById: crossCtx.agentsById, providers, workstationOnline: true },
+    onRetryTask: async () => {},
+  }));
+  assert.match(crossHtml, /class="m-cross-engine-live"/, "empty active cross-engine step must show spinner feedback");
+  assert.match(crossHtml, /正在执行中…/);
+  assert.match(crossHtml, /class="m-recovery-card"/, "empty failed cross-engine step must render recovery feedback");
+  assert.match(crossHtml, /连接超时/);
 });

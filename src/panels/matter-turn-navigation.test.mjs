@@ -98,3 +98,32 @@ test("navigation reply preview tracks the latest autonomous continuation deliver
   assert.equal(turns.length, 1);
   assert.equal(turns[0].reply, "最终修复完成并验证通过");
 });
+
+test("navigation reply preview tracks cross-engine review handoff deliverables", () => {
+  const { turns } = prepare([
+    {
+      id: "mail-relay",
+      kind: "mail",
+      subKind: "review_request",
+      fromAgentId: "agent:lead",
+      toAgentId: "agent:lead",
+      at: 3,
+      title: "独立复核",
+      body: "请复审改动",
+      metadata: { matterRelay: true, relayIntent: "review", wokenTaskId: "rev-1" },
+    },
+    {
+      id: "review-turn:rev-1",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "rev-1",
+      fromAgentId: "agent:lead",
+      at: 4,
+      title: "独立复核",
+      body: "四轮复审全部通过，可以合并。",
+      metadata: { taskKind: "review", status: "completed" },
+    },
+  ], { result: { text: "已完成整改，交由 Codex 复审。" } });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].reply, "四轮复审全部通过，可以合并。");
+});

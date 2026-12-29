@@ -1,7 +1,10 @@
-import { lstatSync, opendirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { lstatSync, opendirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import type { FolderWatcher } from "./protocol.ts";
+import { SharedTriggerRuntime } from "./triggers/runtime.ts";
+
+const FOLDER_WATCHER_FILE_PREFIX = "folder-watcher";
 
 export interface DetectedWatcherFile {
   watcher: FolderWatcher;
@@ -186,7 +189,7 @@ export function previewWatcherFiles(rule: WatchSource, limit = 6, previous?: Wat
 interface Binding {
   key: string;
   dir: string;
-  handle?: FSWatcher;
+  attached: boolean;
   pending: Map<string, NodeJS.Timeout>;
   // The SQLite deduplication ring contains only the last 300 signatures.
   // Keep a full baseline for the active scan window, rebuilt on every rebind.
@@ -196,6 +199,7 @@ interface Binding {
 }
 
 interface WatcherCallbacks {
+  triggerRuntime?: SharedTriggerRuntime;
   listEnabled: () => FolderWatcher[];
   isProcessed: (watcherId: string, signature: string) => boolean;
   markProcessed: (watcherId: string, signature: string, fileName: string, countIncrement: boolean) => void;
@@ -205,22 +209,29 @@ interface WatcherCallbacks {
 
 export class FolderWatcherService {
   private readonly callbacks: WatcherCallbacks;
+  private readonly triggerRuntime: SharedTriggerRuntime;
+  private readonly ownsTriggerRuntime: boolean;
   private readonly bindings = new Map<string, Binding>();
-  private pollTimer: NodeJS.Timeout | null = null;
+  private unsubscribePeriodicTick?: () => void;
   private closed = false;
 
   constructor(callbacks: WatcherCallbacks) {
     this.callbacks = callbacks;
+    this.ownsTriggerRuntime = !callbacks.triggerRuntime;
+    this.triggerRuntime = callbacks.triggerRuntime ?? new SharedTriggerRuntime();
   }
 
   start() {
     if (this.closed) return;
     this.sync();
-    if (!this.pollTimer) {
-      this.pollTimer = setInterval(() => {
-        if (!this.closed) this.reconcile(true);
-      }, POLL_INTERVAL_MS);
-      this.pollTimer.unref?.();
+    if (!this.unsubscribePeriodicTick) {
+      this.unsubscribePeriodicTick = this.triggerRuntime.registerPeriodicJob({
+        id: "folder_watchers",
+        intervalMs: POLL_INTERVAL_MS,
+        onTick: () => {
+          if (!this.closed) this.reconcile(true);
+        },
+      });
     }
   }
 
@@ -231,7 +242,7 @@ export class FolderWatcherService {
   private reconcile(scan: boolean) {
     const enabled = this.callbacks.listEnabled();
     const active = new Set(enabled.map(w => w.id));
-    for (const id of this.bindings.keys()) {
+    for (const id of [...this.bindings.keys()]) {
       if (!active.has(id)) this.detach(id);
     }
     for (const rule of enabled) {
@@ -246,7 +257,8 @@ export class FolderWatcherService {
     this.bindings.delete(id);
     for (const timer of binding.pending.values()) clearTimeout(timer);
     binding.pending.clear();
-    try { binding.handle?.close(); } catch { /* already closed */ }
+    binding.attached = false;
+    this.triggerRuntime.unsubscribeFile(FOLDER_WATCHER_FILE_PREFIX, id);
   }
 
   private bind(rule: FolderWatcher) {
@@ -264,7 +276,7 @@ export class FolderWatcherService {
     let binding = this.bindings.get(rule.id);
     if (binding?.key !== key) {
       this.detach(rule.id);
-      const fresh: Binding = { key, dir, pending: new Map(), seen: new Map(), startedAt: Date.now(), partial: false };
+      const fresh: Binding = { key, dir, attached: false, pending: new Map(), seen: new Map(), startedAt: Date.now(), partial: false };
       // Rebinding (including resume and filter widening) always starts from
       // what exists now. Reading the baseline never increments trigger counts.
       try {
@@ -274,15 +286,17 @@ export class FolderWatcherService {
       this.bindings.set(rule.id, fresh);
       binding = fresh;
     }
-    if (!binding.handle) this.attach(rule, binding);
+    if (!binding.attached) this.attach(rule, binding);
     return binding;
   }
 
   private attach(rule: FolderWatcher, binding: Binding) {
     const id = rule.id;
-    const attachWatch = (recursive: boolean) => watch(
-      binding.dir, { persistent: false, recursive },
-      (_eventType, name) => {
+    binding.attached = this.triggerRuntime.subscribeFile(FOLDER_WATCHER_FILE_PREFIX, {
+      id,
+      targetPath: binding.dir,
+      recursive: Boolean(rule.recursive),
+      onRawEvent: (_eventType, name) => {
         if (this.closed || this.bindings.get(id) !== binding) return;
         const rel = name?.replace(/\\/g, "/") || "";
         if (rel && !matchesWatcherFile(rule, rel)) return;
@@ -302,20 +316,12 @@ export class FolderWatcherService {
         timer.unref?.();
         binding.pending.set(rel, timer);
       },
-    );
-    try {
-      let handle: FSWatcher;
-      try { handle = attachWatch(Boolean(rule.recursive)); }
-      catch {
-        if (!rule.recursive) return;
-        handle = attachWatch(false);
-      }
-      binding.handle = handle;
-      handle.on("error", () => {
-        if (binding.handle === handle) binding.handle = undefined;
-        try { handle.close(); } catch { /* already closed */ }
-      });
-    } catch { /* polling continues when native notifications are unavailable */ }
+      onError: () => {
+        if (this.bindings.get(id) === binding) {
+          binding.attached = false;
+        }
+      },
+    });
   }
 
   scanWatcherNow(watcherId: string): number {
@@ -362,8 +368,12 @@ export class FolderWatcherService {
 
   close() {
     this.closed = true;
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = null;
-    for (const id of this.bindings.keys()) this.detach(id);
+    this.unsubscribePeriodicTick?.();
+    this.unsubscribePeriodicTick = undefined;
+    for (const id of [...this.bindings.keys()]) this.detach(id);
+    this.triggerRuntime.unsubscribeFilePrefix(FOLDER_WATCHER_FILE_PREFIX);
+    if (this.ownsTriggerRuntime) {
+      this.triggerRuntime.stop();
+    }
   }
 }

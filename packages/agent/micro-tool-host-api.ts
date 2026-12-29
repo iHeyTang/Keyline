@@ -283,7 +283,7 @@ const coreHostMethods: readonly MicroToolHostMethodSpec[] = [
     permission: "keyline:projects:write",
     kind: "write",
     auditCategory: "review",
-    description: "更新版本化文档状态（draft/proposed/approved/changes_requested/archived）",
+    description: "更新版本化文档状态（draft/archived）",
   },
 
   // Workspace & Memory (read)

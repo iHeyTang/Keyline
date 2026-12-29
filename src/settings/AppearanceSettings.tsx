@@ -26,7 +26,7 @@ import {
   type ThemeDefinition,
   type ThemePalette,
 } from "../shared/theme-system";
-import { SettingsGroup, SettingsHeading, SettingsInput, SettingsSelect } from "./controls";
+import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect } from "./controls";
 import "./appearance-settings.css";
 
 function resolvePreviewPrimary(palette: ThemePalette, mode: ResolvedAppearance): { bg: string; fg: string } {
@@ -436,7 +436,11 @@ function downloadJsonFile(filename: string, content: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function AppearanceSettings() {
+export function AppearanceSettings({
+  destination,
+}: {
+  destination?: { target?: string };
+} = {}) {
   const { tr, locale } = useI18n();
   const {
     settings,
@@ -448,6 +452,16 @@ export function AppearanceSettings() {
     saveSettings,
     previewSettings,
   } = useThemeSettings();
+
+  const [customThemesOpen, setCustomThemesOpen] = useState(
+    () => settings.customThemes.length > 0 || destination?.target === "custom-theme",
+  );
+
+  useEffect(() => {
+    if (settings.customThemes.length > 0 || destination?.target === "custom-theme") {
+      setCustomThemesOpen(true);
+    }
+  }, [settings.customThemes.length, destination]);
 
   const formatCustomThemeTag = useCallback((tag?: string) => {
     if (!tag || tag === "自定义" || tag === "Custom") return tr("自定义", "Custom");
@@ -824,10 +838,68 @@ export function AppearanceSettings() {
       </SettingsGroup>
 
       {/* 3. Custom Themes Library */}
+      {settings.customThemes.length === 0 ? (
+        <SettingsGroup data-settings-target="custom-theme">
+          <button
+            type="button"
+            className="sync-disclosure-trigger"
+            aria-expanded={customThemesOpen}
+            onClick={() => setCustomThemesOpen((open) => !open)}
+          >
+            <span className="sync-disclosure-copy">
+              <span className="settings-row-label">{tr("自定义主题（高级）", "Custom Themes (Advanced)")}</span>
+              <span className="settings-row-description">
+                {tr("新建专属配色，或导入导出 JSON 主题包。", "Create your own color palette, or import and export JSON theme packages.")}
+              </span>
+            </span>
+            <svg
+              className={`sync-chevron${customThemesOpen ? " is-open" : ""}`}
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 3.8 4.2 4.2L6 12.2" />
+            </svg>
+          </button>
+          {customThemesOpen && (
+            <SettingsRow
+              label={tr("创建或导入主题包", "Create or import theme")}
+              description={tr(
+                "暂未创建自定义主题。可在此新建、导入 JSON 主题包，或在上方任意内置主题点击「微调配色」。",
+                "No custom themes yet. Create one here, import a JSON theme package, or click Customize on any built-in preset above.",
+              )}
+            >
+              <div className="settings-inline-controls">
+                <button
+                  type="button"
+                  className="kl-btn-secondary"
+                  onClick={() => {
+                    setError("");
+                    setImportOpen(true);
+                  }}
+                >
+                  {tr("导入 JSON", "Import JSON")}
+                </button>
+                <button
+                  type="button"
+                  className="kl-btn-primary"
+                  onClick={() => openNewThemeModal()}
+                >
+                  {tr("新建主题", "New Theme")}
+                </button>
+              </div>
+            </SettingsRow>
+          )}
+        </SettingsGroup>
+      ) : (
       <SettingsGroup data-settings-target="custom-theme"
-        title={settings.customThemes.length > 0
-          ? tr("自定义主题（{count}）", "Custom Themes ({count})", { count: settings.customThemes.length })
-          : tr("自定义主题", "Custom Themes")}
+        title={tr("自定义主题（{count}）", "Custom Themes ({count})", { count: settings.customThemes.length })}
         actions={
           <div className="settings-inline-controls">
             <button
@@ -850,15 +922,7 @@ export function AppearanceSettings() {
           </div>
         }
       >
-        {settings.customThemes.length === 0 ? (
-          <div className="kl-theme-empty-quiet">
-            {tr(
-              "暂未创建自定义主题。点击右上角「新建主题」或在任意预设卡片上点「微调配色」即可调配专属主题，也支持直接导入 JSON 主题包。",
-              "No custom themes yet. Click “New Theme” above or “Customize” on any preset card to create your own, or import a JSON theme package directly.",
-            )}
-          </div>
-        ) : (
-          <div className="kl-theme-grid" role="list" aria-label={tr("自定义主题", "Custom Themes")}>
+        <div className="kl-theme-grid" role="list" aria-label={tr("自定义主题", "Custom Themes")}>
             {settings.customThemes.map((theme) => {
               const isActive = settings.activeThemeId === theme.id;
               const previewPalette = resolvedAppearance === "dark" ? theme.dark : theme.light;
@@ -933,8 +997,8 @@ export function AppearanceSettings() {
               );
             })}
           </div>
-        )}
       </SettingsGroup>
+      )}
 
       {/* Clean Flat Theme Editor Modal (real app live-previews behind light backdrop) */}
       <Modal

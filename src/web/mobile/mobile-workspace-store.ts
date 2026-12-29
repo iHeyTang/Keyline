@@ -750,9 +750,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const checkWakeupWatchNow = useCallback(async (watchId: string): Promise<WakeupWatchCheckNowResponse | null> => {
+  const checkWakeupWatchNow = useCallback(async (watchId: string, triggerId?: string): Promise<WakeupWatchCheckNowResponse | null> => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", {
       watchId,
+      ...(triggerId ? { triggerId } : {}),
     });
     void refreshWorkspace({ silent: true });
     return res;
@@ -764,9 +765,15 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const cancelWakeupWatch = useCallback(async (watchId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", { watchId });
-    showToast(tr("已取消异步监听", "Async watch cancelled"), "info");
+  const cancelWakeupWatch = useCallback(async (watchId: string, triggerId?: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", {
+      watchId,
+      ...(triggerId ? { triggerId } : {}),
+    });
+    showToast(
+      triggerId ? tr("已停用该触发通道", "Trigger channel disabled") : tr("已取消异步监听", "Async watch cancelled"),
+      "info",
+    );
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
@@ -811,14 +818,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       status,
       ...(note?.trim() ? { note: note.trim() } : {}),
     });
-    showToast(
-      status === "approved"
-        ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
-        : status === "changes_requested"
-          ? tr("已退回修改并附带你的意见", "Changes requested with your feedback")
-          : tr("文档状态已更新", "Document status updated"),
-      "ok",
-    );
+    showToast(tr("文档状态已更新", "Document status updated"), "ok");
     void refreshWorkspace({ silent: true });
     return updated;
   }, [refreshWorkspace, showToast, tr]);
@@ -865,6 +865,31 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return res;
   }, [showToast, tr]);
 
+  const rollbackMatterWikiRevisions = useCallback(async (params: {
+    projectId: string;
+    matterId: string;
+    seqs: number[];
+    expectedCurrentSeqs?: Record<string, number>;
+    force?: boolean;
+  }) => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      ok: boolean;
+      conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+      rolledBackPaths: string[];
+      skippedAssetPaths: string[];
+    }>("project_wiki_rollback_revisions", {
+      projectId: params.projectId,
+      matterId: params.matterId,
+      seqs: params.seqs,
+      ...(params.expectedCurrentSeqs ? { expectedCurrentSeqs: params.expectedCurrentSeqs } : {}),
+      force: Boolean(params.force),
+    });
+    if (res?.ok) {
+      showToast(tr("已撤销本次资料库改动", "Library changes reverted"), "ok");
+    }
+    return res;
+  }, [showToast, tr]);
+
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
       taskId, disposition, source: "mobile",
@@ -895,7 +920,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       readOnly: params.readOnly !== false,
       threadPage: {},
     });
-    showToast(tr("已发起独立复核（干净只读上下文）", "Independent verification dispatched"), "ok");
+    showToast(tr("已发起成果检查", "Review started"), "ok");
     void refreshWorkspace({ silent: true });
     return res ?? {};
   }, [refreshWorkspace, showToast, tr]);
@@ -1218,6 +1243,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     fetchMatterReceipts,
     fetchWikiDiff,
     rollbackMatterWiki,
+    rollbackMatterWikiRevisions,
     setMatterDisposition,
     requestIndependentVerify,
     handleReviewAction,

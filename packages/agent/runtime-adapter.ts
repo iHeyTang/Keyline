@@ -61,6 +61,7 @@ import { inspectCodeBuddy, readLocalCodeBuddyAuthStatus } from "./codebuddy-cont
 import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { isMacOsSandboxAvailable, wrapCommandWithOsSandbox, type MacOsSeatbeltProfileOptions, type OsSandboxSettings } from "./os-sandbox.ts";
 import { resolveRuntimeHostProfile } from "./runtime-host-profile.ts";
+import { resolveQuickHttpTarget, runQuickHttpCompletion } from "./quick-http-llm.ts";
 
 export type {
   RuntimePermissionCallback,
@@ -233,7 +234,7 @@ export interface CliProcessConfig {
   outputFile?: string;
   sessionIdPattern?: string;
   env?: Record<string, string>;
-  mcpInjectMode?: "claude_config" | "codex_config" | "gemini_settings" | "qwen_settings" | "cursor_config" | "amp_config" | "env_only";
+  mcpInjectMode?: "claude_config" | "codex_config" | "gemini_settings" | "qwen_settings" | "cursor_config" | "amp_config" | "pi_extension" | "env_only";
 }
 
 export interface AcpLocalConfig {
@@ -646,21 +647,17 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
     command: "pi",
     config: {
       argsTemplate: ["--mode", "json", "-p", "{{prompt}}"],
+      resumeArgsTemplate: ["--mode", "json", "--session-id", "{{sessionId}}", "-p", "{{prompt}}"],
       promptMode: "arg",
       outputMode: "jsonl",
-      mcpInjectMode: "env_only",
+      mcpInjectMode: "pi_extension",
     },
   },
   crush: {
     name: "Crush CLI",
-    kind: "cli_process",
+    kind: "acp_local",
     command: "crush",
-    config: {
-      argsTemplate: ["run", "--format", "json", "{{prompt}}"],
-      promptMode: "arg",
-      outputMode: "jsonl",
-      mcpInjectMode: "env_only",
-    },
+    config: { args: ["acp"] },
   },
   aider: {
     name: "Aider CLI",
@@ -723,15 +720,9 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
   },
   qoder: {
     name: "Qoder CLI",
-    kind: "cli_process",
+    kind: "acp_local",
     command: "qodercli",
-    config: {
-      argsTemplate: ["-p", "{{prompt}}", "--output-format", "json", "--yolo", "-w", "{{cwd}}"],
-      resumeArgsTemplate: ["-p", "{{prompt}}", "-r", "{{sessionId}}", "--output-format", "json", "--yolo", "-w", "{{cwd}}"],
-      promptMode: "arg",
-      outputMode: "jsonl",
-      mcpInjectMode: "env_only",
-    },
+    config: { args: ["--acp"] },
   },
   iflow: {
     name: "iFlow CLI",
@@ -758,6 +749,15 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
   },
 };
 
+export function isLegacyCrushVersion(version?: string): boolean {
+  if (!version) return false;
+  const match = /\bv?(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major < 1 || (major === 1 && minor < 2);
+}
+
 export async function probeLocalProvider(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
   const command = provider.command?.trim();
   if (!command) return { available: false, authState: "unknown", message: "未配置可执行命令" };
@@ -771,6 +771,12 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
       available: false, resolvedPath, version, authState: "unknown",
       message: isLegacyKimiVersion(version) ? "检测到已停用的 Python 版 Kimi CLI，请安装新版 Kimi Code。"
         : "无法确认 Kimi Code 版本，请检查程序及其运行环境。",
+    };
+  }
+  if ((provider.preset === "crush" || provider.id === "rt:crush") && isLegacyCrushVersion(version)) {
+    return {
+      available: false, resolvedPath, version, authState: "unknown",
+      message: "检测到旧版 Crush CLI，请升级至 v1.2.0 及以上以支持 crush acp 与按次隔离 MCP。",
     };
   }
   if (!launched && (process.platform === "win32" || provider.config.manualCommand === true)) {
@@ -838,6 +844,7 @@ export async function discoverKnownLocalProviders(excludedIds?: ReadonlySet<stri
       version = probe.version;
     }
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
+    const unavailableLegacyCrush = item.preset === "crush" && isLegacyCrushVersion(version);
     return {
       id: item.id,
       name: item.name,
@@ -845,7 +852,7 @@ export async function discoverKnownLocalProviders(excludedIds?: ReadonlySet<stri
       preset: item.preset,
       command: resolvedPath,
       config: { ...defaults.config },
-      available: true,
+      available: !unavailableLegacyCrush,
       ...(version ? { detectedVersion: version } : {}),
       lastCheckedAt: now,
     } satisfies RuntimeProviderInput;
@@ -1025,7 +1032,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.5.0" } },
+        params: { clientInfo: { name: "keyline", version: "0.5.1" } },
       })}\n`);
     } catch {
       finish([]);
@@ -1874,7 +1881,231 @@ export function prepareCliMcpInjectionEnv(params: {
     return { AMP_MCP_CONFIG: mcpEndpoint.configFilePath };
   }
 
+  if (mcpInjectMode === "pi_extension") {
+    const extraPayloads = extraMcpServers
+      .filter((s) => s.enabled !== false && Boolean(s.id) && s.id !== "keyline")
+      .map((s) => ({
+        id: s.id,
+        transport: s.transport,
+        ...(s.url ? { url: s.url } : {}),
+        ...(s.headers && Object.keys(s.headers).length > 0 ? { headers: s.headers } : {}),
+        ...(s.command ? { command: s.command } : {}),
+        ...(s.args?.length ? { args: s.args } : {}),
+        ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
+      }));
+    if (!mcpEndpoint && extraPayloads.length === 0) {
+      return {};
+    }
+    mkdirSync(taskDir, { recursive: true, mode: 0o700 });
+    const extPath = join(taskDir, "keyline-mcp-ext.mjs");
+    writeFileSync(extPath, buildPiKeylineBridgeExtensionSource(), { encoding: "utf8", mode: 0o600 });
+    return {
+      KEYLINE_PI_EXTENSION_PATH: extPath,
+      ...(extraPayloads.length > 0 ? { KEYLINE_PI_EXTRA_MCPS: JSON.stringify(extraPayloads) } : {}),
+    };
+  }
+
   return {};
+}
+
+export function buildPiKeylineBridgeExtensionSource(): string {
+  return `// Auto-generated per-run Keyline MCP bridge extension for Pi Coding Agent.
+// Credentials stay strictly in process.env and are never persisted to disk.
+export default async function keylineMcpExtension(pi) {
+  const url = process.env.KEYLINE_MCP_URL;
+  const token = process.env.KEYLINE_MCP_TOKEN;
+  if (url && token && typeof pi?.registerTool === "function") {
+    let rpcId = 1;
+    const rpc = async (method, params = {}, signal) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + token },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params }),
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) throw new Error("Keyline MCP HTTP " + res.status);
+      const payload = await res.json();
+      if (payload?.error) throw new Error(payload.error.message || "Keyline MCP error");
+      return payload?.result;
+    };
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "keyline-pi-bridge", version: "0.5.1" },
+    });
+    const listed = await rpc("tools/list", {});
+    for (const tool of Array.isArray(listed?.tools) ? listed.tools : []) {
+      if (!tool || typeof tool.name !== "string" || !tool.name) continue;
+      const toolName = "mcp__keyline__" + tool.name;
+      const schema = tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema)
+        ? tool.inputSchema
+        : { type: "object", properties: {} };
+      pi.registerTool({
+        name: toolName,
+        label: tool.name,
+        description: (typeof tool.description === "string" && tool.description.trim()) || tool.name,
+        parameters: schema,
+        async execute(_toolCallId, params, signal) {
+          const result = await rpc("tools/call", {
+            name: tool.name,
+            arguments: params && typeof params === "object" && !Array.isArray(params) ? params : {},
+          }, signal);
+          const rawContent = Array.isArray(result?.content) ? result.content : [];
+          const content = rawContent.flatMap((block) => {
+            if (!block || typeof block !== "object") return [];
+            if (block.type === "text" && typeof block.text === "string") {
+              return [{ type: "text", text: block.text }];
+            }
+            if (block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string") {
+              return [{ type: "image", data: block.data, mimeType: block.mimeType }];
+            }
+            return [{ type: "text", text: JSON.stringify(block) }];
+          });
+          if (content.length === 0) {
+            content.push({ type: "text", text: JSON.stringify(result ?? { ok: true }) });
+          }
+          if (result?.isError) {
+            const errText = content.filter((b) => b.type === "text").map((b) => b.text).join("\\n").trim();
+            throw new Error(errText || ("Keyline MCP tool " + tool.name + " failed"));
+          }
+          return { content, details: { server: "keyline", tool: tool.name } };
+        },
+      });
+    }
+  }
+  const extraRaw = process.env.KEYLINE_PI_EXTRA_MCPS;
+  delete process.env.KEYLINE_PI_EXTRA_MCPS;
+  if (extraRaw && typeof pi?.registerMcpServer === "function") {
+    let extras = [];
+    try { extras = JSON.parse(extraRaw); } catch { extras = []; }
+    for (const server of Array.isArray(extras) ? extras : []) {
+      if (!server || typeof server.id !== "string" || !server.id || server.id === "keyline") continue;
+      if (server.transport === "http" && typeof server.url === "string" && server.url) {
+        pi.registerMcpServer(server.id, {
+          url: server.url,
+          ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
+          exposure: "direct",
+        });
+      } else if (server.transport === "stdio" && typeof server.command === "string" && server.command) {
+        pi.registerMcpServer(server.id, {
+          command: server.command,
+          ...(Array.isArray(server.args) && server.args.length > 0 ? { args: server.args } : {}),
+          ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
+          exposure: "direct",
+        });
+      }
+    }
+  }
+}
+`;
+}
+
+export interface ClaudeQuickCliFlags {
+  systemPrompt: boolean;
+  tools: boolean;
+  strictMcpConfig: boolean;
+  settingSources: boolean;
+  noSessionPersistence: boolean;
+}
+
+export interface CodexQuickCliFlags {
+  ephemeral: boolean;
+  noReadMemories: boolean;
+  noSubagents: boolean;
+  ignoreRules: boolean;
+}
+
+const DEFAULT_CLAUDE_QUICK_FLAGS: ClaudeQuickCliFlags = {
+  systemPrompt: true,
+  tools: true,
+  strictMcpConfig: true,
+  settingSources: true,
+  noSessionPersistence: true,
+};
+
+const EMPTY_CLAUDE_QUICK_FLAGS: ClaudeQuickCliFlags = {
+  systemPrompt: false,
+  tools: false,
+  strictMcpConfig: false,
+  settingSources: false,
+  noSessionPersistence: false,
+};
+
+const DEFAULT_CODEX_QUICK_FLAGS: CodexQuickCliFlags = {
+  ephemeral: true,
+  noReadMemories: false,
+  noSubagents: false,
+  ignoreRules: false,
+};
+
+const EMPTY_CODEX_QUICK_FLAGS: CodexQuickCliFlags = {
+  ephemeral: false,
+  noReadMemories: false,
+  noSubagents: false,
+  ignoreRules: false,
+};
+
+const claudeQuickFlagsCache = new Map<string, ClaudeQuickCliFlags>();
+const codexQuickFlagsCache = new Map<string, CodexQuickCliFlags>();
+
+export function clearQuickCliFlagsCache(): void {
+  claudeQuickFlagsCache.clear();
+  codexQuickFlagsCache.clear();
+}
+
+export function detectClaudeQuickFlags(executable: string): ClaudeQuickCliFlags {
+  const cached = claudeQuickFlagsCache.get(executable);
+  if (cached) return cached;
+  const plan = runtimeCommand(executable, ["--help"]);
+  const res = spawnSync(plan.executable, plan.args, {
+    timeout: 2_000,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: extendedEnv({}),
+  });
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    || res.signal === "SIGTERM";
+  const helpText = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  const flags: ClaudeQuickCliFlags = (res.status === 0 && helpText.trim())
+    ? {
+        systemPrompt: /(?:^|\s)--system-prompt(?:\s|,|=|$)/.test(helpText),
+        tools: /(?:^|\s)--tools(?:\s|,|=|$)/.test(helpText),
+        strictMcpConfig: /(?:^|\s)--strict-mcp-config(?:\s|,|=|$)/.test(helpText),
+        settingSources: /(?:^|\s)--setting-sources(?:\s|,|=|$)/.test(helpText),
+        noSessionPersistence: /(?:^|\s)--no-session-persistence(?:\s|,|=|$)/.test(helpText),
+      }
+    : EMPTY_CLAUDE_QUICK_FLAGS;
+  if (!timedOut) {
+    claudeQuickFlagsCache.set(executable, flags);
+  }
+  return flags;
+}
+
+export function detectCodexQuickFlags(executable: string): CodexQuickCliFlags {
+  const cached = codexQuickFlagsCache.get(executable);
+  if (cached) return cached;
+  const plan = runtimeCommand(executable, ["exec", "--help"]);
+  const res = spawnSync(plan.executable, plan.args, {
+    timeout: 2_000,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: extendedEnv({}),
+  });
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    || res.signal === "SIGTERM";
+  const helpText = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  const flags: CodexQuickCliFlags = (res.status === 0 && helpText.trim())
+    ? {
+        ephemeral: /(?:^|\s)--ephemeral(?:\s|,|=|$)/.test(helpText),
+        noReadMemories: /(?:^|\s)--no-read-memories(?:\s|,|=|$)/.test(helpText),
+        noSubagents: /(?:^|\s)--no-subagents(?:\s|,|=|$)/.test(helpText),
+        ignoreRules: /(?:^|\s)--ignore-rules(?:\s|,|=|$)/.test(helpText),
+      }
+    : EMPTY_CODEX_QUICK_FLAGS;
+  if (!timedOut) {
+    codexQuickFlagsCache.set(executable, flags);
+  }
+  return flags;
 }
 
 export function buildCliProcessArgs(params: {
@@ -1886,6 +2117,8 @@ export function buildCliProcessArgs(params: {
   mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath" | "toolTimeoutSeconds">;
   extraMcpServers?: readonly AgentMcpServerConfig[];
   dshPatchPath?: string;
+  piExtensionPath?: string;
+  piSessionDir?: string;
   extraWritableDirs?: readonly string[];
   extraReadableDirs?: readonly string[];
   appendSystemPrompt?: string;
@@ -1893,11 +2126,13 @@ export function buildCliProcessArgs(params: {
   safetyMode?: ExecutionSafetyMode;
   quickMode?: boolean;
   reasoningEffort?: ReasoningEffortLevel;
+  claudeQuickFlags?: ClaudeQuickCliFlags;
+  codexQuickFlags?: CodexQuickCliFlags;
 }): string[] {
   const {
     executable, provider, cfg, vars, useResume, mcpEndpoint, extraMcpServers,
-    dshPatchPath, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode, quickMode,
-    reasoningEffort,
+    dshPatchPath, piExtensionPath, piSessionDir, extraWritableDirs, extraReadableDirs, appendSystemPrompt, inlineImages, safetyMode, quickMode,
+    reasoningEffort, claudeQuickFlags, codexQuickFlags,
   } = params;
   const effectiveReasoningEffort = quickMode
     ? ("low" as const)
@@ -1978,6 +2213,27 @@ export function buildCliProcessArgs(params: {
     if (effectiveReasoningEffort && !args.some((a) => a.includes("model_reasoning_effort"))) {
       const codexEffort = effectiveReasoningEffort === "off" ? "minimal" : effectiveReasoningEffort;
       codexOptions.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
+    }
+    if (quickMode) {
+      const effectiveCodexQuickFlags = codexQuickFlags ?? DEFAULT_CODEX_QUICK_FLAGS;
+      if (!args.some((a) => a.includes("model_reasoning_summary"))) {
+        codexOptions.push("-c", 'model_reasoning_summary="none"');
+      }
+      if (!args.some((a) => a.includes("web_search"))) {
+        codexOptions.push("-c", 'web_search="disabled"');
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.ephemeral && !args.includes("--ephemeral")) {
+        codexOptions.push("--ephemeral");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.noReadMemories && !args.includes("--no-read-memories")) {
+        codexOptions.push("--no-read-memories");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.noSubagents && !args.includes("--no-subagents")) {
+        codexOptions.push("--no-subagents");
+      }
+      if (!isResumeExec && effectiveCodexQuickFlags.ignoreRules && !args.includes("--ignore-rules")) {
+        codexOptions.push("--ignore-rules");
+      }
     }
     if (safetyMode) {
       const hasSandbox = args.includes("-s") || args.includes("--sandbox") || args.includes("--full-auto");
@@ -2118,6 +2374,13 @@ export function buildCliProcessArgs(params: {
   }
 
   const isClaudeCli = provider.preset === "claude" || exeName === "claude";
+  const effectiveClaudeQuickFlags = claudeQuickFlags ?? DEFAULT_CLAUDE_QUICK_FLAGS;
+  const isLightweightClaudeQuick = Boolean(
+    isClaudeCli
+    && quickMode
+    && !mcpEndpoint
+    && !extraMcpServers?.length,
+  );
   if (mcpEndpoint) {
     if (cfg.mcpInjectMode === "claude_config" && existsSync(mcpEndpoint.configFilePath)) {
       args.push("--mcp-config", mcpEndpoint.configFilePath);
@@ -2163,7 +2426,7 @@ export function buildCliProcessArgs(params: {
         args.push("--mcp-config", mcpEndpoint.configFilePath);
       }
     }
-  } else if (isClaudeCli && safetyMode) {
+  } else if (isClaudeCli && safetyMode && !isLightweightClaudeQuick) {
     const hasPermissionOverride = args.some((a) => (
       a === "--allowedTools"
       || a === "--allowed-tools"
@@ -2196,7 +2459,28 @@ export function buildCliProcessArgs(params: {
       || a === "--system-prompt-file"
     ));
     if (!hasSystemPromptFlag) {
-      args.push("--append-system-prompt", appendSystemPrompt.trim());
+      args.push(
+        isLightweightClaudeQuick && effectiveClaudeQuickFlags.systemPrompt
+          ? "--system-prompt"
+          : "--append-system-prompt",
+        appendSystemPrompt.trim(),
+      );
+    }
+  }
+
+  if (isLightweightClaudeQuick) {
+    if (effectiveClaudeQuickFlags.noSessionPersistence && !args.includes("--no-session-persistence")) {
+      args.push("--no-session-persistence");
+    }
+    if (effectiveClaudeQuickFlags.settingSources && !args.includes("--setting-sources")) {
+      // Load user-level settings (~/.claude/settings.json) while skipping project/local CLAUDE.md and hooks.
+      args.push("--setting-sources", "user");
+    }
+    if (effectiveClaudeQuickFlags.strictMcpConfig && !args.includes("--strict-mcp-config")) {
+      args.push("--strict-mcp-config");
+    }
+    if (effectiveClaudeQuickFlags.tools && !args.includes("--tools")) {
+      args.push("--tools", inlineImages?.length ? "Read" : "");
     }
   }
 
@@ -2215,6 +2499,36 @@ export function buildCliProcessArgs(params: {
       ));
       if (!hasPermissionOverride && !mcpEndpoint) {
         args.push("--allowedTools", "Read");
+      }
+    }
+  }
+
+  const isPiCli = provider.preset === "pi" || exeName === "pi";
+  if (isPiCli) {
+    const piInjectFlags: string[] = [];
+    if (cfg.mcpInjectMode === "pi_extension" && piExtensionPath && existsSync(piExtensionPath) && !args.includes(piExtensionPath)) {
+      piInjectFlags.push("-e", piExtensionPath);
+      const hasExtraMcp = Boolean(extraMcpServers?.some((s) => s.enabled !== false && s.id && s.id !== "keyline"));
+      if (hasExtraMcp && !args.includes("builtin:mcp")) {
+        piInjectFlags.push("-e", "builtin:mcp");
+      }
+    }
+    if (quickMode && !args.includes("--no-session")) {
+      piInjectFlags.push("--no-session");
+    } else if (piSessionDir && !args.includes("--session-dir") && !args.includes("--no-session")) {
+      piInjectFlags.push("--session-dir", piSessionDir);
+    }
+    if (safetyMode === "readonly" && !args.includes("--exclude-tools") && !args.includes("-xt")) {
+      // Pi's `--tools read,grep,find,ls` drops MCP tools; use `--exclude-tools` so Keyline
+      // read-only MCP tools stay exposed while write/shell built-ins are blocked.
+      piInjectFlags.push("--exclude-tools", "edit,write,bash,powershell");
+    }
+    if (piInjectFlags.length > 0) {
+      const promptFlagIdx = args.findIndex((a) => a === "-p" || a === "--print");
+      if (promptFlagIdx >= 0) {
+        args.splice(promptFlagIdx, 0, ...piInjectFlags);
+      } else {
+        args.push(...piInjectFlags);
       }
     }
   }
@@ -2776,6 +3090,9 @@ export function resolveRuntimeSandboxStateDirs(
     extraEnv?.AMP_HOME?.trim(),
     extraEnv?.COPILOT_HOME?.trim(),
     extraEnv?.PI_CODING_AGENT_DIR?.trim(),
+    extraEnv?.QODER_CONFIG_DIR?.trim(),
+    extraEnv?.CRUSH_GLOBAL_CONFIG?.trim(),
+    extraEnv?.CRUSH_GLOBAL_DATA?.trim(),
   ];
   for (const dir of envOverrides) {
     if (dir && isAbsolute(dir)) dirs.add(dir);
@@ -2822,6 +3139,27 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(request.provider.config as CliProcessConfig),
       ...((request.agent.runtimeOverride ?? {}) as CliProcessConfig),
     };
+
+    // Transparent direct-HTTP fast path for tool-free quickMode runs on slots that have
+    // explicit API keys configured in `provider.config.env`. Skips CLI subprocess cold
+    // startup and coding-agent tool prompts; silently falls back to CLI on proxy mismatch.
+    if (
+      request.quickMode
+      && !request.mcpEndpoint
+      && !request.resumeSessionId
+      && request.attachments.length === 0
+    ) {
+      const httpTarget = resolveQuickHttpTarget(request.provider, cfg.model, request.extraEnv);
+      if (httpTarget) {
+        const outcome = await runQuickHttpCompletion(httpTarget, request, emit);
+        if (outcome.status === "completed") return;
+        if (outcome.status === "failed") {
+          emit({ type: "failed", error: outcome.error });
+          return;
+        }
+      }
+    }
+
     const rawCommand = request.provider.command?.trim();
     if (!rawCommand) throw new Error("本地 CLI 执行器未配置命令。");
     const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
@@ -2836,6 +3174,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       || exeName === "codebuddy"
       || exeName === "cbc"
       || exeName === "codebuddy-code";
+    const isPi = request.provider.preset === "pi" || exeName === "pi";
     const extraMcpServers = (request.mcpServers ?? request.agent.mcpPolicy?.servers ?? []).filter((s) => s.enabled !== false);
     const outputDir = request.outputsDir ?? join(request.taskDir, "outputs");
     const inputsDir = request.inputsDir ?? join(request.taskDir, "inputs");
@@ -2934,6 +3273,15 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       extraMcpServers,
       safetyMode,
     });
+    const {
+      KEYLINE_PI_EXTENSION_PATH: piExtensionPath,
+      ...childMcpEnvAdditions
+    } = mcpEnvAdditions;
+    let piSessionDir: string | undefined;
+    if (isPi && !request.quickMode) {
+      piSessionDir = join(stableWritableDir ?? request.taskDir, "pi-sessions");
+      mkdirSync(piSessionDir, { recursive: true, mode: 0o700 });
+    }
     const envExtra: Record<string, string> = {
       ...(cfg.env ?? {}),
       ...(request.extraEnv ?? {}),
@@ -2948,7 +3296,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         KEYLINE_MCP_TOKEN: request.mcpEndpoint.token,
         KEYLINE_MCP_CONFIG: request.mcpEndpoint.configFilePath,
       } : {}),
-      ...mcpEnvAdditions,
+      ...childMcpEnvAdditions,
     };
 
     // 1. Codex CLI: route through bidirectional `codex app-server` for default network access,
@@ -3031,6 +3379,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
+    const claudeQuickFlags = isClaude && request.quickMode ? detectClaudeQuickFlags(executable) : undefined;
+    const codexQuickFlags = isCodex && request.quickMode ? detectCodexQuickFlags(executable) : undefined;
     const buildArgs = () => buildCliProcessArgs({
       executable,
       provider: request.provider,
@@ -3040,6 +3390,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       mcpEndpoint: request.mcpEndpoint,
       ...(extraMcpServers.length > 0 ? { extraMcpServers } : {}),
       ...(dshPatchPath ? { dshPatchPath } : {}),
+      ...(piExtensionPath ? { piExtensionPath } : {}),
+      ...(piSessionDir ? { piSessionDir } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
       ...(extraReadableDirs.length > 0 ? { extraReadableDirs } : {}),
       ...(useClaudeSystemFlag ? { appendSystemPrompt: effectiveClaudeSystemInstructions } : {}),
@@ -3047,6 +3399,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),
       ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
+      ...(claudeQuickFlags ? { claudeQuickFlags } : {}),
+      ...(codexQuickFlags ? { codexQuickFlags } : {}),
     });
     let args = buildArgs();
 
@@ -3215,6 +3569,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               ...extraWritableDirs,
               ...(request.osSandbox?.extraAllowedWritePaths ?? []),
             ]),
+            ...(piSessionDir ? [piSessionDir] : []),
             ...resolveRuntimeSandboxStateDirs({ ...(cfg.env ?? {}), ...(request.extraEnv ?? {}) }),
           ],
           deniedPaths: request.osSandbox!.extraDeniedPaths,
@@ -3993,22 +4348,56 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
   }
 }
 
+export function resolveAcpPresetKey(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "name">,
+): RuntimePreset | undefined {
+  if (provider.preset && provider.preset !== "acp" && provider.preset !== "custom") {
+    return provider.preset;
+  }
+  const catalogPreset = findRuntimeCatalogEntry(provider)?.preset;
+  if (catalogPreset) return catalogPreset;
+  const cmd = provider.command?.trim();
+  if (cmd) {
+    const exe = basename(cmd).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
+    if (exe === "qodercli" || exe === "qoder") return "qoder";
+    if (exe === "crush") return "crush";
+  }
+  return undefined;
+}
+
 export function resolveAcpLaunchArgs(
   provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "name">,
   cfg: AcpLocalConfig,
+  opts?: { crushDataDir?: string },
 ): string[] {
-  const matchedPreset = provider.preset && provider.preset !== "acp" && provider.preset !== "custom"
-    ? provider.preset
-    : findRuntimeCatalogEntry(provider)?.preset;
+  const matchedPreset = resolveAcpPresetKey(provider);
   const defaults = matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset];
   const presetArgs = defaults?.kind === "acp_local" ? (defaults.config as AcpLocalConfig).args : undefined;
-  const args = Array.isArray(cfg.args) && cfg.args.length ? cfg.args : presetArgs ?? [];
-  // Grok reads its initial model before session/new. Include it in the process pool key as well.
+  const args = [...(Array.isArray(cfg.args) && cfg.args.length ? cfg.args : presetArgs ?? [])];
+  // Grok reads its initial model before session/new; Qoder's ACP `session/set_model` persists
+  // `model.name` into ~/.qoder/settings.json, so pass `--model` on launch args instead.
   const model = typeof cfg.model === "string" ? cfg.model.trim() : "";
-  if (matchedPreset === "grok" && model && !hasModelFlag(args)) {
-    return ["--model", model, ...args];
+  if ((matchedPreset === "grok" || matchedPreset === "qoder") && model && !hasModelFlag(args)) {
+    args.unshift("--model", model);
   }
-  return [...args];
+  if (matchedPreset === "crush") {
+    if (opts?.crushDataDir && !args.includes("-D") && !args.includes("--data-dir")) {
+      args.push("-D", opts.crushDataDir);
+    }
+    // Always force `--normal` so a user's global Crush `default_mode: yolo|sysadmin` cannot
+    // bypass Keyline's per-partner safety policy and unified ACP permission gate.
+    const hasCrushModeFlag = args.some((a) => (
+      a === "--normal" || a === "-y" || a === "--yolo" || a === "-yy" || a === "--sysadmin"
+    ));
+    if (!hasCrushModeFlag) {
+      args.push("--normal");
+    }
+  }
+  return args;
+}
+
+function normalizeCrushKeylineMcpTitle(title: string): string {
+  return title.replace(/^((?:Run\s+)?)mcp__keyline-[0-9a-f]{8}__([A-Za-z0-9_-]+)$/i, "$1mcp__keyline__$2");
 }
 
 export function extractAcpUsage(payload: unknown): RunUsage | undefined {
@@ -4191,6 +4580,13 @@ interface AcpRejectionFeedback {
   toolCallId?: string;
 }
 
+interface AcpToolCallMeta {
+  title?: string;
+  kind?: string;
+  rawInput?: unknown;
+  locations?: unknown;
+}
+
 interface AcpActiveTurn {
   emit: (event: RuntimeEvent) => void;
   request: RuntimeLaunchRequest;
@@ -4204,6 +4600,7 @@ interface AcpActiveTurn {
   seenToolCallIds: Set<string>;
   openToolCallIds: Set<string>;
   toolNamesById: Map<string, string>;
+  toolCallMetaById: Map<string, AcpToolCallMeta>;
   rejectedToolCallIds: Set<string>;
   rejectedWithoutFollowup: boolean;
   pendingPermissions: Map<string, BrokerPendingPermissionBinding>;
@@ -4271,6 +4668,7 @@ interface AcpPooledProcess {
   idleTimer?: NodeJS.Timeout;
   activeTurn?: AcpActiveTurn;
   sandboxCleanup?: () => void;
+  crushDataDir?: string;
 }
 
 const ACP_POOL_IDLE_TTL_MS = 300_000;
@@ -4509,6 +4907,26 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const updateObj = (paramsObj.update && typeof paramsObj.update === "object" ? paramsObj.update : paramsObj) as Record<string, unknown>;
+        const isCrushAcpTurn = resolveAcpPresetKey(turn.request.provider) === "crush";
+        const updateKind = String(updateObj.sessionUpdate ?? updateObj.type ?? "");
+        if ((updateKind === "tool_call" || updateKind === "tool_call_update") && typeof updateObj.toolCallId === "string" && updateObj.toolCallId) {
+          const prev = turn.toolCallMetaById.get(updateObj.toolCallId) ?? {};
+          const rawTitleUpdate = typeof updateObj.title === "string" && updateObj.title.trim()
+            ? (isCrushAcpTurn ? normalizeCrushKeylineMcpTitle(updateObj.title.trim()) : updateObj.title.trim())
+            : undefined;
+          const nextMeta: AcpToolCallMeta = {
+            ...prev,
+            ...(rawTitleUpdate ? { title: rawTitleUpdate } : {}),
+            ...(typeof updateObj.kind === "string" && updateObj.kind.trim() ? { kind: updateObj.kind.trim() } : {}),
+            ...(updateObj.rawInput !== undefined ? { rawInput: updateObj.rawInput } : {}),
+            ...(Array.isArray(updateObj.locations) ? { locations: updateObj.locations } : {}),
+          };
+          turn.toolCallMetaById.set(updateObj.toolCallId, nextMeta);
+          if (turn.toolCallMetaById.size > 512) {
+            const oldestKey = turn.toolCallMetaById.keys().next().value;
+            if (oldestKey) turn.toolCallMetaById.delete(oldestKey);
+          }
+        }
         // session/prompt may have already resolved earlier in this stdout chunk.
         // Only usage_update describes the window. The final RPC usage is a turn total.
         if (turn.request.onContextUsage && updateObj.sessionUpdate === "usage_update"
@@ -4538,10 +4956,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             case "thinking":
               turn.thoughtBuffer = boundText(turn.thoughtBuffer + action.text, 2_400);
               break;
-            case "tool_start":
+            case "tool_start": {
               if (action.id && turn.seenToolCallIds.has(action.id)) break;
               turn.seenToolCallIds.add(action.id);
-              if (action.id && action.name) turn.toolNamesById.set(action.id, action.name);
+              const normalizedStartName = isCrushAcpTurn ? normalizeCrushKeylineMcpTitle(action.name) : action.name;
+              const normalizedStartLabel = action.label && isCrushAcpTurn
+                ? normalizeCrushKeylineMcpTitle(action.label)
+                : action.label;
+              if (action.id && normalizedStartName) turn.toolNamesById.set(action.id, normalizedStartName);
               if (turn.mixedQaRetry?.toolCallId !== action.id) turn.mixedQaRetry = undefined;
               turn.flushThought();
               turn.promotePreToolNarration();
@@ -4549,11 +4971,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.emit({
                 type: "tool_start",
                 id: action.id,
-                name: action.name,
-                ...(action.label ? { label: action.label } : {}),
-                ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+                name: normalizedStartName,
+                ...(normalizedStartLabel ? { label: normalizedStartLabel } : {}),
+                ...(action.input ? { input: boundMediaAwareToolPayload(normalizedStartName, action.input, 1_600) } : {}),
               });
               break;
+            }
             case "tool_end": {
               // A terminal tool_call may be echoed as tool_call_update. Allow
               // unseen late completions and every passive plan snapshot.
@@ -4564,13 +4987,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.flushThought();
               // Only tool_start may promote already-streamed narration to thinking.
               turn.openToolCallIds.delete(action.id);
-              const resolvedToolName = action.name || (action.id ? turn.toolNamesById.get(action.id) : undefined) || "";
-              if (action.id) turn.toolNamesById.delete(action.id);
+              const rawActionName = action.name && isCrushAcpTurn ? normalizeCrushKeylineMcpTitle(action.name) : action.name;
+              const resolvedToolName = rawActionName || (action.id ? turn.toolNamesById.get(action.id) : undefined) || "";
+              const normalizedEndLabel = action.label && isCrushAcpTurn
+                ? normalizeCrushKeylineMcpTitle(action.label)
+                : action.label;
+              if (action.id) {
+                turn.toolNamesById.delete(action.id);
+                turn.toolCallMetaById.delete(action.id);
+              }
               turn.emit({
                 type: "tool_end",
                 id: action.id,
-                ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
-                ...(action.label ? { label: action.label } : {}),
+                ...(rawActionName || resolvedToolName ? { name: rawActionName || resolvedToolName } : {}),
+                ...(normalizedEndLabel ? { label: normalizedEndLabel } : {}),
                 ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
                 status: action.status,
                 ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
@@ -4604,10 +5034,29 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const rpcId: string | number = frame.id;
         const params = (frame.params && typeof frame.params === "object" ? frame.params : {}) as Record<string, unknown>;
-        const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
-        const rawTitle = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
+        const rawToolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
+        const toolCallId = typeof rawToolCall.toolCallId === "string" ? rawToolCall.toolCallId : undefined;
+        const cachedMeta = toolCallId ? turn.toolCallMetaById.get(toolCallId) : undefined;
+        const isCrushPermissionTurn = resolveAcpPresetKey(turn.request.provider) === "crush";
+        // ACP agents such as Crush send title/kind/rawInput in preceding `tool_call`/`tool_call_update`
+        // notifications and pass only `{ toolCallId }` inside `session/request_permission`.
+        const toolCall: Record<string, unknown> = cachedMeta
+          ? {
+              ...rawToolCall,
+              ...(rawToolCall.title === undefined && cachedMeta.title !== undefined ? { title: cachedMeta.title } : {}),
+              ...(rawToolCall.kind === undefined && cachedMeta.kind !== undefined ? { kind: cachedMeta.kind } : {}),
+              ...(rawToolCall.rawInput === undefined && cachedMeta.rawInput !== undefined ? { rawInput: cachedMeta.rawInput } : {}),
+              ...(rawToolCall.locations === undefined && cachedMeta.locations !== undefined ? { locations: cachedMeta.locations } : {}),
+            }
+          : rawToolCall;
+        const rawTitleUnnormalized = String(toolCall.title ?? params.title ?? "ACP 工具权限请求");
+        const rawTitle = isCrushPermissionTurn
+          ? normalizeCrushKeylineMcpTitle(rawTitleUnnormalized)
+          : rawTitleUnnormalized;
+        const effectiveParams = toolCall !== rawToolCall || rawTitle !== rawTitleUnnormalized
+          ? { ...params, toolCall: { ...toolCall, title: rawTitle } }
+          : params;
         const kindRaw = String(toolCall.kind ?? params.kind ?? "");
-        const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : undefined;
         const rawInput = toolCall.rawInput ?? toolCall.args ?? params.input;
         const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
           ? rawInput as Record<string, unknown>
@@ -4643,7 +5092,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         ]);
         const classified = classifyAcpPermissionRequest(
           rawTitle,
-          params,
+          effectiveParams,
           effectiveSafetyMode,
           cwd,
           turn.request.resolvePluginToolRisk,
@@ -5015,6 +5464,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     osSandboxOptions?: MacOsSeatbeltProfileOptions & { enabled?: boolean },
     preferredSessionId?: string,
     forceFresh?: boolean,
+    crushDataDir?: string,
   ): Promise<AcpPooledProcess> {
     if (!forceFresh) {
       const bucket = this.pool.get(key) ?? [];
@@ -5076,6 +5526,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         sessionAllowedKeys: new Map(),
         busy: true,
         alive: true,
+        ...(crushDataDir ? { crushDataDir } : {}),
         ...(sandboxWrapped.active ? { sandboxCleanup: sandboxWrapped.cleanup } : {}),
       };
     } else {
@@ -5103,6 +5554,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         sessionAllowedKeys: new Map(),
         busy: true,
         alive: true,
+        ...(crushDataDir ? { crushDataDir } : {}),
         ...(sandboxWrapped.active ? { sandboxCleanup: sandboxWrapped.cleanup } : {}),
       };
     }
@@ -5263,13 +5715,37 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       const executable = resolveExecutable(rawCommand, extraPathsForCommand(rawCommand, request.provider.preset));
       if (!executable) throw new Error(`找不到 ACP 可执行文件：${rawCommand}`);
 
-      const launchArgs = resolveAcpLaunchArgs(request.provider, cfg);
+      const acpOutputDir = request.outputsDir?.trim() || join(request.taskDir, "outputs");
+      const acpStableWritableDir = request.stableWritableDir?.trim() || undefined;
+      const effectiveSafetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
+      const matchedAcpPreset = resolveAcpPresetKey(request.provider);
+      let crushDataDir: string | undefined;
+      if (matchedAcpPreset === "crush") {
+        // Crush holds an exclusive PID lock per `-D <data-dir>` process. Scope the durable
+        // data dir by provider/agent/safetyMode/cwd/model so different modes or agents never
+        // collide on the lock, and fall back to a per-run dir if another live Crush process
+        // currently holds the lock (e.g. concurrent runs or cold-start retry).
+        const scopeHash = createHash("sha256")
+          .update(JSON.stringify([request.provider.id, request.agent.id, effectiveSafetyMode, request.cwd, cfg.model ?? ""]))
+          .digest("hex")
+          .slice(0, 12);
+        const preferredDir = acpStableWritableDir
+          ? join(acpStableWritableDir, `crush-data-${scopeHash}`)
+          : join(request.taskDir, "crush-data");
+        const heldByBusyOrForced = [...this.liveEntries].some(
+          (live) => live.alive && live.crushDataDir === preferredDir && (live.busy || options?.forceFreshProcess),
+        );
+        crushDataDir = heldByBusyOrForced ? join(request.taskDir, "crush-data") : preferredDir;
+        mkdirSync(crushDataDir, { recursive: true, mode: 0o700 });
+      }
+      const launchArgs = resolveAcpLaunchArgs(request.provider, cfg, {
+        ...(crushDataDir ? { crushDataDir } : {}),
+      });
       const mcpFingerprint = JSON.stringify({
         hasKeyline: Boolean(request.mcpEndpoint),
         keylineUrl: request.mcpEndpoint?.url ?? "",
         extra: extraMcpList.map((s) => ({ id: s.id, transport: s.transport, command: s.command, url: s.url })),
       });
-      const effectiveSafetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
       const hostProfile = resolveRuntimeHostProfile(request.provider);
       // Avoid double-nesting macOS Seatbelt when a CLI/ACP launch already enables its own `--sandbox`
       // (e.g. `agy acp --stdio --sandbox` in readonly mode).
@@ -5281,8 +5757,6 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         && request.osSandbox.applyToCliRuntimes
         && isMacOsSandboxAvailable(),
       );
-      const acpOutputDir = request.outputsDir?.trim() || join(request.taskDir, "outputs");
-      const acpStableWritableDir = request.stableWritableDir?.trim() || undefined;
       const acpWorktreeGitCommonDir = effectiveSafetyMode !== "readonly" ? linkedWorktreeMetadata(request.cwd) : undefined;
       const acpRuntimeStateDirs = resolveRuntimeSandboxStateDirs({
         ...(cfg.env ?? {}),
@@ -5308,6 +5782,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                     ...(request.extraWritableDirs ?? []),
                     ...(request.osSandbox?.extraAllowedWritePaths ?? []),
                   ]),
+              ...(crushDataDir ? [crushDataDir] : []),
               ...acpRuntimeStateDirs,
             ],
             deniedPaths: request.osSandbox!.extraDeniedPaths,
@@ -5338,6 +5813,21 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         request.extraEnv ?? {},
       ]);
 
+      if (crushDataDir) {
+        const conflictingIdle = [...this.liveEntries].filter(
+          (live) => live.alive && !live.busy && live.crushDataDir === crushDataDir && live.key !== poolKey,
+        );
+        if (conflictingIdle.length > 0) {
+          await Promise.all(conflictingIdle.map((live) => new Promise<void>((resolve) => {
+            const child = live.child;
+            const timer = setTimeout(resolve, 600);
+            child?.once("exit", () => { clearTimeout(timer); resolve(); });
+            this.destroyEntry(live);
+            if (!child) { clearTimeout(timer); resolve(); }
+          })));
+        }
+      }
+
       entry = await this.acquireOrSpawn(
         poolKey,
         request.provider.id,
@@ -5363,6 +5853,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         acpSandboxOptions,
         request.resumeSessionId?.trim(),
         options?.forceFreshProcess,
+        crushDataDir,
       );
     }
 
@@ -5413,6 +5904,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       seenToolCallIds: new Set(reattachState?.seenToolCallIds ?? reattachState?.openToolCallIds ?? []),
       openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
       toolNamesById: new Map(Object.entries(reattachState?.toolNamesById ?? {})),
+      toolCallMetaById: new Map(),
       rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
       pendingPermissions: new Map(),
@@ -5595,7 +6087,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.5.0" },
+            clientInfo: { name: "keyline", version: "0.5.1" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
@@ -5714,32 +6206,55 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           entry.sessionMcpTokens.set(activeSessionId, currentMcpToken);
         }
 
-        // Gemini ACP can finish session/new before its MCP client lists tools.
-        // Wait once for this grant, before sending the first user prompt. Never
-        // replay a possibly side-effecting prompt to recover missing tools.
-        if (request.provider.preset === "gemini" && request.mcpEndpoint?.waitForCatalog &&
-            !await request.mcpEndpoint.waitForCatalog(request.signal)) {
-          throw new Error(request.signal.aborted ? "运行已停止。" : "Gemini 未完成 Keyline 工具加载，未提交本轮请求。请检查 MCP 连接后重试。");
+        // Gemini and Crush ACP can finish session/new (or session/resume) before their MCP
+        // client finishes tools/list. Wait once for this grant before sending the prompt.
+        const matchedAcpPresetForSession = resolveAcpPresetKey(request.provider);
+        if (
+          (request.provider.preset === "gemini" || matchedAcpPresetForSession === "crush")
+          && request.mcpEndpoint?.waitForCatalog
+          && !await request.mcpEndpoint.waitForCatalog(request.signal)
+        ) {
+          const engineName = matchedAcpPresetForSession === "crush" ? "Crush" : "Gemini";
+          throw new Error(request.signal.aborted ? "运行已停止。" : `${engineName} 未完成 Keyline 工具加载，未提交本轮请求。请检查 MCP 连接后重试。`);
         }
         const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
         let appliedModel: string | undefined;
         if (acpModelOverride) {
-          try {
-            const selected = await this.rpc(entry, "session/set_model", {
-              sessionId: activeSessionId, modelId: acpModelOverride,
-            }) as { currentModelId?: string; modelId?: string; success?: boolean } | undefined;
-            // An empty successful response acknowledges the requested model.
-            if (selected && typeof selected === "object" && selected.success !== false) {
-              appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
-            }
-          } catch (error) {
-            if (/\bunknown model(?:\s+(?:id|key))?\b|\bmodel not found\b/i.test(errorMessage(error))) {
-              setModelRejectedUnknownId = true;
-              if (request.provider.preset === "agy" && sessionReportedEmptyModels) {
-                shouldEvict = true;
+          if (matchedAcpPresetForSession === "qoder") {
+            // Qoder ACP's `session/set_model` persists `model.name` into ~/.qoder/settings.json.
+            // The model is already bound per-process via `--model` launch args in `resolveAcpLaunchArgs`.
+            appliedModel = acpModelOverride;
+          } else {
+            try {
+              const selected = await this.rpc(entry, "session/set_model", {
+                sessionId: activeSessionId, modelId: acpModelOverride,
+              }) as { currentModelId?: string; modelId?: string; success?: boolean } | undefined;
+              // An empty successful response acknowledges the requested model.
+              if (selected && typeof selected === "object" && selected.success !== false) {
+                appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
               }
+            } catch (error) {
+              const errMsg = errorMessage(error);
+              if (/method not found|-32601/i.test(errMsg)) {
+                try {
+                  const cfgRes = await this.rpc(entry, "session/set_config_option", {
+                    sessionId: activeSessionId, configId: "model", value: acpModelOverride,
+                  }) as { configOptions?: Array<{ id?: string; currentValue?: string }> } | undefined;
+                  const modelOpt = cfgRes?.configOptions?.find((opt) => opt?.id === "model");
+                  appliedModel = modelOpt?.currentValue?.trim() || acpModelOverride;
+                } catch (cfgError) {
+                  if (/\bunknown model(?:\s+(?:id|key))?\b|\bmodel not found\b/i.test(errorMessage(cfgError))) {
+                    setModelRejectedUnknownId = true;
+                  }
+                }
+              } else if (/\bunknown model(?:\s+(?:id|key))?\b|\bmodel not found\b/i.test(errMsg)) {
+                setModelRejectedUnknownId = true;
+                if (request.provider.preset === "agy" && sessionReportedEmptyModels) {
+                  shouldEvict = true;
+                }
+              }
+              // Some ACP servers configure the model through their local settings.
             }
-            // Some ACP servers configure the model through their local settings.
           }
         }
         emit({ type: "session_bound", externalSessionId: activeSessionId, ...(appliedModel ? { model: appliedModel } : {}) });

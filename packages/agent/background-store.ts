@@ -207,16 +207,12 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
         AND child.id != occurrence.id AND child.status IN ('queued', 'running')
     )
     AND NOT EXISTS (
-      SELECT 1 FROM async_wakeup_watches watch WHERE watch.status = 'active'
+      SELECT 1 FROM wakeup_waits watch WHERE watch.status = 'active'
         AND (watch.root_task_id = occurrence.id OR watch.task_id = occurrence.id)
     )
     AND NOT EXISTS (
       SELECT 1 FROM staged_actions action WHERE action.matter_id = occurrence.id
         AND action.status IN ('staged', 'failed')
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM matter_documents plan WHERE plan.root_task_id = occurrence.id
-        AND plan.kind = 'plan' AND plan.status = 'proposed'
     )
     AND NOT EXISTS (
       SELECT 1 FROM agent_mailbox mail WHERE mail.root_task_id = occurrence.id
@@ -899,7 +895,7 @@ export class BackgroundStore {
         WHEN matter_phase = 'recovering' THEN 2
         WHEN matter_phase = 'running' THEN 3
         WHEN EXISTS (
-          SELECT 1 FROM async_wakeup_watches w
+          SELECT 1 FROM wakeup_waits w
           WHERE w.status = 'active'
             AND (w.root_task_id = background_tasks.id OR w.task_id = background_tasks.id)
         ) THEN 3
@@ -1682,7 +1678,7 @@ export class BackgroundStore {
       SET status = 'running',
           run_id = ?,
           matter_phase = CASE
-            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss')
+            WHEN task_kind = 'matter' AND matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'planning', 'triaged')
               THEN 'running'
             ELSE matter_phase
           END,
@@ -1698,7 +1694,7 @@ export class BackgroundStore {
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
       this.db.prepare(`UPDATE background_tasks
         SET matter_phase = CASE
-              WHEN matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'completed')
+              WHEN matter_phase IN ('cancelled', 'interrupted', 'stopped', 'needs_boss', 'completed', 'planning', 'triaged')
                 THEN 'running'
               ELSE matter_phase
             END,

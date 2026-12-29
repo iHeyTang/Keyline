@@ -163,6 +163,7 @@ export function MobileUserBubbleRow({
   hasAttachments = false,
   emptyTextFlag = false,
   meta,
+  footer,
   agents,
   onOpenAgent,
   attachments,
@@ -172,7 +173,8 @@ export function MobileUserBubbleRow({
   channelLink?: ExternalChannelLink;
   hasAttachments?: boolean;
   emptyTextFlag?: boolean;
-  meta: ReactNode;
+  meta?: ReactNode;
+  footer?: ReactNode;
   agents?: readonly AgentProfile[];
   onOpenAgent?: (agentId: string) => void;
   attachments?: ReactNode;
@@ -184,9 +186,9 @@ export function MobileUserBubbleRow({
   if (!resolved.hasVisibleText && !hasAttachments && !resolved.originBadge) return null;
 
   return (
-    <div className="m-msg-row is-user">
+    <div className="m-msg-row is-user" data-stream-role="user">
       {resolved.originBadge && <MobileExternalOriginHeader badge={resolved.originBadge} />}
-      <div className="m-msg-meta">{meta}</div>
+      {!footer && meta && <div className="m-msg-meta">{meta}</div>}
       <div className="m-bubble-user">
         {resolved.hasVisibleText && (
           <MobileUserMessageBody
@@ -198,6 +200,7 @@ export function MobileUserBubbleRow({
         )}
         {attachments}
       </div>
+      {footer && <div className="m-user-foot">{footer}</div>}
     </div>
   );
 }

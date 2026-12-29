@@ -506,7 +506,7 @@ export async function handleTeamMcpTool(
           channelId: grant.channelId,
           assigneeAgentId: ownerAgent.id,
           taskKind: "matter",
-          matterPhase: "planning",
+          matterPhase: "running",
           bossSummary,
         });
         ws.sendMail({
@@ -663,11 +663,27 @@ export async function handleTeamMcpTool(
         if (targetAgent.archived) {
           throw new Error(`目标伙伴「${targetAgent.name}」已归档，无法接收交接。`);
         }
-        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : grant.taskId;
-        const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
+        const argTaskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+        const argTask = argTaskId ? ctx.store.background.findTask(argTaskId) : undefined;
+        const grantTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
           ? args.rootTaskId.trim()
-          : (currentTask?.rootTaskId ?? currentTask?.id ?? grant.rootTaskId);
+          : (argTask?.rootTaskId ?? argTask?.id ?? grantTask?.rootTaskId ?? grantTask?.id ?? grant.rootTaskId);
+        // Models routinely pass the root Matter ID as `taskId` when invoking `engine_handoff`
+        // inside a follow-up / review / subtask turn. Preserve the actual calling turn (`grant.taskId`)
+        // whenever it belongs to the same Matter (and any explicit `args.taskId` does not point
+        // outside that Matter) so relay anchoring stays exact without masking cross-Matter spoofing.
+        const argTaskOutsideMatter = Boolean(
+          argTaskId && (!argTask || (argTask.rootTaskId ?? argTask.id) !== rootTaskId),
+        );
+        const grantBelongsToSameMatter = Boolean(
+          grant.taskId
+          && rootTaskId
+          && !argTaskOutsideMatter
+          && ((grant.rootTaskId ?? grantTask?.rootTaskId ?? grantTask?.id) === rootTaskId),
+        );
+        const taskId = grantBelongsToSameMatter ? grant.taskId : (argTaskId ?? grant.taskId);
+        const currentTask = taskId ? ctx.store.background.findTask(taskId) : undefined;
         const currentProviderId = grant.runtimeProviderId
           ?? currentTask?.runtimeProviderId
           ?? grant.agent?.runtimeProviderId
@@ -724,9 +740,12 @@ export async function handleTeamMcpTool(
         const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
         const transferOwnership = args.transferOwnership === true;
         if (projectId || transferOwnership) {
-          const grantedTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
-          const grantedRootId = grant.rootTaskId ?? grantedTask?.rootTaskId ?? grantedTask?.id;
+          const grantedRootId = grant.rootTaskId ?? grantTask?.rootTaskId ?? grantTask?.id;
+          const explicitArgOutsideGrant = Boolean(
+            argTaskId && (!argTask || (argTask.rootTaskId ?? argTask.id) !== grantedRootId),
+          );
           if (!rootTaskId || rootTaskId !== grantedRootId || !ctx.callbacks.onMatterHandoff
+            || explicitArgOutsideGrant
             || (taskId && (!currentTask || (currentTask.rootTaskId ?? currentTask.id) !== grantedRootId))) {
             if (transferOwnership) throw new Error("仅可交接当前任务的负责人身份。");
             throw new Error("仅可在交接当前任务时补充其项目归属。");

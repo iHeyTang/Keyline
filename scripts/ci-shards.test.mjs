@@ -110,7 +110,7 @@ test("parallel Mac build propagates each independent failure", { skip: process.p
 test("the actual Node runner schedules every file once across each CI matrix", t => {
   const cwd = mkdtempSync(join(tmpdir(), "keyline-shards-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const dirs = ["packages/agent", "src/panels", "src/plugins", "src/settings", "src/shared", "src/web", "packages/ui", "scripts"];
+  const dirs = ["packages/agent", "packages/agent/triggers", "src/panels", "src/plugins", "src/settings", "src/shared", "src/web", "packages/ui", "scripts"];
   for (const dir of dirs) mkdirSync(join(cwd, dir), { recursive: true });
   const fixtures = [...dirs, "packages/agent", "packages/agent", "scripts"].map((dir, i) => {
     writeFileSync(join(cwd, dir, i + ".test.mjs"), `console.log("probe-${i}");`);

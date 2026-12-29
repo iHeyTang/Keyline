@@ -48,6 +48,7 @@ const validFields = (fields: unknown): fields is Record<string, string> =>
 export function canShareFlow(flow: SignalFlowRule) {
   const { source, target, filter } = flow;
   if (flow.id.startsWith("flow:plugin:") || filter.packBinding?.pending || filter.filterToolId
+    || (Array.isArray(flow.triggers) && flow.triggers.length > 1)
     || !sources.includes(source.kind) || !targets.includes(target.kind)
     || (filter.fieldPredicates && !filter.fieldPredicates.every(validPredicate))) return false;
   // Don't silently broaden a rule by dropping constraints the receiving editor can't express.
@@ -185,7 +186,8 @@ export function portableSourceKey(s: SignalSourceConfig) {
 export function checkPortableBinding(input: SignalFlowRuleInput) {
   const binding = input.filter?.packBinding;
   if (!binding) return;
-  const { source, target } = input;
+  const { source, target, triggers } = input;
+  if (Array.isArray(triggers) && triggers.length > 1) throw new Error("导入套装规则仅支持单一事件来源。");
   if (binding.pending || !portableSourceKey(source)) throw new Error("请先配置并保存本机事件来源。");
   if (source.kind === "web_url" && !/^https?:\/\/[^\s]+$/i.test(source.url)) throw new Error("请填写有效的网页地址。");
   if (binding.needsInput && source.kind === "micro_tool" && !Object.keys(source.toolInput ?? {}).length) throw new Error("请重新填写小工具输入参数。");
