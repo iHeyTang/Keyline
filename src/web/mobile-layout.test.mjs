@@ -795,6 +795,11 @@ test("unified workstation v2 mobile helpers partition Chief, specialists, extern
   assert.equal(collab.groups[0].anchorEntryId, "e-del");
   assert.equal(collab.foldedEntryIds.has("e-s1"), true);
   assert.equal(collab.foldedEntryIds.has("e-rev"), false, "review turns must never be folded into collaboration card");
+  presentations.set("i-del", { kind: "hidden" });
+  presentations.set("i-s1", { ...presentations.get("i-s1"), plannedSubtask: { instructions: "运行构建" } });
+  const plannedCollab = buildMobileCollaborationGroups({ entries, presentations });
+  assert.equal(plannedCollab.groups.length, 0, "planned subtasks have their own timeline nodes");
+
 });
 
 test("unified workstation v2 mobile RPCs, UI views, decomposed components, shared helpers, and design tokens are cleanly wired", () => {
@@ -948,8 +953,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
   assert.match(xraySrc, /matchReviewForTimelineItem\(/);
   assert.match(xraySrc, /liveParallelSubtasks\.length >= 2/);
-  assert.match(reviewCardsSrc, /role="radio"/);
-  assert.match(reviewCardsSrc, /aria-checked=/);
+  assert.doesNotMatch(reviewCardsSrc, /IndependentVerifyButton/);
   assert.match(reviewCardsSrc, /canActOnReviewVerdict/);
 });
 

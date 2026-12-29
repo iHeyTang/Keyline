@@ -159,3 +159,102 @@ export function shortProjectDirLabel(fullPath: string): string {
   }
   return fullPath;
 }
+
+export function formatPeerNodeOsLabel(os?: string): string {
+  const norm = (os ?? "").trim().toLowerCase();
+  if (norm === "darwin" || norm === "macos") return "macOS";
+  if (norm === "win32" || norm === "windows") return "Windows";
+  if (norm === "linux") return "Linux";
+  return os?.trim() || "Unknown";
+}
+
+export function hasMultiDeviceSpacePeers(
+  peerNodes: readonly { isCurrentDevice?: boolean }[],
+): boolean {
+  return peerNodes.some((node) => !node.isCurrentDevice);
+}
+
+export function summarizeToolchainTags(
+  toolchains?: readonly string[],
+  maxVisible = 4,
+): { visible: string[]; overflow: number } {
+  const clean = (toolchains ?? [])
+    .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+    .map((t) => t.trim());
+  const limit = Math.max(1, maxVisible);
+  return {
+    visible: clean.slice(0, limit),
+    overflow: Math.max(0, clean.length - limit),
+  };
+}
+
+export function canToggleLocalRemoteExec(localCwd: string): boolean {
+  return localCwd.trim().length > 0;
+}
+
+export function formatSpacePeerSummaryLabel(input: {
+  peerNodes: readonly { isCurrentDevice?: boolean; online?: boolean }[];
+  queuedCount: number;
+  auditCount: number;
+}): string {
+  const parts: string[] = [];
+  if (hasMultiDeviceSpacePeers(input.peerNodes)) {
+    const onlineCount = input.peerNodes.filter((n) => n.online).length;
+    parts.push(
+      tr(
+        `${input.peerNodes.length} 台设备（${onlineCount} 在线）`,
+        `${input.peerNodes.length} devices (${onlineCount} online)`,
+      ),
+    );
+  }
+  if (input.queuedCount > 0) {
+    parts.push(tr(`${input.queuedCount} 排队`, `${input.queuedCount} queued`));
+  }
+  if (input.auditCount > 0) {
+    parts.push(tr(`${input.auditCount} 条审计`, `${input.auditCount} audit`));
+  }
+  return parts.join(" · ");
+}
+
+export function formatPeerQueueStatusLabel(status: string): string {
+  switch (status) {
+    case "queued":
+      return tr("等待上线", "Queued");
+    case "dispatching":
+    case "running":
+      return tr("执行中", "Running");
+    case "completed":
+      return tr("已完成", "Completed");
+    case "failed":
+      return tr("失败", "Failed");
+    case "cancelled":
+      return tr("已取消", "Cancelled");
+    case "expired":
+      return tr("已过期", "Expired");
+    default:
+      return status;
+  }
+}
+
+export function formatPeerAuditVerdictLabel(verdict: string): string {
+  switch (verdict) {
+    case "allowed":
+      return tr("已放行", "Allowed");
+    case "approved":
+      return tr("已审批", "Approved");
+    case "denied_signature":
+      return tr("验签拦截", "Bad signature");
+    case "denied_auth":
+      return tr("未授权", "Unauthorized");
+    case "denied_path":
+      return tr("越界拦截", "Path blocked");
+    case "denied_policy":
+      return tr("策略拦截", "Policy blocked");
+    case "denied_approval":
+      return tr("审批拒绝", "Rejected");
+    case "aborted":
+      return tr("已熔断", "Aborted");
+    default:
+      return tr("异常", "Error");
+  }
+}

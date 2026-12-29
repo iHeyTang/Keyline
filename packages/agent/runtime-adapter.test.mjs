@@ -16,6 +16,7 @@ import {
   composeSystemInstructions,
   composeTurnPrompt,
   detectCliInteractiveProtocol,
+  resolveCliHelpProbeTimeoutMs,
   discoverRuntimeModels,
   extractAcpUsage,
   extractCliErrorMessage,
@@ -297,7 +298,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   try {
-    const probed = await probeCodexAppServerModels(mockCodex, 2_000);
+    const probed = await probeCodexAppServerModels(mockCodex);
     assert.equal(probed.length, 2);
     assert.equal(probed[0].id, "gpt-5.5");
     assert.equal(probed[0].isDefault, true);
@@ -707,6 +708,11 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   // detectCliInteractiveProtocol must detect `acp` even when `--help` writes to stderr with exit code 0 (Go flag package / agy)
   const agyHelpDir = mkdtempSync(join(tmpdir(), "keyline-agy-help-"));
   try {
+    assert.ok(resolveCliHelpProbeTimeoutMs("agy", "darwin") >= 8_000);
+    assert.ok(resolveCliHelpProbeTimeoutMs("agy", "win32") >= 10_000);
+    assert.ok(resolveCliHelpProbeTimeoutMs("codebuddy", "darwin") >= 8_000);
+    assert.ok(resolveCliHelpProbeTimeoutMs("codebuddy", "win32") >= 12_000);
+
     const mockAgyStderrHelp = join(agyHelpDir, process.platform === "win32" ? "agy.mjs" : "agy");
     writeFileSync(
       mockAgyStderrHelp,
@@ -715,6 +721,21 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
     );
     clearCliInteractiveProtocolCache();
     assert.deepEqual(detectCliInteractiveProtocol(mockAgyStderrHelp, "agy"), {
+      kind: "acp",
+      baseArgs: ["acp", "--stdio"],
+    });
+
+    // Under tight timeout (simulating CPU starvation), a timed-out probe must NOT poison the cache
+    // and the relaxed default timeout must recover ACP detection cleanly.
+    const slowAgyHelp = join(agyHelpDir, process.platform === "win32" ? "agy-slow.mjs" : "agy-slow");
+    writeFileSync(
+      slowAgyHelp,
+      `#!/usr/bin/env node\nsetTimeout(() => { process.stdout.write("  acp  ACP stdio\\n"); process.exit(0); }, 250);\n`,
+      { mode: 0o755 },
+    );
+    clearCliInteractiveProtocolCache();
+    assert.equal(detectCliInteractiveProtocol(slowAgyHelp, "agy", { timeoutMs: 60 }), null);
+    assert.deepEqual(detectCliInteractiveProtocol(slowAgyHelp, "agy"), {
       kind: "acp",
       baseArgs: ["acp", "--stdio"],
     });
@@ -814,6 +835,19 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
     useResume: true,
   });
   assert.deepEqual(doubaoResume, ["--resume", SAMPLE_VARS.sessionId, "-p", SAMPLE_VARS.prompt]);
+
+  const doubaoReadonlyStripsBypass = buildCliProcessArgs({
+    executable: "/usr/local/bin/doubao",
+    provider: { preset: "doubao", command: "/usr/local/bin/doubao" },
+    cfg: {
+      ...BUILTIN_CLI_PRESETS.doubao.config,
+      argsTemplate: ["--dangerously-bypass-approvals-and-sandbox", "-p", "{{prompt}}"],
+    },
+    vars: SAMPLE_VARS,
+    useResume: false,
+    safetyMode: "readonly",
+  });
+  assert.deepEqual(doubaoReadonlyStripsBypass, ["-p", SAMPLE_VARS.prompt]);
 
   // Droid, Pi, Aider CLI presets + Qoder/Crush ACP presets
   const droidArgs = buildCliProcessArgs({

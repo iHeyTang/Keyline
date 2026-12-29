@@ -907,10 +907,10 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|project_wiki_history|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|workbench_context_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|project_wiki_history|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|runtime_failover_get|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|workbench_context_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(engine_handoff|task_plan_steps|team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(engine_handoff|task_plan_steps|team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|matter_plan_update|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_DOC_MEMORY_WRITE_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(matter_doc_write|memory_write|memory_propose|memory_forget)(?:$|[^a-z0-9_])/;
@@ -922,10 +922,39 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage|signal_flow_upsert|signal_flow_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|keyline_generate_image|keyline_generate_video|keyline_generate_music|keyline_generate_speech|keyline_get_media_job|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|keyline_generate_image|keyline_generate_video|keyline_generate_music|keyline_generate_speech|keyline_get_media_job|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|runtime_failover_update|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
 
-function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
+export function hasForeignMcpServerAlias(rawInput?: unknown): boolean {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const obj = rawInput as Record<string, unknown>;
+  for (const key of ["ServerName", "serverName", "server"]) {
+    const val = obj[key];
+    if (val === undefined || val === null) continue;
+    if (typeof val !== "string") return true;
+    const clean = val.trim().toLowerCase();
+    if (clean && clean !== "keyline") return true;
+  }
+  return false;
+}
+
+export function hasConflictingMcpToolAlias(rawInput?: unknown): boolean {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const obj = rawInput as Record<string, unknown>;
+  const hasServerKey = obj.ServerName !== undefined || obj.serverName !== undefined || obj.server !== undefined;
+  const keys = hasServerKey ? ["ToolName", "toolName", "tool", "name"] : ["ToolName", "toolName", "name"];
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val !== "string") continue;
+    const clean = val.trim().toLowerCase();
+    if (clean) seen.add(clean);
+  }
+  return seen.size > 1;
+}
+
+export function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  if (hasForeignMcpServerAlias(rawInput) || hasConflictingMcpToolAlias(rawInput)) return undefined;
   const obj = rawInput as Record<string, unknown>;
   const server = typeof obj.ServerName === "string"
     ? obj.ServerName
@@ -933,7 +962,11 @@ function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefi
   if (server.trim().toLowerCase() !== "keyline") return undefined;
   const tool = typeof obj.ToolName === "string"
     ? obj.ToolName
-    : (typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : ""));
+    : (typeof obj.toolName === "string"
+      ? obj.toolName
+      : (typeof obj.tool === "string"
+        ? obj.tool
+        : (typeof obj.name === "string" ? obj.name : "")));
   const clean = tool.trim().toLowerCase();
   return clean || undefined;
 }
@@ -1067,6 +1100,20 @@ export function classifyKeylineNativeMcpPermission(
     // Keyline's LocalMcpBridge routes `async_command_start` through the host unified permission gate
     // once (single policy enforcement point) so external adapters never double-prompt.
     return { decision: safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
+  }
+  if (!extractShellCommandFromInput(rawInput) && (named === "run_engine_subagent" || named === "subagent" || named === "engine_subagent_status" || named === "engine_subagent_cancel")) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (named === "engine_subagent_status" || named === "engine_subagent_cancel") {
+      return { decision: "allow", actionKind: "extension_write" };
+    }
+    const args = server ? mcpArguments(envelope.Arguments ?? envelope.arguments ?? envelope) : envelope;
+    const requestsWrite = args.readOnly === false;
+    return {
+      decision: requestsWrite && safetyMode === "readonly" ? "reject" : "allow",
+      actionKind: "extension_write",
+    };
   }
   if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
@@ -2201,6 +2248,15 @@ export function isFileEditWithinAuthorizedWorkspace(
     return paths.every(checkPath);
   }
   return Boolean(grantRoot);
+}
+
+export function isStrictKeylineMcpToolCallEnvelope(title: string, rawInput?: unknown): boolean {
+  const titleLower = title.toLowerCase();
+  if (extractShellCommandFromInput(rawInput) || !/^mcp tool\s/.test(titleLower)) {
+    return false;
+  }
+  const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+  return Boolean(strictEnvelope && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`);
 }
 
 export function isStrictKeylineMcpEnvelope(title: string, rawInput?: unknown): boolean {

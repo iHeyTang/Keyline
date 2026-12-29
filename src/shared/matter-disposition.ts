@@ -38,6 +38,10 @@ export function hasActiveWakeAsyncCommands(matter: MatterSummary): boolean {
   return Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete));
 }
 
+export function hasActiveWakeAsyncSubagents(matter: MatterSummary): boolean {
+  return Boolean(matter.activeAsyncSubagents?.some((s) => s.wakeOnComplete));
+}
+
 export function hasActiveWakeupWatches(matter: MatterSummary): boolean {
   return Boolean(matter.activeWakeupWatches?.some((w) => w.status === "active"));
 }
@@ -53,10 +57,14 @@ export function resolveMatterInteractionState(
   if (pendingApprovals > 0) {
     return "awaiting_approval";
   }
+  if (matter.disposition === "needs_action" && matter.task.waitingMeta?.lockedRuntimeTaskId) {
+    return "needs_review";
+  }
   if (
     ctx?.hasActiveLeadTurn
     || ACTIVE_MATTER_PHASES.has(matter.matterPhase)
     || hasActiveWakeAsyncCommands(matter)
+    || hasActiveWakeAsyncSubagents(matter)
     || hasActiveWakeupWatches(matter)
   ) {
     return "in_progress";
@@ -527,6 +535,20 @@ export function getMatterCurrentStateLine(matter: MatterSummary): string {
   }
   const fromBoss = matter.bossSummary?.trim();
   if (fromBoss) return fromBoss;
+  if (hasActiveWakeAsyncSubagents(matter)) {
+    const wakeSubagents = matter.activeAsyncSubagents!.filter((s) => s.wakeOnComplete);
+    return wakeSubagents.length === 1
+      ? tr(
+          "正在后台执行 {engine} 子代理：{title}（完成后自动续跑）",
+          "Running {engine} sub-agent in background: {title} (auto-resumes when done)",
+          { engine: wakeSubagents[0]!.providerName, title: wakeSubagents[0]!.title },
+        )
+      : tr(
+          "正在后台执行 {count} 个跨引擎子代理（完成后自动续跑）",
+          "Running {count} sub-agents in background (auto-resumes when done)",
+          { count: wakeSubagents.length },
+        );
+  }
   if (hasActiveWakeAsyncCommands(matter)) {
     const wakeCmds = matter.activeAsyncCommands!.filter((c) => c.wakeOnComplete);
     return wakeCmds.length === 1
@@ -687,7 +709,7 @@ export interface MatterSidebarStatusPresentation {
   /** Canonical semantic tone for pills/dots representing this matter's state. */
   statusTone: MatterSidebarStatusTone;
   /** Background activity shown when the task has no work ready or in flight. */
-  backgroundActivity?: "command" | "wakeup";
+  backgroundActivity?: "command" | "subagent" | "wakeup";
 }
 
 /**
@@ -753,13 +775,16 @@ export function resolveMatterSidebarStatus(
     ));
     const backgroundActivity = hasActiveTaskWork
       ? undefined
-      : hasActiveWakeAsyncCommands(matter) ? "command"
-        : hasActiveWakeupWatches(matter) ? "wakeup" : undefined;
-    const activeLabel = backgroundActivity === "command"
-      ? tr("后台执行中", "In Background")
-      : backgroundActivity === "wakeup"
-        ? tr("等待唤醒中", "Awaiting Wake")
-        : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
+      : hasActiveWakeAsyncSubagents(matter) ? "subagent"
+        : hasActiveWakeAsyncCommands(matter) ? "command"
+          : hasActiveWakeupWatches(matter) ? "wakeup" : undefined;
+    const activeLabel = backgroundActivity === "subagent"
+      ? tr("子代理执行中", "Sub-agent Running")
+      : backgroundActivity === "command"
+        ? tr("后台执行中", "In Background")
+        : backgroundActivity === "wakeup"
+          ? tr("等待唤醒中", "Awaiting Wake")
+          : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
     return {
       iconKind,
       iconTone: "busy",

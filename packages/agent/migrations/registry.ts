@@ -1,8 +1,11 @@
+import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
 import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
+import { deriveSpaceKey, normalizeSpaceKey } from "../workspace-store-mappers.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
 import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migration.ts";
 import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
@@ -1003,6 +1006,312 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
             trigger_count, consecutive_errors, last_polled_at, last_triggered_at, last_error, updated_at
           FROM signal_flow_rules;
         `);
+      }
+    },
+  },
+  {
+    version: 40,
+    name: "0040_space_device_bindings_and_skills",
+    mode: "transactional",
+    up({ db, now }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS space_device_bindings (
+          space_key TEXT NOT NULL,
+          device_id TEXT NOT NULL,
+          project_id TEXT NOT NULL DEFAULT '',
+          local_cwd TEXT NOT NULL DEFAULT '',
+          local_wiki_dir TEXT NOT NULL DEFAULT '',
+          local_reference_paths_json TEXT NOT NULL DEFAULT '[]',
+          allow_remote_exec INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_exec IN (0, 1)),
+          exec_policy_json TEXT NOT NULL DEFAULT '{}',
+          capabilities_json TEXT NOT NULL DEFAULT '{}',
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (space_key, device_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS idx_space_device_bindings_project
+          ON space_device_bindings(project_id, device_id);
+        CREATE INDEX IF NOT EXISTS idx_space_device_bindings_device
+          ON space_device_bindings(device_id, updated_at DESC);
+      `);
+
+      if (!hasTable("task_projects")) return;
+
+      const cols = db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "space_key")) {
+        db.exec("ALTER TABLE task_projects ADD COLUMN space_key TEXT NOT NULL DEFAULT '';");
+      }
+      if (!cols.some((c) => c.name === "skill_ids_json")) {
+        db.exec("ALTER TABLE task_projects ADD COLUMN skill_ids_json TEXT NOT NULL DEFAULT '[]';");
+      }
+
+      db.exec("CREATE INDEX IF NOT EXISTS idx_task_projects_org_space_key ON task_projects(org_id, space_key);");
+
+      // Resolve or initialize the local device identity matching workspace-sync.ts format.
+      let localDeviceId = "";
+      if (hasTable("agent_workspace_settings")) {
+        const settingRow = db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
+          .get("sync_device_identity") as { value_json?: string } | undefined;
+        if (settingRow?.value_json) {
+          try {
+            const parsed = JSON.parse(settingRow.value_json) as { deviceId?: string };
+            if (typeof parsed?.deviceId === "string" && /^[a-zA-Z0-9_-]{4,64}$/.test(parsed.deviceId)) {
+              localDeviceId = parsed.deviceId;
+            }
+          } catch {
+            // ignore malformed JSON and regenerate below
+          }
+        }
+        if (!localDeviceId) {
+          localDeviceId = `dev-${randomBytes(6).toString("hex")}`;
+          let deviceName = "";
+          try {
+            deviceName = hostname().trim().replace(/\.local$/i, "").slice(0, 48);
+          } catch {
+            deviceName = "";
+          }
+          if (!deviceName) {
+            deviceName = process.platform === "darwin"
+              ? "Mac"
+              : process.platform === "win32"
+                ? "Windows PC"
+                : process.platform === "linux"
+                  ? "Linux Server"
+                  : "Keyline 设备";
+          }
+          db.prepare(`INSERT INTO agent_workspace_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+            .run(
+              "sync_device_identity",
+              JSON.stringify({
+                deviceId: localDeviceId,
+                deviceName,
+                platform: process.platform,
+                arch: process.arch,
+                createdAt: now,
+              }),
+              now,
+            );
+        }
+      } else {
+        localDeviceId = `dev-${randomBytes(6).toString("hex")}`;
+      }
+
+      const projectRows = db.prepare(
+        `SELECT id, org_id, slug, name, space_key, default_cwd, wiki_dir, reference_paths_json, updated_at
+         FROM task_projects
+         ORDER BY created_at ASC, id ASC`,
+      ).all() as Array<{
+        id: string;
+        org_id: string;
+        slug: string | null;
+        name: string;
+        space_key: string | null;
+        default_cwd: string | null;
+        wiki_dir: string | null;
+        reference_paths_json: string | null;
+        updated_at: number;
+      }>;
+
+      const takenKeys = new Set<string>();
+      for (const row of projectRows) {
+        const existingKey = row.space_key ? normalizeSpaceKey(row.space_key) : "";
+        if (existingKey) takenKeys.add(existingKey);
+      }
+
+      const updateSpaceKeyStmt = db.prepare("UPDATE task_projects SET space_key = ? WHERE id = ?");
+      const upsertBindingStmt = db.prepare(`
+        INSERT OR IGNORE INTO space_device_bindings (
+          space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+          allow_remote_exec, exec_policy_json, capabilities_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', '{}', ?)
+      `);
+
+      for (const row of projectRows) {
+        let spaceKey = row.space_key ? normalizeSpaceKey(row.space_key) : "";
+        if (!spaceKey) {
+          spaceKey = deriveSpaceKey({
+            orgId: row.org_id,
+            slug: row.slug,
+            name: row.name,
+            projectId: row.id,
+            takenKeys,
+          });
+          takenKeys.add(spaceKey);
+          updateSpaceKeyStmt.run(spaceKey, row.id);
+        } else if (spaceKey !== row.space_key) {
+          updateSpaceKeyStmt.run(spaceKey, row.id);
+        }
+
+        const localCwd = typeof row.default_cwd === "string" ? row.default_cwd.trim() : "";
+        const localWikiDir = typeof row.wiki_dir === "string" ? row.wiki_dir.trim() : "";
+        let refPathsJson = "[]";
+        if (typeof row.reference_paths_json === "string" && row.reference_paths_json.trim()) {
+          try {
+            const parsed = JSON.parse(row.reference_paths_json);
+            if (Array.isArray(parsed)) {
+              const cleaned = [...new Set(parsed.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim()))].slice(0, 24);
+              refPathsJson = JSON.stringify(cleaned);
+            }
+          } catch {
+            refPathsJson = "[]";
+          }
+        }
+        upsertBindingStmt.run(
+          spaceKey,
+          localDeviceId,
+          row.id,
+          localCwd,
+          localWikiDir,
+          refPathsJson,
+          Number(row.updated_at) || now,
+        );
+      }
+    },
+  },
+  {
+    version: 41,
+    name: "0041_space_peer_execution_and_queue",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS space_peer_audit_logs (
+          id TEXT PRIMARY KEY,
+          caller_device_id TEXT NOT NULL,
+          caller_device_name TEXT NOT NULL DEFAULT '',
+          space_key TEXT NOT NULL,
+          root_task_id TEXT NOT NULL DEFAULT '',
+          method TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          verdict TEXT NOT NULL,
+          exit_code INTEGER,
+          duration_ms INTEGER,
+          error_message TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS idx_space_peer_audit_space_created
+          ON space_peer_audit_logs(space_key, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS space_peer_job_queue (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL DEFAULT '',
+          project_id TEXT NOT NULL DEFAULT '',
+          space_key TEXT NOT NULL,
+          root_task_id TEXT NOT NULL DEFAULT '',
+          task_id TEXT NOT NULL DEFAULT '',
+          channel_id TEXT NOT NULL DEFAULT '',
+          idempotency_key TEXT NOT NULL DEFAULT '',
+          target_device_id TEXT NOT NULL DEFAULT '',
+          target_condition_json TEXT NOT NULL DEFAULT '{}',
+          method TEXT NOT NULL,
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'queued',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 3,
+          expires_at INTEGER NOT NULL,
+          dispatched_device_id TEXT NOT NULL DEFAULT '',
+          result_json TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          completed_at INTEGER
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS idx_space_peer_queue_status
+          ON space_peer_job_queue(status, space_key, created_at ASC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_space_peer_queue_idempotency
+          ON space_peer_job_queue(space_key, idempotency_key)
+          WHERE idempotency_key != '';
+      `);
+
+      const bgCols = db.prepare("PRAGMA table_info(background_tasks)").all() as Array<{ name: string }>;
+      if (bgCols.length > 0 && !bgCols.some((c) => c.name === "target_node_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN target_node_json TEXT;");
+      }
+    },
+  },
+  {
+    version: 42,
+    name: "0042_skill_project_ownership",
+    mode: "transactional",
+    up({ db, now }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (!hasTable("agent_skills")) return;
+
+      const skillCols = db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+      if (!skillCols.some((c) => c.name === "project_id")) {
+        db.exec("ALTER TABLE agent_skills ADD COLUMN project_id TEXT;");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_agent_skills_project_id ON agent_skills(project_id);");
+
+      // Backfill single-owner legacy `task_projects.skill_ids_json` entries onto `agent_skills.project_id`
+      // and strip migrated IDs from `skill_ids_json` so ownership lives in one authoritative column.
+      if (!hasTable("task_projects")) return;
+      const projCols = db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+      if (!projCols.some((c) => c.name === "skill_ids_json")) return;
+
+      const projects = db.prepare(
+        "SELECT id, skill_ids_json, archived FROM task_projects WHERE archived = 0",
+      ).all() as Array<{ id: string; skill_ids_json: string | null; archived: number }>;
+
+      const ownersBySkill = new Map<string, Set<string>>();
+      const parsedByProject = new Map<string, string[]>();
+      for (const proj of projects) {
+        let ids: string[] = [];
+        try {
+          const parsed = JSON.parse(proj.skill_ids_json || "[]");
+          if (Array.isArray(parsed)) {
+            ids = parsed
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s) => s.trim());
+          }
+        } catch {
+          ids = [];
+        }
+        parsedByProject.set(proj.id, ids);
+        for (const sid of ids) {
+          let owners = ownersBySkill.get(sid);
+          if (!owners) {
+            owners = new Set<string>();
+            ownersBySkill.set(sid, owners);
+          }
+          owners.add(proj.id);
+        }
+      }
+
+      const migratedByProject = new Map<string, Set<string>>();
+      const updateSkillOwner = db.prepare(
+        "UPDATE agent_skills SET project_id = ?, enabled = 1 WHERE id = ? AND instructions IS NOT NULL AND (project_id IS NULL OR project_id = '')",
+      );
+      for (const [skillId, owners] of ownersBySkill.entries()) {
+        if (owners.size !== 1) continue;
+        const [onlyProjectId] = owners;
+        if (!onlyProjectId) continue;
+        const res = updateSkillOwner.run(onlyProjectId, skillId);
+        if (Number(res.changes) > 0) {
+          let migrated = migratedByProject.get(onlyProjectId);
+          if (!migrated) {
+            migrated = new Set<string>();
+            migratedByProject.set(onlyProjectId, migrated);
+          }
+          migrated.add(skillId);
+        }
+      }
+
+      const updateProjSkills = db.prepare(
+        "UPDATE task_projects SET skill_ids_json = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const [projId, migrated] of migratedByProject.entries()) {
+        const currentIds = parsedByProject.get(projId) ?? [];
+        const remaining = currentIds.filter((sid) => !migrated.has(sid));
+        updateProjSkills.run(JSON.stringify(remaining), now, projId);
       }
     },
   },

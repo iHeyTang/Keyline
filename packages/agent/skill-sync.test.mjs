@@ -580,3 +580,24 @@ test("AgentStore migrates legacy agent_skill_sources schema inside its startup t
   assert.equal(hubRow?.kind, "skillhub");
   assert.equal(hubRow?.repoSlug, "new-hub-skill");
 });
+
+test("WP3 extractZipSafely hard-blocks Windows NTFS illegal filenames including quoted reference paths", (t) => {
+  const { dir: root } = createTemporaryDirectory(t, "keyline-zip-ntfs-");
+  const badZip = makeZip([
+    { name: "bad-skill/SKILL.md", content: skillDoc("bad-skill", "Bad Skill", "Contains NTFS illegal entry", "Steps") },
+    { name: 'bad-skill/"references/e2e-report-template.md"', content: "# Broken" },
+  ]);
+  assert.throws(
+    () => extractZipSafely(badZip, join(root, "out-quoted")),
+    /Windows NTFS/,
+  );
+
+  const reservedZip = makeZip([
+    { name: "reserved-skill/SKILL.md", content: skillDoc("reserved-skill", "Reserved", "Contains COM1", "Steps") },
+    { name: "reserved-skill/references/COM1.txt", content: "bad" },
+  ]);
+  assert.throws(
+    () => extractZipSafely(reservedZip, join(root, "out-reserved")),
+    /保留设备名/,
+  );
+});

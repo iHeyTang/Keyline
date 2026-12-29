@@ -21,12 +21,18 @@ import { parseDocument } from "yaml";
 import { getDeclaredLegacySkills, observePluginExtensions } from "./plugins/plugin-extensions.ts";
 import {
   boundText,
+  type DeviceCapabilitySnapshot,
   type LocalDiscoveredSkill,
+  type SkillAvailabilityResult,
   type SkillPackageFile,
   type SkillPackageFileContent,
+  type SkillRequires,
+  type SkillRequiresOs,
   type SkillResourceSummary,
   type SkillUpstreamSource,
+  type TaskProject,
 } from "./protocol.ts";
+import { evaluateSkillAvailability } from "./device-capabilities.ts";
 
 export interface AgentSkill {
   id: string;
@@ -45,6 +51,16 @@ export interface AgentSkill {
   files: SkillPackageFile[];
   /** Upstream GitHub/Git/SkillHub provenance & update tracking metadata. */
   upstream?: SkillUpstreamSource;
+  /** Optional platform / binary / connector / space binding prerequisites from SKILL.md frontmatter. */
+  requires?: SkillRequires;
+  /** Non-blocking warnings (e.g. hardcoded local paths or legacy invalid filenames on disk). */
+  warnings?: string[];
+  /** Live runtime availability evaluated against the current device capability snapshot. */
+  availability?: SkillAvailabilityResult;
+  /** True when discovered read-only from `<spaceCwd>/.agents/skills/`. */
+  spaceLocal?: boolean;
+  /** Owning Space (`task_projects.id`) when this skill is a Space-internal asset; null/undefined means global. */
+  projectId?: string | null;
 }
 
 const MAX_SKILL_BYTES = 64 * 1024;
@@ -56,6 +72,130 @@ const MAX_PACKAGE_DEPTH = 8;
 const MAX_PACKAGE_READ_CHARS = 24_000;
 const PAGE_CHARS = 4_096;
 const validId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const VALID_REQUIRES_OS = new Set<SkillRequiresOs>(["darwin", "win32", "linux"]);
+const NTFS_FORBIDDEN_CHARS_RE = /["<>:|?*\u0000-\u001f\u007f]/;
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const HARDCODED_LOCAL_PATH_RE = /(?:^|[\s"'`(\[：:=（【,])(?:\/Users\/[A-Za-z0-9._-]+(?:\/[^\s"'`)\],，。；;）】]*)?|\/home\/[A-Za-z0-9._-]+(?:\/[^\s"'`)\],，。；;）】]*)?|[A-Za-z]:\\Users\\[^\s"'`)\],，。；;）】]+|[A-Za-z]:\\[^\s"'`)\],，。；;）】]+\\[^\s"'`)\],，。；;）】]*)/gm;
+
+/**
+ * Validates that a relative path inside a skill package is portable across macOS, Linux, and Windows NTFS.
+ * Returns an error reason string if invalid, or null when valid.
+ */
+export function validateCrossPlatformSkillRelPath(relPath: string): string | null {
+  const normalized = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  if (!normalized) return "技能包内路径不能为空。";
+  const segments = normalized.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      return `技能包内包含非法路径段「${relPath}」。`;
+    }
+    if (NTFS_FORBIDDEN_CHARS_RE.test(seg)) {
+      return `技能包内路径「${relPath}」包含 Windows NTFS 非法字符（如 " < > : | ? *），跨平台同步会落盘失败，请重命名后重试。`;
+    }
+    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+      return `技能包内路径「${relPath}」使用了 Windows 保留设备名（${seg}），跨平台同步会失败，请重命名后重试。`;
+    }
+    if (/[ .]$/.test(seg)) {
+      return `技能包内路径「${relPath}」包含末尾空格或点号（${seg}），在 Windows NTFS 上不合法，请重命名后重试。`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Throws a descriptive error if `relPath` violates cross-platform NTFS filename rules.
+ */
+export function assertCrossPlatformSkillRelPath(relPath: string): void {
+  const error = validateCrossPlatformSkillRelPath(relPath);
+  if (error) throw new Error(error);
+}
+
+/**
+ * Static soft-warning detector flagging hardcoded absolute user/drive paths inside skill content
+ * and recommending portable runtime placeholders (`{{space_cwd}}`, `{{org_shared_dir}}`, `{{temp_dir}}`).
+ */
+export function detectSkillHardcodedPathWarnings(text: string): string[] {
+  if (!text) return [];
+  const matches = new Set<string>();
+  HARDCODED_LOCAL_PATH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HARDCODED_LOCAL_PATH_RE.exec(text)) !== null) {
+    const cleaned = m[0].replace(/^[\s"'`(\[：:=（【,]+/, "").trim();
+    if (cleaned) matches.add(cleaned);
+    if (matches.size >= 3) break;
+  }
+  if (matches.size === 0) return [];
+  const sample = [...matches].join("、");
+  return [
+    `检测到硬编码本机路径（${sample}），跨设备可能失效；建议改用占位符 {{space_cwd}}、{{org_shared_dir}} 或 {{temp_dir}}。`,
+  ];
+}
+
+function parseSkillRequires(raw: unknown): SkillRequires | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("技能 frontmatter 中的 requires 必须是对象。");
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: SkillRequires = {};
+
+  if (obj.os !== undefined) {
+    if (!Array.isArray(obj.os)) {
+      throw new Error("技能 requires.os 必须是平台名称数组（darwin / win32 / linux）。");
+    }
+    const osList: SkillRequiresOs[] = [];
+    for (const item of obj.os) {
+      if (typeof item !== "string") {
+        throw new Error("技能 requires.os 条目必须为字符串。");
+      }
+      const norm = item.trim().toLowerCase() as SkillRequiresOs;
+      if (!VALID_REQUIRES_OS.has(norm)) {
+        throw new Error(`技能 requires.os 包含不支持的平台「${item}」（仅支持 darwin、win32、linux）。`);
+      }
+      if (!osList.includes(norm)) osList.push(norm);
+    }
+    if (osList.length > 0) out.os = osList.sort((a, b) => a.localeCompare(b, "en"));
+  }
+
+  if (obj.bins !== undefined) {
+    if (!Array.isArray(obj.bins)) {
+      throw new Error("技能 requires.bins 必须是命令名称数组。");
+    }
+    const bins: string[] = [];
+    for (const item of obj.bins) {
+      if (typeof item !== "string" || !item.trim() || item.trim().length > 64 || /[\\/\s\u0000-\u001f]/.test(item.trim())) {
+        throw new Error("技能 requires.bins 包含无效的可执行文件名。");
+      }
+      const clean = item.trim();
+      if (!bins.includes(clean)) bins.push(clean);
+    }
+    if (bins.length > 0) out.bins = bins.sort((a, b) => a.localeCompare(b, "en"));
+  }
+
+  if (obj.connectors !== undefined) {
+    if (!Array.isArray(obj.connectors)) {
+      throw new Error("技能 requires.connectors 必须是连接器平台数组。");
+    }
+    const connectors: string[] = [];
+    for (const item of obj.connectors) {
+      if (typeof item !== "string" || !item.trim() || item.trim().length > 64 || /[\u0000-\u001f]/.test(item)) {
+        throw new Error("技能 requires.connectors 包含无效的连接器标识。");
+      }
+      const clean = item.trim().toLowerCase();
+      if (!connectors.includes(clean)) connectors.push(clean);
+    }
+    if (connectors.length > 0) out.connectors = connectors.sort((a, b) => a.localeCompare(b, "en"));
+  }
+
+  if (obj.spaceBound !== undefined) {
+    if (typeof obj.spaceBound !== "boolean") {
+      throw new Error("技能 requires.spaceBound 必须是布尔值。");
+    }
+    if (obj.spaceBound) out.spaceBound = true;
+  }
+
+  return (out.os || out.bins || out.connectors || out.spaceBound) ? out : undefined;
+}
 
 const IGNORED_PACKAGE_ENTRIES = new Set([
   ".DS_Store",
@@ -139,7 +279,7 @@ function findRootSkillDocFilename(dirPath: string): string | null {
 export function scanSkillPackageDirectory(
   dirPath: string,
   options?: { enforceLimits?: boolean },
-): { canonicalRoot: string; files: SkillPackageFile[]; totalBytes: number } {
+): { canonicalRoot: string; files: SkillPackageFile[]; totalBytes: number; warnings: string[] } {
   const enforceLimits = options?.enforceLimits ?? false;
   if (!dirPath || !existsSync(dirPath)) {
     throw new Error("技能目录不存在。");
@@ -151,6 +291,7 @@ export function scanSkillPackageDirectory(
 
   const visitedDirs = new Set<string>([canonicalRoot]);
   const files: SkillPackageFile[] = [];
+  const warnings: string[] = [];
   let totalBytes = 0;
 
   const walk = (currentDir: string, relPrefix: string, depth: number) => {
@@ -191,6 +332,15 @@ export function scanSkillPackageDirectory(
       }
 
       const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const pathIssue = validateCrossPlatformSkillRelPath(relPath);
+      if (pathIssue) {
+        if (enforceLimits) {
+          throw new Error(pathIssue);
+        }
+        if (!warnings.includes(pathIssue)) {
+          warnings.push(pathIssue);
+        }
+      }
 
       if (stat.isDirectory()) {
         if (depth >= MAX_PACKAGE_DEPTH) {
@@ -241,7 +391,7 @@ export function scanSkillPackageDirectory(
     return a.relativePath.localeCompare(b.relativePath, "en");
   });
 
-  return { canonicalRoot, files, totalBytes };
+  return { canonicalRoot, files, totalBytes, warnings };
 }
 
 /**
@@ -292,11 +442,18 @@ export function renderSkillTemplateVars(text: string, vars?: Readonly<Record<str
   ));
 }
 
-function resolveSafeSkillSubpath(packageDir: string, rawRelativePath: string): { canonicalRoot: string; targetPath: string; relativePath: string } {
+function resolveSafeSkillSubpath(
+  packageDir: string,
+  rawRelativePath: string,
+  options?: { enforceCrossPlatform?: boolean },
+): { canonicalRoot: string; targetPath: string; relativePath: string } {
   const canonicalRoot = realpathSync(packageDir);
   const trimmed = rawRelativePath.trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
   if (!trimmed || trimmed.includes("\0") || isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
     throw new Error("技能内文件路径无效。");
+  }
+  if (options?.enforceCrossPlatform) {
+    assertCrossPlatformSkillRelPath(trimmed);
   }
   const segments = trimmed.split("/").filter(Boolean);
   if (segments.length === 0 || segments.length > MAX_PACKAGE_DEPTH + 1) {
@@ -319,6 +476,7 @@ export function buildSkillMarkdown(input: {
   name?: string;
   description: string;
   instructions: string;
+  requires?: SkillRequires;
 }): string {
   const id = input.id.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   if (!id || !validId.test(id)) {
@@ -329,23 +487,109 @@ export function buildSkillMarkdown(input: {
   const instructions = input.instructions.trim();
   if (!instructions) throw new Error("请填写技能的具体步骤与使用说明。");
   const displayName = input.name?.trim().replace(/[\r\n\u0000-\u001f\u007f]+/g, " ").slice(0, 120);
+  const requiresLines: string[] = [];
+  if (input.requires) {
+    const reqEntries: string[] = [];
+    if (input.requires.os?.length) reqEntries.push(`  os: ${JSON.stringify(input.requires.os)}`);
+    if (input.requires.bins?.length) reqEntries.push(`  bins: ${JSON.stringify(input.requires.bins)}`);
+    if (input.requires.connectors?.length) reqEntries.push(`  connectors: ${JSON.stringify(input.requires.connectors)}`);
+    if (input.requires.spaceBound) reqEntries.push("  spaceBound: true");
+    if (reqEntries.length > 0) {
+      requiresLines.push("requires:", ...reqEntries);
+    }
+  }
   const frontmatter = [
     "---",
     `name: ${JSON.stringify(id)}`,
     `description: ${JSON.stringify(description)}`,
     ...(displayName && displayName !== id ? ["metadata:", `  display-name: ${JSON.stringify(displayName)}`] : []),
+    ...requiresLines,
     "---",
   ].join("\n");
   return `${frontmatter}\n\n${instructions}\n`;
 }
 
-export function formatSkillAsMarkdown(skill: Pick<AgentSkill, "id" | "name" | "description" | "instructions">): string {
+export function formatSkillAsMarkdown(skill: Pick<AgentSkill, "id" | "name" | "description" | "instructions" | "requires">): string {
   return buildSkillMarkdown({
     id: skill.id,
     name: skill.name,
     description: skill.description,
     instructions: skill.instructions,
+    requires: skill.requires,
   });
+}
+
+/**
+ * Read-only discovery of space-local skills in `<spaceCwd>/.agents/skills/`.
+ * Enforces canonical containment, symlink escape rejection, size/file limits, and NTFS path validity.
+ */
+export function discoverSpaceLocalSkills(spaceCwd?: string | null): AgentSkill[] {
+  const cleanCwd = typeof spaceCwd === "string" ? spaceCwd.trim() : "";
+  if (!cleanCwd || !existsSync(cleanCwd)) return [];
+  const skillsRoot = join(cleanCwd, ".agents", "skills");
+  if (!existsSync(skillsRoot)) return [];
+
+  let canonicalCwd: string;
+  let canonicalRoot: string;
+  try {
+    canonicalCwd = realpathSync(cleanCwd);
+    canonicalRoot = realpathSync(skillsRoot);
+    if (canonicalRoot !== canonicalCwd && !canonicalRoot.startsWith(canonicalCwd + sep)) {
+      return [];
+    }
+    if (!statSync(canonicalRoot).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  let entries;
+  try {
+    entries = readdirSync(canonicalRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const out: AgentSkill[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (out.length >= 64) break;
+    if (entry.name.startsWith(".")) continue;
+    const candidate = join(canonicalRoot, entry.name);
+    try {
+      const lstat = lstatSync(candidate);
+      const realDir = realpathSync(candidate);
+      if (lstat.isSymbolicLink() && realDir !== canonicalRoot && !realDir.startsWith(canonicalRoot + sep)) {
+        continue;
+      }
+      if (realDir !== canonicalRoot && !realDir.startsWith(canonicalRoot + sep)) continue;
+      if (!statSync(realDir).isDirectory()) continue;
+      // Ignore legacy Keyline-managed sync copies if any remain on disk
+      if (existsSync(join(realDir, ".keyline-managed"))) continue;
+      const docName = findRootSkillDocFilename(realDir);
+      if (!docName) continue;
+      const docPath = join(realDir, docName);
+      const docStat = statSync(docPath);
+      if (!docStat.isFile() || docStat.size > MAX_SKILL_BYTES) continue;
+      const markdown = readFileSync(docPath, "utf8");
+      const parsed = parseSkill(markdown, "custom");
+      if (builtins.has(parsed.id) || seen.has(parsed.id)) continue;
+      const scanned = scanSkillPackageDirectory(realDir, { enforceLimits: true });
+      seen.add(parsed.id);
+      const pathWarnings = detectSkillHardcodedPathWarnings(markdown);
+      out.push({
+        ...parsed,
+        packageDir: scanned.canonicalRoot,
+        fileCount: scanned.files.length,
+        resourceSummary: summarizeSkillFiles(scanned.files),
+        files: scanned.files,
+        spaceLocal: true,
+        ...(pathWarnings.length > 0 ? { warnings: pathWarnings } : {}),
+      });
+    } catch {
+      // Skip malformed, oversized, symlink-escaping, or NTFS-invalid space-local skill folders
+    }
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id, "en"));
 }
 
 export function discoverLocalFilesystemSkills(extraRoots: readonly string[] = []): LocalDiscoveredSkill[] {
@@ -444,6 +688,7 @@ export function parseSkill(markdown: unknown, source: AgentSkill["source"]): Age
   if (name.length > 120 || /[\u0000-\u001f\u007f]/u.test(name)) throw new Error("技能显示名称需为单行，最多 120 个字符。");
   const instructions = parts[2].trim();
   if (!instructions) throw new Error("请在技能文件的 YAML 信息下方填写使用说明。");
+  const requires = parseSkillRequires(data.requires);
   return {
     id,
     name,
@@ -451,6 +696,7 @@ export function parseSkill(markdown: unknown, source: AgentSkill["source"]): Age
     instructions,
     source,
     enabled: true,
+    ...(requires ? { requires } : {}),
     ...makeSingleDocMeta(markdown),
   };
 }
@@ -518,6 +764,11 @@ export function isBuiltinAdminOnlySkill(id: string): boolean {
  * all globally enabled skills (admin-only host builtins gated on `partnerAdmin`).
  * In single-partner mode, enabling a skill in Settings → Skills immediately activates it.
  */
+/**
+ * Resolves the effective active skills for the workspace partner:
+ * all globally enabled skills (admin-only host builtins gated on `partnerAdmin`).
+ * In single-partner mode, enabling a skill in Settings → Skills immediately activates it.
+ */
 export function resolveEffectiveAgentSkills(
   allSkills: readonly AgentSkill[],
   agent: { skillIds?: readonly string[]; mcpPolicy?: { partnerAdmin?: boolean } },
@@ -527,6 +778,8 @@ export function resolveEffectiveAgentSkills(
   const seen = new Set<string>();
   for (const skill of allSkills) {
     if (!skill.enabled) continue;
+    // Space-owned internal skills belong exclusively to their owning Space, not the global partner baseline.
+    if (skill.projectId) continue;
     if (skill.source === "builtin" && isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
     if (!seen.has(skill.id)) {
       seen.add(skill.id);
@@ -534,6 +787,143 @@ export function resolveEffectiveAgentSkills(
     }
   }
   return out;
+}
+
+export interface EffectiveRunSkillsPlan {
+  active: AgentSkill[];
+  referenceOnly: AgentSkill[];
+  hidden: AgentSkill[];
+  /** Deterministic sorted prompt skills (`active` + `referenceOnly`), ready to sync and expose. */
+  promptSkills: AgentSkill[];
+  /** True when space-level overrides, space-exclusive filtering, or space-local `.agents/skills/` took effect. */
+  hasSpaceSpecificSkills: boolean;
+  /** True when at least one skill was degraded to `reference_only` or `hidden`. */
+  hasDegradedSkills: boolean;
+}
+
+/**
+ * Resolves effective skills for a run by layering:
+ *   1. Global baseline skills (all enabled builtins + enabled custom skills NOT exclusively owned by another space)
+ *   2. Current Space's explicitly mounted `project.skillIds`
+ *   3. Current Space's local `<spaceCwd>/.agents/skills/` (overrides same-id global skill)
+ * Then evaluates optional `requires` against `capabilitySnapshot` into `active`, `reference_only`, or `hidden`.
+ * Ordering is strictly deterministic by `id` for Prompt Cache stability.
+ */
+export function resolveEffectiveRunSkills(params: {
+  allSkills: readonly AgentSkill[];
+  agent: { skillIds?: readonly string[]; mcpPolicy?: { partnerAdmin?: boolean } };
+  project?: Pick<TaskProject, "id" | "skillIds" | "defaultCwd"> | null;
+  allProjects?: readonly Pick<TaskProject, "id" | "skillIds" | "archived">[];
+  spaceCwd?: string | null;
+  capabilitySnapshot: DeviceCapabilitySnapshot;
+  hiddenIds?: ReadonlySet<string>;
+}): EffectiveRunSkillsPlan {
+  const { allSkills, agent, project, allProjects = [], capabilitySnapshot, hiddenIds } = params;
+  const isAdmin = Boolean(agent.mcpPolicy?.partnerAdmin);
+  const effectiveSpaceCwd = params.spaceCwd?.trim() || project?.defaultCwd?.trim() || "";
+  const spaceBound = Boolean(effectiveSpaceCwd);
+
+  const spaceOwnedSkillIds = new Set<string>();
+  for (const p of allProjects) {
+    if (p.archived) continue;
+    for (const sid of p.skillIds ?? []) {
+      const clean = sid.trim();
+      if (clean) spaceOwnedSkillIds.add(clean);
+    }
+  }
+  const currentProjectSkillIds = new Set(
+    (project?.skillIds ?? []).map((sid) => sid.trim()).filter(Boolean),
+  );
+  const agentPinnedSkillIds = new Set(
+    (agent.skillIds ?? []).map((sid) => sid.trim()).filter(Boolean),
+  );
+
+  let hasSpaceSpecificSkills = false;
+  const merged = new Map<string, AgentSkill>();
+
+  // 1. Global baseline skills (skip skills owned by a specific space, or legacy space-only mounts)
+  for (const skill of allSkills) {
+    if (hiddenIds?.has(skill.id)) continue;
+    if (skill.source === "builtin") {
+      if (!skill.enabled) continue;
+      if (isBuiltinAdminOnlySkill(skill.id) && !isAdmin) continue;
+      merged.set(skill.id, skill);
+      continue;
+    }
+    const ownerProjectId = typeof skill.projectId === "string" && skill.projectId.trim()
+      ? skill.projectId.trim()
+      : null;
+    if (ownerProjectId) {
+      hasSpaceSpecificSkills = true;
+      // Space-owned internal skills load ONLY inside their owning Space when enabled.
+      if (project?.id && ownerProjectId === project.id && skill.enabled) {
+        merged.set(skill.id, skill);
+      }
+      continue;
+    }
+    const ownedByAnySpace = spaceOwnedSkillIds.has(skill.id);
+    if (ownedByAnySpace && !agentPinnedSkillIds.has(skill.id)) {
+      hasSpaceSpecificSkills = true;
+      continue;
+    }
+    if (!skill.enabled) continue;
+    merged.set(skill.id, skill);
+  }
+
+  // 2. Legacy space explicitly mounted skills (`project.skillIds` compatibility fallback)
+  if (currentProjectSkillIds.size > 0) {
+    hasSpaceSpecificSkills = true;
+    const byId = new Map(allSkills.map((s) => [s.id, s]));
+    for (const sid of currentProjectSkillIds) {
+      if (hiddenIds?.has(sid)) continue;
+      const found = byId.get(sid);
+      if (!found) continue;
+      if (found.source === "builtin" && isBuiltinAdminOnlySkill(found.id) && !isAdmin) continue;
+      // Never allow stale legacy `project.skillIds` to bypass native `skill.projectId` isolation or explicit disablement.
+      if (found.projectId && found.projectId !== project?.id) continue;
+      if (found.projectId && found.projectId === project?.id && !found.enabled) continue;
+      merged.set(found.id, found);
+    }
+  }
+
+  // 3. Space-local `.agents/skills/` (overrides same-id global/custom skill)
+  if (effectiveSpaceCwd) {
+    const spaceLocalSkills = discoverSpaceLocalSkills(effectiveSpaceCwd);
+    if (spaceLocalSkills.length > 0) {
+      hasSpaceSpecificSkills = true;
+      for (const localSkill of spaceLocalSkills) {
+        if (hiddenIds?.has(localSkill.id)) continue;
+        merged.set(localSkill.id, localSkill);
+      }
+    }
+  }
+
+  const sortedCandidates = [...merged.values()].sort((a, b) => a.id.localeCompare(b.id, "en"));
+  const active: AgentSkill[] = [];
+  const referenceOnly: AgentSkill[] = [];
+  const hidden: AgentSkill[] = [];
+
+  for (const candidate of sortedCandidates) {
+    const availability = evaluateSkillAvailability(candidate, capabilitySnapshot, { spaceBound });
+    const withAvail: AgentSkill = { ...candidate, availability };
+    if (availability.status === "hidden") {
+      hidden.push(withAvail);
+    } else if (availability.status === "reference_only") {
+      referenceOnly.push(withAvail);
+    } else {
+      active.push(withAvail);
+    }
+  }
+
+  const promptSkills = [...active, ...referenceOnly].sort((a, b) => a.id.localeCompare(b.id, "en"));
+  return {
+    active,
+    referenceOnly,
+    hidden,
+    promptSkills,
+    hasSpaceSpecificSkills,
+    hasDegradedSkills: referenceOnly.length > 0 || hidden.length > 0,
+  };
 }
 
 declare const KEYLINE_BUILTIN_SKILLS: string[];
@@ -573,7 +963,14 @@ observePluginExtensions(() => {
   }
 });
 
-type SkillRow = { id: string; name: string | null; description: string | null; instructions: string | null; enabled: number };
+type SkillRow = {
+  id: string;
+  name: string | null;
+  description: string | null;
+  instructions: string | null;
+  enabled: number;
+  project_id?: string | null;
+};
 
 type SkillSourceRow = {
   skill_id: string;
@@ -628,8 +1025,17 @@ export class SkillStore {
   initialize() {
     // NULL document fields store only a preference for a bundled skill, whose text ships with Keyline.
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skills (
-      id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      description TEXT,
+      instructions TEXT,
+      enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+      project_id TEXT
     ) STRICT`);
+    const existingCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+    if (existingCols.some((c) => c.name === "project_id")) {
+      this.db.exec("CREATE INDEX IF NOT EXISTS idx_agent_skills_project_id ON agent_skills(project_id)");
+    }
 
     this.db.exec(`CREATE TABLE IF NOT EXISTS agent_skill_sources (
       skill_id TEXT PRIMARY KEY,
@@ -665,8 +1071,12 @@ export class SkillStore {
    * built-in preference rows are cleaned up. Called on boot after migrations complete.
    */
   syncBuiltinSkills() {
+    const skillCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+    const hasProjectIdCol = skillCols.some((c) => c.name === "project_id");
     const clearPromotedDoc = this.db.prepare(
-      "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
+      hasProjectIdCol
+        ? "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1, project_id = NULL WHERE id = ?"
+        : "UPDATE agent_skills SET name = NULL, description = NULL, instructions = NULL, enabled = 1 WHERE id = ?",
     );
     const deletePromotedSource = this.db.prepare("DELETE FROM agent_skill_sources WHERE skill_id = ?");
     for (const builtinId of hostBuiltins.keys()) {
@@ -920,6 +1330,8 @@ export class SkillStore {
     let name = row.name!;
     let description = row.description!;
     let instructions = row.instructions!;
+    let requires: SkillRequires | undefined;
+    const warnings: string[] = [];
     const enabled = Boolean(row.enabled);
     const dir = this.skillDirPath(row.id);
 
@@ -931,11 +1343,14 @@ export class SkillStore {
           const docPath = join(dir, docFilename);
           const stat = statSync(docPath);
           if (stat.isFile() && stat.size <= MAX_SKILL_BYTES) {
-            const diskParsed = parseSkill(readFileSync(docPath, "utf8"), "custom");
+            const rawDoc = readFileSync(docPath, "utf8");
+            const diskParsed = parseSkill(rawDoc, "custom");
             if (diskParsed.id === row.id) {
               name = diskParsed.name;
               description = diskParsed.description;
               instructions = diskParsed.instructions;
+              requires = diskParsed.requires;
+              warnings.push(...detectSkillHardcodedPathWarnings(rawDoc));
               if (name !== row.name || description !== row.description || instructions !== row.instructions) {
                 this.db.prepare("UPDATE agent_skills SET name=?, description=?, instructions=? WHERE id=?")
                   .run(name, description, instructions, row.id);
@@ -948,7 +1363,14 @@ export class SkillStore {
       }
       try {
         const scanned = scanSkillPackageDirectory(dir);
+        if (scanned.warnings.length > 0) {
+          warnings.push(...scanned.warnings);
+        }
+        const uniqueWarnings = [...new Set(warnings)];
         const upstream = this.getUpstreamSource(row.id);
+        const ownerProjectId = typeof row.project_id === "string" && row.project_id.trim()
+          ? row.project_id.trim()
+          : undefined;
         return {
           id: row.id,
           name,
@@ -960,6 +1382,9 @@ export class SkillStore {
           fileCount: scanned.files.length,
           resourceSummary: summarizeSkillFiles(scanned.files),
           files: scanned.files,
+          ...(ownerProjectId ? { projectId: ownerProjectId } : {}),
+          ...(requires ? { requires } : {}),
+          ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
           ...(upstream ? { upstream } : {}),
         };
       } catch {
@@ -967,7 +1392,12 @@ export class SkillStore {
       }
     }
 
+    warnings.push(...detectSkillHardcodedPathWarnings(instructions));
+    const uniqueWarnings = [...new Set(warnings)];
     const upstream = this.getUpstreamSource(row.id);
+    const ownerProjectId = typeof row.project_id === "string" && row.project_id.trim()
+      ? row.project_id.trim()
+      : undefined;
     return {
       id: row.id,
       name,
@@ -977,6 +1407,9 @@ export class SkillStore {
       enabled,
       ...(dir ? { packageDir: dir } : {}),
       ...makeSingleDocMeta(instructions),
+      ...(ownerProjectId ? { projectId: ownerProjectId } : {}),
+      ...(requires ? { requires } : {}),
+      ...(uniqueWarnings.length > 0 ? { warnings: uniqueWarnings } : {}),
       ...(upstream ? { upstream } : {}),
     };
   }
@@ -1011,21 +1444,43 @@ export class SkillStore {
     return this.hydrateCustomSkill(row);
   }
 
-  import(markdown: unknown, replace: unknown = false): AgentSkill | { conflict: { id: string; name: string } } {
+  setProject(id: string, projectId: string | null): AgentSkill {
+    if (builtins.has(id)) {
+      throw new Error("内置技能属于全局内置能力，不能移入单个空间。");
+    }
+    const cleanProjectId = typeof projectId === "string" && projectId.trim() ? projectId.trim() : null;
+    const row = this.db.prepare("UPDATE agent_skills SET project_id=? WHERE id=? AND instructions IS NOT NULL RETURNING *")
+      .get(cleanProjectId, id) as SkillRow | undefined;
+    if (!row) throw new Error("没有找到这个技能。");
+    return this.hydrateCustomSkill(row);
+  }
+
+  import(
+    markdown: unknown,
+    replace: unknown = false,
+    options?: { projectId?: string | null },
+  ): AgentSkill | { conflict: { id: string; name: string } } {
     if (typeof replace !== "boolean") throw new Error("替换选项无效。");
     const skill = parseSkill(markdown, "custom");
     if (builtins.has(skill.id)) throw new Error("这个标识已用于内置技能，请修改文件中的 name。");
+    const hasExplicitProject = options !== undefined && options.projectId !== undefined;
+    const cleanProjectId = hasExplicitProject && typeof options.projectId === "string" && options.projectId.trim()
+      ? options.projectId.trim()
+      : null;
     const conflict = replace
-      ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions"
+      ? (hasExplicitProject
+        ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions, project_id=excluded.project_id"
+        : "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions")
       : "DO NOTHING";
-    const added = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled)
-      SELECT ?, ?, ?, ?, 1 WHERE EXISTS(SELECT 1 FROM agent_skills WHERE id=?)
+    const added = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled, project_id)
+      SELECT ?, ?, ?, ?, 1, ? WHERE EXISTS(SELECT 1 FROM agent_skills WHERE id=?)
       OR (SELECT count(*) FROM agent_skills WHERE instructions IS NOT NULL) < ?
       ON CONFLICT(id) ${conflict} RETURNING *`).get(
       skill.id,
       skill.name,
       skill.description,
       skill.instructions,
+      cleanProjectId,
       skill.id,
       MAX_CUSTOM_SKILLS,
     ) as SkillRow | undefined;
@@ -1051,7 +1506,11 @@ export class SkillStore {
    * Imports a full Agent Skill directory package (`SKILL.md` + `scripts/`, `references/`, `assets/`, etc.)
    * into `<skillsDir>/<id>/` atomically with strict symlink & size checks.
    */
-  importDirectory(sourceDir: string, replace = false): AgentSkill | { conflict: { id: string; name: string } } {
+  importDirectory(
+    sourceDir: string,
+    replace = false,
+    options?: { projectId?: string | null },
+  ): AgentSkill | { conflict: { id: string; name: string } } {
     if (typeof replace !== "boolean") throw new Error("替换选项无效。");
     const scanned = scanSkillPackageDirectory(sourceDir, { enforceLimits: true });
     const docFilename = findRootSkillDocFilename(scanned.canonicalRoot);
@@ -1108,10 +1567,17 @@ export class SkillStore {
       }
     }
 
-    const row = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled)
-      VALUES (?, ?, ?, ?, 1)
-      ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions
-      RETURNING *`).get(parsed.id, parsed.name, parsed.description, parsed.instructions) as SkillRow;
+    const hasExplicitProject = options !== undefined && options.projectId !== undefined;
+    const cleanProjectId = hasExplicitProject && typeof options.projectId === "string" && options.projectId.trim()
+      ? options.projectId.trim()
+      : null;
+    const updateClause = hasExplicitProject
+      ? "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions, project_id=excluded.project_id"
+      : "DO UPDATE SET name=excluded.name, description=excluded.description, instructions=excluded.instructions";
+    const row = this.db.prepare(`INSERT INTO agent_skills (id, name, description, instructions, enabled, project_id)
+      VALUES (?, ?, ?, ?, 1, ?)
+      ON CONFLICT(id) ${updateClause}
+      RETURNING *`).get(parsed.id, parsed.name, parsed.description, parsed.instructions, cleanProjectId) as SkillRow;
 
     return this.hydrateCustomSkill(row);
   }
@@ -1126,9 +1592,14 @@ export class SkillStore {
     instructions: string;
     includeDirs?: readonly ("scripts" | "references" | "assets" | "examples")[];
     replace?: boolean;
+    projectId?: string | null;
   }): AgentSkill | { conflict: { id: string; name: string } } {
     const markdown = buildSkillMarkdown(input);
-    const result = this.import(markdown, input.replace ?? true);
+    const result = this.import(
+      markdown,
+      input.replace ?? true,
+      input.projectId !== undefined ? { projectId: input.projectId } : undefined,
+    );
     if ("conflict" in result) return result;
     const dir = this.skillDirPath(result.id);
     if (dir && input.includeDirs?.length) {
@@ -1238,7 +1709,7 @@ export class SkillStore {
     if (!dir) throw new Error("当前技能存储未启用目录模式。");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-    const resolved = resolveSafeSkillSubpath(dir, relativePath);
+    const resolved = resolveSafeSkillSubpath(dir, relativePath, { enforceCrossPlatform: true });
     if (Buffer.byteLength(content, "utf8") > MAX_PACKAGE_FILE_BYTES) {
       throw new Error("文件内容超过 5 MiB 限制。");
     }

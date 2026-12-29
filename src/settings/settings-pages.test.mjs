@@ -340,16 +340,115 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(secHtml, /id="sec-readonly-lock"/);
   assert.match(secHtml, /无空间任务默认目录|Fallback Working Directory/);
 
-  // SettingsRail renders 6 core entries with Advanced collapsed by default, and auto-expands on advanced pages
+  // SettingsRail promotes Account to a top macOS-style card (not duplicated in core nav), keeps Advanced collapsed by default, and auto-expands on advanced pages
   const collapsedRail = renderToStaticMarkup(createElement(SettingsRail, {
     page: "general",
     onNavigate() {},
   }));
+  assert.match(collapsedRail, /class="pp-settings-account-card"[^>]*data-state="loading"/);
+  assert.doesNotMatch(collapsedRail, /pp-settings-account-cta/);
+  assert.equal((collapsedRail.match(/账号与余额|Account &amp; Balance/g) ?? []).length, 1);
   assert.match(collapsedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="false"/);
   assert.match(collapsedRail, /我的伙伴|My Partner/);
   assert.match(collapsedRail, /AI 与模型|AI &amp; Models/);
   assert.doesNotMatch(collapsedRail, /扩展能力|Extensions/);
   assert.doesNotMatch(collapsedRail, /数据与浏览器|Data &amp; Browser/);
+
+  const guestRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "general",
+    cloudStatus: {
+      signedIn: false,
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      user: null,
+      regionRouting: null,
+      wsStatus: "disconnected",
+      devices: [],
+      remotePendingApprovals: [],
+      oauthProviders: [],
+    },
+    onSignIn() {},
+    onNavigate() {},
+  }));
+  assert.match(guestRail, /class="pp-settings-account-card"[^>]*data-state="guest"/);
+  assert.match(guestRail, /登录 Keyline|Sign in to Keyline/);
+  assert.match(guestRail, /class="pp-settings-account-cta"/);
+
+  // Without desktop Tauri host or explicit onSignIn (e.g. Web/Remote shell), suppress desktop auth CTA
+  const webGuestRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "general",
+    cloudStatus: {
+      signedIn: false,
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      user: null,
+      regionRouting: null,
+      wsStatus: "disconnected",
+      devices: [],
+      remotePendingApprovals: [],
+      oauthProviders: [],
+    },
+    onNavigate() {},
+  }));
+  assert.match(webGuestRail, /class="pp-settings-account-card"[^>]*data-state="guest"/);
+  assert.doesNotMatch(webGuestRail, /pp-settings-account-cta/);
+
+  const expiredRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "account",
+    cloudStatus: {
+      signedIn: false,
+      sessionEndedReason: "刷新令牌已过期",
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      user: null,
+      regionRouting: null,
+      wsStatus: "disconnected",
+      devices: [],
+      remotePendingApprovals: [],
+      oauthProviders: [],
+    },
+    onSignIn() {},
+    onNavigate() {},
+  }));
+  assert.match(expiredRail, /class="pp-settings-account-card"[^>]*data-state="expired"[^>]*data-active="true"/);
+  assert.match(expiredRail, /登录已失效|Sign-in expired/);
+  assert.match(expiredRail, /pp-settings-account-cta is-expired/);
+
+  const signedInRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "account",
+    cloudStatus: {
+      signedIn: true,
+      serverUrl: "https://keyline.iheytang.com",
+      defaultServerUrl: "https://keyline.iheytang.com",
+      deviceId: "dev-1",
+      deviceName: "Mac Studio",
+      platform: "darwin",
+      arch: "arm64",
+      user: { id: "u-1", email: "alex@example.test", displayName: "Alex", plan: "free", region: "cn-hangzhou" },
+      regionRouting: null,
+      wsStatus: "connected",
+      devices: [],
+      remotePendingApprovals: [],
+      oauthProviders: [],
+    },
+    onNavigate() {},
+  }));
+  assert.match(signedInRail, /class="pp-settings-account-card"[^>]*data-state="signed-in"[^>]*data-active="true"/);
+  assert.match(signedInRail, /Alex/);
+  assert.match(signedInRail, /alex@example\.test/);
+  assert.doesNotMatch(signedInRail, /pp-settings-account-cta/);
 
   const expandedRail = renderToStaticMarkup(createElement(SettingsRail, {
     page: "security",
@@ -397,8 +496,16 @@ test("progressive disclosure collapses empty custom themes and runtime assistant
   assert.match(expandedThemes, />新建主题<|>New Theme</);
 
   const runtimeSrc = readFileSync(new URL("./AgentRuntimeSettings.tsx", import.meta.url), "utf8");
+  const runtimeCss = readFileSync(new URL("./agent-runtime-settings.css", import.meta.url), "utf8");
   assert.match(runtimeSrc, /const \[assistantOpen, setAssistantOpen\] = useState\(\(\) => destination\?\.target === "assistant-model"\);/);
   assert.match(runtimeSrc, /if \(destination\?\.target === "assistant-model"\) \{\s*setAssistantOpen\(true\);\s*\}\s*\}, \[destination\]\);/);
+  assert.match(runtimeSrc, /data-settings-target="primary-brain"[\s\S]*data-settings-target="assistant-model"[\s\S]*<section className="settings-section" data-settings-target="engines">/);
+  assert.doesNotMatch(runtimeSrc, /<SettingsGroup[^>]*data-settings-target="assistant-model"/);
+  assert.match(runtimeSrc, /workspaceRpc<AgentProfile\[\]>\("agents_list"\)\.catch\(\(\) => null\)/);
+  assert.match(runtimeSrc, /if \(orgAgents && partnerTicket > primaryPartnerAppliedRef\.current\)/);
+  assert.match(runtimeSrc, /if \(partnerTicket > primaryPartnerAppliedRef\.current\) \{\s*primaryPartnerAppliedRef\.current = partnerTicket;\s*setPrimaryPartner\(saved\);\s*\}\s*const auxResolvedTicket = \+\+auxResolvedTicketRef\.current;\s*const nextAux = await workspaceRpc<SystemAssistantState>\("system_assistant_settings_get"\)/);
+  assert.match(runtimeSrc, /if \(nextAux && auxResolvedTicket > auxResolvedAppliedRef\.current\) \{\s*auxResolvedAppliedRef\.current = auxResolvedTicket;\s*setSystemAssistant\(\(prev\) => \(prev \? \{ \.\.\.prev, resolved: nextAux\.resolved \} : nextAux\)\);/);
+  assert.match(runtimeCss, /@container settings-content \(max-width: 520px\)\s*\{\s*\.rt-quota-group\b/);
   assert.match(runtimeSrc, /autoGenerateTitle:\s*e\.target\.checked/);
   assert.match(runtimeSrc, /autoCurateOverview:\s*e\.target\.checked/);
   assert.match(runtimeSrc, /autoCurateProjectWiki:\s*e\.target\.checked/);

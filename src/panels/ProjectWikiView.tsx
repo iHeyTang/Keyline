@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   ProjectWikiDocument,
@@ -13,13 +13,15 @@ import type {
 import {
   ProjectWikiHistoryDrawer,
   UnifiedDiffView,
+  type WikiDiffRpcResponse,
   type WikiHistoryRpcResponse,
 } from "./ProjectWikiHistoryDrawer";
 import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { SidebarInlineBackButton } from "./ConversationSidebar";
 import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
-import { agentInternalLink } from "./agent-links";
+import { agentInternalLink, type WikiLinkHighlightDiff } from "./agent-links";
+import { loadWikiChangePreview, splitWikiFrontmatter, type WikiChangePreview } from "./project-wiki-diff-highlight";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import {
@@ -37,10 +39,13 @@ import "./project-wiki.css";
 
 export type { ProjectWikiActiveView };
 
+const WIKI_CHANGE_HIGHLIGHT_DURATION_MS = 10_000;
+
 export interface ProjectWikiRevealRequest {
   projectId: string;
   rootKey?: string;
   relativePath: string;
+  highlightDiff?: WikiLinkHighlightDiff;
   nonce: number;
 }
 
@@ -85,12 +90,6 @@ function getStarterTemplates(tr: ReturnType<typeof useI18n>["tr"]) {
         ),
     },
   ] as const;
-}
-
-function stripFrontmatterForRender(raw: string): string {
-  if (!raw.startsWith("---\n") && !raw.startsWith("---\r\n")) return raw;
-  const match = raw.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
-  return match ? raw.slice(match[0].length) : raw;
 }
 
 function encodeWikiInternalHref(projectId: string, targetPath: string): string {
@@ -414,7 +413,14 @@ export function ProjectWikiView({
   const showNotice = useNotice();
   const showLoadError = useNotice("error");
   const [missingWikiTarget, setMissingWikiTarget] = useState<string | null>(null);
-  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<{ rootKey: string; relativePath: string } | null>(null);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<{
+    rootKey: string;
+    relativePath: string;
+    highlightDiff?: WikiLinkHighlightDiff;
+  } | null>(null);
+  const [changePreview, setChangePreview] = useState<WikiChangePreview | null>(null);
+  const [unrenderedChanges, setUnrenderedChanges] = useState<WikiChangePreview | null>(null);
+  const [highlightedChange, setHighlightedChange] = useState<WikiChangePreview | null>(null);
 
   const [inlineAction, setInlineAction] = useState<
     | null
@@ -436,6 +442,9 @@ export function ProjectWikiView({
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLElement>(null);
+  const readScrollRef = useRef<HTMLDivElement>(null);
+  const scrolledChangeRef = useRef<WikiChangePreview | null>(null);
+  const entryLoadIdRef = useRef(0);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const protectionWrapRef = useRef<HTMLDivElement>(null);
@@ -636,10 +645,19 @@ export function ProjectWikiView({
   const loadEntry = useCallback(async (
     rootKey: string,
     relativePath: string,
-    opts?: { enterEdit?: boolean; treeSnapshot?: ProjectWikiTreeResult | null; nodeHint?: ProjectWikiNode | null },
+    opts?: {
+      enterEdit?: boolean;
+      treeSnapshot?: ProjectWikiTreeResult | null;
+      nodeHint?: ProjectWikiNode | null;
+      highlightDiff?: WikiLinkHighlightDiff;
+    },
   ) => {
+    const loadId = ++entryLoadIdRef.current;
+    const highlightDiff = rootKey === "wiki" ? opts?.highlightDiff : undefined;
     setMissingWikiTarget(null);
     setPendingSwitchTarget(null);
+    setChangePreview(null);
+    setUnrenderedChanges(null);
     const matchedNode = opts?.nodeHint ?? findNodeInTree(opts?.treeSnapshot ?? tree, rootKey, relativePath);
     if (matchedNode && matchedNode.kind === "file" && matchedNode.fileKind === "asset") {
       setDoc(null);
@@ -653,28 +671,50 @@ export function ProjectWikiView({
 
     setDocLoading(true);
     setActiveAsset(null);
+    let loaded: ProjectWikiDocument | null = null;
+    let readError: unknown;
     try {
-      const loaded = await invoke<ProjectWikiDocument>("agent_workspace_rpc", {
+      loaded = await invoke<ProjectWikiDocument>("agent_workspace_rpc", {
         method: "project_wiki_read",
         args: { projectId: project.id, rootKey, relativePath },
       });
+      if (entryLoadIdRef.current !== loadId) return;
       setDoc(loaded);
       setDraftContent(loaded.content);
       setActiveSelection({ rootKey: loaded.rootKey, relativePath: loaded.relativePath });
-      if (loaded.readonly) {
+      if (highlightDiff || loaded.readonly) {
         setViewMode("read");
       } else if (opts?.enterEdit) {
         setViewMode("edit");
       }
     } catch (err) {
-      showLoadError(errorText(err, tr("无法读取该文档", "Failed to read document")));
-    } finally {
-      setDocLoading(false);
+      if (entryLoadIdRef.current !== loadId) return;
+      readError = err;
+      if (highlightDiff) {
+        setDoc(null);
+        setDraftContent("");
+        setActiveSelection({ rootKey, relativePath });
+        setViewMode("read");
+      }
     }
+    if (highlightDiff) {
+      const preview = await loadWikiChangePreview(highlightDiff, loaded, (fromRevision, toRevision) =>
+        invoke<WikiDiffRpcResponse>("agent_workspace_rpc", {
+          method: "project_wiki_diff",
+          args: { projectId: project.id, relativePath, fromRevision, toRevision },
+        }),
+      );
+      if (entryLoadIdRef.current !== loadId) return;
+      setChangePreview(preview);
+      if (loaded || !preview.unavailable) readError = undefined;
+    }
+    if (readError) showLoadError(errorText(readError, tr("无法读取该文档", "Failed to read document")));
+    setDocLoading(false);
   }, [project.id, showLoadError, tr, tree]);
 
   // Reset and load tree + AGENTS.md when project changes
   useEffect(() => {
+    const currentLoadId = ++entryLoadIdRef.current;
     setDoc(null);
     setActiveAsset(null);
     setDraftContent("");
@@ -688,14 +728,20 @@ export function ProjectWikiView({
     setTreeQuery("");
     setHistoryOpen(false);
     setProtectionOpen(false);
+    setChangePreview(null);
+    setUnrenderedChanges(null);
     const matchesReveal = Boolean(revealRequest && revealRequest.projectId === project.id);
     setInlineDocOpen(matchesReveal);
     const targetRoot = matchesReveal ? (revealRequest!.rootKey ?? "wiki") : "wiki";
     const targetPath = matchesReveal ? revealRequest!.relativePath : "AGENTS.md";
-    if (matchesReveal && revealRequest) {
-      consumedRevealNonceRef.current = revealRequest.nonce;
-    }
-    void loadTree().then((loadedTree) => loadEntry(targetRoot, targetPath, { treeSnapshot: loadedTree }));
+    consumedRevealNonceRef.current = matchesReveal ? revealRequest!.nonce : null;
+    void loadTree().then((loadedTree) => {
+      if (entryLoadIdRef.current !== currentLoadId) return;
+      return loadEntry(targetRoot, targetPath, {
+        treeSnapshot: loadedTree,
+        highlightDiff: matchesReveal ? revealRequest?.highlightDiff : undefined,
+      });
+    });
     if (matchesReveal) {
       onConsumeRevealRequest?.();
     }
@@ -710,11 +756,18 @@ export function ProjectWikiView({
     setInlineDocOpen(true);
     setHistoryOpen(false);
     setProtectionOpen(false);
-    void loadTree().then((loadedTree) =>
-      loadEntry(revealRequest.rootKey ?? "wiki", revealRequest.relativePath, { treeSnapshot: loadedTree }),
-    );
+    const target = {
+      rootKey: revealRequest.rootKey ?? "wiki",
+      relativePath: revealRequest.relativePath,
+      highlightDiff: revealRequest.highlightDiff,
+    };
+    if (target.highlightDiff && isDirty) {
+      setPendingSwitchTarget(target);
+    } else {
+      void loadEntry(target.rootKey, target.relativePath, target);
+    }
     onConsumeRevealRequest?.();
-  }, [revealRequest?.nonce, revealRequest?.projectId, revealRequest?.relativePath, revealRequest?.rootKey, project.id, loadTree, loadEntry, onConsumeRevealRequest]);
+  }, [revealRequest, project.id, isDirty, loadEntry, onConsumeRevealRequest]);
 
   // Live auto-refresh when background Project Wiki Curator or an agent updates this project's Library
   useEffect(() => {
@@ -727,8 +780,9 @@ export function ProjectWikiView({
       return;
     }
     lastSeenWikiRevisionRef.current = project.wikiRevision;
+    const currentLoadId = entryLoadIdRef.current;
     void loadTree().then((loadedTree) => {
-      if (!loadedTree) return;
+      if (!loadedTree || entryLoadIdRef.current !== currentLoadId) return;
       if (activeAsset) {
         const refreshed = findNodeInTree(loadedTree, activeAsset.rootKey, activeAsset.relativePath);
         if (refreshed && refreshed.fileKind === "asset") {
@@ -791,21 +845,28 @@ export function ProjectWikiView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, doc, effectiveViewMode, handleSave, showStagePane]);
 
-  const requestSelectDoc = useCallback((rootKey: string, relativePath: string, nodeHint?: ProjectWikiNode | null) => {
-    if (activeSelection.rootKey === rootKey && activeSelection.relativePath === relativePath && (doc || activeAsset)) {
+  const requestSelectDoc = useCallback((
+    rootKey: string,
+    relativePath: string,
+    nodeHint?: ProjectWikiNode | null,
+    highlightDiff?: WikiLinkHighlightDiff,
+  ) => {
+    if (!highlightDiff && !docLoading && activeSelection.rootKey === rootKey && activeSelection.relativePath === relativePath && (doc || activeAsset)) {
       setInlineDocOpen(true);
       setHistoryOpen(false);
+      setChangePreview(null);
       return;
     }
     if (isDirty) {
-      setPendingSwitchTarget({ rootKey, relativePath });
+      setPendingSwitchTarget({ rootKey, relativePath, highlightDiff });
       setInlineDocOpen(true);
+      if (highlightDiff) setHistoryOpen(false);
       return;
     }
     setInlineDocOpen(true);
     setHistoryOpen(false);
-    void loadEntry(rootKey, relativePath, { nodeHint });
-  }, [activeAsset, activeSelection.relativePath, activeSelection.rootKey, doc, isDirty, loadEntry]);
+    void loadEntry(rootKey, relativePath, { nodeHint, highlightDiff });
+  }, [activeAsset, activeSelection.relativePath, activeSelection.rootKey, doc, docLoading, isDirty, loadEntry]);
 
   const allWikiFiles = useMemo(
     () => (tree ? flattenWikiFileNodes(tree.wikiNodes) : []),
@@ -844,6 +905,10 @@ export function ProjectWikiView({
   const handleMarkdownLink = useCallback((href: string) => {
     const internal = agentInternalLink(href);
     if (internal?.kind === "wiki" && internal.projectId === project.id) {
+      if (internal.highlightDiff) {
+        requestSelectDoc("wiki", internal.relativePath, undefined, internal.highlightDiff);
+        return;
+      }
       const matched = resolveWikiLinkTarget(internal.relativePath);
       if (matched) {
         requestSelectDoc(matched.rootKey, matched.relativePath, matched.node);
@@ -1080,8 +1145,37 @@ export function ProjectWikiView({
 
   const renderedMarkdown = useMemo(() => {
     const raw = effectiveViewMode === "split" ? draftContent : (doc?.content ?? "");
-    return preprocessWikiLinks(stripFrontmatterForRender(raw), project.id, doc?.relativePath);
+    return preprocessWikiLinks(splitWikiFrontmatter(raw).body, project.id, doc?.relativePath);
   }, [doc?.content, doc?.relativePath, draftContent, effectiveViewMode, project.id]);
+
+  const visibleChange = changePreview?.document === doc ? changePreview : null;
+  const showChangeDiff = Boolean(visibleChange?.diffs.length
+    && (!visibleChange.changedLines.size || unrenderedChanges === visibleChange));
+
+  useLayoutEffect(() => {
+    if (!active || !showStagePane || effectiveViewMode !== "read" || !visibleChange) return;
+    if (scrolledChangeRef.current === visibleChange) return;
+    const scroll = readScrollRef.current;
+    if (!scroll) return;
+    const target = showChangeDiff
+      ? scroll.querySelector(".pw-wiki-change-diff :is([data-kind='add'], [data-kind='del'])")
+      : scroll.querySelector(".pw-read-article [data-source-change]");
+    if (target) {
+      scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 56;
+      scrolledChangeRef.current = visibleChange;
+      if (!showChangeDiff) setHighlightedChange(visibleChange);
+    } else if (!showChangeDiff && visibleChange.changedLines.size) {
+      setUnrenderedChanges(visibleChange);
+    }
+  }, [active, showStagePane, effectiveViewMode, visibleChange, showChangeDiff]);
+
+  useEffect(() => {
+    if (!highlightedChange) return;
+    const timeout = window.setTimeout(() => {
+      setHighlightedChange(null);
+    }, WIKI_CHANGE_HIGHLIGHT_DURATION_MS);
+    return () => window.clearTimeout(timeout);
+  }, [highlightedChange]);
 
   useEffect(() => {
     onActiveViewChange?.({
@@ -2108,7 +2202,7 @@ export function ProjectWikiView({
                 onClick={async () => {
                   const target = pendingSwitchTarget;
                   const ok = await handleSave();
-                  if (ok) void loadEntry(target.rootKey, target.relativePath);
+                  if (ok) void loadEntry(target.rootKey, target.relativePath, target);
                 }}
               >
                 {tr("保存并切换", "Save & Switch")}
@@ -2119,7 +2213,7 @@ export function ProjectWikiView({
                 onClick={() => {
                   const target = pendingSwitchTarget;
                   setPendingSwitchTarget(null);
-                  void loadEntry(target.rootKey, target.relativePath);
+                  void loadEntry(target.rootKey, target.relativePath, target);
                 }}
               >
                 {tr("放弃修改", "Discard")}
@@ -2232,11 +2326,25 @@ export function ProjectWikiView({
             </div>
           ) : docLoading && !doc ? (
             <div className="pw-doc-loading">{tr("正在读取文档…", "Loading document…")}</div>
-          ) : !doc ? (
+          ) : !doc && !showChangeDiff ? (
             <div className="pw-doc-loading">{tr("从左侧选择一份文档查看或编辑", "Select a document from the left to view or edit")}</div>
-          ) : effectiveViewMode === "read" ? (
-            <div className="pw-read-scroll">
-              <SelectionAnnotationRegion
+          ) : !doc || effectiveViewMode === "read" ? (
+            <div
+              className="pw-read-scroll"
+              ref={readScrollRef}
+              data-change-highlight={visibleChange && highlightedChange === visibleChange ? "" : undefined}
+            >
+              {visibleChange?.unavailable && (
+                <div className="pw-banner" role="status">{tr("无法载入本次改动", "Could not load selected changes")}</div>
+              )}
+              {showChangeDiff && visibleChange && (
+                <section className="pw-read-article pw-wiki-change-diff" aria-label={tr("本次改动", "Selected changes")}>
+                  {visibleChange.diffs.map((diff) => (
+                    <UnifiedDiffView key={diff.toSeq} unified={diff.unified} />
+                  ))}
+                </section>
+              )}
+              {doc && <SelectionAnnotationRegion
                 buildLocator={(selectedText) => ({
                   kind: "wiki",
                   wikiPath: doc.relativePath,
@@ -2248,6 +2356,7 @@ export function ProjectWikiView({
                   <AgentMarkdown
                     text={renderedMarkdown}
                     incomplete={false}
+                    sourceLineHighlights={showChangeDiff ? undefined : visibleChange?.changedLines}
                     onOpenLink={handleMarkdownLink}
                   />
                   <footer className="pw-doc-meta-foot">
@@ -2255,7 +2364,7 @@ export function ProjectWikiView({
                     {doc.updatedAt > 0 && <span>{tr("更新于 {time}", "Updated {time}", { time: formatUpdatedLabel(doc.updatedAt) })}</span>}
                   </footer>
                 </article>
-              </SelectionAnnotationRegion>
+              </SelectionAnnotationRegion>}
             </div>
           ) : effectiveViewMode === "edit" ? (
             <div className="pw-editor-wrap">
@@ -2309,7 +2418,11 @@ export function ProjectWikiView({
           refreshKey={historyRefreshKey + (project.wikiRevision ?? 0)}
           onClose={() => setHistoryOpen(false)}
           onOpenLink={onOpenLink}
-          onSelectFile={(relPath) => {
+          onSelectFile={(relPath, highlightDiff) => {
+            if (highlightDiff) {
+              requestSelectDoc("wiki", relPath, undefined, highlightDiff);
+              return;
+            }
             setInlineDocOpen(true);
             if (isCompactSidebar) setHistoryOpen(false);
             void loadEntry("wiki", relPath);

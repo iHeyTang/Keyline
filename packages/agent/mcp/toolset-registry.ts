@@ -42,7 +42,7 @@ const baseMetadata: Partial<Record<McpToolsetId,McpToolsetMeta>> = {
   },
   partner_admin: {
     id: "partner_admin",
-    summary: "create/edit partners, list runtimes/models & manage external MCP servers",
+    summary: "configure partners and engine/model failover, manage external MCP servers",
     skillHint: "keyline-partner-admin",
     capabilityHint: "partner_admin",
   },
@@ -475,7 +475,9 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
 
   const unlocked = new Set<McpToolsetId>(input.extraUnlockedToolsets ?? []);
   if (skillSet.has("keyline-micro-tools")) unlocked.add("micro_tool_dev");
-  if (skillSet.has("keyline-partner-admin")) unlocked.add("partner_admin");
+  if (skillSet.has("keyline-partner-admin") || /备用(?:模型|引擎)|额度.{0,18}(?:切换|接力)|(?:engine|model) failover|backup (?:engine|model)/i.test(prompt)) {
+    unlocked.add("partner_admin");
+  }
   if (skillSet.has("keyline-connectors")) unlocked.add("connectors");
   if (skillSet.has("keyline-browser")) unlocked.add("browser");
   const legacyHints: McpHotContextHints = {};

@@ -107,7 +107,11 @@ export function logicalKeyForAgent(name: string): string {
   return `agent::name:${name.trim().toLowerCase()}`;
 }
 
-export function logicalKeyForProject(name: string): string {
+export function logicalKeyForProject(name: string, spaceKey?: string): string {
+  const cleanSpaceKey = typeof spaceKey === "string" ? spaceKey.trim().toLowerCase() : "";
+  if (cleanSpaceKey) {
+    return `project::space:${cleanSpaceKey}`;
+  }
   return `project::name:${name.trim().toLowerCase()}`;
 }
 
@@ -132,8 +136,13 @@ export function logicalKeyForMicroTool(slug: string): string {
   return `micro_tool::slug:${slug.trim().toLowerCase()}`;
 }
 
-export function logicalKeyForWikiFile(projectName: string, relPath: string): string {
-  return `wiki_file::${projectName.trim().toLowerCase()}::${relPath.replace(/\\/g, "/")}`;
+export function logicalKeyForWikiFile(projectName: string, relPath: string, spaceKey?: string): string {
+  const normRel = relPath.replace(/\\/g, "/");
+  const cleanSpaceKey = typeof spaceKey === "string" ? spaceKey.trim().toLowerCase() : "";
+  if (cleanSpaceKey) {
+    return `wiki_file::space:${cleanSpaceKey}::${normRel}`;
+  }
+  return `wiki_file::${projectName.trim().toLowerCase()}::${normRel}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,18 +193,24 @@ export function canonicalAgentProjection(agent: {
 }
 
 export function canonicalProjectProjection(proj: {
+  spaceKey?: string;
   name?: string;
   description?: string;
   color?: string;
   instructions?: string;
   contextUrls?: string[];
+  skillIds?: string[];
 }): Record<string, unknown> {
+  const spaceKey = normStr(proj.spaceKey).toLowerCase();
+  const skillIds = normStrArray(proj.skillIds);
   return {
+    ...(spaceKey ? { spaceKey } : {}),
     name: normStr(proj.name),
     description: normStr(proj.description),
     color: normStr(proj.color),
     instructions: normStr(proj.instructions),
     contextUrls: normStrArray(proj.contextUrls),
+    ...(skillIds.length > 0 ? { skillIds } : {}),
   };
 }
 
@@ -265,14 +280,17 @@ export function canonicalSkillProjection(skill: {
   description?: string;
   instructions?: string;
   enabled?: boolean;
+  spaceKey?: string | null;
   packageFileHashes?: Record<string, string>;
 }): Record<string, unknown> {
+  const cleanSpaceKey = normStr(skill.spaceKey).toLowerCase();
   return {
     id: normStr(skill.id),
     name: normStr(skill.name),
     description: normStr(skill.description),
     instructions: normStr(skill.instructions),
     enabled: Boolean(skill.enabled),
+    ...(cleanSpaceKey ? { spaceKey: cleanSpaceKey } : {}),
     ...(skill.packageFileHashes ? { packageFileHashes: skill.packageFileHashes } : {}),
   };
 }
@@ -378,6 +396,7 @@ const FIELD_LABELS: Record<string, string> = {
   extensionIds: "绑定扩展",
   monthlyBudgetUsd: "月度预算",
   color: "颜色标签",
+  spaceKey: "空间稳定键",
   instructions: "项目指令 / 说明",
   contextUrls: "参考链接",
   value: "记忆内容",

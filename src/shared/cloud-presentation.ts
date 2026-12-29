@@ -6,6 +6,7 @@ const PERSONAL_CLOUD_RPC_METHODS = new Set([
   "artifact_read",
   "workspace_file_read",
   "run_tool_image_read",
+  "space_peer_capture",
 ]);
 
 const ATTACHMENT_CARRYING_RPC_METHODS = new Set([
@@ -143,6 +144,7 @@ export interface CloudStatusSnapshotView {
   activeRemoteRuns?: CloudRemoteWorkstationRunView[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
   registrationPolicy?: CloudRegistrationPolicyView;
+  sessionEndedReason?: string;
   lastError?: string;
 }
 

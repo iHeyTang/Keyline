@@ -20,7 +20,8 @@ import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-ve
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate } from "./remote-workspace.ts";
+import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate, SPACE_PEER_EXEC_METHODS } from "./remote-workspace.ts";
+import { computePublicKeyFingerprint, signSpacePeerRequest } from "./space-peer-crypto.ts";
 import {
   emptyMediaCatalogSnapshot,
   parseMediaCatalogSnapshot,
@@ -173,10 +174,21 @@ export interface CloudClientUpgradeRequiredInfo {
   detectedAt: number;
 }
 
+export interface KeylineCloudBoundSpaceSummary {
+  spaceKey: string;
+  allowRemoteExec: boolean;
+  hasLocalCwd: boolean;
+}
+
 export interface KeylineCloudDeviceCapabilities {
+  os?: string;
+  arch?: string;
+  toolchains?: string[];
+  boundSpaces?: KeylineCloudBoundSpaceSummary[];
+  devicePublicKeyFingerprint?: string;
   engines: KeylineCloudEngineCapability[];
   agents?: KeylineCloudAgentCapability[];
-  projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
+  projects: Array<{ id: string; spaceKey?: string; name: string; hasLocalCwd: boolean }>;
   supportsWorkstation: boolean;
   supportsRpcTunnel?: boolean;
   hostMode?: "desktop" | "headless";
@@ -236,6 +248,8 @@ export interface KeylineCloudPersistedState {
   serverUrl: string;
   user: KeylineCloudUser | null;
   regionRouting: KeylineCloudRegionRouting | null;
+  sessionEndedReason?: string;
+  lastError?: string;
 }
 
 export interface KeylineCloudStatusSnapshot {
@@ -259,6 +273,7 @@ export interface KeylineCloudStatusSnapshot {
   registrationPolicy?: KeylineCloudRegistrationPolicy;
   serverCompatibility?: CloudServerCompatibilityInfo;
   upgradeRequired?: CloudClientUpgradeRequiredInfo;
+  sessionEndedReason?: string;
   lastError?: string;
 }
 
@@ -304,6 +319,7 @@ const REMOTE_WATCH_TTL_MS = 100_000;
 export interface KeylineCloudCallbacks {
   onRemoteWorkspaceEvent?: (event: { watchId: string; targetDeviceId: string; event: string; payload: unknown }) => void;
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
+  onDevicesUpdated?: (devices: KeylineCloudDevice[]) => void;
   onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
   onRpcRequest?: (req: CloudInboundRpcRequest) => Promise<unknown> | unknown;
   onPluginWebhookEvent?: (event: CloudInboundPluginWebhookEvent) => Promise<void> | void;
@@ -369,11 +385,21 @@ export function deriveWsUrlFromServerUrl(serverUrl: string, routingWsUrl?: strin
 
 export function buildDeviceCapabilitiesSnapshot(
   store: AgentStore,
-  options?: { hostMode?: "desktop" | "headless"; remoteAdminEnabled?: boolean },
+  options?: {
+    hostMode?: "desktop" | "headless";
+    remoteAdminEnabled?: boolean;
+    platform?: string;
+    arch?: string;
+    toolchains?: readonly string[];
+  },
 ): KeylineCloudDeviceCapabilities {
   const providers: RuntimeProviderRecord[] = store.workspace.listProviders();
   const providerById = new Map(providers.map((p) => [p.id, p]));
   const projects = store.workspace.listProjects(false);
+  const localDeviceId = store.workspace.getOrCreateLocalDeviceId();
+  const localBindingsBySpaceKey = new Map(
+    store.workspace.listAllSpaceDeviceBindings(localDeviceId).map((b) => [b.spaceKey, b]),
+  );
   const channels = store.workspace.listChannels(false);
   const directChannelByAgentId = new Map<string, string>();
   for (const ch of channels) {
@@ -395,7 +421,35 @@ export function buildDeviceCapabilitiesSnapshot(
       ...(provider?.preset ? { runtimePreset: provider.preset } : {}),
     };
   });
+  const boundSpaces: KeylineCloudBoundSpaceSummary[] = [];
+  const seenSpaceKeys = new Set<string>();
+  for (const proj of projects) {
+    const sk = proj.spaceKey?.trim();
+    if (!sk || seenSpaceKeys.has(sk)) continue;
+    seenSpaceKeys.add(sk);
+    const binding = localBindingsBySpaceKey.get(sk);
+    boundSpaces.push({
+      spaceKey: sk,
+      allowRemoteExec: Boolean(binding?.allowRemoteExec),
+      hasLocalCwd: Boolean(binding?.localCwd?.trim() || proj.defaultCwd?.trim()),
+    });
+  }
+  boundSpaces.sort((a, b) => a.spaceKey.localeCompare(b.spaceKey, "en"));
+  const toolchains = options?.toolchains
+    ? [...new Set(options.toolchains.filter((t) => typeof t === "string" && t.trim().length > 0).map((t) => t.trim()))].sort((a, b) => a.localeCompare(b, "en"))
+    : [];
+
+  const savedPub = store.workspace.getWorkspaceSettingJson<{ publicKey?: string }>(CLOUD_DEVICE_PUBKEY_SETTING_KEY);
+  const devicePublicKeyFingerprint = savedPub?.publicKey?.trim()
+    ? computePublicKeyFingerprint(savedPub.publicKey)
+    : undefined;
+
   return {
+    os: options?.platform ?? process.platform,
+    arch: options?.arch ?? process.arch,
+    ...(toolchains.length > 0 ? { toolchains } : {}),
+    boundSpaces,
+    ...(devicePublicKeyFingerprint ? { devicePublicKeyFingerprint } : {}),
     engines: providers.map((p) => ({
       id: p.id,
       name: p.name,
@@ -407,8 +461,12 @@ export function buildDeviceCapabilitiesSnapshot(
     agents,
     projects: projects.map((proj) => ({
       id: proj.id,
+      ...(proj.spaceKey ? { spaceKey: proj.spaceKey } : {}),
       name: proj.name,
-      hasLocalCwd: Boolean(proj.defaultCwd?.trim()),
+      hasLocalCwd: Boolean(
+        (proj.spaceKey ? localBindingsBySpaceKey.get(proj.spaceKey)?.localCwd?.trim() : undefined)
+        || proj.defaultCwd?.trim(),
+      ),
     })),
     supportsWorkstation: true,
     supportsRpcTunnel: true,
@@ -423,6 +481,7 @@ export function buildDeviceCapabilitiesSnapshot(
       "workspace_attachment_stream.v1",
       "zero_retention.v1",
       "spaces.v1",
+      "space_peer_exec.v1",
       "marketplace.v1",
       "runtime_pool.v1",
       ...(options?.hostMode === "headless" ? ["headless_node.v1"] : []),
@@ -455,10 +514,17 @@ export class KeylineCloudService {
   private readonly refreshTimeoutMs: number;
   private readonly hostMode: "desktop" | "headless";
   private readonly remoteAdminEnabled: boolean;
+  private readonly getToolchains?: () => readonly string[];
 
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
   private tokensLoadedForNs: string | null = null;
+  private pendingTokenPersistence: {
+    epoch: number;
+    namespace: string;
+    bundle: KeylineCloudTokenBundle;
+  } | null = null;
+  private persistRetryInFlight: Promise<void> | null = null;
   private authEpoch = 0;
   private sessionStorage = Promise.resolve();
   private refreshInFlight?: { epoch: number; result: Promise<KeylineCloudTokenBundle> };
@@ -499,6 +565,15 @@ export class KeylineCloudService {
     refresh: sourceDeviceId => this.receiveRemoteEvent({ type: "workspace:updated", sourceDeviceId }),
   });
   private remoteWatch?: RemoteWatch;
+  private pendingPeerRpcs = new Map<string, {
+    targetDeviceId: string;
+    resolve: (value: unknown) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    chunkParts?: string[];
+    chunkTotal?: number;
+    chunkReceived?: number;
+  }>();
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
@@ -538,6 +613,7 @@ export class KeylineCloudService {
   }
   private upgradeRequired: CloudClientUpgradeRequiredInfo | null = null;
   private pendingOAuth = new Map<string, PendingOAuthPkce>();
+  private sessionEndedReason?: string;
   private lastError?: string;
 
   constructor(opts: {
@@ -553,6 +629,7 @@ export class KeylineCloudService {
     refreshTimeoutMs?: number;
     hostMode?: "desktop" | "headless";
     remoteAdminEnabled?: boolean;
+    getToolchains?: () => readonly string[];
   }) {
     this.store = opts.store;
     this.secrets = opts.secrets;
@@ -569,14 +646,19 @@ export class KeylineCloudService {
     this.refreshTimeoutMs = Math.max(500, opts.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
     this.hostMode = opts.hostMode ?? "desktop";
     this.remoteAdminEnabled = opts.remoteAdminEnabled === true;
+    this.getToolchains = opts.getToolchains;
     this.stagedUploads = new StagedUploadManager(opts.store.dataDir);
     this.state = this.loadPersistedState();
+    this.sessionEndedReason = !this.state.user ? this.state.sessionEndedReason : undefined;
+    this.lastError = !this.state.user ? (this.state.sessionEndedReason ?? this.state.lastError) : undefined;
   }
 
   private deviceCapabilities(): KeylineCloudDeviceCapabilities {
+    const toolchains = this.getToolchains ? this.getToolchains() : undefined;
     return buildDeviceCapabilitiesSnapshot(this.store, {
       ...(this.hostMode === "headless" ? { hostMode: "headless" } : {}),
       ...(this.remoteAdminEnabled ? { remoteAdminEnabled: true } : {}),
+      ...(toolchains?.length ? { toolchains } : {}),
     });
   }
 
@@ -590,10 +672,18 @@ export class KeylineCloudService {
     } catch {
       serverUrl = DEFAULT_KEYLINE_CLOUD_SERVER_URL;
     }
+    const sessionEndedReason = typeof saved?.sessionEndedReason === "string" && saved.sessionEndedReason.trim()
+      ? saved.sessionEndedReason.trim()
+      : undefined;
+    const lastError = typeof saved?.lastError === "string" && saved.lastError.trim()
+      ? saved.lastError.trim()
+      : undefined;
     return {
       serverUrl,
       user: saved?.user ?? null,
       regionRouting: saved?.regionRouting ?? null,
+      ...(!saved?.user && sessionEndedReason ? { sessionEndedReason } : {}),
+      ...(!saved?.user && lastError ? { lastError } : {}),
     };
   }
 
@@ -694,6 +784,7 @@ export class KeylineCloudService {
       ...(this.registrationPolicy ? { registrationPolicy: { ...this.registrationPolicy } } : {}),
       ...(this.serverCompatibility ? { serverCompatibility: { ...this.serverCompatibility } } : {}),
       ...(this.upgradeRequired ? { upgradeRequired: { ...this.upgradeRequired } } : {}),
+      ...(this.sessionEndedReason ? { sessionEndedReason: this.sessionEndedReason } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     };
   }
@@ -713,7 +804,8 @@ export class KeylineCloudService {
   async ensureDeviceKeyPair(): Promise<string> {
     const existingPub = this.store.workspace.getWorkspaceSettingJson<{ publicKey?: string }>(CLOUD_DEVICE_PUBKEY_SETTING_KEY);
     if (existingPub?.publicKey) {
-      return existingPub.publicKey;
+      const existingPriv = await this.secrets.get(cloudDevicePrivkeyKeychainKey()).catch(() => null);
+      if (existingPriv) return existingPub.publicKey;
     }
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const pubDer = publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -724,6 +816,104 @@ export class KeylineCloudService {
       createdAt: Date.now(),
     });
     return `ed25519:${pubDer}`;
+  }
+
+  async getLocalDevicePrivateKey(): Promise<{ publicKey: string; privateKeyDerBase64: string }> {
+    const publicKey = await this.ensureDeviceKeyPair();
+    const privateKeyDerBase64 = await this.secrets.get(cloudDevicePrivkeyKeychainKey());
+    if (!privateKeyDerBase64) {
+      throw new Error("本机 Ed25519 签名私钥不可用，无法发起端到端签名协同调用。");
+    }
+    return { publicKey, privateKeyDerBase64 };
+  }
+
+  pushPresenceHeartbeatNow(): void {
+    if (this.closed || !this.ws || this.ws.readyState !== 1) return;
+    this.sendWsFrame({
+      type: "presence:heartbeat",
+      capabilities: this.deviceCapabilities(),
+    });
+  }
+
+  async callSpacePeerRpc<T = unknown>(params: {
+    targetDeviceId: string;
+    spaceKey: string;
+    method: string;
+    payload: Record<string, unknown>;
+    timeoutMs?: number;
+  }): Promise<T> {
+    await this.init();
+    const method = params.method.trim();
+    if (!SPACE_PEER_EXEC_METHODS.has(method)) {
+      throw new Error(`不允许通过空间对等协同通道调用方法：${method}`);
+    }
+    if (!this.isSignedIn()) {
+      throw new Error("请先登录 Keyline 官方云，再发起跨设备空间协同调用。");
+    }
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    const targetDeviceId = params.targetDeviceId.trim();
+    if (!targetDeviceId || targetDeviceId === identity.deviceId) {
+      throw new Error("无效的目标协同设备标识。");
+    }
+    const reqId = `sp_rpc_${randomUUID()}`;
+    const { privateKeyDerBase64 } = await this.getLocalDevicePrivateKey();
+    const signedArgs = signSpacePeerRequest({
+      reqId,
+      callerDeviceId: identity.deviceId,
+      targetDeviceId,
+      spaceKey: params.spaceKey.trim(),
+      method,
+      payload: params.payload,
+      privateKeyDerBase64,
+    });
+
+    const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, params.payload);
+    if (needsPersonalCloud && this.personalCloudEnabled === false) {
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
+    }
+
+    // Primary path: blind WebSocket relay preserving exact callerDeviceId, E2E signed envelope,
+    // 660s long timeout, and chunked response reassembly. (Direct WebRTC data channel is not used
+    // here until workspace-peers explicitly whitelists space_peer_* with per-retry nonce re-signing.)
+    if (this.ws && this.ws.readyState === 1) {
+      const timeoutMs = Math.max(5_000, Math.min(660_000, params.timeoutMs ?? 180_000));
+      return new Promise<T>((resolveRpc, rejectRpc) => {
+        const timer = setTimeout(() => {
+          this.pendingPeerRpcs.delete(reqId);
+          rejectRpc(new Error(`跨设备协同调用 ${method} 超时（目标设备：${targetDeviceId}）。`));
+        }, timeoutMs);
+        timer.unref();
+        this.pendingPeerRpcs.set(reqId, {
+          targetDeviceId,
+          resolve: resolveRpc as (value: unknown) => void,
+          reject: rejectRpc,
+          timer,
+        });
+        this.sendWsFrame({
+          type: "rpc:request",
+          reqId,
+          targetDeviceId,
+          method,
+          args: signedArgs,
+        });
+      });
+    }
+
+    // Fallback path: HTTP /v1/workspace/rpc when WS is reconnecting
+    const response = await this.authenticatedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
+      method: "POST",
+      body: {
+        method,
+        args: { ...signedArgs, targetDeviceId },
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`跨设备协同调用 ${method} 失败。`);
+    }
+    return response.result;
   }
 
   private async loadTokensFromKeychain(): Promise<KeylineCloudTokenBundle | null> {
@@ -752,32 +942,167 @@ export class KeylineCloudService {
     return null;
   }
 
+  async handleHostReconnected(): Promise<void> {
+    if (this.closed) return;
+    if (
+      this.pendingTokenPersistence
+      && this.pendingTokenPersistence.epoch === this.authEpoch
+      && this.cachedTokens === this.pendingTokenPersistence.bundle
+    ) {
+      await this.flushPendingTokenPersistence().catch(() => {});
+    }
+    if (!this.state.user) return;
+    const ns = cloudServerNamespace(this.state.serverUrl);
+    if (this.tokensLoadedForNs !== ns) {
+      await this.init().catch(() => {});
+    } else if (this.cachedTokens && (!this.ws || this.ws.readyState > 1)) {
+      if (process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
+        void this.connectRealtime({ resetBackoff: true }).catch(() => {});
+      }
+    }
+  }
+
+  async flushPendingTokenPersistence(timeoutMs = 1_500): Promise<void> {
+    const waitWork = async () => {
+      const startEpoch = this.authEpoch;
+      if (this.refreshInFlight?.epoch === startEpoch) {
+        await this.refreshInFlight.result.catch(() => {});
+      }
+      const entry = this.pendingTokenPersistence;
+      if (
+        entry
+        && entry.epoch === this.authEpoch
+        && this.cachedTokens === entry.bundle
+        && !this.persistRetryInFlight
+      ) {
+        const pending = this.writeSessionStorage(
+          entry.epoch,
+          async () => {
+            if (
+              this.authEpoch !== entry.epoch
+              || this.pendingTokenPersistence !== entry
+              || this.cachedTokens !== entry.bundle
+            ) {
+              return;
+            }
+            await this.secrets.set(cloudSessionKeychainKey(entry.bundle.serverUrl), JSON.stringify(entry.bundle));
+          },
+          { allowWhileClosing: true },
+        ).then(() => {
+          if (this.pendingTokenPersistence === entry) {
+            this.pendingTokenPersistence = null;
+          }
+        }).finally(() => {
+          if (this.persistRetryInFlight === pending) {
+            this.persistRetryInFlight = null;
+          }
+        });
+        this.persistRetryInFlight = pending;
+      }
+      await Promise.allSettled([
+        this.persistRetryInFlight ?? Promise.resolve(),
+        this.sessionStorage,
+      ]);
+    };
+    if (timeoutMs <= 0) {
+      await waitWork();
+      return;
+    }
+    await Promise.race([
+      waitWork(),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  }
+
   private assertAuthEpoch(epoch: number): void {
     if (this.closed || epoch !== this.authEpoch) throw new Error("Keyline 登录已变更，请重新发起任务。");
   }
 
-  private writeSessionStorage(epoch: number, write: () => Promise<void>): Promise<void> {
+  private assertSameAuthEpoch(epoch: number): void {
+    if (epoch !== this.authEpoch) throw new Error("Keyline 登录已变更，请重新发起任务。");
+  }
+
+  private writeSessionStorage(
+    epoch: number,
+    write: () => Promise<void>,
+    opts?: { allowWhileClosing?: boolean },
+  ): Promise<void> {
+    const checkEpoch = () => {
+      if (opts?.allowWhileClosing) this.assertSameAuthEpoch(epoch);
+      else this.assertAuthEpoch(epoch);
+    };
     const result = this.sessionStorage.then(async () => {
-      this.assertAuthEpoch(epoch);
+      checkEpoch();
       await write();
-      this.assertAuthEpoch(epoch);
+      checkEpoch();
     });
     this.sessionStorage = result.catch(() => {});
     return result;
   }
 
-  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle, epoch: number): Promise<void> {
+  private async saveTokensToKeychain(
+    bundle: KeylineCloudTokenBundle,
+    epoch: number,
+    opts?: { memoryFirst?: boolean },
+  ): Promise<void> {
     const ns = cloudServerNamespace(bundle.serverUrl);
-    await this.writeSessionStorage(epoch, () => this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle)));
+    if (opts?.memoryFirst) {
+      this.assertSameAuthEpoch(epoch);
+      const entry = { epoch, namespace: ns, bundle };
+      this.cachedTokens = bundle;
+      this.tokensLoadedForNs = ns;
+      this.pendingTokenPersistence = entry;
+      try {
+        await this.writeSessionStorage(
+          epoch,
+          async () => {
+            if (
+              this.authEpoch !== epoch
+              || this.pendingTokenPersistence !== entry
+              || this.cachedTokens !== bundle
+            ) {
+              return;
+            }
+            await this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle));
+          },
+          { allowWhileClosing: true },
+        );
+        if (this.pendingTokenPersistence === entry) {
+          this.pendingTokenPersistence = null;
+        }
+      } catch {
+        // Keep the rotated bundle live in memory so subsequent requests never replay the revoked token.
+        // Keychain persistence will retry automatically on next token access, WS open, or host reconnect.
+      }
+      return;
+    }
+    await this.writeSessionStorage(epoch, async () => {
+      this.assertAuthEpoch(epoch);
+      await this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle));
+    });
     this.assertAuthEpoch(epoch);
     this.cachedTokens = bundle;
     this.tokensLoadedForNs = ns;
+    this.pendingTokenPersistence = null;
   }
 
   private async clearTokensInKeychain(serverUrl: string, epoch: number): Promise<void> {
-    await this.writeSessionStorage(epoch, () => this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {}));
-    this.assertAuthEpoch(epoch);
-    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) this.cachedTokens = null;
+    await this.writeSessionStorage(
+      epoch,
+      async () => {
+        this.assertSameAuthEpoch(epoch);
+        await this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {});
+      },
+      { allowWhileClosing: true },
+    );
+    this.assertSameAuthEpoch(epoch);
+    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) {
+      this.cachedTokens = null;
+      this.pendingTokenPersistence = null;
+    }
   }
 
   async setServerUrl(rawUrl: string): Promise<KeylineCloudStatusSnapshot> {
@@ -804,9 +1129,11 @@ export class KeylineCloudService {
     this.personalCloudEnabled = undefined;
     this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
+    this.sessionEndedReason = undefined;
     this.lastError = undefined;
     this.tokensLoadedForNs = null;
     this.cachedTokens = null;
+    this.pendingTokenPersistence = null;
     this.savePersistedState();
 
     // If a session already exists in Keychain for the newly selected server, restore it seamlessly
@@ -870,6 +1197,7 @@ export class KeylineCloudService {
     },
   ): Promise<KeylineCloudStatusSnapshot> {
     const epoch = ++this.authEpoch;
+    this.pendingTokenPersistence = null;
     this.mediaSessionId = undefined;
     this.mediaCatalogCache = null;
     this.mediaCatalogInFlight = undefined;
@@ -881,6 +1209,7 @@ export class KeylineCloudService {
       user: resp.user,
       regionRouting: resp.regionRouting,
     };
+    this.sessionEndedReason = undefined;
     this.lastError = undefined;
     this.savePersistedState();
 
@@ -1260,7 +1589,7 @@ export class KeylineCloudService {
           },
           timeoutMs: this.refreshTimeoutMs,
         });
-        this.assertAuthEpoch(epoch);
+        this.assertSameAuthEpoch(epoch);
         if (res.user.id !== current.userId || res.device.deviceId !== current.deviceId) {
           throw new Error("Keyline 云端返回的登录信息与当前设备不符。");
         }
@@ -1272,10 +1601,14 @@ export class KeylineCloudService {
           userId: res.user.id,
           serverUrl,
         };
-        await this.saveTokensToKeychain(nextBundle, epoch);
+        await this.saveTokensToKeychain(nextBundle, epoch, { memoryFirst: true });
         this.assertAuthEpoch(epoch);
         this.state.user = res.user;
         this.state.regionRouting = res.regionRouting;
+        delete this.state.sessionEndedReason;
+        delete this.state.lastError;
+        this.sessionEndedReason = undefined;
+        this.lastError = undefined;
         this.savePersistedState();
         return nextBundle;
       } catch (err) {
@@ -1299,6 +1632,13 @@ export class KeylineCloudService {
     let tokens = await this.loadTokensFromKeychain();
     if (!tokens) {
       throw new Error("请先登录 Keyline 官方云账号。");
+    }
+    if (
+      this.pendingTokenPersistence
+      && this.pendingTokenPersistence.epoch === this.authEpoch
+      && this.cachedTokens === this.pendingTokenPersistence.bundle
+    ) {
+      void this.flushPendingTokenPersistence().catch(() => {});
     }
     if (opts?.forceRefresh || tokens.expiresAt - Date.now() < 60_000) {
       tokens = await this.refreshTokens();
@@ -1689,42 +2029,50 @@ export class KeylineCloudService {
     init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
     ensureCurrent?: () => void,
   ): Promise<T> {
+    const requestEpoch = this.authEpoch;
+    const serverUrl = this.state.serverUrl;
+    const assertCurrent = () => {
+      this.assertAuthEpoch(requestEpoch);
+      ensureCurrent?.();
+    };
     const nudgePendingReconnect = () => {
-      if (!this.closed && this.state.user && this.wsReconnectTimer && !this.ws) {
+      if (!this.closed && requestEpoch === this.authEpoch && this.state.user && this.wsReconnectTimer && !this.ws) {
         void this.connectRealtime({ resetBackoff: true }).catch(() => {});
       }
     };
     let accessToken = await this.getValidAccessToken();
-    ensureCurrent?.();
+    assertCurrent();
     try {
-      const result = await this.rawJson<T>(this.state.serverUrl, path, {
+      const result = await this.rawJson<T>(serverUrl, path, {
         ...init,
         headers: {
           ...(init.headers ?? {}),
           authorization: `Bearer ${accessToken}`,
         },
       });
+      assertCurrent();
       nudgePendingReconnect();
       return result;
     } catch (err) {
-      ensureCurrent?.();
+      assertCurrent();
       const status = (err as { statusCode?: number })?.statusCode;
       const code = (err as { code?: string })?.code;
       if (status === 401 && code !== "DEVICE_REVOKED") {
         const refreshed = await this.refreshTokens();
-        ensureCurrent?.();
+        assertCurrent();
         accessToken = refreshed.accessToken;
-        const result = await this.rawJson<T>(this.state.serverUrl, path, {
+        const result = await this.rawJson<T>(serverUrl, path, {
           ...init,
           headers: {
             ...(init.headers ?? {}),
             authorization: `Bearer ${accessToken}`,
           },
         });
+        assertCurrent();
         nudgePendingReconnect();
         return result;
       }
-      if (code === "DEVICE_REVOKED") {
+      if (code === "DEVICE_REVOKED" && !this.closed && requestEpoch === this.authEpoch) {
         await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "该设备已被踢出下线。");
       }
       throw err;
@@ -1733,45 +2081,47 @@ export class KeylineCloudService {
 
   private async handleLocalSessionInvalidated(reason: string): Promise<void> {
     const epoch = ++this.authEpoch;
-    this.mediaSessionId = undefined;
-    this.mediaCatalogCache = null;
-    this.mediaCatalogInFlight = undefined;
-    this.disconnectRealtime();
-    try {
-      await this.clearTokensInKeychain(this.state.serverUrl, epoch);
-    } catch (error) {
-      if (this.closed || epoch !== this.authEpoch) return;
-      throw error;
-    }
-    if (this.closed || epoch !== this.authEpoch) return;
-    this.state.user = null;
-    this.personalCloudEnabled = undefined;
-    this.devices = [];
-    this.remotePendingApprovals.clear();
-    this.lastError = reason;
-    this.savePersistedState();
-    this.callbacks.onDeviceKicked?.(reason);
-    this.emitState();
-  }
-
-  async logout(): Promise<KeylineCloudStatusSnapshot> {
-    const epoch = ++this.authEpoch;
     const serverUrl = this.state.serverUrl;
     this.mediaSessionId = undefined;
     this.mediaCatalogCache = null;
     this.mediaCatalogInFlight = undefined;
-    const tokens = await this.loadTokensFromKeychain();
-    this.assertAuthEpoch(epoch);
+    // Clear in-memory tokens and user synchronously before async Keychain deletion
+    // so concurrent callers never fire a second stale refresh request.
+    this.cachedTokens = null;
+    this.tokensLoadedForNs = cloudServerNamespace(serverUrl);
+    this.pendingTokenPersistence = null;
+    this.state.user = null;
+    this.state.sessionEndedReason = reason;
+    this.state.lastError = reason;
+    this.personalCloudEnabled = undefined;
+    this.devices = [];
+    this.remotePendingApprovals.clear();
+    this.sessionEndedReason = reason;
+    this.lastError = reason;
+    this.savePersistedState();
     this.disconnectRealtime();
-    if (tokens) {
-      await this.rawJson(serverUrl, "/v1/auth/logout", {
-        method: "POST",
-        headers: { authorization: `Bearer ${tokens.accessToken}` },
-        body: { refreshToken: tokens.refreshToken },
-      }).catch(() => {});
+    this.callbacks.onDeviceKicked?.(reason);
+    this.emitState();
+    try {
+      await this.clearTokensInKeychain(serverUrl, epoch);
+    } catch {
+      // Local state is already invalidated; ignore transient Keychain delete errors.
     }
-    await this.clearTokensInKeychain(serverUrl, epoch);
-    this.assertAuthEpoch(epoch);
+  }
+
+  async logout(): Promise<KeylineCloudStatusSnapshot> {
+    const serverUrl = this.state.serverUrl;
+    const ns = cloudServerNamespace(serverUrl);
+    let capturedTokens: KeylineCloudTokenBundle | null = this.cachedTokens;
+    // Synchronously bump authEpoch and detach all in-memory credentials & user state
+    // so no in-flight or newly started refresh can resurrect the session during remote logout.
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
+    this.cachedTokens = null;
+    this.tokensLoadedForNs = ns;
+    this.pendingTokenPersistence = null;
     this.state.user = null;
     this.devices = [];
     this.remotePendingApprovals.clear();
@@ -1782,9 +2132,49 @@ export class KeylineCloudService {
     this.personalCloudEnabled = undefined;
     this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
+    this.sessionEndedReason = undefined;
     this.lastError = undefined;
+    delete this.state.sessionEndedReason;
+    delete this.state.lastError;
     this.savePersistedState();
+    this.disconnectRealtime();
     this.emitState();
+
+    // Delete Keychain inside the serialized queue guarded by `epoch` BEFORE remote logout
+    // so a subsequent sign-in (`epoch + 1`) can never have its credentials deleted by a slow logout.
+    try {
+      await this.writeSessionStorage(
+        epoch,
+        async () => {
+          this.assertSameAuthEpoch(epoch);
+          const key = cloudSessionKeychainKey(serverUrl);
+          if (!capturedTokens) {
+            const raw = await this.secrets.get(key).catch(() => null);
+            if (raw) {
+              try {
+                const parsed = JSON.parse(raw) as KeylineCloudTokenBundle;
+                if (parsed?.accessToken && parsed?.refreshToken) {
+                  capturedTokens = parsed;
+                }
+              } catch { /* ignore */ }
+            }
+          }
+          this.assertSameAuthEpoch(epoch);
+          await this.secrets.delete(key).catch(() => {});
+        },
+        { allowWhileClosing: true },
+      );
+    } catch {
+      // Epoch changed (e.g. a new sign-in already started); do not touch the newer session.
+    }
+
+    if (capturedTokens) {
+      await this.rawJson(serverUrl, "/v1/auth/logout", {
+        method: "POST",
+        headers: { authorization: `Bearer ${capturedTokens.accessToken}` },
+        body: { refreshToken: capturedTokens.refreshToken },
+      }).catch(() => {});
+    }
     return this.getStatusSnapshot();
   }
 
@@ -1852,13 +2242,16 @@ export class KeylineCloudService {
   }
 
   async kickDevice(targetDeviceId: string): Promise<KeylineCloudDevice[]> {
+    const requestEpoch = this.authEpoch;
     await this.authenticatedJson<{ ok: boolean; kicked: boolean }>(
       `/v1/devices/${encodeURIComponent(targetDeviceId)}`,
       { method: "DELETE" },
     );
     const identity = getOrCreateSyncDeviceIdentity(this.store);
     if (targetDeviceId === identity.deviceId) {
-      await this.handleLocalSessionInvalidated("当前设备已被主动下线。");
+      if (!this.closed && this.authEpoch === requestEpoch) {
+        await this.handleLocalSessionInvalidated("当前设备已被主动下线。");
+      }
       return [];
     }
     return this.refreshDevices();
@@ -1989,6 +2382,7 @@ export class KeylineCloudService {
     }
 
     const seq = this.wsSessionSeq;
+    const wsAuthEpoch = this.authEpoch;
     const attemptPromise = (async () => {
       const forceRefresh = this.wsConsecutiveHandshakeFailures >= 2;
       let token: string;
@@ -2057,7 +2451,9 @@ export class KeylineCloudService {
           return;
         }
         if (closeCode === 4003) {
-          void this.handleLocalSessionInvalidated("该设备已被踢出下线。");
+          if (!this.closed && wsAuthEpoch === this.authEpoch) {
+            void this.handleLocalSessionInvalidated("该设备已被踢出下线。");
+          }
           return;
         }
         if (!opened) {
@@ -2083,7 +2479,20 @@ export class KeylineCloudService {
         this.wsConsecutiveHandshakeFailures = 0;
         this.wsLastActivityAt = Date.now();
         this.wsStatus = "connected";
+        this.sessionEndedReason = undefined;
         this.lastError = undefined;
+        if (this.state.sessionEndedReason || this.state.lastError) {
+          delete this.state.sessionEndedReason;
+          delete this.state.lastError;
+          this.savePersistedState();
+        }
+        if (
+          this.pendingTokenPersistence
+          && this.pendingTokenPersistence.epoch === this.authEpoch
+          && this.cachedTokens === this.pendingTokenPersistence.bundle
+        ) {
+          void this.flushPendingTokenPersistence().catch(() => {});
+        }
         this.startWsHeartbeat();
         this.sendWsFrame({
           type: "presence:heartbeat",
@@ -2326,6 +2735,57 @@ export class KeylineCloudService {
     if (type === "pong") {
       return;
     }
+    if (type === "rpc:response") {
+      const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+      const pending = reqId ? this.pendingPeerRpcs.get(reqId) : undefined;
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingPeerRpcs.delete(reqId);
+        if (msg.ok === true) {
+          pending.resolve(msg.result);
+        } else {
+          const err = new Error(typeof msg.error === "string" && msg.error ? msg.error : "对端协同执行失败。") as Error & { code?: string };
+          if (typeof msg.code === "string" && msg.code) err.code = msg.code;
+          pending.reject(err);
+        }
+      }
+      return;
+    }
+    if (type === "rpc:chunk" && msg.kind === "rpc:response" && typeof msg.reqId === "string") {
+      const pending = this.pendingPeerRpcs.get(msg.reqId);
+      if (pending) {
+        const chunkIndex = Number(msg.chunkIndex);
+        const totalChunks = Number(msg.totalChunks);
+        const data = typeof msg.data === "string" ? msg.data : "";
+        if (Number.isInteger(chunkIndex) && Number.isInteger(totalChunks) && totalChunks >= 1 && totalChunks <= 400 && chunkIndex >= 0 && chunkIndex < totalChunks) {
+          if (!pending.chunkParts) {
+            pending.chunkParts = new Array<string>(totalChunks);
+            pending.chunkTotal = totalChunks;
+            pending.chunkReceived = 0;
+          }
+          if (pending.chunkParts[chunkIndex] === undefined) {
+            pending.chunkParts[chunkIndex] = data;
+            pending.chunkReceived = (pending.chunkReceived ?? 0) + 1;
+          }
+          if ((pending.chunkReceived ?? 0) >= (pending.chunkTotal ?? totalChunks)) {
+            clearTimeout(pending.timer);
+            this.pendingPeerRpcs.delete(msg.reqId);
+            try {
+              const parsed = JSON.parse(pending.chunkParts.join("")) as { ok?: boolean; result?: unknown; error?: string; code?: string };
+              if (parsed.ok) pending.resolve(parsed.result);
+              else {
+                const err = new Error(parsed.error || "对端协同执行失败。") as Error & { code?: string };
+                if (parsed.code) err.code = parsed.code;
+                pending.reject(err);
+              }
+            } catch (err) {
+              pending.reject(new Error(`分片协同响应解析失败：${err instanceof Error ? err.message : String(err)}`));
+            }
+          }
+        }
+        return;
+      }
+    }
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
       if (msg.sourceDeviceId && msg.sourceDeviceId === this.remoteWatch?.targetDeviceId
           && (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event"))) {
@@ -2345,6 +2805,7 @@ export class KeylineCloudService {
         }));
       }
       this.emitState();
+      this.callbacks.onDevicesUpdated?.(this.devices);
       if (this.remoteWatch) this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: this.remoteWatch.targetDeviceId });
       return;
     }
@@ -2356,6 +2817,7 @@ export class KeylineCloudService {
           isCurrentDevice: d.deviceId === identity.deviceId,
         }));
         this.emitState();
+        this.callbacks.onDevicesUpdated?.(this.devices);
       }
       return;
     }
@@ -2463,8 +2925,12 @@ export class KeylineCloudService {
           this.sendRpcResponse(reqId, { ok: true, result });
         },
         (err: unknown) => {
+          const code = err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+            ? (err as { code: string }).code
+            : undefined;
           this.sendRpcResponse(reqId, {
             ok: false,
+            ...(code ? { code } : {}),
             error: err instanceof Error ? err.message : String(err),
           });
         },
@@ -2490,6 +2956,11 @@ export class KeylineCloudService {
     this.peerViewerCount = 0;
     this.rpcWatcherCount = 0;
     this.clearPendingSnapshotTimer();
+    for (const [reqId, pending] of this.pendingPeerRpcs.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("与云端实时连接已断开，跨设备协同调用已中止。"));
+      this.pendingPeerRpcs.delete(reqId);
+    }
   }
 
   hasRpcWatchers(): boolean {
@@ -2571,7 +3042,7 @@ export class KeylineCloudService {
     // 32,000 UTF-16 code units <= 96,000 UTF-8 bytes even for 100% 3-byte CJK
     const CHUNK_CHARS = 32_000;
     const totalChunks = Math.ceil(params.bodyJson.length / CHUNK_CHARS);
-    if (totalChunks > 200) {
+    if (totalChunks > 400) {
       if (params.kind === "rpc:response" && params.reqId) {
         this.sendWsFrame({
           type: "rpc:response",

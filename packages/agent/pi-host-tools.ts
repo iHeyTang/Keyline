@@ -65,6 +65,46 @@ const external: McpToolDescriptor[] = [{
 
 export const EXTERNAL_MCP_PROXY_DESCRIPTORS: McpToolDescriptor[] = external;
 
+export const PI_SUBAGENT_DESCRIPTOR: McpToolDescriptor = {
+  name: "subagent",
+  description: "在 Keyline AI 进程内快速拉起隔离子代理（支持同轮最多 4 路只读并发），主对话保持当前模型与缓存连续。热缓存 1–2 轮短活留在主会话，勿盲拆；大体积只读检索/日志过滤（3-15-2）选 tier: \"light\" 并只回传精炼结论；高难架构/迁移/安全决策、一次排查未定位根因或发布前深审选 tier: \"heavy\"，并只喂 2K–8K 高纯度问题切片。零配置自动解析三档（显式 model 优先于 tier，缺省按思考深度兜底）。如需调用本机外部引擎（如 Codex / Claude Code），改用 run_engine_subagent。",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["prompt"],
+    properties: {
+      prompt: { type: "string", description: "必填：自包含子任务说明（目标、范围、输出要求；派 heavy 时只提供精炼问题简报与关键文件切片）。" },
+      title: { type: "string", description: "可选：简短自然语言标题，供界面折叠行展示。" },
+      tier: {
+        type: "string",
+        enum: ["light", "balanced", "heavy"],
+        description: "可选语义档位：\"light\"（轻快脏数据检索/机械步）| \"balanced\"（均衡）| \"heavy\"（高难攻坚/深审）。显式传 model ID 时优先于 tier。",
+      },
+      model: { type: "string", description: "可选：\"inherit\"（默认）| \"fast\" | \"light\" | \"balanced\" | \"heavy\" | Keyline-Cloud 目录内具体模型 ID（显式 ID 优先于 tier）。" },
+      reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max", "xhigh"] },
+      readOnly: { type: "boolean", description: "默认 true（只读检索与分析，可并发扇出）；false 按当前任务安全档位走审批门禁（写入操作不降到极弱档）。" },
+      cwd: { type: "string", description: "可选：限定在当前授权工作区内的子目录。" },
+      paths: { type: "array", items: { type: "string" }, description: "可选：重点关注的文件/目录路径。" },
+      documentIds: { type: "array", items: { type: "string" }, description: "可选：需附带的任务文档 ID。" },
+      timeoutSec: { type: "integer", minimum: 15, maximum: 600, description: "可选：单次超时秒数，默认 300，上限 600。" },
+    },
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+  },
+};
+
+function piSubagentAuthorized(grant: McpRunGrant) {
+  return (grant.piHostMode === "local" || grant.piHostMode === "automation")
+    && !grant.externalLink
+    && !grant.externalInboundMessageId
+    && (grant.externalTrustScope ?? "owner") === "owner"
+    && !grant.privateChatTaskRouting
+    && !(grant.piSubagentDepth && grant.piSubagentDepth > 0);
+}
+
 function codeReadAuthorized(grant: McpRunGrant) {
   return (grant.piHostMode === "local" || grant.piHostMode === "automation")
     && !grant.externalLink
@@ -101,7 +141,8 @@ function isAutomationGrant(grant: McpRunGrant) {
 export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpToolDescriptor[] {
   const canCodeRead = codeReadAuthorized(grant);
   const canWriteHost = authorized(grant);
-  if (!canCodeRead && !canWriteHost) return [];
+  const canPiSubagent = piSubagentAuthorized(grant);
+  if (!canCodeRead && !canWriteHost && !canPiSubagent) return [];
   const policy = grant.agent.mcpPolicy;
   const hasExternalMcp = Boolean(
     ctx.callbacks.resolvePiMcpServer
@@ -114,6 +155,7 @@ export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpT
   return [
     ...(canCodeRead ? codeReadTools : []),
     ...(canCodeRead && canWriteHost ? codeWriteTools : []),
+    ...(canPiSubagent ? [PI_SUBAGENT_DESCRIPTOR] : []),
     ...(canWriteHost && grant.piProjectEdit && grant.taskId && ctx.callbacks.canEditPiProject?.(grant.taskId, grant.cwd) ? projectFileTools : []),
     ...(canWriteHost && ctx.callbacks.asyncCommands ? [shell] : []),
     ...(canWriteHost && hasExternalMcp ? external : []),

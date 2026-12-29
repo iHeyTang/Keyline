@@ -335,6 +335,12 @@ export default function AgentRuntimeSettings({
   // Software-level System Assistant (Overview Curator & auxiliary lightweight tasks)
   const [systemAssistant, setSystemAssistant] = useState<SystemAssistantState | null>(null);
   const [systemAssistantSaving, setSystemAssistantSaving] = useState(false);
+  const primaryPartnerTicketRef = useRef(0);
+  const primaryPartnerAppliedRef = useRef(0);
+  const auxSettingsTicketRef = useRef(0);
+  const auxSettingsAppliedRef = useRef(0);
+  const auxResolvedTicketRef = useRef(0);
+  const auxResolvedAppliedRef = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(() => destination?.target === "assistant-model");
   const [primaryPartner, setPrimaryPartner] = useState<AgentProfile | null>(null);
   const [primaryBrainSaving, setPrimaryBrainSaving] = useState(false);
@@ -485,18 +491,38 @@ export default function AgentRuntimeSettings({
   }, []);
 
   const load = useCallback(async (refreshMeta = false, forceMeta = false) => {
+    const partnerTicket = ++primaryPartnerTicketRef.current;
+    const auxSettingsTicket = ++auxSettingsTicketRef.current;
+    const auxResolvedTicket = ++auxResolvedTicketRef.current;
     try {
       const [list, auxState, nextPool, orgAgents] = await Promise.all([
         workspaceRpc<RuntimeProviderRecord[]>("runtime_providers_list"),
         workspaceRpc<SystemAssistantState>("system_assistant_settings_get").catch(() => null),
         workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
-        workspaceRpc<AgentProfile[]>("agents_list").catch(() => [] as AgentProfile[]),
+        workspaceRpc<AgentProfile[]>("agents_list").catch(() => null),
       ]);
       setProviders(list);
-      if (auxState) setSystemAssistant(auxState);
+      if (auxState) {
+        const applySettings = auxSettingsTicket > auxSettingsAppliedRef.current;
+        const applyResolved = auxResolvedTicket > auxResolvedAppliedRef.current;
+        if (applySettings) auxSettingsAppliedRef.current = auxSettingsTicket;
+        if (applyResolved) auxResolvedAppliedRef.current = auxResolvedTicket;
+        if (applySettings || applyResolved) {
+          setSystemAssistant((prev) => {
+            if (!prev) return auxState;
+            return {
+              settings: applySettings ? auxState.settings : prev.settings,
+              resolved: applyResolved ? auxState.resolved : prev.resolved,
+            };
+          });
+        }
+      }
       if (nextPool) setPoolState(nextPool);
-      const activePrimary = orgAgents.find((a) => !a.archived) ?? orgAgents[0] ?? null;
-      setPrimaryPartner(activePrimary);
+      if (orgAgents && partnerTicket > primaryPartnerAppliedRef.current) {
+        primaryPartnerAppliedRef.current = partnerTicket;
+        const activePrimary = orgAgents.find((a) => !a.archived) ?? orgAgents[0] ?? null;
+        setPrimaryPartner(activePrimary);
+      }
       setError("");
       if (refreshMeta) {
         void refreshMetadata(forceMeta);
@@ -518,6 +544,7 @@ export default function AgentRuntimeSettings({
     extras?: { reasoningEffort?: ReasoningEffortLevel | "" },
   ) => {
     if (!primaryPartner || !nextProviderId.trim()) return;
+    const partnerTicket = ++primaryPartnerTicketRef.current;
     setPrimaryBrainSaving(true);
     setError("");
     try {
@@ -545,7 +572,16 @@ export default function AgentRuntimeSettings({
         memoryMode: primaryPartner.memoryMode,
         maxConcurrency: primaryPartner.maxConcurrency,
       });
-      setPrimaryPartner(saved);
+      if (partnerTicket > primaryPartnerAppliedRef.current) {
+        primaryPartnerAppliedRef.current = partnerTicket;
+        setPrimaryPartner(saved);
+      }
+      const auxResolvedTicket = ++auxResolvedTicketRef.current;
+      const nextAux = await workspaceRpc<SystemAssistantState>("system_assistant_settings_get").catch(() => null);
+      if (nextAux && auxResolvedTicket > auxResolvedAppliedRef.current) {
+        auxResolvedAppliedRef.current = auxResolvedTicket;
+        setSystemAssistant((prev) => (prev ? { ...prev, resolved: nextAux.resolved } : nextAux));
+      }
       setStatus(tr("已更新全局主力大脑", "Global primary brain updated"));
     } catch (failure) {
       setError(errorMessage(failure));
@@ -617,13 +653,27 @@ export default function AgentRuntimeSettings({
   }, [selectedAuxProviderId, selectedAuxModel, systemAuxCatalog]);
 
   const saveSystemAssistantPatch = useCallback(async (patch: Record<string, unknown>) => {
+    const auxSettingsTicket = ++auxSettingsTicketRef.current;
+    const auxResolvedTicket = ++auxResolvedTicketRef.current;
     setSystemAssistantSaving(true);
     setError("");
     try {
       const updated = await workspaceRpc<SystemAssistantState>("system_assistant_settings_update", {
         settings: patch,
       });
-      setSystemAssistant(updated);
+      const applySettings = auxSettingsTicket > auxSettingsAppliedRef.current;
+      const applyResolved = auxResolvedTicket > auxResolvedAppliedRef.current;
+      if (applySettings) auxSettingsAppliedRef.current = auxSettingsTicket;
+      if (applyResolved) auxResolvedAppliedRef.current = auxResolvedTicket;
+      if (applySettings || applyResolved) {
+        setSystemAssistant((prev) => {
+          if (!prev) return updated;
+          return {
+            settings: applySettings ? updated.settings : prev.settings,
+            resolved: applyResolved ? updated.resolved : prev.resolved,
+          };
+        });
+      }
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -1412,44 +1462,292 @@ export default function AgentRuntimeSettings({
     }
     const modelPart = resolved.providerId === KEYLINE_RUNTIME_ID ? ""
       : resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
-    const sourceTag = resolved.source === "configured"
-      ? tr("已手动指定", "Manual")
-      : tr("自动选择", "Auto");
-    return tr("当前生效：{provider}{model}（{source}）", "Active: {provider}{model} ({source})", {
+    const followsPrimaryBrain = Boolean(
+      resolved.source === "active_agent"
+      && primaryPartner
+      && resolved.providerId === primaryPartner.runtimeProviderId,
+    );
+    if (resolved.source === "configured") {
+      return tr("已单独指定：{provider}{model}", "Custom: {provider}{model}", {
+        provider: resolved.providerName,
+        model: modelPart,
+      });
+    }
+    if (followsPrimaryBrain) {
+      return tr("跟随主力引擎：{provider}{model}", "Follows Primary Engine: {provider}{model}", {
+        provider: resolved.providerName,
+        model: modelPart,
+      });
+    }
+    return tr("自动回退：{provider}{model}", "Auto fallback: {provider}{model}", {
       provider: resolved.providerName,
       model: modelPart,
-      source: sourceTag,
     });
-  }, [systemAssistant, tr]);
+  }, [primaryPartner, systemAssistant, tr]);
   const auxModelOptions = systemAuxCatalog?.models ?? [];
+  const hasPrimaryBrain = Boolean(primaryPartner && externalProviders.length > 0);
 
   return (
-    <div className="settings-form">
-      {primaryPartner && externalProviders.length > 0 && (
+    <div className="settings-form rt-settings-form">
+      {(hasPrimaryBrain || systemAssistant) && (
         <SettingsGroup
           data-settings-target="primary-brain"
           title={tr("全局主力大脑", "Global Primary Brain")}
-          className="rt-group-card"
+          className="rt-group-card rt-primary-brain-card"
         >
-          <div style={{ padding: "8px 16px 4px", fontSize: 12, color: "var(--muted)", lineHeight: 1.5 }}>
-            {tr(
-              "新任务、未指定默认引擎的空间与自动化规则默认采用这里配置的引擎与模型；随时可在任务输入框、空间设置或自动化规则中单独覆盖。",
-              "Default engine & model for new tasks, spaces without a custom override, and automations. You can override anytime in any task composer, Space, or automation rule.",
-            )}
-          </div>
-          <div style={{ padding: "4px 4px 8px", opacity: primaryBrainSaving ? 0.72 : 1 }}>
-            <RuntimeEngineModelField
-              providers={externalProviders}
-              providerId={primaryPartner.runtimeProviderId}
-              modelId={readAgentPickerModelValue(primaryPartner)}
-              reasoningEffort={readAgentReasoningEffortOverride(primaryPartner)}
-              showReasoningControl
-              pinProviderSlot={readAgentPinProviderSlot(primaryPartner)}
-              onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
-                void savePrimaryBrain(nextProviderId, nextModelId, nextPinProviderSlot, extras);
-              }}
-            />
-          </div>
+          {hasPrimaryBrain && primaryPartner && (
+            <>
+              <div className="rt-primary-brain-intro">
+                {tr(
+                  "新任务、未指定默认引擎的空间与自动化规则默认采用这里配置的引擎与模型；后台自动标题、任务概览与项目资料库维护默认优先复用主力引擎的默认模型，也可在下方单独指定。",
+                  "Default engine & model for new tasks, spaces without a custom override, and automations. Background auto titles, task overview, and project wiki updates reuse the primary engine's default model by default, or can be overridden below.",
+                )}
+              </div>
+              <div className="rt-primary-brain-picker" data-saving={primaryBrainSaving || undefined}>
+                <RuntimeEngineModelField
+                  providers={externalProviders}
+                  providerId={primaryPartner.runtimeProviderId}
+                  modelId={readAgentPickerModelValue(primaryPartner)}
+                  reasoningEffort={readAgentReasoningEffortOverride(primaryPartner)}
+                  showReasoningControl
+                  pinProviderSlot={readAgentPinProviderSlot(primaryPartner)}
+                  onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
+                    void savePrimaryBrain(nextProviderId, nextModelId, nextPinProviderSlot, extras);
+                  }}
+                />
+              </div>
+            </>
+          )}
+
+          {systemAssistant && (
+            <div
+              className="rt-primary-brain-aux"
+              data-settings-target="assistant-model"
+              data-has-primary={hasPrimaryBrain || undefined}
+              data-open={assistantOpen || undefined}
+            >
+              <button
+                type="button"
+                className="sync-disclosure-trigger rt-aux-disclosure-trigger"
+                aria-expanded={assistantOpen}
+                onClick={() => setAssistantOpen((open) => !open)}
+              >
+                <span className="sync-disclosure-copy">
+                  <span className="settings-row-label">{tr("后台辅助与自动维护（高级）", "Background Assistant & Automation (Advanced)")}</span>
+                  <span className="settings-row-description">
+                    {tr(
+                      "负责自动标题、任务概览与项目资料库维护 · {summary}",
+                      "Powers auto titles, task overview, and project wiki updates · {summary}",
+                      { summary: auxResolvedSummary },
+                    )}
+                  </span>
+                </span>
+                <svg
+                  className={`sync-chevron${assistantOpen ? " is-open" : ""}`}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m6 3.8 4.2 4.2L6 12.2" />
+                </svg>
+              </button>
+
+              {assistantOpen && (
+                <div className="rt-primary-brain-aux-body">
+                  <SettingsRow
+                    label={tr("辅助执行引擎", "Assistant Runtime")}
+                    description={tr(
+                      "统一负责任务标题自动生成、任务「概览」自动整理、智能派单与草稿生成；默认优先复用主力引擎的默认模型（自动标题、概览与资料库默认不主动使用 Keyline AI 余额），也可单独指定其他引擎。{summary}",
+                      "Powers automatic task titles, task Overview curation, smart routing, and draft generation. Reuses the primary engine's default model by default (auto titles, overview, and wiki do not silently use Keyline AI balance), or pick a dedicated runtime. {summary}",
+                      { summary: auxResolvedSummary },
+                    )}
+                  >
+                    <SettingsSelect
+                      aria-label={tr("系统辅助执行引擎", "System assistant runtime")}
+                      disabled={systemAssistantSaving}
+                      value={selectedAuxProviderId}
+                      selectedLabel={
+                        !selectedAuxProviderId
+                          ? tr("跟随主力引擎（自动）", "Follow Primary Engine (Auto)")
+                          : selectedAuxProvider
+                            ? (selectedAuxProvider.available
+                              ? providerDisplayLabel(selectedAuxProvider)
+                              : tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) }))
+                            : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })
+                      }
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCustomModelMode(false);
+                        setCustomModelInput("");
+                        void saveSystemAssistantPatch({ providerId: nextId || null });
+                      }}
+                    >
+                      <option value="">{tr("跟随主力引擎（自动）", "Follow Primary Engine (Auto)")}</option>
+                      {availableAuxiliaryProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {isKeylineRuntime(p)
+                            ? tr("Keyline AI", "Keyline AI")
+                            : providerDisplayLabel(p)}
+                        </option>
+                      ))}
+                      {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
+                        <option value={selectedAuxProviderId}>
+                          {selectedAuxProvider
+                            ? tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) })
+                            : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })}
+                        </option>
+                      )}
+                    </SettingsSelect>
+                  </SettingsRow>
+
+                  {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
+                    <SettingsRow
+                      label={tr("指定轻量模型", "Lightweight Model")}
+                      description={
+                        systemAuxCatalogLoading && auxModelOptions.length === 0
+                          ? tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…")
+                          : tr("留空则沿用该引擎默认模型；推荐选用快且省的模型（如 Flash / Haiku / Mini）。", "Leave blank to use the runtime default. Fast, low-cost models (e.g. Flash / Haiku / Mini) are recommended.")
+                      }
+                    >
+                      <div className="rt-aux-model-controls">
+                        {auxModelOptions.length > 0 && !customModelMode ? (
+                          <SettingsSelect
+                            aria-label={tr("系统辅助模型", "System assistant model")}
+                            disabled={systemAssistantSaving}
+                            value={selectedAuxModel}
+                            selectedLabel={
+                              !selectedAuxModel
+                                ? (systemAuxCatalog?.configuredDefault
+                                    ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
+                                    : tr("沿用引擎默认模型", "Use runtime default model"))
+                                : (auxModelOptions.find((m) => m.id === selectedAuxModel)?.displayName || selectedAuxModel)
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "__custom__") {
+                                setCustomModelMode(true);
+                                setCustomModelInput(selectedAuxModel);
+                                return;
+                              }
+                              void saveSystemAssistantPatch({ model: val || null });
+                            }}
+                          >
+                            <option value="">
+                              {systemAuxCatalog?.configuredDefault
+                                ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
+                                : tr("沿用引擎默认模型", "Use runtime default model")}
+                            </option>
+                            {auxModelOptions.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}
+                              </option>
+                            ))}
+                            <option value="__custom__">{tr("手动输入模型 ID…", "Enter model ID manually…")}</option>
+                          </SettingsSelect>
+                        ) : (
+                          <div className="rt-aux-custom-model-row">
+                            <SettingsInput
+                              aria-label={tr("自定义系统辅助模型 ID", "Custom system assistant model ID")}
+                              placeholder={tr("留空沿用默认，如 haiku / gemini-2.5-flash", "Leave blank for default, e.g. haiku / gemini-2.5-flash")}
+                              disabled={systemAssistantSaving}
+                              value={customModelInput}
+                              onChange={(e) => setCustomModelInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                                }
+                              }}
+                            />
+                            <Button
+                              variant="glass"
+                              size="small"
+                              disabled={systemAssistantSaving || customModelInput.trim() === selectedAuxModel}
+                              onClick={() => {
+                                void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
+                              }}
+                            >
+                              {tr("保存", "Save")}
+                            </Button>
+                            {auxModelOptions.length > 0 && (
+                              <Button
+                                variant="text"
+                                size="small"
+                                disabled={systemAssistantSaving}
+                                onClick={() => {
+                                  setCustomModelMode(false);
+                                  setCustomModelInput(selectedAuxModel);
+                                }}
+                              >
+                                {tr("列表", "List")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </SettingsRow>
+                  )}
+
+                  <SettingsRow
+                    label={tr("自动生成任务标题", "Auto-generate task titles")}
+                    description={tr(
+                      "新建任务时在后台异步提炼简短标题并自动更新，手动重命名后不再覆盖。",
+                      "Summarizes a concise title for new tasks in the background. Manually renamed titles are never overwritten.",
+                    )}
+                  >
+                    <SettingsSwitch
+                      aria-label={tr("自动生成任务标题", "Auto-generate task titles")}
+                      checked={systemAssistant.settings.autoGenerateTitle}
+                      disabled={systemAssistantSaving}
+                      onChange={(e) => {
+                        void saveSystemAssistantPatch({ autoGenerateTitle: e.target.checked });
+                      }}
+                    />
+                  </SettingsRow>
+
+                  <SettingsRow
+                    label={tr("自动整理任务概览", "Auto-curate task overview")}
+                    description={tr(
+                      "每轮任务交付后在后台异步收敛事项与产出、自动去重，不再正则盲扒正文表格。",
+                      "Consolidates Matters and deliverables in the background after each turn and deduplicates items.",
+                    )}
+                  >
+                    <SettingsSwitch
+                      aria-label={tr("自动整理任务概览", "Auto-curate task overview")}
+                      checked={systemAssistant.settings.autoCurateOverview}
+                      disabled={systemAssistantSaving}
+                      onChange={(e) => {
+                        void saveSystemAssistantPatch({ autoCurateOverview: e.target.checked });
+                      }}
+                    />
+                  </SettingsRow>
+
+                  <SettingsRow
+                    label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
+                    description={tr(
+                      "项目任务推进中（产出文档、拍板决策、子步骤或轮次完成）静默提炼高复用知识并增量合并进项目 Wiki；内置 0-Token 预筛、合并防抖与冷却节流。",
+                      "Silently distills reusable knowledge into the Project Wiki as tasks progress (docs, decisions, subtasks, or completed turns), with 0-token pre-filtering, debounced batching, and cooldown throttling.",
+                    )}
+                  >
+                    <SettingsSwitch
+                      aria-label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
+                      checked={systemAssistant.settings.autoCurateProjectWiki}
+                      disabled={systemAssistantSaving}
+                      onChange={(e) => {
+                        void saveSystemAssistantPatch({ autoCurateProjectWiki: e.target.checked });
+                      }}
+                    />
+                  </SettingsRow>
+                </div>
+              )}
+            </div>
+          )}
         </SettingsGroup>
       )}
 
@@ -1825,6 +2123,9 @@ export default function AgentRuntimeSettings({
             if (provider.available && quota?.accountLabel) {
               subtitleParts.push(quota.accountLabel);
             }
+            if (isUnauthenticated && authInfo?.detail) {
+              subtitleParts.push(authInfo.detail);
+            }
             const showPlanBadge = Boolean(provider.available && shouldShowPlanBadge(quota?.planLabel, displayTitle));
 
             return (
@@ -1857,7 +2158,9 @@ export default function AgentRuntimeSettings({
                           <span className="rt-badge" data-tone="muted">{tr("未检测到", "Not Found")}</span>
                         )}
                         {isUnauthenticated && (
-                          <span className="rt-badge" data-tone="warn">{tr("待登录", "Sign In Needed")}</span>
+                          <span className="rt-badge" data-tone="warn" title={authInfo?.detail || undefined}>
+                            {tr("待登录", "Sign In Needed")}
+                          </span>
                         )}
                         {hasUpdate && updateInfo?.latestVersion && (
                           <span className="rt-badge" data-tone="update">
@@ -2920,231 +3223,6 @@ export default function AgentRuntimeSettings({
                 );
               })}
             </div>
-          )}
-        </SettingsGroup>
-      )}
-
-      {systemAssistant && (
-        <SettingsGroup data-settings-target="assistant-model" className="rt-group-card">
-          <button
-            type="button"
-            className="sync-disclosure-trigger"
-            aria-expanded={assistantOpen}
-            onClick={() => setAssistantOpen((open) => !open)}
-          >
-            <span className="sync-disclosure-copy">
-              <span className="settings-row-label">{tr("系统辅助模型（高级）", "System Assistant Model (Advanced)")}</span>
-              <span className="settings-row-description">
-                {tr(
-                  "负责自动标题、任务概览与项目资料库维护 · {summary}",
-                  "Powers auto titles, task overview, and project wiki updates · {summary}",
-                  { summary: auxResolvedSummary },
-                )}
-              </span>
-            </span>
-            <svg
-              className={`sync-chevron${assistantOpen ? " is-open" : ""}`}
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m6 3.8 4.2 4.2L6 12.2" />
-            </svg>
-          </button>
-
-          {assistantOpen && (
-            <>
-              <SettingsRow
-                label={tr("辅助执行引擎", "Assistant Runtime")}
-                description={tr(
-                  "统一负责任务标题自动生成、任务「概览」自动整理、智能派单与草稿生成。{summary}",
-                  "Powers automatic task titles, task Overview curation, smart routing, and draft generation. {summary}",
-                  { summary: auxResolvedSummary },
-                )}
-              >
-                <SettingsSelect
-                  aria-label={tr("系统辅助执行引擎", "System assistant runtime")}
-                  disabled={systemAssistantSaving}
-                  value={selectedAuxProviderId}
-                  selectedLabel={
-                    !selectedAuxProviderId
-                      ? tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")
-                      : selectedAuxProvider
-                        ? (selectedAuxProvider.available
-                          ? providerDisplayLabel(selectedAuxProvider)
-                          : tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) }))
-                        : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })
-                  }
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setCustomModelMode(false);
-                    setCustomModelInput("");
-                    void saveSystemAssistantPatch({ providerId: nextId || null });
-                  }}
-                >
-                  <option value="">{tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")}</option>
-                  {availableAuxiliaryProviders.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {isKeylineRuntime(p)
-                        ? tr("Keyline AI", "Keyline AI")
-                        : providerDisplayLabel(p)}
-                    </option>
-                  ))}
-                  {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
-                    <option value={selectedAuxProviderId}>
-                      {selectedAuxProvider
-                        ? tr("{name}（不可用）", "{name} (unavailable)", { name: providerDisplayLabel(selectedAuxProvider) })
-                        : tr("{id}（不可用）", "{id} (unavailable)", { id: selectedAuxProviderId })}
-                    </option>
-                  )}
-                </SettingsSelect>
-              </SettingsRow>
-
-              {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
-                <SettingsRow
-                  label={tr("指定轻量模型", "Lightweight Model")}
-                  description={
-                    systemAuxCatalogLoading && auxModelOptions.length === 0
-                      ? tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…")
-                      : tr("留空则沿用该引擎默认模型；推荐选用快且省的模型（如 Flash / Haiku / Mini）。", "Leave blank to use the runtime default. Fast, low-cost models (e.g. Flash / Haiku / Mini) are recommended.")
-                  }
-                >
-                  <div className="rt-aux-model-controls">
-                    {auxModelOptions.length > 0 && !customModelMode ? (
-                      <SettingsSelect
-                        aria-label={tr("系统辅助模型", "System assistant model")}
-                        disabled={systemAssistantSaving}
-                        value={selectedAuxModel}
-                        selectedLabel={
-                          !selectedAuxModel
-                            ? (systemAuxCatalog?.configuredDefault
-                                ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
-                                : tr("沿用引擎默认模型", "Use runtime default model"))
-                            : (auxModelOptions.find((m) => m.id === selectedAuxModel)?.displayName || selectedAuxModel)
-                        }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val === "__custom__") {
-                            setCustomModelMode(true);
-                            setCustomModelInput(selectedAuxModel);
-                            return;
-                          }
-                          void saveSystemAssistantPatch({ model: val || null });
-                        }}
-                      >
-                        <option value="">
-                          {systemAuxCatalog?.configuredDefault
-                            ? tr("沿用默认 · {model}", "Use default · {model}", { model: systemAuxCatalog.configuredDefault })
-                            : tr("沿用引擎默认模型", "Use runtime default model")}
-                        </option>
-                        {auxModelOptions.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}
-                          </option>
-                        ))}
-                        <option value="__custom__">{tr("手动输入模型 ID…", "Enter model ID manually…")}</option>
-                      </SettingsSelect>
-                    ) : (
-                      <div className="rt-aux-custom-model-row">
-                        <SettingsInput
-                          aria-label={tr("自定义系统辅助模型 ID", "Custom system assistant model ID")}
-                          placeholder={tr("留空沿用默认，如 haiku / gemini-2.5-flash", "Leave blank for default, e.g. haiku / gemini-2.5-flash")}
-                          disabled={systemAssistantSaving}
-                          value={customModelInput}
-                          onChange={(e) => setCustomModelInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
-                            }
-                          }}
-                        />
-                        <Button
-                          variant="glass"
-                          size="small"
-                          disabled={systemAssistantSaving || customModelInput.trim() === selectedAuxModel}
-                          onClick={() => {
-                            void saveSystemAssistantPatch({ model: customModelInput.trim() || null });
-                          }}
-                        >
-                          {tr("保存", "Save")}
-                        </Button>
-                        {auxModelOptions.length > 0 && (
-                          <Button
-                            variant="text"
-                            size="small"
-                            disabled={systemAssistantSaving}
-                            onClick={() => {
-                              setCustomModelMode(false);
-                              setCustomModelInput(selectedAuxModel);
-                            }}
-                          >
-                            {tr("列表", "List")}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </SettingsRow>
-              )}
-
-              <SettingsRow
-                label={tr("自动生成任务标题", "Auto-generate task titles")}
-                description={tr(
-                  "新建任务时在后台由系统辅助模型异步提炼简短标题并自动更新，手动重命名后不再覆盖。",
-                  "Uses the system assistant model in the background to summarize a concise title for new tasks. Manually renamed titles are never overwritten.",
-                )}
-              >
-                <SettingsSwitch
-                  aria-label={tr("自动生成任务标题", "Auto-generate task titles")}
-                  checked={systemAssistant.settings.autoGenerateTitle}
-                  disabled={systemAssistantSaving}
-                  onChange={(e) => {
-                    void saveSystemAssistantPatch({ autoGenerateTitle: e.target.checked });
-                  }}
-                />
-              </SettingsRow>
-
-              <SettingsRow
-                label={tr("自动整理任务概览", "Auto-curate task overview")}
-                description={tr(
-                  "每轮任务交付后在后台由系统辅助模型异步收敛事项与产出、自动去重，不再正则盲扒正文表格。",
-                  "After each task turn, uses the system assistant model in the background to consolidate Matters and deliverables and deduplicate items.",
-                )}
-              >
-                <SettingsSwitch
-                  aria-label={tr("自动整理任务概览", "Auto-curate task overview")}
-                  checked={systemAssistant.settings.autoCurateOverview}
-                  disabled={systemAssistantSaving}
-                  onChange={(e) => {
-                    void saveSystemAssistantPatch({ autoCurateOverview: e.target.checked });
-                  }}
-                />
-              </SettingsRow>
-
-              <SettingsRow
-                label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
-                description={tr(
-                  "项目任务推进中（产出文档、拍板决策、子步骤或轮次完成）静默提炼高复用知识并增量合并进项目 Wiki；内置 0-Token 预筛、合并防抖与冷却节流。",
-                  "Silently distills reusable knowledge into the Project Wiki as tasks progress (docs, decisions, subtasks, or completed turns), with 0-token pre-filtering, debounced batching, and cooldown throttling.",
-                )}
-              >
-                <SettingsSwitch
-                  aria-label={tr("自动增量维护项目资料库", "Auto-maintain project wiki")}
-                  checked={systemAssistant.settings.autoCurateProjectWiki}
-                  disabled={systemAssistantSaving}
-                  onChange={(e) => {
-                    void saveSystemAssistantPatch({ autoCurateProjectWiki: e.target.checked });
-                  }}
-                />
-              </SettingsRow>
-            </>
           )}
         </SettingsGroup>
       )}

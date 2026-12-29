@@ -228,3 +228,74 @@ export function normalizeEngineFailoverPolicy(raw: unknown, engineKey: string): 
     ...(preferredEngineKey ? { preferredEngineKey } : {}),
   };
 }
+
+/** Edit one canonical rule without replacing the other rule groups. */
+export function patchRuntimeFailoverRules(
+  rules: readonly RuntimeEngineFailoverRule[],
+  engineKey: string,
+  input: Record<string, unknown>,
+): { rules: RuntimeEngineFailoverRule[]; rule?: RuntimeEngineFailoverRule } {
+  if ((input.remove !== undefined && typeof input.remove !== "boolean")
+    || (input.preview !== undefined && typeof input.preview !== "boolean")) {
+    throw new Error("remove 和 preview 必须是布尔值。");
+  }
+  const requestedId = typeof input.ruleId === "string" ? input.ruleId.trim() : "";
+  if (input.ruleId !== undefined && (!requestedId || requestedId.length > 64 || /[\0\r\n]/.test(requestedId))) {
+    throw new Error("备用规则标识无效。");
+  }
+  const existing = requestedId
+    ? rules.find((rule) => rule.id === requestedId)
+    : rules.find((rule) => rule.sourceModels.length === 0);
+  if (input.remove === true) {
+    return { rules: rules.filter((rule) => rule !== existing) };
+  }
+  const sourceModels = input.sourceModels === undefined ? existing?.sourceModels ?? [] : input.sourceModels;
+  if (!Array.isArray(sourceModels) || (!requestedId && sourceModels.length > 0)) {
+    throw new Error("配置特定主模型时，请指定规则标识和模型列表。");
+  }
+  const cleanSources = sourceModels.map(normalizeFailoverModelId);
+  if (cleanSources.some((model) => !model)) throw new Error("主模型标识无效。");
+  const reservePercent = input.reservePercent === undefined ? existing?.reservePercent ?? 0 : input.reservePercent;
+  if (typeof reservePercent !== "number" || !Number.isInteger(reservePercent) || reservePercent < 0 || reservePercent > 99) {
+    throw new Error("剩余额度阈值必须是 0 至 99 的整数。");
+  }
+  const backups = input.backups === undefined ? existing?.backups : input.backups;
+  if (!Array.isArray(backups) || !backups.length) {
+    throw new Error("请提供至少一个备用。移除规则请使用 remove。");
+  }
+  const cleanBackups = backups.map((entry): RuntimeFailoverTarget => {
+    const target = asRecord(entry);
+    const key = typeof target?.engineKey === "string" ? target.engineKey.trim() : "";
+    const model = normalizeFailoverModelId(target?.model);
+    if (!ENGINE_KEY_RE.test(key) || (target?.model !== undefined && !model)) {
+      throw new Error("备用引擎或模型标识无效。");
+    }
+    return { engineKey: key, ...(model ? { model } : {}) };
+  });
+  const preferredIndex = input.preferredBackupIndex;
+  if (preferredIndex !== undefined
+    && (typeof preferredIndex !== "number" || !Number.isInteger(preferredIndex)
+      || preferredIndex < -1 || preferredIndex >= cleanBackups.length)) {
+    throw new Error("手动备用序号超出列表范围。");
+  }
+  const preferredBackup = typeof preferredIndex === "number"
+    ? cleanBackups[preferredIndex]
+    : cleanBackups.find((target) => isSameFailoverTarget(target, existing?.preferredBackup));
+  const next = {
+    id: existing?.id || requestedId || (rules.some((rule) => rule.id === "default") ? "" : "default"),
+    sourceModels: cleanSources,
+    backups: cleanBackups,
+    reservePercent,
+    preferredBackup,
+  };
+  const updated = rules.map((rule) => rule === existing ? next : rule);
+  const compiled = normalizeEngineFailoverPolicy({ rules: existing ? updated : [...updated, next] }, engineKey).rules ?? [];
+  const ruleIndex = existing ? rules.indexOf(existing) : rules.length;
+  const rule = compiled[ruleIndex];
+  if (compiled.length !== (existing ? rules.length : rules.length + 1)
+    || !rule || rule.sourceModels.length !== cleanSources.length || rule.backups.length !== cleanBackups.length
+    || compiled.some((otherRule, index) => index !== ruleIndex && JSON.stringify(otherRule) !== JSON.stringify(rules[index]))) {
+    throw new Error("规则包含重复的主模型、默认规则或备用，或把主模型设为了自己的备用。");
+  }
+  return { rules: compiled, rule };
+}

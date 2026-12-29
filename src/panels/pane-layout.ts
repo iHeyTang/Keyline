@@ -11,6 +11,50 @@ export function windowsWorkspaceLayout(width: number) {
  */
 export const CONVERSATION_STREAM_MIN_WIDTH = 320;
 
+/** Extra outward pull (px) required to cancel a pending drag-to-collapse gesture. */
+export const SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX = 16;
+
+/**
+ * Computes the raw drag width threshold below which dragging a resizable
+ * sidebar enters the collapse-pending state.
+ */
+export function resolveSidebarCollapseThreshold(
+  minWidth: number,
+  explicitThreshold?: number,
+): number {
+  if (!Number.isFinite(minWidth)) return 0;
+  const safeMin = Math.max(0, Math.round(minWidth));
+  if (safeMin <= 0) return 0;
+  if (typeof explicitThreshold === "number" && Number.isFinite(explicitThreshold)) {
+    return Math.max(0, Math.min(safeMin - 1, Math.round(explicitThreshold)));
+  }
+  if (safeMin <= 80) return Math.max(0, Math.min(safeMin - 1, Math.round(safeMin * 0.5)));
+  const auto = Math.min(safeMin - 80, Math.round(safeMin * 0.65));
+  return Math.max(0, Math.min(safeMin - 1, Math.max(Math.min(120, safeMin - 24), auto)));
+}
+
+/**
+ * Evaluates whether a resize drag targeting `rawWidth` should be in the
+ * collapse-pending state, applying hysteresis when pulling back wider so
+ * the boundary never flickers.
+ */
+export function evaluateSidebarDragCollapse(input: {
+  rawWidth: number;
+  minWidth: number;
+  currentlyPending: boolean;
+  collapseThreshold?: number;
+}): boolean {
+  if (!Number.isFinite(input.rawWidth) || !Number.isFinite(input.minWidth)) return false;
+  const safeMin = Math.max(0, Math.round(input.minWidth));
+  if (safeMin <= 0) return false;
+  const threshold = resolveSidebarCollapseThreshold(safeMin, input.collapseThreshold);
+  if (input.currentlyPending) {
+    const exitThreshold = Math.min(safeMin - 1, threshold + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX);
+    return input.rawWidth <= exitThreshold;
+  }
+  return input.rawWidth <= threshold;
+}
+
 export interface SplitPaneSpec {
   open: boolean;
   desired: number;
@@ -149,6 +193,40 @@ export function solveSplitPaneWidths(input: SplitPaneLayoutInput): SplitPaneLayo
   };
 }
 
+export interface ResizeObserverBoxSizeLike {
+  readonly inlineSize: number;
+}
+
+export interface ResizeObserverEntryLike {
+  readonly borderBoxSize?: ResizeObserverBoxSizeLike | readonly ResizeObserverBoxSizeLike[] | null;
+  readonly contentRect?: { readonly width: number } | null;
+}
+
+/**
+ * Resolves an observed container's CSS border-box width so responsive layout
+ * thresholds never couple to the element's own padding (e.g. `padding-right`
+ * transitions on `.pp-shell-main-head`).
+ */
+export function resolveObservedBorderBoxWidth(
+  entry: ResizeObserverEntryLike | undefined,
+  element: { getBoundingClientRect(): { readonly width: number } },
+): number {
+  const rawBorderBox = entry?.borderBoxSize;
+  const borderInlineSize = Array.isArray(rawBorderBox)
+    ? rawBorderBox[0]?.inlineSize
+    : rawBorderBox && typeof rawBorderBox === "object" && "inlineSize" in rawBorderBox
+      ? (rawBorderBox as ResizeObserverBoxSizeLike).inlineSize
+      : undefined;
+  if (typeof borderInlineSize === "number" && Number.isFinite(borderInlineSize) && borderInlineSize > 0) {
+    return Math.round(borderInlineSize);
+  }
+  const rectWidth = element.getBoundingClientRect().width;
+  if (typeof rectWidth === "number" && Number.isFinite(rectWidth) && rectWidth > 0) {
+    return Math.round(rectWidth);
+  }
+  return 0;
+}
+
 export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(el: T | null) => void, number] {
   const [element, setElement] = useState<T | null>(null);
   const [width, setWidth] = useState(0);
@@ -160,9 +238,11 @@ export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(e
   useEffect(() => {
     if (!element) return;
 
+    let pendingWidth = 0;
     const measure = () => {
-      const next = Math.round(element.getBoundingClientRect().width);
+      const next = resolveObservedBorderBoxWidth(undefined, element);
       if (next > 0) {
+        pendingWidth = next;
         setWidth((curr) => (curr === next ? curr : next));
       }
     };
@@ -174,10 +254,8 @@ export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(e
     }
 
     let rafId = 0;
-    let pendingWidth = 0;
     const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      const next = rect ? Math.round(rect.width) : Math.round(element.getBoundingClientRect().width);
+      const next = resolveObservedBorderBoxWidth(entries[0], element);
       if (next <= 0 || next === pendingWidth) return;
       pendingWidth = next;
       if (rafId !== 0) return;
@@ -189,7 +267,11 @@ export function useContainerWidth<T extends HTMLElement = HTMLDivElement>(): [(e
         }
       });
     });
-    observer.observe(element);
+    try {
+      observer.observe(element, { box: "border-box" });
+    } catch {
+      observer.observe(element);
+    }
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();

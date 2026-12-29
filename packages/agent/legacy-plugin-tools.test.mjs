@@ -59,7 +59,11 @@ async function fixture(t) {
     request.mcpEndpoint = await bridge.issueToken(request);
     request.resolvePluginToolRisk = name => bridge.resolvePluginToolRisk(request.runId, name);
     const grant = bridge.grants.get(request.mcpEndpoint.token);
-    const call = (name, args = {}) => bridge.handleRpc(grant, "tools/call", { name, arguments: args });
+    const call = async (name, args = {}) => {
+      const result = await bridge.handleRpc(grant, "tools/call", { name, arguments: args });
+      if (result.isError) throw new Error(JSON.parse(result.content[0].text).error);
+      return result;
+    };
     return { request, call, risk: request.resolvePluginToolRisk };
   }
   return { store, bridge, registry, approvals, calls, control, launch };

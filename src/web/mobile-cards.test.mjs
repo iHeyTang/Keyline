@@ -21,7 +21,7 @@ const bundle = await build({
       export { MobileChiefCommandContent, MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
       export { MobileNewTaskPage } from "./mobile/MobileNewTaskPage.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
-      export { MobileIndependentVerifyContent, MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
+      export { MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
       export { MobileLearningReceiptRow } from "./mobile/MobileLearningReceiptRow.tsx";
       export { MobileParallelCollabRow } from "./mobile/MobileParallelCollabRow.tsx";
       export { MobilePartnerChat, MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
@@ -69,8 +69,6 @@ const {
   MobileCardInteraction,
   MobileCardWorkspace,
   MobileMatterThread,
-  MobileIndependentVerifyContent,
-  MobileIndependentVerifySheet,
   MobileReviewVerdictBox,
   MobileLearningReceiptRow,
   MobileParallelCollabRow,
@@ -2283,48 +2281,39 @@ test("unified workstation v2 polish: MobileReviewVerdictBox guards approved/ackn
   assert.match(doneHtml, /class="test-hoisted-art">audit-report\.pdf</, "collapsed group must hoist subtask artifacts");
 });
 
-test("unified workstation v2 polish: MobileIndependentVerifyContent supports cross-engine provider picker and single-engine guidance", () => {
-  const lead = { id: "ag_lead", name: "首席搭档", runtimeProviderId: "claude-code", runtimeOverride: { model: "sonnet-4" }, archived: false };
-  const peer = { id: "ag_peer", name: "架构专家", runtimeProviderId: "codex", archived: false };
-  const providers = [
-    { id: "claude-code", name: "Claude Code", available: true, defaultModel: "sonnet-4" },
-    { id: "codex", name: "Codex", available: true, defaultModel: "gpt-5.4" },
-  ];
-
-  const html = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
-    owner: lead,
-    agents: [lead, peer],
-    providers,
-    selection: "",
-    focusPoints: "",
-    onSelectionChange: () => {},
-    onFocusPointsChange: () => {},
+test("single-model subagent architecture: MobileExecutionTrace renders inline subagent progress step cleanly without engineering jargon", () => {
+  const payload = JSON.stringify({
+    __keylineSubagent: 1,
+    executionPath: "external_adapter",
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    model: "gpt-5.4",
+    title: "核查认证模块改动",
+    readOnly: true,
+    status: "running",
+    startedAt: Date.now() - 18_000,
+    durationMs: 18_000,
+    activeLabel: "读取 auth.ts",
+    steps: [
+      { id: "s1", kind: "tool", name: "read_file", label: "读取 auth.ts", status: "running", startedAt: Date.now() - 5_000 },
+    ],
+  });
+  const html = renderToStaticMarkup(h(MobileExecutionTrace, {
+    runId: "run-sub-1",
+    status: "running",
+    presentation: "inline",
+    tools: [{
+      id: "tc-sub-1",
+      name: "mcp__keyline__run_engine_subagent",
+      label: "Codex · 核查认证模块改动 · 读取 auth.ts",
+      status: "running",
+      output: payload,
+    }],
   }));
-  assert.match(html, /role="radiogroup"/);
-  assert.match(html, /role="radio"/);
-  assert.match(html, /自动选择/);
-  assert.match(html, /将由「Codex」检查当前成果/);
-  assert.match(html, /当前引擎/);
-  assert.match(html, /其他引擎/);
-  assert.match(html, /gpt-5\.4/);
-  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|跨引擎/);
-  assert.doesNotMatch(html, /架构专家/, "single-partner cross-engine verify selects engines directly without peer specialist agents");
-  assert.doesNotMatch(html, /m-verify-note/, "single-engine note stays hidden when multiple engines are available");
-
-  const singleHtml = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
-    owner: lead,
-    agents: [lead],
-    providers: [providers[0]],
-    selection: "",
-    focusPoints: "",
-    onSelectionChange: () => {},
-    onFocusPointsChange: () => {},
-  }));
-  assert.match(singleHtml, /对照原始要求检查当前交付/);
-  assert.doesNotMatch(singleHtml, /is-purple">其他引擎</);
-  assert.doesNotMatch(singleHtml, /独立复核|干净上下文|异构引擎|只读隔离|无偏见/);
-  assert.match(singleHtml, /m-verify-note/);
-  assert.match(singleHtml, /当前仅配置了 1 个可用引擎/);
+  assert.match(html, /Codex/);
+  assert.match(html, /核查认证模块改动/);
+  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|Sub-Agent/);
 });
 
 test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* channels & review matching reads reviewRound/parentTaskId fallbacks", () => {
@@ -2825,7 +2814,8 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
   }));
   assert.match(planRailHtml, /class="m-exec-plan-rail" data-live="true"/);
   assert.match(planRailHtml, /执行进度 · 2\/5/);
-  assert.match(planRailHtml, /还差 2 步/);
+  assert.doesNotMatch(planRailHtml, /还差 \d+ 步/);
+  assert.doesNotMatch(planRailHtml, /m-exec-plan-bar-/);
   assert.match(planRailHtml, /全部 ▾/);
   assert.equal(planRailHtml.match(/class="m-exec-plan-step"/g)?.length, 3, "plans with >4 steps show a 3-row rolling window");
   assert.match(planRailHtml, /\$ npm run build:web/);
@@ -3346,4 +3336,182 @@ test("mobile thread redesign review regressions: diff loader cache, collab hoist
   assert.match(crossHtml, /正在执行中…/);
   assert.match(crossHtml, /class="m-recovery-card"/, "empty failed cross-engine step must render recovery feedback");
   assert.match(crossHtml, /连接超时/);
+});
+
+test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal bar, with proposal cross-link, completed collapse, and Proposal doc badge", () => {
+  const proposalDoc = {
+    id: "doc-mob-plan-1",
+    docKey: "release-proposal.md",
+    title: "FDE 服务端正式发布方案",
+    kind: "plan",
+    status: "draft",
+    currentRevision: 2,
+    updatedAt: Date.now() - 120_000,
+    createdAt: Date.now() - 240_000,
+    channelId: "ch-mob",
+  };
+
+  // Proposal document card uses clear "方案" / "方案文档" copy instead of ambiguous "PLAN"
+  const proposalCardHtml = renderToStaticMarkup(h(MobileInlineDocCard, {
+    doc: proposalDoc,
+    onOpen: () => {},
+  }));
+  assert.match(proposalCardHtml, /class="m-inline-doc-badge is-plan"[^>]*>方案</);
+  assert.match(proposalCardHtml, /方案文档 · v2/);
+
+  // Live titled execution plan shows title, count pill, progress bar, and proposal doc link
+  const livePlan = {
+    revision: 2,
+    title: "FDE 服务端正式发布",
+    linkedDocId: proposalDoc.id,
+    linkedDocKey: proposalDoc.docKey,
+    linkedDocTitle: proposalDoc.title,
+    linkedDocRevision: 2,
+    updatedAt: Date.now(),
+    steps: [
+      { id: "s1", title: "发布 glow", status: "completed", note: "4/4 Pod 就绪" },
+      { id: "s2", title: "发布 agents", status: "in_progress" },
+      { id: "s3", title: "发布 center", status: "pending" },
+    ],
+  };
+  const liveHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: livePlan,
+    documents: [proposalDoc],
+    onOpenDocument: () => {},
+    live: true,
+    activeCommands: [{
+      jobId: "cmd-m1",
+      label: "发布 agents",
+      command: "uxa deploy agents --prod",
+      startedAt: Date.now() - 12_000,
+      status: "running",
+    }],
+  }));
+  assert.match(liveHtml, /FDE 服务端正式发布/);
+  assert.match(liveHtml, /class="m-exec-plan-count" data-tone="live">1\/3</);
+  assert.doesNotMatch(liveHtml, /m-exec-plan-bar-/);
+  assert.doesNotMatch(liveHtml, /还差 \d+ 步/);
+  assert.match(liveHtml, /class="m-exec-plan-doc-link">方案 v2 →</);
+  assert.match(liveHtml, /\$ uxa deploy agents --prod/);
+
+  // Completed mobile plan collapses into a single summary strip with expand toggle
+  const doneHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: {
+      ...livePlan,
+      steps: livePlan.steps.map((s) => ({ ...s, status: "completed" })),
+    },
+    documents: [proposalDoc],
+    onOpenDocument: () => {},
+    live: false,
+  }));
+  assert.match(doneHtml, /data-collapsed="true"/);
+  assert.match(doneHtml, /data-tone="done"/);
+  assert.match(doneHtml, /展开 ▾/);
+  assert.doesNotMatch(doneHtml, /class="m-exec-plan-list"/);
+
+  // Active-step priority: live activity attaches to `in_progress` step even when earlier step is `pending`,
+  // and coexisting subagent + command lines both stay visible
+  const multiLiveHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: {
+      revision: 3,
+      title: "并行发布校验",
+      updatedAt: Date.now(),
+      steps: [
+        { id: "p1", title: "待补齐文档", status: "pending" },
+        { id: "p2", title: "正在执行发布", status: "in_progress" },
+      ],
+    },
+    activeSubagents: [{
+      jobId: "sub-m1",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "交叉复核配置",
+      startedAt: Date.now() - 8_000,
+      stepCount: 3,
+      status: "running",
+    }],
+    activeCommands: [{
+      jobId: "cmd-m2",
+      label: "发布服务",
+      command: "uxa deploy center --prod",
+      startedAt: Date.now() - 5_000,
+      status: "running",
+    }],
+    live: true,
+  }));
+  assert.match(multiLiveHtml, /Codex · 交叉复核配置/);
+  assert.match(multiLiveHtml, /\$ uxa deploy center --prod/);
+  assert.match(multiLiveHtml, /正在执行发布<\/span><span class="m-exec-plan-sub">Codex/);
+
+  // Real MobileMatterThread retains collapsed completed plan strip on delivered root_report
+  const lead = { id: "agent:lead", name: "幕僚长", slug: "chief", runtimeProviderId: "rt:codex" };
+  const providers = [{ id: "rt:codex", name: "Codex", preset: "codex", available: true }];
+  const deliveredMatter = {
+    task: {
+      id: "m-delivered-plan",
+      title: "已完成计划展示",
+      text: "执行三步发布",
+      status: "completed",
+      assigneeAgentId: lead.id,
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      result: { text: "全部服务发布完成。", artifacts: [] },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    executionPlan: {
+      revision: 2,
+      title: "FDE 服务端正式发布",
+      linkedDocId: proposalDoc.id,
+      linkedDocKey: proposalDoc.docKey,
+      linkedDocTitle: proposalDoc.title,
+      updatedAt: 5_000,
+      updatedByTaskId: "m-delivered-plan",
+      chainStartTaskId: "m-delivered-plan",
+      taskIds: ["m-delivered-plan"],
+      steps: [
+        { id: "d1", title: "发布 glow", status: "completed" },
+        { id: "d2", title: "发布 agents", status: "completed" },
+      ],
+    },
+  };
+  const deliveredTimeline = [{
+    id: "root:m-delivered-plan",
+    kind: "root",
+    taskId: "m-delivered-plan",
+    fromAgentId: lead.id,
+    title: "",
+    body: "全部服务发布完成。",
+    at: 5_000,
+    metadata: { status: "completed" },
+  }];
+  const deliveredModel = buildMatterThreadModel({ matter: deliveredMatter, timeline: deliveredTimeline, runsByTask: {} });
+  const deliveredCtx = {
+    rootTaskId: deliveredMatter.task.id,
+    matterTitle: deliveredMatter.task.title,
+    timeline: deliveredTimeline,
+    agentsById: new Map([[lead.id, lead]]),
+    providersById: new Map(providers.map((p) => [p.id, p])),
+  };
+  const deliveredHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: deliveredMatter.task.id,
+    matter: deliveredMatter,
+    xray: { matter: deliveredMatter, timeline: deliveredTimeline, runsByTask: {}, decisions: [], artifacts: [], inputArtifacts: [], documents: [proposalDoc], subtasks: [] },
+    threadModel: deliveredModel,
+    presentationCtx: deliveredCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: { agents: [lead], agentsById: deliveredCtx.agentsById, providers, workstationOnline: true },
+    onOpenDocument: () => {},
+  }));
+  assert.match(deliveredHtml, /class="m-exec-plan-rail" data-collapsed="true" data-tone="done"/);
+  assert.match(deliveredHtml, /class="m-exec-plan-doc-link">方案 v2 →</);
 });

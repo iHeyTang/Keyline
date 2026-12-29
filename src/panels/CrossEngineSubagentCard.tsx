@@ -40,6 +40,9 @@ export interface CrossEngineSubagentCardProps {
   returnToProvider?: RuntimeProviderRecord;
   status: BackgroundTask["status"];
   title?: string;
+  plannedSubtask?: { instructions?: string };
+  plannedSubtasks?: ReactNode;
+  revealPlannedSubtasks?: boolean;
   bodyText: string;
   rawCopyText?: string;
   errorText?: string;
@@ -81,6 +84,9 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
   returnToProvider,
   status,
   title,
+  plannedSubtask,
+  plannedSubtasks,
+  revealPlannedSubtasks,
   bodyText,
   rawCopyText,
   errorText,
@@ -123,7 +129,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
 
   // Auto-expanded while running or errored; auto-collapsed into a single-line summary once returned.
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpanded !== null ? manualExpanded : (isActive || isIncompleteTerminal);
+  const expanded = manualExpanded ?? (revealPlannedSubtasks || (!plannedSubtask && (isActive || isIncompleteTerminal)));
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -146,6 +152,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
     ? `${engineName} · ${compactModel}`
     : engineName;
   const returnName = compactEngineName(returnToProvider);
+  const headline = plannedSubtask ? (title?.trim() || tr("后台子任务", "Background subtask")) : engineHeadline;
 
   const previewLine = useMemo(() => {
     const bodyExcerpt = bodyText ? extractReadableSummary(bodyText, 88) : "";
@@ -154,13 +161,15 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
     return "";
   }, [bodyText, title]);
 
-  const statusTone = isActive
-    ? "accent"
-    : isFailed
-      ? "error"
-      : isInterrupted || isStopped
-        ? "warn"
-        : "ready";
+  const statusTone = plannedSubtask && status === "queued"
+    ? "muted"
+    : isActive
+      ? "accent"
+      : isFailed
+        ? "error"
+        : isInterrupted || isStopped
+          ? "warn"
+          : "ready";
   const statusText = isActive
     ? (status === "queued"
       ? tr("排队中", "Queued")
@@ -191,10 +200,11 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
       className="pp-subagent-card"
       data-turn-task-id={taskId}
       data-turn-kind="subagent"
+      data-planned-subtask={plannedSubtask ? true : undefined}
       data-status={status}
       data-expanded={expanded || undefined}
       data-ledger-highlighted={highlighted || undefined}
-      aria-label={tr("任务步骤：{engine}", "Task step: {engine}", { engine: engineHeadline })}
+      aria-label={tr("任务步骤：{name}", "Task step: {name}", { name: headline })}
     >
       <div className="pp-subagent-head-row">
         <button
@@ -203,19 +213,17 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
           aria-expanded={expanded}
           onClick={() => setManualExpanded((prev) => (prev === null ? !expanded : !prev))}
         >
-          {provider && (
+          {!plannedSubtask && provider && (
             <span className="pp-subagent-engine-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={provider} size={13} />
             </span>
           )}
-          <span className="pp-subagent-engine-name">{engineHeadline}</span>
-          {!expanded && previewLine && (
-            <span className="pp-subagent-preview" title={previewLine}>
-              {previewLine}
-            </span>
+          <span className="pp-subagent-engine-name" title={plannedSubtask ? headline : undefined}>{headline}</span>
+          {!plannedSubtask && !expanded && previewLine && (
+            <span className="pp-subagent-preview" title={previewLine}>{previewLine}</span>
           )}
           <span className="pp-subagent-status" data-tone={statusTone}>
-            <span className="pp-subagent-status-dot" data-running={isActive || undefined} aria-hidden="true" />
+            <span className="pp-subagent-status-dot" data-running={(plannedSubtask ? status === "running" : isActive) || undefined} aria-hidden="true" />
             <span>{statusText}</span>
           </span>
           <svg
@@ -233,7 +241,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
             <path d="m4.5 3 3 3-3 3" />
           </svg>
         </button>
-        {matterRun && (
+        {matterRun && (!plannedSubtask || expanded) && (
           <div className="pp-subagent-details-anchor" title={compactTokenLabel ? tr("本轮详情（共 {t}）", "Turn details ({t})", { t: compactTokenLabel }) : tr("本轮详情", "Turn details")}>
             <TurnDetailsButton
               matterRun={matterRun}
@@ -246,9 +254,17 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
 
       {expanded && (
         <div className="pp-subagent-body">
+          {plannedSubtask?.instructions && (
+            <div className="pp-subagent-markdown">
+              <span className="pp-subagent-return-note">{tr("步骤说明", "Instructions")}</span>
+              <AgentMarkdown text={plannedSubtask.instructions} incomplete={false} onOpenLink={onOpenLink} />
+            </div>
+          )}
           {run && (
             <RunExecutionTrace
               run={run}
+              plannedSubtasks={plannedSubtasks}
+              revealPlannedSubtasks={revealPlannedSubtasks}
               matterTaskId={matterTaskId}
               cliLogs={cliLogs}
               approvals={approvals}

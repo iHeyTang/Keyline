@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, windowsWorkspaceLayout } from "./pane-layout.ts";
+import {
+  CONVERSATION_STREAM_MIN_WIDTH,
+  SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX,
+  evaluateSidebarDragCollapse,
+  resolveObservedBorderBoxWidth,
+  resolveSidebarCollapseThreshold,
+  solveSplitPaneWidths,
+  windowsWorkspaceLayout,
+} from "./pane-layout.ts";
 
 test("Windows Snap switches between single-page, collapsed-navigation and wide layouts at CSS pixel boundaries", () => {
   assert.deepEqual([480, 759, 760, 1049, 1050, 1220, 640].map(windowsWorkspaceLayout),
@@ -130,4 +138,136 @@ test("conversation views remove 960px right-sidebar ceiling and wire compact nar
   assert.match(deskOrgCss, /\.pp-task-thread-col\[data-compact-stream="true"\]\s+\.pp-task-thread-stream/);
   assert.match(deskShellCss, /\.pp-chat-main\[data-compact-stream="true"\]/);
   assert.match(deskRailCss, /\[data-compact-stream="true"\]\s+\.pp-safety-trigger/);
+});
+
+test("resolveObservedBorderBoxWidth stays invariant to padding changes and ignores contentRect", () => {
+  const mockElement = (borderBoxWidth) => ({
+    getBoundingClientRect: () => ({ width: borderBoxWidth }),
+  });
+
+  // Standard array borderBoxSize: padding-right changing 10px <-> 8px alters contentRect
+  // (625px <-> 627px) but border-box width stays rock-solid at 635px.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 635.2 }], contentRect: { width: 625.2 } },
+      mockElement(635.2),
+    ),
+    635,
+  );
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 635.2 }], contentRect: { width: 627.2 } },
+      mockElement(635.2),
+    ),
+    635,
+  );
+
+  // Legacy single-object borderBoxSize compatibility fixture (historical ResizeObserver spec form).
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: { inlineSize: 634.6 }, contentRect: { width: 588.6 } },
+      mockElement(634.6),
+    ),
+    635,
+  );
+
+  // Missing or empty borderBoxSize falls back to getBoundingClientRect().width, never contentRect.width.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [], contentRect: { width: 589 } },
+      mockElement(635),
+    ),
+    635,
+  );
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { contentRect: { width: 589 } },
+      mockElement(635),
+    ),
+    635,
+  );
+
+  // Hidden / collapsed container returns 0 cleanly.
+  assert.equal(
+    resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: 0 }], contentRect: { width: 0 } },
+      mockElement(0),
+    ),
+    0,
+  );
+});
+
+test("useContainerWidth measures border-box width and compact header CSS does not alter padding-right", () => {
+  const paneLayoutSrc = readFileSync(new URL("./pane-layout.ts", import.meta.url), "utf8");
+  const deskShellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
+
+  assert.doesNotMatch(
+    paneLayoutSrc,
+    /entries\[0\]\?\.contentRect/,
+    "useContainerWidth must not read contentRect (excludes padding and causes padding-driven resize oscillation)",
+  );
+  assert.match(
+    paneLayoutSrc,
+    /observer\.observe\(element,\s*\{\s*box:\s*"border-box"\s*\}\)/,
+    "useContainerWidth must observe border-box",
+  );
+
+  const compactBlockMatch = deskShellCss.match(/\.pp-shell-main-head\[data-compact="true"\]\s*\{([^}]*)\}/);
+  assert.ok(compactBlockMatch, "expected .pp-shell-main-head[data-compact=\"true\"] rule in desk-shell.css");
+  assert.doesNotMatch(
+    compactBlockMatch[1],
+    /\bpadding(?:-(?:right|inline(?:-end)?))?\s*:/,
+    ".pp-shell-main-head[data-compact=\"true\"] must not override horizontal padding",
+  );
+});
+
+test("drag-to-collapse threshold and hysteresis behave predictably across sidebar min widths", () => {
+  assert.equal(resolveSidebarCollapseThreshold(280), 182);
+  assert.equal(resolveSidebarCollapseThreshold(285), 185);
+  assert.equal(resolveSidebarCollapseThreshold(200), 120);
+  assert.equal(resolveSidebarCollapseThreshold(100), 76);
+  assert.equal(resolveSidebarCollapseThreshold(80), 40);
+  assert.equal(resolveSidebarCollapseThreshold(1), 0);
+  assert.equal(resolveSidebarCollapseThreshold(Number.NaN), 0);
+  assert.equal(resolveSidebarCollapseThreshold(280, 150), 150);
+  // Explicit threshold is always clamped strictly below minWidth.
+  assert.equal(resolveSidebarCollapseThreshold(280, 320), 279);
+  // Hysteresis exit threshold never exceeds minWidth - 1 even with an aggressive explicit threshold.
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 280, minWidth: 280, currentlyPending: true, collapseThreshold: 275 }),
+    false,
+  );
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 279, minWidth: 280, currentlyPending: true, collapseThreshold: 275 }),
+    true,
+  );
+
+  // Entering collapse-pending requires pulling down to or below threshold (182px for minWidth 280).
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 280, minWidth: 280, currentlyPending: false }), false);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 183, minWidth: 280, currentlyPending: false }), false);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 182, minWidth: 280, currentlyPending: false }), true);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 90, minWidth: 280, currentlyPending: false }), true);
+
+  // Pulling back wider applies hysteresis so tiny hand jitter never flickers.
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX, minWidth: 280, currentlyPending: true }),
+    true,
+  );
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX + 1, minWidth: 280, currentlyPending: true }),
+    false,
+  );
+});
+
+test("all ConversationSidebar hosts wire onCollapse for drag-to-collapse", () => {
+  const sidebarSrc = readFileSync(new URL("./ConversationSidebar.tsx", import.meta.url), "utf8");
+  const matterSrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const toolsSrc = readFileSync(new URL("./ToolsWorkspaceView.tsx", import.meta.url), "utf8");
+  const browserSrc = readFileSync(new URL("./BrowserWorkspaceView.tsx", import.meta.url), "utf8");
+
+  assert.match(sidebarSrc, /evaluateSidebarDragCollapse/);
+  assert.match(sidebarSrc, /data-collapse-pending=\{collapsePending \|\| undefined\}/);
+  assert.match(matterSrc, /onCollapse=\{\(\) => taskSidebar\.setOpen\(false\)\}/);
+  assert.match(toolsSrc, /onCollapse=\{\(\) => sidebar\.setOpen\(false\)\}/);
+  assert.match(browserSrc, /onCollapse=\{\(\) => sidebar\.setOpen\(false\)\}/);
 });

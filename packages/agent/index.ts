@@ -325,6 +325,11 @@ if (profileImport) {
       if (hostInfo) agent?.setHostRuntimeInfo(hostInfo);
       agent?.onHostReconnected();
     },
+    onBeforeShutdown: async () => {
+      try {
+        await agent?.flushPendingCloudSessionPersistence(1_500);
+      } catch { /* ignore */ }
+    },
     onShutdownRequested: async ({ preserveAsyncCommands }) => {
       try {
         agent?.close({ preserveAsyncCommands });

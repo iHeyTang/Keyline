@@ -5,6 +5,7 @@ import test from "node:test";
 import { BUILTIN_SLASH_COMMANDS, composeComposerPrompt } from "../../packages/agent/composer-commands.ts";
 import { parseUserBubbleContent } from "../shared/composer-syntax.ts";
 import {
+  computeQuotePreviewPopoverPosition,
   computeSelectionPopoverPosition,
   extractNormalizedSelectionText,
   formatDraftQuoteBlock,
@@ -142,6 +143,41 @@ test("computeSelectionPopoverPosition places pill below selection, clamps horizo
   assert.equal(scrolledOut, null);
 });
 
+test("computeQuotePreviewPopoverPosition opens above composer chips, flips below near top, and clamps horizontally", () => {
+  // Bottom composer chip -> anchors above the chip aligned to its left edge
+  const above = computeQuotePreviewPopoverPosition({
+    anchorRect: { left: 260, top: 700, right: 420, bottom: 726, width: 160, height: 26 },
+    viewportWidth: 1280,
+    viewportHeight: 820,
+    popoverWidth: 420,
+    popoverHeight: 160,
+  });
+  assert.equal(above.placement, "above");
+  assert.equal(above.left, 260);
+  assert.equal(above.top, 700 - 160 - 6);
+
+  // Chip near top of viewport (e.g. quick modal) -> flips below chip
+  const below = computeQuotePreviewPopoverPosition({
+    anchorRect: { left: 260, top: 64, right: 420, bottom: 90, width: 160, height: 26 },
+    viewportWidth: 1280,
+    viewportHeight: 820,
+    popoverWidth: 420,
+    popoverHeight: 160,
+  });
+  assert.equal(below.placement, "below");
+  assert.equal(below.top, 90 + 6);
+
+  // Chip near right edge (e.g. narrow 320px sidechat) -> clamps cleanly inside viewport
+  const clampedRight = computeQuotePreviewPopoverPosition({
+    anchorRect: { left: 1080, top: 700, right: 1240, bottom: 726, width: 160, height: 26 },
+    viewportWidth: 1280,
+    viewportHeight: 820,
+    popoverWidth: 420,
+    popoverHeight: 160,
+  });
+  assert.equal(clampedRight.left, 1280 - 420 - 12);
+});
+
 test("matchSelectionQuoteShortcut handles Mac Cmd and Win/Linux Ctrl without modifier leaks", () => {
   assert.equal(
     matchSelectionQuoteShortcut({ key: "l", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true, true),
@@ -239,8 +275,11 @@ test("ConversationSelectionQuoteBar and quote serialization are wired across Tas
   const workspaceSrc = readFileSync(join(panelsDir, "AgentWorkspaceWindow.tsx"), "utf8");
   const sideChatSrc = readFileSync(join(panelsDir, "TaskSideChatExtension.tsx"), "utf8");
 
+  assert.match(composerSrc, /className="agent-composer-context-tray"/);
   assert.match(composerSrc, /className="agent-draft-quotes"/);
   assert.match(composerSrc, /\(draft\.quotes\?\.length \?\? 0\) > 0/);
+  assert.match(composerSrc, /<DraftQuotePreviewPopover\b/);
+  assert.match(composerSrc, /className="agent-draft-quote-popover"/);
 
   assert.match(xraySrc, /<ConversationSelectionQuoteBar[\s\S]*container=\{threadScroll\.streamEl\}/);
   assert.match(xraySrc, /shortcutKey:\s*"L"/);

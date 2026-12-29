@@ -3,8 +3,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
+  SkillAvailabilityResult,
   SkillPackageFile,
   SkillPackageFileContent,
+  SkillRequires,
   SkillResourceSummary,
   SkillUpstreamSource,
 } from "../../packages/agent/protocol";
@@ -34,6 +36,11 @@ export interface SkillPackageInfo {
   resourceSummary?: SkillResourceSummary;
   files?: SkillPackageFile[];
   upstream?: SkillUpstreamSource;
+  requires?: SkillRequires;
+  warnings?: string[];
+  availability?: SkillAvailabilityResult;
+  projectId?: string | null;
+  spaceLocal?: boolean;
 }
 
 export function formatSkillFileSize(bytes: number): string {
@@ -512,6 +519,16 @@ export function SkillPackageModal({
           {upstream?.localModified && (
             <span className="skill-pkg-pill skill-pkg-pill-warn">{tr("本地已修改", "Locally Modified")}</span>
           )}
+          {skill.requires && skill.availability && skill.availability.status !== "active" && (
+            <span
+              className="skill-pkg-pill skill-pkg-pill-warn"
+              title={skill.availability.reason}
+            >
+              {skill.availability.status === "hidden"
+                ? tr("本机不适用", "Unavailable here")
+                : tr("缺依赖·仅参考", "Ref only")}
+            </span>
+          )}
           {skill.source === "builtin" && !onToggleEnabled && (
             <span className="skill-pkg-pill">{tr("默认对我的伙伴开启 · 只读", "Enabled for your Partner by default · Read-only")}</span>
           )}
@@ -528,6 +545,33 @@ export function SkillPackageModal({
           )}
         </div>
       </div>
+
+      {((skill.requires && skill.availability && skill.availability.status !== "active" && skill.availability.reason)
+        || (skill.warnings && skill.warnings.length > 0)) && (
+        <div
+          className="skill-pkg-notice-strip"
+          style={{
+            marginBottom: 10,
+            padding: "8px 12px",
+            borderRadius: 8,
+            fontSize: 12,
+            lineHeight: 1.5,
+            background: "color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 10%, transparent)",
+            color: "var(--keyline-text-primary)",
+          }}
+        >
+          {skill.requires && skill.availability && skill.availability.status !== "active" && skill.availability.reason && (
+            <div>
+              {skill.availability.status === "hidden"
+                ? tr("本机暂不适用：{reason}", "Unavailable on this device: {reason}", { reason: skill.availability.reason })
+                : tr("本机缺依赖（仅作流程参考）：{reason}", "Missing local dependencies (reference only): {reason}", { reason: skill.availability.reason })}
+            </div>
+          )}
+          {skill.warnings?.map((warn, idx) => (
+            <div key={idx}>{warn}</div>
+          ))}
+        </div>
+      )}
 
       {upstream && (upstream.updateAvailable || upstream.lastCheckError) && (
         <div className={upstream.updateAvailable ? "skill-pkg-banner is-update" : "skill-pkg-banner is-error"}>

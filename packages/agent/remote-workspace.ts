@@ -4,7 +4,7 @@ import { decodeUpload } from "./store.ts";
 
 // This bridge is for the selected computer's workspace. Adding an engine or
 // native command must never implicitly expose it to another device.
-const WORKSPACE_METHODS = new Set([
+export const WORKSPACE_METHODS = new Set([
   "channel_workspace_bundle", "snapshot", "history_anchor", "run_trace", "run_logs", "tool_output",
   "send", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
@@ -13,6 +13,7 @@ const WORKSPACE_METHODS = new Set([
   "channels_list", "channel_get", "channel_create", "channel_update", "channel_mark_viewed", "channel_members_set", "channel_sessions_list",
   "mailbox_list", "mailbox_mark_read", "activity_feed", "inbox_list", "inbox_dismiss",
   "projects_list", "project_upsert", "projects_reorder", "project_set_archived", "project_delete",
+  "space_device_bindings_get", "space_device_binding_update",
   "project_bootstrap_task", "project_pin_document", "project_wiki_tree", "project_wiki_read", "project_wiki_write",
   "project_wiki_mkdir", "project_wiki_rename", "project_wiki_delete", "project_wiki_promote_doc",
   "project_wiki_history", "project_wiki_diff", "project_wiki_rollback", "project_wiki_rollback_matter", "project_wiki_rollback_revisions",
@@ -27,13 +28,13 @@ const WORKSPACE_METHODS = new Set([
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "subtask_add", "subtask_reassign", "subtask_skip", "all_tasks_list", "background_snapshot", "background_detail",
   "background_move", "background_stop", "background_retry", "background_request_lookup",
-  "async_command_status", "async_command_cancel", "wakeup_watch_list", "wakeup_watch_check_now",
+  "async_command_status", "async_command_cancel", "async_subagent_status", "async_subagent_cancel", "wakeup_watch_list", "wakeup_watch_check_now",
   "wakeup_watch_cancel", "wakeup_watch_trigger_now",
   "approval_get", "approvals_list", "approval_resolve", "cloud_approval_resolve",
   "workspace_fulltext_search", "workspace_files_list", "workspace_files_search", "workspace_file_read",
   "workbench_reference_create",
   "artifact_get", "artifact_read", "run_tool_image_read", "run_tool_image_resolve",
-  "skills_list", "tools_list", "plugins_list", "runtime_providers_list", "runtime_models", "usage_summary",
+  "skills_list", "skill_set_project", "tools_list", "plugins_list", "runtime_providers_list", "runtime_models", "usage_summary",
   "memory_list", "memory_graph", "memory_graph_versions", "memory_update", "memory_delete", "memory_undo_learning_receipt",
   "quick_actions_list", "quick_action_routing_get", "quick_action_upsert", "quick_action_set_project", "quick_action_delete",
   "schedule_history", "schedule_run_now", "schedule_create", "schedule_update", "schedule_set_enabled", "schedule_delete",
@@ -58,6 +59,19 @@ export const HEADLESS_ADMIN_METHODS = new Set([
   "audit_trail_list", "app_diagnostics_export",
 ]);
 
+// Strictly isolated allowlist for same-space peer-to-peer collaborative execution.
+// Physically separated from WORKSPACE_METHODS and HEADLESS_ADMIN_METHODS; every
+// call MUST pass Ed25519 end-to-end verification, bound-space allowRemoteExec gate,
+// realpath subtree confinement, local command inspection/approval, and redaction.
+export const SPACE_PEER_EXEC_METHODS = new Set([
+  "space_peer_list",
+  "space_peer_exec",
+  "space_peer_read",
+  "space_peer_capture",
+  "space_peer_job_status",
+  "space_peer_job_cancel",
+]);
+
 // Preserve structured page cursors and explicit null/false values. Queued
 // messages must never contain native handles, connection settings or credentials.
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
@@ -74,14 +88,17 @@ const fields = new Map<string, string[]>([
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
-    "workRelations", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "contextMode", "autoReturn", "oneShotRuntime", "attachments"]],
+    "workRelations", "runtimeProviderId", "runtimeModel", "executionSafetyMode", "reasoningEffort", "contextMode", "autoReturn", "attachments"]],
   ["matter_set_runtime", ["taskId", "runtimeProviderId", "runtimeModel", "reasoningEffort"]],
-  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "reasoningEffort"]],
+  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "runtimeModel", "agentId", "instruction", "reasoningEffort"]],
   ["matter_independent_verify", ["taskId", "reviewerAgentId", "reviewerProviderId", "reasoningEffort", "readOnly", "focusPoints", "documentIds", "threadPage"]],
   ["matter_review_action", ["taskId", "reviewId", "action", "threadPage"]],
   ["workspace_review_settings_get", []],
   ["workspace_review_settings_set", ["reviewerAgentId", "reviewerProviderId", "reasoningEffort"]],
   ["workspace_migrate_legacy_chats", []],
+  ["space_device_bindings_get", ["projectId"]],
+  ["space_device_binding_update", ["projectId", "localCwd", "localWikiDir", "localReferencePaths"]],
+  ["skill_set_project", ["id", "projectId"]],
   ["memory_undo_learning_receipt", ["scope", "key", "receiptId", "previousValue"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],

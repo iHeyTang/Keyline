@@ -10,6 +10,7 @@ import { evaluatePartnerEngineConsistency } from "./engine-consistency.ts";
 import {
   cloudServerNamespace,
   cloudSessionKeychainKey,
+  KeylineCloudService,
   normalizeCloudServerUrl,
 } from "./keyline-cloud.ts";
 import { AgentStore } from "./store.ts";
@@ -1516,4 +1517,536 @@ test("desktop signup returns challenges without signing in and preserves OAuth P
   await assert.rejects(service.completeOAuth({ ...request, human }), /Test grant expired/);
   assert.equal(count, 3);
   assert.equal(service.pendingOAuth.has(state), false);
+});
+
+test("WP4 buildDeviceCapabilitiesSnapshot reports sanitized os, arch, toolchains, and boundSpaces without leaking any local absolute paths", async (t) => {
+  const { buildDeviceCapabilitiesSnapshot } = await import("./keyline-cloud.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cap-heartbeat-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({ name: "个人空间", activate: true });
+  const secretCwd = join(dir, "top-secret-local-repo");
+  const secretWiki = join(dir, "top-secret-local-wiki");
+  const secretRef = join(dir, "top-secret-local-ref");
+  const proj = store.workspace.upsertProject({
+    orgId: org.id,
+    name: "Keyline",
+    slug: "keyline",
+    defaultCwd: secretCwd,
+    wikiDir: secretWiki,
+    referencePaths: [secretRef],
+  });
+  store.workspace.upsertProject({
+    orgId: org.id,
+    name: "纯文档空间",
+    slug: "docs-only",
+  });
+  store.workspace.upsertSpaceDeviceBinding({
+    spaceKey: proj.spaceKey,
+    projectId: proj.id,
+    allowRemoteExec: false,
+  });
+
+  const caps = buildDeviceCapabilitiesSnapshot(store, {
+    platform: "darwin",
+    arch: "arm64",
+    toolchains: ["node", "git", "cargo"],
+  });
+  assert.equal(caps.os, "darwin");
+  assert.equal(caps.arch, "arm64");
+  assert.deepEqual(caps.toolchains, ["cargo", "git", "node"]);
+  assert.deepEqual(caps.boundSpaces, [
+    { spaceKey: "docs-only", allowRemoteExec: false, hasLocalCwd: false },
+    { spaceKey: "keyline", allowRemoteExec: false, hasLocalCwd: true },
+  ]);
+
+  const serialized = JSON.stringify(caps);
+  assert.equal(serialized.includes(secretCwd), false, "heartbeat must never leak localCwd");
+  assert.equal(serialized.includes(secretWiki), false, "heartbeat must never leak localWikiDir");
+  assert.equal(serialized.includes(secretRef), false, "heartbeat must never leak localReferencePaths");
+  assert.equal(serialized.includes("top-secret-local"), false);
+  assert.ok(caps.supportedFeatures?.includes("space_peer_exec.v1"));
+});
+
+test("Phase 2 KeylineCloudService.callSpacePeerRpc signs Ed25519 envelope, sends over WS, and reassembles chunked responses", async (t) => {
+  const { KeylineCloudService, buildDeviceCapabilitiesSnapshot, cloudSessionKeychainKey } = await import("./keyline-cloud.ts");
+  const { verifySpacePeerRequest, computePublicKeyFingerprint } = await import("./space-peer-crypto.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-peer-rpc-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const secretsMap = new Map();
+  const sentFrames = [];
+  const fakeSocket = {
+    readyState: 1,
+    send(raw) {
+      sentFrames.push(JSON.parse(String(raw)));
+    },
+    close() {},
+  };
+
+  let devicesUpdatedCount = 0;
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => secretsMap.get(k) ?? null,
+      set: async (k, v) => { secretsMap.set(k, v); },
+      delete: async (k) => { secretsMap.delete(k); },
+    },
+    callbacks: {
+      onDevicesUpdated: () => { devicesUpdatedCount += 1; },
+    },
+  });
+  t.after(() => cloud.close());
+
+  const pubKey = await cloud.ensureDeviceKeyPair();
+  const caps = buildDeviceCapabilitiesSnapshot(store);
+  assert.equal(caps.devicePublicKeyFingerprint, computePublicKeyFingerprint(pubKey));
+
+  // Inject authenticated WS state & Keychain session bundle for deterministic transport test
+  const localId = store.workspace.getOrCreateLocalDeviceId();
+  cloud.state.user = { id: "u1", email: "a@b.c", displayName: "A", plan: "pro", region: "cn" };
+  const tokenBundle = {
+    accessToken: "tok-access",
+    refreshToken: "tok-refresh",
+    expiresAt: Date.now() + 3600_000,
+    deviceId: localId,
+    userId: "u1",
+    serverUrl: cloud.state.serverUrl,
+  };
+  secretsMap.set(cloudSessionKeychainKey(cloud.state.serverUrl), JSON.stringify(tokenBundle));
+  cloud.cachedTokens = tokenBundle;
+  cloud.ws = fakeSocket;
+
+  const rpcPromise = cloud.callSpacePeerRpc({
+    targetDeviceId: "dev-win-02",
+    spaceKey: "keyline",
+    method: "space_peer_exec",
+    payload: { spaceKey: "keyline", command: "npm test" },
+    timeoutMs: 10_000,
+  });
+
+  // Wait a microtask for async init & signing
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sentFrames.length, 1);
+  const frame = sentFrames[0];
+  assert.equal(frame.type, "rpc:request");
+  assert.equal(frame.targetDeviceId, "dev-win-02");
+  assert.equal(frame.method, "space_peer_exec");
+
+  const verified = verifySpacePeerRequest({
+    rawArgs: frame.args,
+    expectedTargetDeviceId: "dev-win-02",
+    expectedCallerDeviceId: localId,
+    expectedMethod: "space_peer_exec",
+    trustedPublicKey: pubKey,
+  });
+  assert.equal(verified.ok, true);
+
+  // Deliver chunked rpc:response back over WS
+  const fullBody = JSON.stringify({ ok: true, result: { exitCode: 0, stdout: "CHUNKED_OK" } });
+  const mid = Math.floor(fullBody.length / 2);
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "rpc:chunk",
+    transferId: "tx-1",
+    kind: "rpc:response",
+    reqId: frame.reqId,
+    chunkIndex: 0,
+    totalChunks: 2,
+    data: fullBody.slice(0, mid),
+  }));
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "rpc:chunk",
+    transferId: "tx-1",
+    kind: "rpc:response",
+    reqId: frame.reqId,
+    chunkIndex: 1,
+    totalChunks: 2,
+    data: fullBody.slice(mid),
+  }));
+
+  const res = await rpcPromise;
+  assert.deepEqual(res, { exitCode: 0, stdout: "CHUNKED_OK" });
+
+  // presence:update invokes onDevicesUpdated callback (drives Phase 3 offline queue auto-resume)
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "presence:update",
+    devices: [{ deviceId: "dev-win-02", name: "Win", platform: "win32", arch: "x64", appVersion: "0.5.1", online: true, lastSeenAt: Date.now(), capabilities: {} }],
+  }));
+  assert.equal(devicesUpdatedCount, 1);
+});
+
+test("KeylineCloudService keeps rotated refresh token in memory if Keychain write fails and flushes on host reconnect or shutdown", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-keychain-retry-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const secretsMap = new Map();
+  let failKeychainSet = false;
+  const serverUrl = "https://cloud.test";
+  const key = cloudSessionKeychainKey(serverUrl);
+  const user = { id: "u-kc", email: "kc@example.com", displayName: "KC", plan: "beta", region: "cn-hangzhou" };
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user, regionRouting: null });
+  secretsMap.set(key, JSON.stringify({
+    accessToken: "at-1",
+    refreshToken: "rt-1",
+    expiresAt: Date.now() - 5_000,
+    deviceId: "dev-kc-1",
+    userId: user.id,
+    serverUrl,
+  }));
+
+  const seenRefreshTokens = [];
+  let releaseInFlightRefresh = null;
+  let refreshCount = 0;
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => secretsMap.get(k) ?? null,
+      set: async (k, v) => {
+        if (failKeychainSet) throw new Error("Keychain locked");
+        secretsMap.set(k, v);
+      },
+      delete: async (k) => { secretsMap.delete(k); },
+    },
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/v1/auth/refresh")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        seenRefreshTokens.push(body.refreshToken);
+        refreshCount += 1;
+        if (refreshCount === 2) {
+          await new Promise((resolve) => { releaseInFlightRefresh = resolve; });
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          user,
+          device: { deviceId: "dev-kc-1", name: "Mac" },
+          tokens: {
+            accessToken: `at-${refreshCount + 1}`,
+            refreshToken: `rt-${refreshCount + 1}`,
+            expiresAt: Date.now() + 3_600_000,
+          },
+          regionRouting: { region: "cn-hangzhou", apiBaseUrl: serverUrl, wsUrl: "wss://cloud.test/v1/ws", storageEndpoint: `${serverUrl}/v1/storage/local` },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+
+  // 1. Keychain write fails during refresh #1: in-memory cache MUST advance to rt-2 (never stay on revoked rt-1).
+  failKeychainSet = true;
+  const first = await cloud.refreshTokens();
+  assert.equal(first.refreshToken, "rt-2");
+  assert.equal(JSON.parse(secretsMap.get(key)).refreshToken, "rt-1", "Keychain still has old token while locked");
+
+  // 2. Host reconnect flushes pending rt-2 to Keychain once Keychain is unlocked.
+  failKeychainSet = false;
+  await cloud.handleHostReconnected();
+  assert.equal(JSON.parse(secretsMap.get(key)).refreshToken, "rt-2", "handleHostReconnected must flush rt-2 to Keychain");
+
+  // 3. Even if close() runs while refresh #2 is in flight, flushPendingTokenPersistence waits and persists rt-3.
+  const secondPromise = cloud.refreshTokens();
+  while (!releaseInFlightRefresh) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const flushPromise = cloud.flushPendingTokenPersistence(1_500);
+  cloud.close();
+  releaseInFlightRefresh();
+  await assert.rejects(() => secondPromise, /登录已变更/);
+  await flushPromise;
+  assert.deepEqual(seenRefreshTokens, ["rt-1", "rt-2"]);
+  assert.equal(JSON.parse(secretsMap.get(key)).refreshToken, "rt-3", "in-flight refresh during shutdown must still persist rt-3");
+});
+
+test("KeylineCloudService invalidation clears cachedTokens synchronously before async Keychain delete and persists lastError", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-invalidate-sync-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const secretsMap = new Map();
+  const serverUrl = "https://cloud.test";
+  const key = cloudSessionKeychainKey(serverUrl);
+  const user = { id: "u-inv", email: "inv@example.com", displayName: "Inv", plan: "beta", region: "cn-hangzhou" };
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user, regionRouting: null });
+  secretsMap.set(key, JSON.stringify({
+    accessToken: "at-old",
+    refreshToken: "rt-reused",
+    expiresAt: Date.now() - 1_000,
+    deviceId: "dev-inv-1",
+    userId: user.id,
+    serverUrl,
+  }));
+
+  let refreshCalls = 0;
+  let releaseDelete = null;
+  let kickedReason = "";
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => secretsMap.get(k) ?? null,
+      set: async (k, v) => { secretsMap.set(k, v); },
+      delete: async (k) => {
+        await new Promise((resolve) => { releaseDelete = resolve; });
+        secretsMap.delete(k);
+      },
+    },
+    callbacks: {
+      onDeviceKicked: (reason) => { kickedReason = reason; },
+    },
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/v1/auth/refresh")) {
+        refreshCalls += 1;
+        return new Response(JSON.stringify({
+          ok: false,
+          code: "REFRESH_TOKEN_REUSE",
+          message: "检测到登录令牌重放风险，已安全吊销该设备会话，请重新登录。",
+        }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+
+  const refreshPromise = cloud.refreshTokens();
+  while (!releaseDelete) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+
+  // While async Keychain delete is still pending, session must ALREADY be cleared in memory so a concurrent caller does NOT fire a 2nd refresh!
+  assert.equal(cloud.isSignedIn(), false);
+  await assert.rejects(() => cloud.refreshTokens(), /尚未登录/);
+  assert.equal(refreshCalls, 1, "must not fire a second /v1/auth/refresh while Keychain delete is pending");
+  assert.match(kickedReason, /重放风险/);
+
+  releaseDelete();
+  await assert.rejects(() => refreshPromise, /重放风险/);
+  assert.equal(secretsMap.has(key), false);
+
+  // Persisted sessionEndedReason & lastError survive restart so AccountSettings can surface why the previous login ended.
+  const restarted = new KeylineCloudService({
+    store,
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+  });
+  const snap = restarted.getStatusSnapshot();
+  assert.equal(snap.signedIn, false);
+  assert.match(snap.sessionEndedReason ?? "", /重放风险/);
+  assert.match(snap.lastError ?? "", /重放风险/);
+});
+
+test("AgentDaemonServer drains onBeforeShutdown with live host IPC before replying to daemon_shutdown", async (t) => {
+  const net = await import("node:net");
+  const { AgentDaemonServer } = await import("./daemon-server.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-daemon-drain-"));
+  const socketPath = join(dir, "daemon.sock");
+  const hostCallsReceived = [];
+  let persistedBeforeAck = false;
+
+  const daemon = new AgentDaemonServer({
+    dataDir: dir,
+    socketPath,
+    runtimeHash: "test-hash",
+    version: "0.5.1",
+    handleRpc: () => ({ ok: true }),
+    onBeforeShutdown: async () => {
+      const res = await daemon.callHost("connector.secret_set", { key: "cloud_session", value: "rt-2" });
+      assert.deepEqual(res, { saved: true });
+      persistedBeforeAck = true;
+    },
+  });
+  t.after(async () => {
+    await daemon.shutdown().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const info = await daemon.start();
+  const hostSocket = net.createConnection(info.socketPath);
+  t.after(() => { try { hostSocket.destroy(); } catch {} });
+
+  let buf = "";
+  let shutdownAckReceived = false;
+  let ackSawPersisted = false;
+  let resolveAck;
+  const ackPromise = new Promise((r) => { resolveAck = r; });
+
+  hostSocket.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let nl = buf.indexOf("\n");
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) {
+        const msg = JSON.parse(line);
+        if (msg.type === "welcome") {
+          hostSocket.write(JSON.stringify({ id: "shut-1", method: "daemon_shutdown", args: { reason: "app_exit" } }) + "\n");
+        } else if (typeof msg.hostCall === "string") {
+          hostCallsReceived.push(msg.method);
+          // Simulate host Keychain write latency before replying
+          setTimeout(() => {
+            hostSocket.write(JSON.stringify({ hostReply: msg.hostCall, ok: true, result: { saved: true } }) + "\n");
+          }, 25);
+        } else if (msg.id === "shut-1") {
+          shutdownAckReceived = true;
+          ackSawPersisted = persistedBeforeAck;
+          resolveAck(msg);
+        }
+      }
+      nl = buf.indexOf("\n");
+    }
+  });
+
+  await new Promise((resolve) => hostSocket.once("connect", resolve));
+  hostSocket.write(JSON.stringify({ type: "hello", token: info.token, role: "host" }) + "\n");
+
+  const ack = await ackPromise;
+  assert.equal(shutdownAckReceived, true);
+  assert.equal(ack.ok, true);
+  assert.deepEqual(hostCallsReceived, ["connector.secret_set"]);
+  assert.equal(ackSawPersisted, true, "onBeforeShutdown secret_set must finish BEFORE daemon_shutdown ACK is sent");
+});
+
+test("KeylineCloudService isolates dirty token persistence, logout, and stale 401 across account switches (Codex review fixes)", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-epoch-safety-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const serverUrl = "https://cloud.test";
+  const key = cloudSessionKeychainKey(serverUrl);
+  const userA = { id: "u-a", email: "a@example.com", displayName: "A", plan: "beta", region: "cn-hangzhou" };
+  const userB = { id: "u-b", email: "b@example.com", displayName: "B", plan: "beta", region: "cn-hangzhou" };
+  const routing = { region: "cn-hangzhou", apiBaseUrl: serverUrl, wsUrl: "wss://cloud.test/v1/ws", storageEndpoint: `${serverUrl}/v1/storage/local` };
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user: userA, regionRouting: routing });
+
+  const keychainOps = [];
+  const secretsMap = new Map([[key, JSON.stringify({
+    accessToken: "at-a1", refreshToken: "rt-a1", expiresAt: Date.now() - 1_000,
+    deviceId: "dev-1", userId: userA.id, serverUrl,
+  })]]);
+  let failSet = false;
+  let blockBWrite = false;
+  let releaseBWrite = null;
+  let releaseDevicesA = null;
+  let releaseLogout = null;
+
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => secretsMap.get(k) ?? null,
+      set: async (k, v) => {
+        if (failSet) throw new Error("Keychain locked");
+        const parsed = JSON.parse(v);
+        if (blockBWrite && parsed.userId === userB.id) {
+          await new Promise((r) => { releaseBWrite = r; });
+        }
+        keychainOps.push(`set:${parsed.userId}:${parsed.refreshToken}`);
+        secretsMap.set(k, v);
+      },
+      delete: async (k) => {
+        keychainOps.push("delete");
+        secretsMap.delete(k);
+      },
+    },
+    fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/v1/auth/refresh") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return Response.json({
+          ok: true,
+          user: userA,
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "at-a2", refreshToken: `${body.refreshToken}-rot`, expiresAt: Date.now() + 3_600_000 },
+          regionRouting: routing,
+        });
+      }
+      if (path === "/v1/auth/email/verify") {
+        return Response.json({
+          ok: true,
+          user: userB,
+          device: { deviceId: "dev-1", name: "Mac" },
+          tokens: { accessToken: "at-b1", refreshToken: "rt-b1", expiresAt: Date.now() + 3_600_000 },
+          regionRouting: routing,
+        });
+      }
+      if (path === "/v1/devices") {
+        const auth = init?.headers?.authorization ?? init?.headers?.Authorization ?? "";
+        if (String(auth).includes("at-a2")) {
+          await new Promise((r) => { releaseDevicesA = r; });
+          return new Response(JSON.stringify({ ok: false, code: "DEVICE_REVOKED", message: "A revoked" }), {
+            status: 401, headers: { "content-type": "application/json" },
+          });
+        }
+        return Response.json({ ok: true, devices: [] });
+      }
+      if (path === "/v1/auth/logout") {
+        await new Promise((r) => { releaseLogout = r; });
+        return Response.json({ ok: true });
+      }
+      if (path === "/v1/upgrade-check") {
+        return new Response(JSON.stringify({ ok: false, code: "CLIENT_UPGRADE_REQUIRED", message: "请升级桌面端" }), {
+          status: 426, headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  // 1. Account A rotates to rt-a1-rot while Keychain is locked -> pending dirty token for A.
+  failSet = true;
+  await cloud.refreshTokens();
+  assert.equal(cloud.getStatusSnapshot().user?.id, userA.id);
+
+  // 2. Start an in-flight /v1/devices request for A (which will return DEVICE_REVOKED later).
+  const staleDevicesA = cloud.authenticatedJson("/v1/devices");
+  while (!releaseDevicesA) await new Promise((r) => setTimeout(r, 5));
+
+  // 3. Switch to Account B while Keychain write for B is in flight, and trigger flushPendingTokenPersistence!
+  failSet = false;
+  blockBWrite = true;
+  const signInB = cloud.verifyEmailCode({ email: userB.email, code: "123456", serverUrl });
+  while (!releaseBWrite) await new Promise((r) => setTimeout(r, 5));
+  const flushDuringSwitch = cloud.flushPendingTokenPersistence(500);
+  releaseBWrite();
+  await signInB;
+  await flushDuringSwitch;
+
+  // Keychain MUST hold B (never overwritten by A's dirty token!).
+  assert.equal(JSON.parse(secretsMap.get(key)).userId, userB.id);
+  assert.equal(keychainOps.filter((op) => op.startsWith("set:u-a:")).length, 0);
+
+  // 4. Stale DEVICE_REVOKED from A's in-flight /v1/devices MUST NOT invalidate B!
+  releaseDevicesA();
+  await assert.rejects(() => staleDevicesA, /登录已变更/);
+  assert.equal(cloud.isSignedIn(), true);
+  assert.equal(cloud.getStatusSnapshot().user?.id, userB.id);
+  assert.equal(cloud.getStatusSnapshot().sessionEndedReason, undefined);
+
+  // 5. 426 CLIENT_UPGRADE_REQUIRED must NOT set sessionEndedReason (only upgradeRequired + lastError).
+  await assert.rejects(() => cloud.authenticatedJson("/v1/upgrade-check"), /请升级桌面端/);
+  assert.equal(cloud.getStatusSnapshot().sessionEndedReason, undefined);
+  assert.match(cloud.getStatusSnapshot().upgradeRequired?.message ?? "", /请升级/);
+
+  // 6. During slow remote logout(), memory & user are detached synchronously so concurrent refresh cannot resurrect B!
+  const logoutPromise = cloud.logout();
+  while (!releaseLogout) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(cloud.isSignedIn(), false);
+  assert.equal(cloud.getStatusSnapshot().signedIn, false);
+  await assert.rejects(() => cloud.refreshTokens(), /尚未登录/);
+  releaseLogout();
+  await logoutPromise;
+  assert.equal(cloud.isSignedIn(), false);
+  assert.equal(secretsMap.has(key), false);
 });

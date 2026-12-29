@@ -11,7 +11,7 @@ import { tr } from "../shared/i18n.ts";
 export type SidebarAccountPresenceTone = "online" | "connecting" | "offline";
 export type SidebarAccountSubtitleTone = "warn" | "online" | "muted";
 
-export interface SidebarAccountDockPresentation {
+export interface SidebarAccountDockSignedInPresentation {
   signedIn: true;
   displayName: string;
   email: string;
@@ -28,16 +28,63 @@ export interface SidebarAccountDockPresentation {
   tooltip: string;
 }
 
+export interface SidebarAccountDockGuestPresentation {
+  signedIn: false;
+  expired: boolean;
+  sessionEndedReason: string;
+  title: string;
+  shortTitle: string;
+  subtitle: string;
+  subtitleTone: "warn" | "muted";
+  tooltip: string;
+}
+
+export type SidebarAccountDockPresentation =
+  | SidebarAccountDockSignedInPresentation
+  | SidebarAccountDockGuestPresentation;
+
 export function shouldShowSidebarAccountDock(
   cloudStatus: CloudStatusSnapshotView | null | undefined,
 ): boolean {
-  return Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  if (!cloudStatus) return false;
+  if (cloudStatus.signedIn) return Boolean(cloudStatus.user);
+  return true;
 }
 
 export function describeSidebarAccountDock(
   cloudStatus: CloudStatusSnapshotView | null | undefined,
 ): SidebarAccountDockPresentation | null {
-  if (!shouldShowSidebarAccountDock(cloudStatus) || !cloudStatus?.user) {
+  if (!shouldShowSidebarAccountDock(cloudStatus) || !cloudStatus) {
+    return null;
+  }
+
+  if (!cloudStatus.signedIn) {
+    const sessionEndedReason = (cloudStatus.sessionEndedReason ?? "").trim();
+    const expired = Boolean(sessionEndedReason);
+    return {
+      signedIn: false,
+      expired,
+      sessionEndedReason,
+      title: expired ? tr("重新登录", "Sign in again") : tr("登录 Keyline", "Sign in"),
+      shortTitle: expired ? tr("重新登录", "Sign in") : tr("登录", "Sign in"),
+      subtitle: expired
+        ? tr("上次登录已失效", "Sign-in expired")
+        : tr("远程访问与异机审批", "Remote access & approvals"),
+      subtitleTone: expired ? "warn" : "muted",
+      tooltip: expired
+        ? tr(
+            "上次登录已失效：{reason} · 点击重新登录以恢复远程访问",
+            "Previous sign-in ended: {reason} · Click to sign in again for remote access",
+            { reason: sessionEndedReason },
+          )
+        : tr(
+            "登录 Keyline · 开启手机/异机远程访问、异机审批与内置 AI",
+            "Sign in to Keyline · Remote computer access, cross-device approvals & built-in AI",
+          ),
+    };
+  }
+
+  if (!cloudStatus.user) {
     return null;
   }
 

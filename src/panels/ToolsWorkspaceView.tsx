@@ -1336,6 +1336,7 @@ export function ToolsWorkspaceView({
               onWidthChange={width => sidebar.persistWidth(width, paneLayout.maxRight)}
               onResetWidth={() => sidebar.resetWidth(paneLayout.maxRight)}
               onResizingChange={sidebar.setResizing}
+              onCollapse={() => sidebar.setOpen(false)}
               fullscreen={fullscreen}
               onToggleFullscreen={single ? undefined : sidebar.toggleFullscreen}
             />

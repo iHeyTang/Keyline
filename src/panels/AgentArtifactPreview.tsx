@@ -97,6 +97,11 @@ import {
   findArtifactToolHandoff,
   openArtifactInTool,
 } from "../shared/tool-launcher";
+import {
+  FileOpenMenuTrigger,
+  FileOpenSplitButton,
+  type FileOpenApp,
+} from "./FileOpenMenu";
 import { tr, useI18n } from "../shared/i18n";
 import {
   StreamCard,
@@ -127,15 +132,48 @@ interface MediaDimensions {
   height: number;
 }
 
+type MediaFooterTone = "light" | "dark";
+
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
+const mediaFooterToneCache = new Map<string, MediaFooterTone>();
+
+function mediaFooterToneCacheKey(source: string, fit?: MediaGalleryTileFit): string {
+  return `${source}\0${fit ?? ""}`;
+}
+
+function readCachedMediaFooterTone(
+  source: string | null | undefined,
+  fit?: MediaGalleryTileFit,
+): MediaFooterTone | undefined {
+  if (!source || source.startsWith("blob:")) return undefined;
+  return mediaFooterToneCache.get(mediaFooterToneCacheKey(source, fit));
+}
+
+function rememberMediaFooterTone(
+  source: string,
+  tone: MediaFooterTone,
+  fit?: MediaGalleryTileFit,
+): MediaFooterTone {
+  if (!source || source.startsWith("blob:")) return tone;
+  const key = mediaFooterToneCacheKey(source, fit);
+  mediaFooterToneCache.delete(key);
+  mediaFooterToneCache.set(key, tone);
+  if (mediaFooterToneCache.size > 120) {
+    const oldest = mediaFooterToneCache.keys().next().value;
+    if (oldest !== undefined) mediaFooterToneCache.delete(oldest);
+  }
+  return tone;
+}
 
 function sampleMediaFooterTone(
   media: HTMLImageElement | HTMLVideoElement,
   { width, height }: MediaDimensions,
   fit?: MediaGalleryTileFit,
-) {
+): { tone: MediaFooterTone; cacheable: boolean } | null {
   const { clientWidth, clientHeight } = media;
-  if (!width || !height || !clientWidth || !clientHeight) return "dark";
+  if (!width || !height || !clientWidth || !clientHeight) {
+    return null;
+  }
 
   // Sample the visible bottom strip behind the overlay controls, matching contain or cover fit.
   const isCover = fit === "exact" || fit === "cover-center" || fit === "cover-top";
@@ -153,7 +191,7 @@ function sampleMediaFooterTone(
   canvas.width = 24;
   canvas.height = 8;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return "dark";
+  if (!context) return { tone: "dark", cacheable: false };
 
   try {
     context.scale(canvas.width / clientWidth, canvas.height / stripHeight);
@@ -163,10 +201,13 @@ function sampleMediaFooterTone(
     for (let i = 0; i < data.length; i += 4) {
       brightness += (0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!) * data[i + 3]! / 255;
     }
-    return brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark";
+    return {
+      tone: brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark",
+      cacheable: true,
+    };
   } catch {
     // Canvas readback is optional on webviews that restrict custom-scheme media.
-    return "dark";
+    return { tone: "dark", cacheable: false };
   }
 }
 
@@ -636,11 +677,62 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError 
   </>;
 }
 
-function OpenExternalArtifact({ file, compact = false }: { file: AgentArtifactFile; compact?: boolean }) {
+function OpenExternalArtifact({
+  file,
+  compact = false,
+  includeFileActions = true,
+}: {
+  file: AgentArtifactFile;
+  compact?: boolean;
+  includeFileActions?: boolean;
+}) {
   const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
-  if (!canOpenArtifactExternally(file.name)) return null;
+  const desktop = isTauri();
+  const canOpen = canOpenArtifactExternally(file.name);
+
+  if (desktop) {
+    if (!canOpen && !compact) {
+      return <>
+        {includeFileActions && (
+          <Button
+            variant="glass"
+            size="small"
+            aria-label={showInFileManagerLabel()}
+            onClick={() => {
+              setError("");
+              setOpening(true);
+              void invoke("agent_artifact_reveal", { id: file.id })
+                .catch((failure) => {
+                  setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
+                })
+                .finally(() => setOpening(false));
+            }}
+            disabled={opening}
+          >
+            <FolderGlyph />{opening ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
+          </Button>
+        )}
+        {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+      </>;
+    }
+    return (
+      <FileOpenSplitButton
+        fileName={file.name}
+        mimeType={file.mimeType}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        onOpenDefault={canOpen ? () => invoke<void>("agent_artifact_open", { id: file.id }) : undefined}
+        onOpenWithApp={canOpen ? (app: FileOpenApp) => invoke<void>("agent_artifact_open", { id: file.id, appPath: app.id }) : undefined}
+        onRevealInFileManager={includeFileActions ? () => invoke<void>("agent_artifact_reveal", { id: file.id }) : undefined}
+        onSaveCopy={includeFileActions && compact ? async () => { await invoke("agent_artifact_save", { id: file.id }); } : undefined}
+        saveCopyLabel={tr("下载副本", "Download Copy")}
+      />
+    );
+  }
+
+  if (!canOpen) return null;
   async function openExternal() {
     setError("");
     setOpening(true);
@@ -703,13 +795,24 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
   const { tr } = useI18n();
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
+  const desktop = isTauri();
   const canOpen = canOpenArtifactExternally(target.name);
+  const workspaceHint = useMemo(() => workspaceCommandPayload(target), [
+    target.scope,
+    target.agentId,
+    target.taskId,
+    target.orgId,
+    target.projectId,
+    target.rootKey,
+    target.rootPath,
+    target.relativePath,
+  ]);
 
   async function revealInFinder() {
     setError("");
     setBusy("reveal");
     try {
-      await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
+      await invoke("agent_workspace_reveal", workspaceHint);
     } catch (failure) {
       setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
     } finally {
@@ -717,11 +820,14 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
     }
   }
 
-  async function openExternal() {
+  async function openExternal(app?: FileOpenApp) {
     setError("");
     setBusy("open");
     try {
-      await invoke("agent_workspace_open_file", workspaceCommandPayload(target));
+      await invoke("agent_workspace_open_file", {
+        ...workspaceHint,
+        ...(app ? { appPath: app.id } : {}),
+      });
     } catch (failure) {
       setError(errorText(failure, tr("无法用系统应用打开该文件。", "Unable to open this file with a system app.")));
     } finally {
@@ -733,12 +839,47 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
     setError("");
     setBusy("save");
     try {
-      await invoke("agent_workspace_save_file", workspaceCommandPayload(target));
+      await invoke("agent_workspace_save_file", workspaceHint);
     } catch (failure) {
       setError(errorText(failure, tr("另存文件失败。", "Failed to save file as.")));
     } finally {
       setBusy(null);
     }
+  }
+
+  if (desktop) {
+    if (!canOpen && !compact) {
+      return <>
+        <Button variant="glass" size="small" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
+          <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
+        </Button>
+        <Button variant="filled" size="small" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
+          <SaveGlyph />{busy === "save" ? tr("保存中…", "Saving…") : tr("另存为", "Save As")}
+        </Button>
+        {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+      </>;
+    }
+    return <>
+      <FileOpenSplitButton
+        fileName={target.name}
+        mimeType={target.mimeType}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        workspaceHint={workspaceHint}
+        onOpenDefault={canOpen ? () => invoke<void>("agent_workspace_open_file", workspaceHint) : undefined}
+        onOpenWithApp={canOpen ? (app) => invoke<void>("agent_workspace_open_file", { ...workspaceHint, appPath: app.id }) : undefined}
+        onRevealInFileManager={() => invoke<void>("agent_workspace_reveal", workspaceHint)}
+        onSaveCopy={compact ? async () => { await invoke("agent_workspace_save_file", workspaceHint); } : undefined}
+        saveCopyLabel={tr("下载副本", "Download Copy")}
+        onError={setError}
+      />
+      {!compact && (
+        <Button variant="filled" size="small" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
+          <SaveGlyph />{busy === "save" ? tr("保存中…", "Saving…") : tr("另存为", "Save As")}
+        </Button>
+      )}
+      {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+    </>;
   }
 
   if (compact) {
@@ -790,15 +931,18 @@ export function useMediaStreamSource(options: {
   const { sourceKey, streamUrl, loadBlob, enabled, allowBlobFallback = true } = options;
   const loadBlobRef = useRef(loadBlob);
   loadBlobRef.current = loadBlob;
+  const targetKey = `${sourceKey}\0${streamUrl}`;
+  const [prevTargetKey, setPrevTargetKey] = useState(targetKey);
   const [stage, setStage] = useState<"stream" | "blob" | "failed">("stream");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  if (prevTargetKey !== targetKey) {
+    setPrevTargetKey(targetKey);
     setStage("stream");
     setBlobUrl(null);
     setError(null);
-  }, [sourceKey, streamUrl]);
+  }
 
   useEffect(() => {
     if (!enabled || stage !== "blob") return;
@@ -1582,33 +1726,41 @@ function InlineMediaArtifactCard({
     () => (kind === "video" && supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined),
     [artifact.id, artifact.name, kind],
   );
+  const [prevArtifactId, setPrevArtifactId] = useState(artifact.id);
   const [playingInline, setPlayingInline] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
   const [unsampleableSource, setUnsampleableSource] = useState<string>();
-  const [footer, setFooter] = useState<{ source: string; tone: "light" | "dark" }>();
+  const [footer, setFooter] = useState<{ source: string; tone: MediaFooterTone }>();
+  const [pendingLayoutSample, setPendingLayoutSample] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
-
-  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
   const [dimensions, setDimensions] = useState<MediaDimensions | null>(
     () => mediaDimensionsCache.get(artifact.id) ?? null,
   );
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const posterImageRef = useRef<HTMLImageElement | null>(null);
 
-  useEffect(() => {
+  // Reset synchronously during render only when artifact.id actually changes in place,
+  // avoiding a passive mount useEffect race that can wipe out a fast cached img.onLoad.
+  if (prevArtifactId !== artifact.id) {
+    setPrevArtifactId(artifact.id);
     setDimensions(mediaDimensionsCache.get(artifact.id) ?? null);
     setPlayingInline(false);
     setPosterFailed(false);
     setPosterLoaded(false);
     setUnsampleableSource(undefined);
     setFooter(undefined);
+    setPendingLayoutSample(false);
     setSaveError("");
-  }, [artifact.id]);
+  }
+
+  const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
+  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
     if (saved) {
-      setDimensions(saved);
+      setDimensions((prev) => (prev && prev.width === saved.width && prev.height === saved.height ? prev : saved));
       onDimensionsChange?.(artifact.id, saved);
     }
   }, [artifact.id, onDimensionsChange]);
@@ -1621,15 +1773,23 @@ function InlineMediaArtifactCard({
   );
 
   const visibleSource = showPosterCover ? posterUrl : url;
-  const overlayTone = stage !== "failed" && footer && (footer.source === visibleSource
-    || (url && posterLoaded && !posterFailed && footer.source === posterUrl)) ? footer.tone : undefined;
-  const visualActionsClass = `agent-media-bar-actions${overlayTone ? " keyline-action-capsule" : ""}`;
+  const currentFit = galleryTile?.fit ?? mediaLayout?.fit;
+  const cachedTone = readCachedMediaFooterTone(visibleSource, currentFit);
+  const matchedFooterTone = footer && (footer.source === visibleSource
+    || (url && posterLoaded && !posterFailed && footer.source === posterUrl))
+    ? footer.tone
+    : undefined;
+  const footerOverlay = stage !== "failed";
+  const overlayTone = footerOverlay ? (matchedFooterTone ?? cachedTone) : undefined;
+  const visualActionsClass = `agent-media-bar-actions${footerOverlay ? " keyline-action-capsule" : ""}`;
 
   function mediaCrossOrigin(source: string): "anonymous" | undefined {
     return source === unsampleableSource ? undefined : "anonymous";
   }
 
-  function handleVisualLoad(element: HTMLImageElement | HTMLVideoElement, source: string) {
+  const layoutSettled = Boolean(galleryTile ? dimensions : mediaLayout);
+
+  const handleVisualLoad = useCallback((element: HTMLImageElement | HTMLVideoElement, source: string) => {
     const dims = element instanceof HTMLImageElement
       ? { width: element.naturalWidth, height: element.naturalHeight }
       : { width: element.videoWidth, height: element.videoHeight };
@@ -1639,8 +1799,78 @@ function InlineMediaArtifactCard({
       ?? (kind === "video" || kind === "image"
         ? computeInlineMediaLayout(dims.width, dims.height, kind)?.fit
         : undefined);
-    setFooter({ source, tone: sampleMediaFooterTone(element, dims, resolvedFit) });
-  }
+    const sampled = sampleMediaFooterTone(element, dims, resolvedFit);
+    if (!sampled) {
+      setPendingLayoutSample(true);
+      return;
+    }
+    setPendingLayoutSample(false);
+    const existingCached = readCachedMediaFooterTone(source, resolvedFit);
+    if (!sampled.cacheable && existingCached) {
+      setFooter((prev) => (prev && prev.source === source && prev.tone === existingCached
+        ? prev
+        : { source, tone: existingCached }));
+      return;
+    }
+    if (sampled.cacheable && layoutSettled) {
+      rememberMediaFooterTone(source, sampled.tone, resolvedFit);
+    }
+    setFooter((prev) => (prev && prev.source === source && prev.tone === sampled.tone
+      ? prev
+      : { source, tone: sampled.tone }));
+  }, [galleryTile?.fit, handleDimensions, kind, layoutSettled]);
+
+  // Recover dimensions and footer tone when a cached <img> is already complete on mount,
+  // after mediaLayout/gallery sizing settles, or once an offscreen content-visibility turn gains layout.
+  useLayoutEffect(() => {
+    let img: HTMLImageElement | null = null;
+    let source: string | undefined;
+    let markPosterLoaded = false;
+
+    if (kind === "image" && url && stage !== "failed") {
+      img = imageRef.current;
+      source = url;
+    } else if (kind === "video" && showPosterCover && posterUrl) {
+      img = posterImageRef.current;
+      source = posterUrl;
+      markPosterLoaded = true;
+    }
+
+    if (!img || !source || !img.complete || !img.naturalWidth || !img.naturalHeight) return;
+    if (markPosterLoaded) setPosterLoaded(true);
+    if (img.clientWidth > 0 && img.clientHeight > 0) {
+      handleVisualLoad(img, source);
+      return;
+    }
+
+    // Still record natural dimensions immediately; defer tone sampling until laid out.
+    handleDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+    if (typeof ResizeObserver === "undefined") return;
+    const targetImg = img;
+    const targetSource = source;
+    const observer = new ResizeObserver(() => {
+      if (targetImg.clientWidth > 0 && targetImg.clientHeight > 0) {
+        observer.disconnect();
+        handleVisualLoad(targetImg, targetSource);
+      }
+    });
+    observer.observe(targetImg);
+    return () => observer.disconnect();
+  }, [
+    kind,
+    url,
+    stage,
+    showPosterCover,
+    posterUrl,
+    unsampleableSource,
+    galleryTile?.height,
+    mediaLayout?.fit,
+    mediaLayout?.stageWidth,
+    mediaLayout?.stageHeight,
+    pendingLayoutSample,
+    handleDimensions,
+    handleVisualLoad,
+  ]);
 
   function handleVisualError(source: string, onError: () => void) {
     // Preserve the normal media request when a webview rejects anonymous CORS mode.
@@ -1679,7 +1909,11 @@ function InlineMediaArtifactCard({
         data-gallery-fit={galleryTile?.fit}
         style={cardStyle}
       >
-        <div className="agent-media-visual" data-footer-tone={overlayTone}>
+        <div
+          className="agent-media-visual"
+          data-footer-overlay={footerOverlay ? "true" : undefined}
+          data-footer-tone={overlayTone}
+        >
           <div className="agent-media-stage" data-sized={isSized || undefined} style={stageStyle}>
             {showPosterCover && posterUrl ? (
               <button
@@ -1698,6 +1932,7 @@ function InlineMediaArtifactCard({
                 )}
                 <img
                   key={`${posterUrl}:${mediaCrossOrigin(posterUrl) ?? ""}`}
+                  ref={posterImageRef}
                   className="agent-media-poster-img"
                   data-loaded={posterLoaded || undefined}
                   crossOrigin={mediaCrossOrigin(posterUrl)}
@@ -1742,6 +1977,14 @@ function InlineMediaArtifactCard({
               </span>
             </button>
             <div className={visualActionsClass}>
+              <FileOpenMenuTrigger
+                fileName={artifact.name}
+                mimeType={artifact.mimeType}
+                onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+                onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+                onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+                onError={setSaveError}
+              />
               <CopyArtifactFile file={artifact} compact />
               <SaveArtifact file={artifact} compact onError={setSaveError} />
             </div>
@@ -1770,8 +2013,16 @@ function InlineMediaArtifactCard({
                 <ExpandGlyph />
               </Button>
             )} />
+            <FileOpenMenuTrigger
+              fileName={artifact.name}
+              mimeType={artifact.mimeType}
+              onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+              onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+              onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+              onError={setSaveError}
+            />
             <CopyArtifactFile file={artifact} compact />
-            <SaveArtifact file={artifact} compact />
+            <SaveArtifact file={artifact} compact onError={setSaveError} />
           </div>
         </div>
         <div className="agent-audio-inline-wrap">
@@ -1783,6 +2034,7 @@ function InlineMediaArtifactCard({
             <div className="agent-media-loading-compact" role="status">{tr("正在加载音频…", "Loading audio…")}</div>
           )}
         </div>
+        {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
       </Card>
     );
   }
@@ -1817,7 +2069,11 @@ function InlineMediaArtifactCard({
       data-media-fit={imageFit}
       style={imageCardStyle}
     >
-      <div className="agent-media-visual" data-footer-tone={overlayTone}>
+      <div
+        className="agent-media-visual"
+        data-footer-overlay={footerOverlay ? "true" : undefined}
+        data-footer-tone={overlayTone}
+      >
         <button
           type="button"
           className="agent-image-inline-stage"
@@ -1829,6 +2085,7 @@ function InlineMediaArtifactCard({
           {url && stage !== "failed" ? (
             <img
               key={`${url}:${mediaCrossOrigin(url) ?? ""}`}
+              ref={imageRef}
               className="agent-media-image"
               crossOrigin={mediaCrossOrigin(url)}
               src={url}
@@ -1851,6 +2108,14 @@ function InlineMediaArtifactCard({
           </button>
           <div className={visualActionsClass}>
             <ArtifactExtensionButton artifact={artifact} />
+            <FileOpenMenuTrigger
+              fileName={artifact.name}
+              mimeType={artifact.mimeType}
+              onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+              onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+              onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+              onError={setSaveError}
+            />
             <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact onError={setSaveError} />
           </div>
@@ -2114,6 +2379,8 @@ export function AgentArtifactCard({
   const { tr } = useI18n();
   const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
+  const desktop = isTauri();
+  const canOpenExternally = canOpenArtifactExternally(artifact.name);
   if (inlineMedia && (kind === "video" || kind === "audio" || kind === "image")) {
     return <InlineMediaArtifactCard artifact={artifact} kind={kind} active={active} onOpenPreview={onOpenPreview} />;
   }
@@ -2134,7 +2401,21 @@ export function AgentArtifactCard({
           trailing={(
             <>
               <ArtifactExtensionButton artifact={artifact} />
-              <SaveArtifact file={artifact} compact onError={setSaveError} />
+              {desktop ? (
+                <FileOpenSplitButton
+                  fileName={artifact.name}
+                  mimeType={artifact.mimeType}
+                  onOpenDefault={canOpenExternally ? () => invoke<void>("agent_artifact_open", { id: artifact.id }) : undefined}
+                  onOpenWithApp={canOpenExternally ? (app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id }) : undefined}
+                  onPreviewFallback={() => onOpenPreview(artifact)}
+                  onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+                  onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+                  saveCopyLabel={tr("下载副本", "Download Copy")}
+                  onError={setSaveError}
+                />
+              ) : (
+                <SaveArtifact file={artifact} compact onError={setSaveError} />
+              )}
             </>
           )}
         />
@@ -2207,7 +2488,7 @@ export function AgentArtifactPreview({
         : undefined}
       headerActions={<>
         <OpenExternalArtifact file={artifact} compact={compact} />
-        <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />
+        {(!compact || !isTauri()) && <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />}
       </>}
       onOpenLink={onOpenLink}
     />
@@ -2358,7 +2639,21 @@ function OpenExternalDraftAttachment({
   const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
-  if (!canOpenArtifactExternally(name)) return null;
+  const desktop = isTauri();
+  const canOpen = canOpenArtifactExternally(name);
+
+  if (!canOpen) return null;
+  if (desktop) {
+    return (
+      <FileOpenSplitButton
+        fileName={name}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        onOpenDefault={() => invoke<void>("agent_draft_attachment_open", { contextId, id })}
+        onOpenWithApp={(app) => invoke<void>("agent_draft_attachment_open", { contextId, id, appPath: app.id })}
+      />
+    );
+  }
   async function openExternal() {
     setError("");
     setOpening(true);

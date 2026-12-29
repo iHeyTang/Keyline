@@ -12,13 +12,16 @@ import {
   formatPlannedRestartResumeWhisper,
 } from "../src/panels/staged-update-presentation.ts";
 
-test("macOS Node gets only the V8 entitlement for its target architecture", () => {
+test("macOS Node gets only its target V8 and native-addon entitlements", () => {
   for (const [target, key] of [["x86_64-apple-darwin", "allow-unsigned-executable-memory"], ["aarch64-apple-darwin", "allow-jit"]]) {
     const plist = readFileSync(nodeEntitlements(target), "utf8");
-    assert.deepEqual([...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map(match => match[1]), ["com.apple.security.cs." + key]);
+    assert.deepEqual(
+      [...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map(match => match[1]),
+      ["com.apple.security.cs." + key, "com.apple.security.cs.disable-library-validation"],
+    );
   }
   const host = readFileSync(new URL("../src-tauri/entitlements/app.plist", import.meta.url), "utf8");
-  assert.doesNotMatch(host, /allow-unsigned-executable-memory|allow-jit/);
+  assert.doesNotMatch(host, /allow-unsigned-executable-memory|allow-jit|disable-library-validation/);
 });
 
 test("dev-macos decideInstallAction routes idle, UI-only, busy, browser-busy, stage, and force-restart cases cleanly", () => {

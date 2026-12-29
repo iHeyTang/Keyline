@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import {
+  codeBuddySessionFingerprint,
   inspectCodeBuddy,
   logoutCodeBuddy,
   readLocalCodeBuddyAuthStatus,
@@ -87,7 +88,7 @@ function fixture(t, mode) {
   onCleanup(() => service.shutdown());
   const requests = () => readFileSync(env.MOCK_BUDDY_TRACE, "utf8").trim().split("\n").map(line => JSON.parse(line));
   const start = (site, options) => service.startLogin("codebuddy", provider, site, "mainland-cn", options);
-  return { service, provider, command, env: { ...process.env, ...env }, requests, start, children };
+  return { dir, service, provider, command, env: { ...process.env, ...env }, requests, start, children };
 }
 
 async function waitFor(read) {
@@ -345,4 +346,141 @@ test("WorkBuddy readLocalCodeBuddySession and billing endpoint allowlist enforce
   assert.equal(resolveCodeBuddyBillingEndpoint("https://www.codebuddy.cn:8443/evil"), null);
   assert.equal(resolveCodeBuddyBillingEndpoint("constructor"), null);
   assert.equal(resolveCodeBuddyBillingEndpoint("toString"), null);
+});
+
+test("WorkBuddy runtime 401 invalidation overrides stale local session, forces reauth on login, and clears when session rotates", async t => {
+  const fix = fixture(t, "ready-reauth");
+  const authPath = resolveCodeBuddyAuthFilePath(fix.env);
+  const futureExp = Date.now() + 3_600_000;
+  mkdirSync(dirname(authPath), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "uid-revoked" },
+    auth: {
+      accessToken: "revoked-access-token",
+      refreshToken: "revoked-refresh-token",
+      sessionState: "sid-revoked-1",
+      lastRefreshTime: Date.now() - 10_000,
+      domain: "www.codebuddy.cn",
+      expiresAt: futureExp,
+      refreshExpiresAt: futureExp + 3_600_000,
+    },
+  }));
+
+  // Before 401: local file reports authenticated without spawning CLI
+  const before = await fix.service.checkAuthStatus(fix.provider, true);
+  assert.equal(before.status, "authenticated");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false);
+
+  // Report live 401 revocation: status must become unauthenticated with detail even on forced re-check
+  const initialSession = readLocalCodeBuddySession(fix.env);
+  assert.ok(codeBuddySessionFingerprint(initialSession));
+  fix.service.reportRuntimeAuthFailure(fix.provider, "登录已失效，请重新授权");
+  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), true);
+
+  const after401 = await fix.service.checkAuthStatus(fix.provider, true);
+  assert.equal(after401.status, "unauthenticated");
+  assert.equal(after401.detail, "登录已失效，请重新授权");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "invalidated status check must not spawn codebuddy CLI");
+
+  // Starting normal login (without explicit reauth: true) while invalidated must force logout -> authenticate
+  const job = await finished(fix.service, fix.start("internal"));
+  assert.equal(job.status, "succeeded", job.error);
+  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), false);
+  assert.deepEqual(fix.requests(), [
+    { type: "control_request", subtype: "initialize" },
+    { type: "control_request", subtype: "logout" },
+    { type: "control_request", subtype: "authenticate", methodId: "external", environment: "internal" },
+  ]);
+
+  // Report 401 again, then simulate external CLI re-login writing a fresh session fingerprint
+  fix.service.reportRuntimeAuthFailure(fix.provider, "登录已失效，请重新授权");
+  assert.equal((await fix.service.checkAuthStatus(fix.provider, true)).status, "unauthenticated");
+
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "uid-revoked" },
+    auth: {
+      accessToken: "fresh-access-token",
+      refreshToken: "fresh-refresh-token",
+      sessionState: "sid-fresh-2",
+      lastRefreshTime: Date.now(),
+      domain: "www.codebuddy.cn",
+      expiresAt: futureExp + 60_000,
+      refreshExpiresAt: futureExp + 3_660_000,
+    },
+  }));
+  const recovered = await fix.service.checkAuthStatus(fix.provider, true);
+  assert.equal(recovered.status, "authenticated");
+  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), false);
+});
+
+test("WorkBuddy runtime auth invalidation persists across RuntimeLifecycleService restarts without storing secrets and clears on fresh login", async t => {
+  const fix = fixture(t, "ready-reauth");
+  const authPath = resolveCodeBuddyAuthFilePath(fix.env);
+  const futureExp = Date.now() + 3_600_000;
+  mkdirSync(dirname(authPath), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "uid-persist" },
+    auth: {
+      accessToken: "super-secret-revoked-access-token",
+      refreshToken: "super-secret-revoked-refresh-token",
+      sessionState: "sid-persist-1",
+      lastRefreshTime: Date.now() - 10_000,
+      domain: "www.codebuddy.cn",
+      expiresAt: futureExp,
+      refreshExpiresAt: futureExp + 3_600_000,
+    },
+  }));
+
+  let updates = 0;
+  const serviceA = new RuntimeLifecycleService({
+    dataDir: fix.dir,
+    onProviderUpsert: () => assert.fail("unexpected install"),
+    onProviderUpdated: () => { updates += 1; },
+  });
+  t.after(() => serviceA.shutdown());
+
+  assert.equal(serviceA.reportRuntimeAuthFailure(fix.provider, "WorkBuddy 登录会话已过期，请重新登录"), true);
+  assert.equal(updates, 1);
+  // Reporting identical failure again for the same revoked fingerprint must be idempotent
+  assert.equal(serviceA.reportRuntimeAuthFailure(fix.provider, "WorkBuddy 登录会话已过期，请重新登录"), false);
+  assert.equal(updates, 1);
+
+  const persistedPath = join(fix.dir, "runtime-auth-invalidations.json");
+  assert.equal(existsSync(persistedPath), true);
+  const persistedRaw = readFileSync(persistedPath, "utf8");
+  assert.doesNotMatch(persistedRaw, /super-secret-revoked-access-token|super-secret-revoked-refresh-token/);
+
+  // Simulate app restart: shutdown serviceA (must keep persisted file), boot fresh serviceB
+  serviceA.shutdown();
+  assert.equal(existsSync(persistedPath), true);
+
+  const serviceB = new RuntimeLifecycleService({
+    dataDir: fix.dir,
+    onProviderUpsert: () => assert.fail("unexpected install"),
+  });
+  t.after(() => serviceB.shutdown());
+
+  assert.equal(serviceB.hasRuntimeAuthInvalidation(fix.provider.id), true);
+  const afterRestart = await serviceB.checkAuthStatus(fix.provider, true);
+  assert.equal(afterRestart.status, "unauthenticated");
+  assert.equal(afterRestart.detail, "WorkBuddy 登录会话已过期，请重新登录");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "restarted check must not spawn codebuddy CLI");
+
+  // External re-login writes a new session fingerprint -> clears both memory & disk invalidation
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "uid-persist" },
+    auth: {
+      accessToken: "fresh-access-token-after-restart",
+      refreshToken: "fresh-refresh-token-after-restart",
+      sessionState: "sid-persist-2",
+      lastRefreshTime: Date.now(),
+      domain: "www.codebuddy.cn",
+      expiresAt: futureExp + 60_000,
+      refreshExpiresAt: futureExp + 3_660_000,
+    },
+  }));
+  const recovered = await serviceB.checkAuthStatus(fix.provider, true);
+  assert.equal(recovered.status, "authenticated");
+  assert.equal(serviceB.hasRuntimeAuthInvalidation(fix.provider.id), false);
+  assert.equal(existsSync(persistedPath), false);
 });

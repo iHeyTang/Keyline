@@ -73,21 +73,21 @@ test("each required check waits for its platform's complete matrix and fails clo
       return selected;
     };
     assert.equal(step(/npm run ci:build/).if, "runner.os == 'Windows' && matrix.lane == 'build'");
-    assert.equal(step(/npm run build/).if, "matrix.lane == 'release'");
-    assert.match(step(/cargo check --locked --all-targets/).if, /matrix.lane == 'native'/);
-    assert.match(step(/cargo test --locked --manifest-path src-tauri/).if, /matrix.lane == 'native'/);
+    assert.equal(step(/npm exec --no -- vite build/).if, "matrix.lane == 'release'");
+    assert.equal(step(/cargo check --locked --all-targets/).if, "matrix.lane == 'native'");
+    assert.equal(step(/cargo test --locked --manifest-path src-tauri/).if, "matrix.lane == 'native'");
     const setup = step(os === "macos" ? /installer:mac .*universal-apple-darwin/ : /installer:windows -- --check/);
     if (os === "macos") {
       assert.equal(setup.if, "runner.os == 'macOS' && matrix.lane == 'build'");
       assert.match(setup.run, /npm run ci:build/);
       assert.match(setup.run, /bash installer\/macos\/test-window.sh/);
     } else {
-      assert.match(setup.if, /runner.os == 'Windows' && \(matrix.lane == 'installer'/);
+      assert.equal(setup.if, "runner.os == 'Windows' && matrix.lane == 'installer'");
       assert.match(setup.run, /cargo test --locked --manifest-path installer\/windows/);
     }
     const regression = step(/run-tests.mjs all/);
-    assert.match(regression.if, /contains\(matrix.lane, '\/'\)/);
-    assert.match(regression.run, /--test-shard=\{0\}', matrix.lane/);
+    assert.equal(regression.if, "contains(matrix.lane, '/')");
+    assert.equal(regression.run, "node scripts/run-tests.mjs all --test-shard=${{ matrix.lane }}");
     assert.equal(regression.env.KEYLINE_DISABLE_CLI_BRIDGE, "1");
     assert.equal(regression.env.KEYLINE_TEST_FILE_TIMEOUT_MS, "180000");
   }
@@ -121,9 +121,12 @@ test("the actual Node runner schedules every file once across each CI matrix", t
   const run = (...flags) => execFileSync(process.execPath, [runner, "all", ...flags], { cwd, env, encoding: "utf8", stdio: "pipe" })
     .match(/probe-\d+/g) ?? [];
   assert.deepEqual(run().sort(), fixtures);
+  const windowsRelease = JSON.parse(jobs.windows.strategy.matrix.lane.match(/&& '([^']+)' \|\|/)[1]);
   const windows = JSON.parse(jobs.windows.strategy.matrix.lane.match(/\|\| '([^']+)'/)[1]);
+  assert.deepEqual(windowsRelease.slice(0, windows.length), windows);
+  assert.deepEqual(windowsRelease.slice(windows.length), ["release"]);
   assert.equal(windows.filter(lane => lane === "installer").length, 1);
-  for (const lanes of [jobs.macos.strategy.matrix.lane, windows]) {
+  for (const lanes of [jobs.macos.strategy.matrix.lane, windows, windowsRelease]) {
     assert.equal(lanes.filter(lane => lane === "build").length, 1);
     assert.equal(lanes.filter(lane => lane === "native").length, 1);
     const shards = lanes.filter(lane => lane.includes("/"));

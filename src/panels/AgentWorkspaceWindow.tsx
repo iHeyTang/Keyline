@@ -17,7 +17,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
-  type CSSProperties, type FormEvent, type ReactNode,
+  type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -129,7 +129,7 @@ import {
   type InlineToolSidebarRequest,
 } from "./AgentSnippetCard";
 import { BrowserLinkMenu } from "./BrowserLinkMenu";
-import { agentInternalLink } from "./agent-links";
+import { agentInternalLink, type WikiLinkHighlightDiff } from "./agent-links";
 import { resolveAgentRef } from "./agent-snippets";
 import {
   SettingsView, TasksView,
@@ -252,6 +252,7 @@ import {
   chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
   reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveActiveAsyncSubagents,
   reconcileEffectiveActiveWakeupWatches,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
@@ -259,6 +260,7 @@ import {
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveAsyncSubagentDock } from "./ActiveAsyncSubagentDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   deviceDisplayName,
@@ -272,6 +274,7 @@ import {
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { AsyncSubagentInspectSnapshot } from "../shared/async-subagent-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } from "./browser-links";
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
@@ -286,6 +289,7 @@ import {
   StagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
 } from "./StagedUpdateBanner";
+import { SpacePeerActiveBanner } from "./SpacePeerActiveBanner";
 import { useStartupAppUpdate } from "../app/StartupUpdateNotice";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { createWorkbenchNavigation, defaultTaskSidebar, navigateWorkbench, type ToolView } from "./workbench-navigation";
@@ -317,12 +321,29 @@ import {
   resolveExternalChannelPreviewText,
   type ExternalPlatformFilter,
 } from "./external-messages-model";
-import { ExternalMessagesReaderBar, type ExternalReaderInputMode } from "./ExternalMessagesReaderBar";
+import {
+  ExternalMessagesReaderBar,
+  type ExternalLocalComposerOverrides,
+  type ExternalReaderInputMode,
+} from "./ExternalMessagesReaderBar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { useMobileWebViewport } from "../shared/mobile-web";
+import { SidebarLayoutModeToggle } from "./SidebarLayoutModeToggle";
+import {
+  clampUnifiedSidebarWidth,
+  computeUnifiedSidebarWidthBudget,
+  readUnifiedSidebarOpen,
+  readUnifiedSidebarWidth,
+  UNIFIED_SIDEBAR_DEFAULT_WIDTH,
+  UNIFIED_SIDEBAR_MIN_WIDTH,
+  useSidebarLayoutMode,
+  writeUnifiedSidebarOpen,
+  writeUnifiedSidebarWidth,
+} from "./sidebar-layout-mode";
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
 import { useDesktopPeerBundles } from "./use-desktop-peer-bundles";
@@ -500,7 +521,27 @@ export function AgentWorkspaceWindow({
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
+  const [unifiedSidebarTasksSlot, setUnifiedSidebarTasksSlot] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
+  const isMobileWeb = useMobileWebViewport();
+  const { mode: sidebarLayoutMode, toggleMode: toggleSidebarLayoutMode } = useSidebarLayoutMode();
+  const [unifiedSidebarWidth, setUnifiedSidebarWidthState] = useState<number>(() => readUnifiedSidebarWidth());
+  const [unifiedSidebarOpen, setUnifiedSidebarOpenState] = useState<boolean>(() => readUnifiedSidebarOpen());
+  const unifiedSidebarOpenRef = useRef<boolean>(unifiedSidebarOpen);
+  unifiedSidebarOpenRef.current = unifiedSidebarOpen;
+  const [unifiedSidebarResizing, setUnifiedSidebarResizing] = useState(false);
+  const [deskContainerRef, deskContainerWidth] = useContainerWidth<HTMLDivElement>();
+  const deskElRef = useRef<HTMLDivElement | null>(null);
+  const bindDeskRef = useCallback((node: HTMLDivElement | null) => {
+    deskElRef.current = node;
+    deskContainerRef(node);
+  }, [deskContainerRef]);
+  const unifiedResizeDragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+    rafId: number;
+  } | null>(null);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
   const resolvedSettingsLocation = useMemo(() => resolveSettingsLocation(settingsLocation), [settingsLocation]);
@@ -534,6 +575,8 @@ export function AgentWorkspaceWindow({
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
   const [projectWikiActive, setProjectWikiActive] = useState(false);
   const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
+  const [projectSkillsActive, setProjectSkillsActive] = useState(false);
+  const [spaceSkillCountByProject, setSpaceSkillCountByProject] = useState<Record<string, number>>({});
   const [companionToolRequest, setCompanionToolRequest] = useState<MatterCompanionToolRequest | null>(null);
   const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
@@ -555,6 +598,7 @@ export function AgentWorkspaceWindow({
   const [locallyHiddenRecoveryId, setLocallyHiddenRecoveryId] = useState<string | null>(null);
   const [liveUpdateState, setLiveUpdateState] = useState<UpdateStateSnapshot | null>(null);
   const [updateBannerBusy, setUpdateBannerBusy] = useState<"drain" | "apply" | "dismiss" | null>(null);
+  const [spacePeerStopBusy, setSpacePeerStopBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
   const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
   const openExternalMessagesNavRef = useRef<() => void>(() => {});
@@ -578,6 +622,113 @@ export function AgentWorkspaceWindow({
     if (section !== "tools") navigate({ type: "view", view: null });
   }, [section]);
   const toolView = section === "tools" ? workbench.view : null;
+  const isUnifiedDesktopShell = sidebarLayoutMode === "single" && !isMobileWeb && !winNav.compact;
+  const activeTaskIdForBudget = xrayMatterId ?? selectedTaskId;
+  const activeTaskRightSidebarOpen = section === "tasks"
+    && Boolean(activeTaskIdForBudget && workbench.taskSidebars.get(activeTaskIdForBudget)?.open);
+  const unifiedSidebarBudget = useMemo(
+    () => computeUnifiedSidebarWidthBudget({
+      containerWidth: deskContainerWidth,
+      desiredWidth: unifiedSidebarWidth,
+      rightSidebarOpen: activeTaskRightSidebarOpen,
+    }),
+    [deskContainerWidth, unifiedSidebarWidth, activeTaskRightSidebarOpen],
+  );
+  const effectivePrimarySidebarOpen = !isUnifiedDesktopShell || (unifiedSidebarOpen && !unifiedSidebarBudget.shouldAutoYield);
+
+  const setUnifiedSidebarWidth = useCallback((next: number) => {
+    const clamped = clampUnifiedSidebarWidth(next, UNIFIED_SIDEBAR_MIN_WIDTH, unifiedSidebarBudget.maxWidth);
+    setUnifiedSidebarWidthState(clamped);
+    writeUnifiedSidebarWidth(clamped);
+  }, [unifiedSidebarBudget.maxWidth]);
+
+  const resetUnifiedSidebarWidth = useCallback(() => {
+    setUnifiedSidebarWidth(UNIFIED_SIDEBAR_DEFAULT_WIDTH);
+  }, [setUnifiedSidebarWidth]);
+
+  const handleToggleUnifiedSidebar = useCallback(() => {
+    if (!isUnifiedDesktopShell) return;
+    if (unifiedSidebarBudget.shouldAutoYield && activeTaskIdForBudget) {
+      navigate({ type: "sidebar", matterId: activeTaskIdForBudget, patch: { open: false } });
+      unifiedSidebarOpenRef.current = true;
+      setUnifiedSidebarOpenState(true);
+      writeUnifiedSidebarOpen(true);
+      return;
+    }
+    const next = !unifiedSidebarOpenRef.current;
+    unifiedSidebarOpenRef.current = next;
+    setUnifiedSidebarOpenState(next);
+    writeUnifiedSidebarOpen(next);
+  }, [isUnifiedDesktopShell, unifiedSidebarBudget.shouldAutoYield, activeTaskIdForBudget]);
+
+  const cancelUnifiedSidebarResize = useCallback(() => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    unifiedResizeDragRef.current = null;
+    setUnifiedSidebarResizing(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  }, []);
+
+  const handleUnifiedSidebarResizeDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const current = unifiedSidebarBudget.width;
+    unifiedResizeDragRef.current = { startX: e.clientX, startWidth: current, currentWidth: current, rafId: 0 };
+    setUnifiedSidebarResizing(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }, [unifiedSidebarBudget.width]);
+
+  const handleUnifiedSidebarResizeMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    const ceiling = Math.max(UNIFIED_SIDEBAR_MIN_WIDTH, unifiedSidebarBudget.maxWidth);
+    const next = Math.round(Math.max(UNIFIED_SIDEBAR_MIN_WIDTH, Math.min(ceiling, drag.startWidth + (e.clientX - drag.startX))));
+    if (next === drag.currentWidth) return;
+    drag.currentWidth = next;
+    if (drag.rafId === 0) {
+      drag.rafId = requestAnimationFrame(() => {
+        if (!unifiedResizeDragRef.current) return;
+        unifiedResizeDragRef.current.rafId = 0;
+        deskElRef.current?.style.setProperty("--pp-unified-sidebar-width", `${unifiedResizeDragRef.current.currentWidth}px`);
+      });
+    }
+  }, [unifiedSidebarBudget.maxWidth]);
+
+  const finishUnifiedSidebarResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = unifiedResizeDragRef.current;
+    if (!drag) return;
+    if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    const finalWidth = drag.currentWidth;
+    unifiedResizeDragRef.current = null;
+    deskElRef.current?.style.setProperty("--pp-unified-sidebar-width", `${finalWidth}px`);
+    setUnifiedSidebarWidth(finalWidth);
+    setUnifiedSidebarResizing(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, [setUnifiedSidebarWidth]);
+
+  useEffect(() => {
+    if (!unifiedSidebarResizing) return;
+    const onBlur = () => cancelUnifiedSidebarResize();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [unifiedSidebarResizing, cancelUnifiedSidebarResize]);
+
+  useEffect(() => {
+    if (!isUnifiedDesktopShell || section !== "tasks" || !effectivePrimarySidebarOpen) {
+      cancelUnifiedSidebarResize();
+    }
+  }, [isUnifiedDesktopShell, section, effectivePrimarySidebarOpen, cancelUnifiedSidebarResize]);
+
+  useEffect(() => () => {
+    cancelUnifiedSidebarResize();
+  }, [cancelUnifiedSidebarResize]);
   const toolCaptureRef = useRef<ToolContextCapture>(null);
   const toolSurface = useMemo(() => toolView
     ? toolSource(toolView.toolId, toolView.toolTitle, toolView.viewKey, toolCaptureRef) : null, [toolView]);
@@ -669,8 +820,28 @@ export function AgentWorkspaceWindow({
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
-  const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus);
+  const isCloudSignedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus) && (isCloudSignedIn || isTauri());
+  const isCloudSessionExpired = Boolean(cloudStatus && !cloudStatus.signedIn && cloudStatus.sessionEndedReason?.trim());
   const [accountAuthModal, setAccountAuthModal] = useState<Omit<AccountAuthModalProps, "onClose">>({ open: false });
+  const openRemoteAccessSignIn = useCallback((customHint?: string) => {
+    const expiredReason = cloudStatus?.sessionEndedReason?.trim();
+    setAccountAuthModal({
+      open: true,
+      contextHint: customHint
+        || (expiredReason
+          ? tr(
+              "上次登录已失效（{reason}），重新登录后恢复远程访问与异机审批。",
+              "Previous sign-in ended ({reason}). Sign in again to restore remote access and approvals.",
+              { reason: expiredReason },
+            )
+          : tr(
+              "登录后可从手机或其他电脑远程访问本机、处理异机审批，并体验内置 AI。",
+              "Sign in to access this computer remotely from mobile or another device, handle approvals, and use built-in AI.",
+            )),
+      onSuccess: setCloudStatus,
+    });
+  }, [cloudStatus?.sessionEndedReason, tr]);
   const accountAuthRef = useRef(accountAuthModal);
   accountAuthRef.current = accountAuthModal;
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
@@ -1754,10 +1925,13 @@ export function AgentWorkspaceWindow({
       const asyncSig = (snapshot.activeAsyncCommands ?? [])
         .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
         .join(",");
+      const asyncSubagentSig = (snapshot.activeAsyncSubagents ?? [])
+        .map((s) => `${s.jobId}:${s.stepCount}:${s.activeLabel ?? ""}:${s.detachedFromSync ? 1 : 0}`)
+        .join(",");
       const watchSig = (snapshot.activeWakeupWatches ?? [])
         .map((w) => `${w.watchId}:${w.status}:${w.checkCount}:${w.updatedAt}`)
         .join(",");
-      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}|aw:${watchSig}`;
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}|as:${asyncSubagentSig}|aw:${watchSig}`;
     };
     const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
@@ -2355,6 +2529,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -2391,6 +2566,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setWikiRevealRequest(null);
     setProjectModal(null);
     setActiveDocId(null);
@@ -3499,6 +3675,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(created.task.id);
@@ -3528,6 +3705,7 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(null);
     setFocusedMatterFile(null);
     setSelectedTaskId(taskId);
@@ -3592,6 +3770,7 @@ export function AgentWorkspaceWindow({
     setXrayMatterId(rootTaskId);
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setFocusedApprovalId(opts?.approvalId ?? null);
     setFocusedMatterFile(opts?.documentId || opts?.artifactId
       ? { matterId: rootTaskId, documentId: opts.documentId, artifactId: opts.artifactId }
@@ -3841,7 +4020,7 @@ export function AgentWorkspaceWindow({
         .join(",")
     : "";
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${(activeTasksMatter?.activeWakeupWatches ?? []).map((w) => `${w.watchId}:${w.checkCount}:${w.updatedAt}`).join(",")}|${activeMatterRunsSig}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${(activeTasksMatter?.activeAsyncSubagents ?? []).map((s) => `${s.jobId}:${s.stepCount}:${s.activeLabel ?? ""}`).join(",")}|${(activeTasksMatter?.activeWakeupWatches ?? []).map((w) => `${w.watchId}:${w.checkCount}:${w.updatedAt}`).join(",")}|${activeMatterRunsSig}`
     : "";
 
   useEffect(() => {
@@ -3884,6 +4063,7 @@ export function AgentWorkspaceWindow({
       || viewedLiveMatter.task.status === "running"
       || viewedLiveMatterXray?.hasActiveLeadTurn
       || (viewedLiveMatter.activeAsyncCommands?.length ?? 0) > 0
+      || (viewedLiveMatter.activeAsyncSubagents?.length ?? 0) > 0
       || (viewedLiveMatter.subtasksPreview ?? []).some((s) => s.status === "queued" || s.status === "running")
       || (bundle?.liveRuns ?? []).some((r) => (
         r.backgroundTaskId === viewedLiveMatterId
@@ -4267,6 +4447,7 @@ export function AgentWorkspaceWindow({
               matterId: activeMountedMatterId,
               projectId: internal.projectId,
               relativePath: internal.relativePath,
+              ...(internal.highlightDiff ? { highlightDiff: internal.highlightDiff } : {}),
               nonce: Date.now(),
             });
             navigate({ type: "sidebar", matterId: activeMountedMatterId, patch: { open: true, extensionId: "wiki" } });
@@ -4274,17 +4455,22 @@ export function AgentWorkspaceWindow({
           }
         }
         if (sectionRef.current === "tasks") {
+          setTaskProjectFilter(internal.projectId);
           setWikiRevealRequest({
             projectId: internal.projectId,
             relativePath: internal.relativePath,
+            ...(internal.highlightDiff ? { highlightDiff: internal.highlightDiff } : {}),
             nonce: Date.now(),
           });
+          setProjectShortcutsActive(false);
+          setProjectSkillsActive(false);
           setProjectWikiActive(true);
           return;
         }
         openProjectNavRef.current(internal.projectId, {
           openWiki: true,
           wikiPath: internal.relativePath,
+          ...(internal.highlightDiff ? { wikiHighlightDiff: internal.highlightDiff } : {}),
         });
         return;
       }
@@ -4295,7 +4481,14 @@ export function AgentWorkspaceWindow({
 
   const openProjectNavRef = useRef<(
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: {
+      openWiki?: boolean;
+      openShortcuts?: boolean;
+      openSkills?: boolean;
+      wikiPath?: string;
+      wikiRootKey?: string;
+      wikiHighlightDiff?: WikiLinkHighlightDiff;
+    },
   ) => void>(() => {});
 
   const openExternalLink = useCallback((url: string) => {
@@ -4760,6 +4953,24 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
+  const handleCancelAsyncSubagent = useCallback(async (jobId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("async_subagent_cancel", { jobId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleFetchAsyncSubagentStatus = useCallback(async (jobId: string) => {
+    return workspaceRpc<AsyncSubagentInspectSnapshot | null>("async_subagent_status", {
+      jobId,
+    });
+  }, []);
+
   const handleCancelWakeupWatch = useCallback(async (watchId: string, rootTaskId?: string, triggerId?: string) => {
     try {
       await workspaceRpc("wakeup_watch_cancel", { watchId, ...(triggerId ? { triggerId } : {}) });
@@ -5137,6 +5348,22 @@ export function AgentWorkspaceWindow({
     }
   }, [showDotWhisper, tr, updateBannerBusy]);
 
+  const handleEmergencyStopSpacePeer = useCallback(async (spaceKey?: string) => {
+    if (spacePeerStopBusy) return;
+    setSpacePeerStopBusy(true);
+    try {
+      await workspaceRpc("space_peer_emergency_stop", {
+        ...(spaceKey ? { spaceKey } : {}),
+        disableRemoteExec: true,
+      });
+      await loadBundle(channelId, activeOrgId ?? undefined, { silent: true });
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSpacePeerStopBusy(false);
+    }
+  }, [activeOrgId, channelId, loadBundle, spacePeerStopBusy]);
+
   const handleDismissStagedUpdate = useCallback(async () => {
     if (updateBannerBusy) return;
     setUpdateBannerBusy("dismiss");
@@ -5220,6 +5447,7 @@ export function AgentWorkspaceWindow({
       setTaskAgentFilter("all");
       setProjectWikiActive(false);
       setProjectShortcutsActive(false);
+      setProjectSkillsActive(false);
       if (created?.task?.id) {
         setSelectedTaskId(created.task.id);
         setXrayMatterId(created.task.id);
@@ -5267,6 +5495,7 @@ export function AgentWorkspaceWindow({
             setTaskAgentFilter("all");
             setProjectWikiActive(false);
             setProjectShortcutsActive(false);
+            setProjectSkillsActive(false);
             if (created?.task?.id) {
               setSelectedTaskId(created.task.id);
               setXrayMatterId(created.task.id);
@@ -5292,6 +5521,7 @@ export function AgentWorkspaceWindow({
         setTaskAgentFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         if (assignedExistingMatter && assignMatterId) {
           setSelectedTaskId(assignMatterId);
           setXrayMatterId(assignMatterId);
@@ -5391,6 +5621,7 @@ export function AgentWorkspaceWindow({
         setTaskProjectFilter("all");
         setProjectWikiActive(false);
         setProjectShortcutsActive(false);
+        setProjectSkillsActive(false);
         setWikiRevealRequest(null);
       }
       await loadBundle();
@@ -6619,6 +6850,20 @@ export function AgentWorkspaceWindow({
       : []),
     [currentChannel, effectiveActiveAsyncCommands],
   );
+  const effectiveActiveAsyncSubagents = useMemo(
+    () => reconcileEffectiveActiveAsyncSubagents({
+      bundleSubagents: bundle?.activeAsyncSubagents,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotSubagents: bundle?.snapshot.activeAsyncSubagents,
+    }),
+    [bundle?.activeAsyncSubagents, bundle?.snapshot.activeAsyncSubagents, bundle?.snapshot.channelId, currentChannel?.id],
+  );
+  const currentChannelDirectAsyncSubagents = useMemo(
+    () => (currentChannel
+      ? effectiveActiveAsyncSubagents.filter((s) => !s.rootTaskId && s.channelId === currentChannel.id)
+      : []),
+    [currentChannel, effectiveActiveAsyncSubagents],
+  );
   const effectiveActiveWakeupWatches = useMemo(
     () => reconcileEffectiveActiveWakeupWatches({
       bundleWatches: bundle?.activeWakeupWatches,
@@ -6646,9 +6891,10 @@ export function AgentWorkspaceWindow({
     () => summarizePartnersNavActivity({
       liveRuns: effectiveLiveRuns,
       activeAsyncCommands: effectiveActiveAsyncCommands,
+      activeAsyncSubagents: effectiveActiveAsyncSubagents,
       pendingChatApprovalCount: totalPendingChatApprovals,
     }),
-    [effectiveActiveAsyncCommands, effectiveLiveRuns, locale, totalPendingChatApprovals],
+    [effectiveActiveAsyncCommands, effectiveActiveAsyncSubagents, effectiveLiveRuns, locale, totalPendingChatApprovals],
   );
   const effectiveActiveRunCounts = useMemo(() => {
     const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
@@ -7055,19 +7301,53 @@ export function AgentWorkspaceWindow({
     ],
   );
 
+  const syncSpaceSkillCounts = useCallback((rows: readonly { source?: string; projectId?: string | null }[]) => {
+    const counts: Record<string, number> = {};
+    for (const s of rows) {
+      if (s && s.source === "custom" && typeof s.projectId === "string" && s.projectId.trim()) {
+        const pid = s.projectId.trim();
+        counts[pid] = (counts[pid] ?? 0) + 1;
+      }
+    }
+    setSpaceSkillCountByProject(counts);
+  }, []);
+
+  useEffect(() => {
+    if (section !== "tasks" || taskProjectFilter === "all" || taskProjectFilter === "unassigned") return;
+    let cancelled = false;
+    void invoke<Array<{ source?: string; projectId?: string | null }>>("agent_workspace_rpc", {
+      method: "skills_list",
+      args: { projectId: taskProjectFilter },
+    })
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) syncSpaceSkillCounts(rows);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [section, taskProjectFilter, syncSpaceSkillCounts]);
+
   const openProjectNav = useCallback((
     projectId: string,
-    opts?: { openWiki?: boolean; openShortcuts?: boolean; wikiPath?: string; wikiRootKey?: string },
+    opts?: {
+      openWiki?: boolean;
+      openShortcuts?: boolean;
+      openSkills?: boolean;
+      wikiPath?: string;
+      wikiRootKey?: string;
+      wikiHighlightDiff?: WikiLinkHighlightDiff;
+    },
   ) => {
     setPartnerConfigMode(null);
     setTaskProjectFilter(projectId);
     setProjectWikiActive(Boolean(opts?.openWiki));
     setProjectShortcutsActive(Boolean(opts?.openShortcuts));
+    setProjectSkillsActive(Boolean(opts?.openSkills));
     if (opts?.wikiPath) {
       setWikiRevealRequest({
         projectId,
         rootKey: opts.wikiRootKey ?? "wiki",
         relativePath: opts.wikiPath,
+        ...(opts.wikiHighlightDiff ? { highlightDiff: opts.wikiHighlightDiff } : {}),
         nonce: Date.now(),
       });
     }
@@ -7381,6 +7661,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     if (section !== "tasks") {
       if (tasksNavBadge.total > 0) {
         setXrayMatterId(null);
@@ -7592,6 +7873,7 @@ export function AgentWorkspaceWindow({
     setTaskProjectFilter("all");
     setProjectWikiActive(false);
     setProjectShortcutsActive(false);
+    setProjectSkillsActive(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
     setTasksRailRevealSeq((n) => n + 1);
@@ -7728,6 +8010,11 @@ export function AgentWorkspaceWindow({
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
+      } else if (key === "\\" || event.code === "Backslash") {
+        if (isUnifiedDesktopShell) {
+          event.preventDefault();
+          handleToggleUnifiedSidebar();
+        }
       } else if (key === "/" || event.code === "Slash") {
         event.preventDefault();
         setGuideModalTab((tab) => (tab ? null : "shortcuts"));
@@ -7735,7 +8022,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, openExternalMessagesNav, allExternalChannels.length, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, openExternalMessagesNav, allExternalChannels.length, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection, isUnifiedDesktopShell, handleToggleUnifiedSidebar]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
 
@@ -7750,6 +8037,9 @@ export function AgentWorkspaceWindow({
   const startWorkspaceTour = () => {
     if (hideSidebar) return;
     if (winNav.compact && !winNav.open) winNav.setExpanded(true);
+    if (isUnifiedDesktopShell && !effectivePrimarySidebarOpen) {
+      handleToggleUnifiedSidebar();
+    }
     setSpotlightTourOpen(true);
   };
 
@@ -7791,7 +8081,7 @@ export function AgentWorkspaceWindow({
     setTeamHub({ id: space.id });
     if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
   };
-  const settingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
+  const settingsActive = section === "settings" && (!isCloudSignedIn || settingsPage !== "account");
   const hasSwitcher = Boolean(sidebarComputerMenu);
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
@@ -7800,6 +8090,8 @@ export function AgentWorkspaceWindow({
     <OrgSwitcher
       computerMenu={sidebarComputerMenu}
       onManageComputers={() => { setSettingsPage("account"); setSection("settings"); }}
+      onSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
+      sessionEndedReason={cloudStatus?.sessionEndedReason}
       organizations={organizations}
       activeOrg={activeOrg}
       open={orgSwitcherOpen}
@@ -7904,6 +8196,8 @@ export function AgentWorkspaceWindow({
         onStopTurn={handleStopMatterTurn}
         onCancelAsyncCommand={handleCancelAsyncCommand}
         onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
+        onCancelAsyncSubagent={handleCancelAsyncSubagent}
+        onFetchAsyncSubagentStatus={handleFetchAsyncSubagentStatus}
         onCancelWakeupWatch={handleCancelWakeupWatch}
         onCheckWakeupWatchNow={handleCheckWakeupWatchNow}
         onTriggerWakeupWatchNow={handleTriggerWakeupWatchNow}
@@ -8174,6 +8468,13 @@ export function AgentWorkspaceWindow({
     />
   );
 
+  const showUnifiedTasksSlot = isUnifiedDesktopShell
+    && section === "tasks"
+    && !showFirstAgentOnboarding
+    && activeAgents.length > 0;
+  const isUnifiedWideSidebar = showUnifiedTasksSlot;
+  const isPrimarySidebarCollapsed = isUnifiedDesktopShell && !effectivePrimarySidebarOpen;
+
   return (
     <ProactiveActions.Provider value={{
       openTask: focusMatterById,
@@ -8247,15 +8548,31 @@ export function AgentWorkspaceWindow({
       } : undefined}
     >
     <div
+      ref={bindDeskRef}
       className="pp-desk"
       data-windows-layout={winNav.layout}
+      data-sidebar-layout={isUnifiedDesktopShell ? "single" : "dual"}
+      data-sidebar-wide={isUnifiedWideSidebar ? "true" : undefined}
+      data-sidebar-collapsed={isPrimarySidebarCollapsed ? "true" : undefined}
+      data-sidebar-resizing={unifiedSidebarResizing ? "true" : undefined}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
       data-workspace-loading={isWorkspaceLoading ? "true" : undefined}
+      style={isUnifiedWideSidebar ? ({ "--pp-unified-sidebar-width": `${unifiedSidebarBudget.width}px` } as CSSProperties) : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
-        <aside className="pp-sidebar" {...winNav.sidebarProps} aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}>
+        <aside
+          className="pp-sidebar"
+          data-layout-mode={isUnifiedDesktopShell ? "single" : "dual"}
+          data-wide={isUnifiedWideSidebar ? "true" : undefined}
+          data-unified-tasks={showUnifiedTasksSlot ? "true" : undefined}
+          data-collapsed={isPrimarySidebarCollapsed ? "true" : undefined}
+          aria-hidden={isPrimarySidebarCollapsed || undefined}
+          inert={isPrimarySidebarCollapsed || undefined}
+          {...winNav.sidebarProps}
+          aria-label={tr("Keyline 主导航", "Keyline Main Navigation")}
+        >
           <div className="pp-sidebar-traffic-drag" data-tauri-drag-region>
             {platformCaps.isDev && (
               <Tooltip
@@ -8297,6 +8614,12 @@ export function AgentWorkspaceWindow({
               <span aria-hidden="true">+</span>
               <span>{tr("新建任务", "New Task")}</span>
             </button>
+            {!isMobileWeb && !winNav.compact && (
+              <SidebarLayoutModeToggle
+                mode={sidebarLayoutMode}
+                onToggle={toggleSidebarLayoutMode}
+              />
+            )}
           </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
@@ -8318,7 +8641,7 @@ export function AgentWorkspaceWindow({
                   aria-current={
                     !showFirstAgentOnboarding
                     && section === "tasks"
-                    && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
+                    && (isUnifiedDesktopShell || taskProjectFilter === "all" || taskProjectFilter === "unassigned")
                       ? "page"
                       : undefined
                   }
@@ -8449,6 +8772,12 @@ export function AgentWorkspaceWindow({
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
             <div className="pp-sidebar-sections-scroll">
+              <div
+                className="pp-unified-tasks-slot"
+                ref={setUnifiedSidebarTasksSlot}
+                hidden={!showUnifiedTasksSlot}
+              />
+              {!showUnifiedTasksSlot && (
               <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("工作空间", "Spaces")}>
               <div className="pp-sidebar-section-head">
                 <span className="pp-sidebar-section-title">{tr("空间", "Spaces")}</span>
@@ -8652,6 +8981,7 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
             </div>
+              )}
             </div>
           )}
 
@@ -8688,8 +9018,9 @@ export function AgentWorkspaceWindow({
                   onOpenResources={() => { setSettingsPage("services", "personal-files"); setSection("settings"); }}
                   onOpenTeams={openTeams}
                   cloudStatus={cloudStatus}
-                  isAccountSettingsActive={section === "settings" && settingsPage === "account"}
+                  isAccountSettingsActive={isCloudSignedIn && section === "settings" && settingsPage === "account"}
                   onCloudStatusChange={setCloudStatus}
+                  onSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
                   onOpenAccountSettings={() => {
                     setSettingsPage("account");
                     setSection("settings");
@@ -8769,6 +9100,21 @@ export function AgentWorkspaceWindow({
             </div>
           </div>
         </div>
+        {isUnifiedWideSidebar && !isPrimarySidebarCollapsed && (
+          <div
+            className="pp-sidebar-resize-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={tr("拖拽调节侧边栏宽度", "Drag to resize sidebar")}
+            title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize; double-click to reset")}
+            data-dragging={unifiedSidebarResizing || undefined}
+            onPointerDown={handleUnifiedSidebarResizeDown}
+            onPointerMove={handleUnifiedSidebarResizeMove}
+            onPointerUp={finishUnifiedSidebarResize}
+            onPointerCancel={finishUnifiedSidebarResize}
+            onDoubleClick={resetUnifiedSidebarWidth}
+          />
+        )}
       </aside>
       )}
 
@@ -8791,14 +9137,28 @@ export function AgentWorkspaceWindow({
                 </svg>
               </button>
             )}
-            {hideSidebar && (
+            {(hideSidebar || isPrimarySidebarCollapsed) && (
               <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
+            )}
+            {isPrimarySidebarCollapsed && !hideSidebar && !showUnifiedTasksSlot && (
+              <div className="pp-shell-collapsed-toggle">
+                <DeskListSidebarToggle
+                  open={false}
+                  onToggle={handleToggleUnifiedSidebar}
+                  label={tr("侧边栏", "Sidebar")}
+                />
+              </div>
             )}
             {hideSidebar && computerMenu && workspaceSwitcher}
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
           </header>
 
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
+          <SpacePeerActiveBanner
+            calls={bundle?.snapshot.activeSpacePeerCalls ?? bundle?.activeSpacePeerCalls ?? []}
+            busy={spacePeerStopBusy}
+            onEmergencyStop={(spaceKey) => { void handleEmergencyStopSpacePeer(spaceKey); }}
+          />
           <main className="pp-main" data-tauri-drag-region={isWorkspaceLoading ? "" : undefined}>
             <DeskHeaderProvider slot={headerSlotEl}>
               <ToolWorkbenchProvider orgId={activeOrgId} transfer={workbenchTransfer}>
@@ -8878,6 +9238,10 @@ export function AgentWorkspaceWindow({
             onShowWikiChange={(show) => setProjectWikiActive(show)}
             showShortcuts={projectShortcutsActive}
             onShowShortcutsChange={setProjectShortcutsActive}
+            showSpaceSkills={projectSkillsActive}
+            onShowSpaceSkillsChange={setProjectSkillsActive}
+            spaceSkillCountByProject={spaceSkillCountByProject}
+            onSkillsCatalogChanged={syncSpaceSkillCounts}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
             onOpenLink={openExternalLink}
@@ -8916,6 +9280,12 @@ export function AgentWorkspaceWindow({
               />
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
+            sidebarLayoutMode={isUnifiedDesktopShell ? "single" : "dual"}
+            unifiedSidebarSlot={showUnifiedTasksSlot ? unifiedSidebarTasksSlot : null}
+            unifiedSidebarOpen={effectivePrimarySidebarOpen}
+            onToggleUnifiedSidebar={handleToggleUnifiedSidebar}
+            taskDropHoverProjectId={taskProjectDrag.hoverProjectId}
+            draggingTaskCurrentProjectId={taskProjectDrag.dragState?.currentProjectId ?? null}
             revealListSeq={tasksRailRevealSeq}
             renderMatterDetail={renderMatterDetailView}
             agentFilter={taskAgentFilter}
@@ -8981,8 +9351,11 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            projects={projects}
+            onOpenProjectSkills={(projectId) => openProjectNav(projectId, { openSkills: true })}
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
+            onOpenCloudSignIn={isTauri() ? () => openRemoteAccessSignIn() : undefined}
             primaryPartner={chiefAgent ?? activeAgents[0] ?? null}
             onPartnerUpdated={() => { void loadBundle(); }}
             onOpenChannel={(targetChannelId) => {
@@ -10083,6 +10456,7 @@ export function AgentWorkspaceWindow({
                       })}
                       {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
                         && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
+                        && !currentChannelDirectAsyncSubagents.some(s => s.wakeOnComplete)
                         && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
                           <ProactiveHelp key={lastSnapshotRun.id} draftKey={chatDraftPersistenceKey} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
                         )}
@@ -10168,8 +10542,11 @@ export function AgentWorkspaceWindow({
             </>
           );
 
-          const renderChatComposer = () => (
+          const renderChatComposer = (extOverrides?: ExternalLocalComposerOverrides) => (
             <IsolatedAgentComposer
+              className={extOverrides?.className}
+              statusBanner={extOverrides?.statusBanner}
+              onEscape={extOverrides?.onEscape}
               composer={composerRef}
               draftStore={chatDraftStore}
               workbenchContext={chatContext.menu}
@@ -10208,9 +10585,11 @@ export function AgentWorkspaceWindow({
                 ? tr("就这段{platform}记录在本地问 AI（不会发回{platform}）…", "Ask AI locally about this {platform} thread (won't post back to {platform})…", {
                     platform: currentExternalHeaderBadge.platformLabel,
                   })
-                : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
-                  ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
-                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
+                : !runningRun && currentChannelDirectAsyncSubagents.some((s) => s.wakeOnComplete)
+                  ? tr("跨引擎子代理运行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Sub-agent running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                  : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
+                    ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                    : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
               pending={sending}
               available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
               notice={embedded ? undefined : error || undefined}
@@ -10283,6 +10662,16 @@ export function AgentWorkspaceWindow({
                       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
                     }}
                     onOpenLink={openExternalLink}
+                  />
+                </div>
+              )}
+
+              {currentChannelDirectAsyncSubagents.length > 0 && (
+                <div className="pp-chat-async-dock-wrap">
+                  <ActiveAsyncSubagentDock
+                    subagents={currentChannelDirectAsyncSubagents}
+                    onCancelSubagent={(jobId) => handleCancelAsyncSubagent(jobId)}
+                    onFetchStatus={handleFetchAsyncSubagentStatus}
                   />
                 </div>
               )}
@@ -10610,6 +10999,7 @@ export function AgentWorkspaceWindow({
                         <ComposerRuntimePicker
                           providers={bundle?.providers ?? []}
                           value={newTaskRuntimeOverride}
+                          pinSelectedModel
                           space={selectedTaskProject ?? null}
                           partner={targetTaskAgent ?? null}
                           scopeLabel={tr("当前任务", "This task")}
@@ -11446,6 +11836,11 @@ export function AgentWorkspaceWindow({
           schedules={bundle?.schedules ?? []}
           tools={bundle?.tools ?? []}
           petOpen={desktopPetVisible}
+          cloudSignedIn={isCloudSignedIn}
+          cloudSessionExpired={isCloudSessionExpired}
+          onOpenCloudSignIn={isTauri() && cloudStatus && !cloudStatus.signedIn ? () => openRemoteAccessSignIn() : undefined}
+          sidebarLayoutMode={sidebarLayoutMode}
+          onToggleSidebarLayoutMode={!isMobileWeb && !winNav.compact ? toggleSidebarLayoutMode : undefined}
           onOpenBrowser={() => openEmbeddedBrowser()}
           onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
           onOpenQuickStart={() => {
@@ -11978,6 +12373,7 @@ export function AgentWorkspaceWindow({
           externalChannelsByAgentId={externalChannelsByAgentId}
           liveRuns={effectiveLiveRuns}
           activeAsyncCommands={effectiveActiveAsyncCommands}
+          activeAsyncSubagents={effectiveActiveAsyncSubagents}
           activeRunCountByAgent={effectiveActiveRunCounts.byAgent}
           pendingApprovalsByChannel={pendingChatApprovalsByChannel}
           legacyChatCount={effectiveLegacyChatCount}

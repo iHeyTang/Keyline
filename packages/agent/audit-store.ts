@@ -14,6 +14,7 @@ export type AuditCategory =
   | "runtime_settings"
   | "budget_guardrail"
   | "review"
+  | "subagent"
   | "memory_governance";
 
 export type AuditActorType = "agent" | "micro_tool" | "automation" | "user" | "system";

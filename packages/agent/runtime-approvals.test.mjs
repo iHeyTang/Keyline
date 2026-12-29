@@ -1417,6 +1417,262 @@ rl.on("line", (line) => {
   });
 });
 
+test("same-partner running subtask or review exposes hasActiveLeadTurn, unblocks matter_prioritize_followup, and isolates peer subtasks", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-subtask-lock-");
+  const mockCodex = writeMockRuntime(dir, "codex-subtask", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let threadSeq = 0;
+let threadId = "thr-sub-1";
+let turnId = "turn-sub-1";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex-subtask/1.0" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    threadSeq += 1;
+    threadId = msg.params?.threadId || ("thr-sub-" + threadSeq);
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    const textInput = (msg.params?.input || []).map((i) => i.text || "").join("\\n");
+    turnId = "turn-sub-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
+    if (!textInput.includes("HOLD_OPEN")) {
+      send({
+        jsonrpc: "2.0",
+        method: "item/agentMessage/delta",
+        params: { threadId, turnId, itemId: "msg-" + turnId, delta: "OK:" + textInput.slice(0, 40) },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } },
+      });
+    }
+  } else if (msg.method === "turn/interrupt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId, turnId, turn: { id: turnId, status: "interrupted", items: [], error: null } },
+    });
+  }
+});
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const primaryProvider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-primary",
+    name: "Codex Primary",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const relayProvider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-relay",
+    name: "Codex Relay",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const owner = engine.handle("agent_upsert", {
+    id: "agent:owner-sublock",
+    slug: "owner-sublock",
+    name: "幕僚长",
+    runtimeProviderId: primaryProvider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const peer = engine.handle("agent_upsert", {
+    id: "agent:peer-sublock",
+    slug: "peer-sublock",
+    name: "协作研发",
+    runtimeProviderId: primaryProvider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "同伙伴子任务排队回归",
+    primaryAgentId: owner.id,
+  });
+
+  const rootTask = store.createBackgroundTask({
+    requestId: "matter-sublock-1",
+    title: "精雕重拓扑验证",
+    text: "先完成首轮",
+    channelId: channel.id,
+    assigneeAgentId: owner.id,
+    ownerAgentId: owner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+    workspaceMode: "shared",
+  });
+  engine.tickBackground();
+  await waitUntil(() => (store.backgroundDetail(rootTask.id, false).task.status === "completed" ? true : null));
+
+  // 1. Same-partner cross-engine relay subtask (taskKind: "subtask", same assigneeAgentId)
+  const relay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: rootTask.id,
+    fromAgentId: owner.id,
+    toAgentId: owner.id,
+    fromProviderId: primaryProvider.id,
+    toProviderId: relayProvider.id,
+    subject: "精雕重拓扑",
+    summary: "HOLD_OPEN 正在调用 browser_snapshot",
+    intent: "collaborate",
+  });
+  assert.ok(relay.wokenTaskId);
+  const relayTask = store.background.findTask(relay.wokenTaskId);
+  assert.equal(relayTask?.taskKind, "subtask");
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const sub = store.background.findTask(relay.wokenTaskId);
+    return sub?.status === "running" && engine.backgroundRuns.size > 0 ? sub : null;
+  });
+
+  const xrayWhileRelayRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(
+    xrayWhileRelayRunning.hasActiveLeadTurn,
+    true,
+    "same-owner running relay subtask must report hasActiveLeadTurn=true",
+  );
+  assert.equal(
+    xrayWhileRelayRunning.canSteerActiveTurn,
+    false,
+    "delegated relay subtask must not advertise live steer",
+  );
+
+  // Queue a followup behind the running relay subtask
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "这个建模是对的吗？",
+    deliveryMode: "queue",
+  });
+  const queuedFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(queuedFollowup);
+  assert.equal(queuedFollowup.status, "queued");
+
+  // Prioritize ("直接发送") must interrupt the running relay subtask and run the followup!
+  const prioritizedXray = engine.handle("matter_prioritize_followup", { taskId: queuedFollowup.id });
+  const prioritizedEv = prioritizedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === queuedFollowup.id);
+  assert.ok(
+    prioritizedEv?.subKind === "followup_running" || prioritizedEv?.metadata?.switching === true,
+    "prioritizing queued followup blocked by same-owner subtask must switch instead of snapping back to queued",
+  );
+  // Repeating prioritize while the live relay run is still winding down must NOT prematurely
+  // orphan-kill the live run or launch a concurrent second run in the same worktree/session.
+  engine.handle("matter_prioritize_followup", { taskId: queuedFollowup.id });
+  assert.ok(engine.backgroundRuns.size <= 1, "repeated prioritize must never launch a concurrent run");
+
+  await waitUntil(() => {
+    const f = store.backgroundDetail(queuedFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(relay.wokenTaskId)?.status, "stopped");
+
+  // 2. Same-partner review turn (taskKind: "review") must expose hasActiveLeadTurn=true,
+  //    refuse in-turn steering (canSteerActiveTurn=false), and interrupt cleanly on auto/insert!
+  const reviewRelay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: queuedFollowup.id,
+    fromAgentId: owner.id,
+    toAgentId: owner.id,
+    fromProviderId: primaryProvider.id,
+    toProviderId: relayProvider.id,
+    subject: "独立复核",
+    summary: "HOLD_OPEN 复核中",
+    intent: "review",
+  });
+  assert.ok(reviewRelay.wokenTaskId);
+  assert.equal(store.background.findTask(reviewRelay.wokenTaskId)?.taskKind, "review");
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const rev = store.background.findTask(reviewRelay.wokenTaskId);
+    return rev?.status === "running" && engine.backgroundRuns.size > 0 ? rev : null;
+  });
+
+  const xrayWhileReviewRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(xrayWhileReviewRunning.hasActiveLeadTurn, true, "same-owner running review must report hasActiveLeadTurn=true");
+  assert.equal(xrayWhileReviewRunning.canSteerActiveTurn, false, "review turn must not advertise live steer");
+
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "直接按最新结论推进",
+    deliveryMode: "auto",
+  });
+  const afterReviewFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(afterReviewFollowup);
+  await waitUntil(() => {
+    const f = store.backgroundDetail(afterReviewFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(reviewRelay.wokenTaskId)?.status, "stopped");
+
+  // 3. Peer-partner running subtask (peer.id !== owner.id):
+  //    - must NOT mark owner's hasActiveLeadTurn=true
+  //    - prioritizing a queued followup explicitly targeting peer MUST interrupt peer's subtask
+  const peerRelay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: afterReviewFollowup.id,
+    fromAgentId: owner.id,
+    toAgentId: peer.id,
+    subject: "协作子任务",
+    summary: "HOLD_OPEN 协作伙伴执行中",
+    intent: "collaborate",
+  });
+  assert.ok(peerRelay.wokenTaskId);
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const sub = store.background.findTask(peerRelay.wokenTaskId);
+    return sub?.status === "running" && engine.backgroundRuns.size > 0 ? sub : null;
+  });
+
+  const xrayWhilePeerRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(
+    xrayWhilePeerRunning.hasActiveLeadTurn,
+    false,
+    "peer-only running subtask must keep owner's hasActiveLeadTurn=false",
+  );
+
+  // Queue a followup targeting the busy peer, then prioritize it
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "切到新排查点",
+    assigneeAgentId: peer.id,
+    deliveryMode: "queue",
+  });
+  const peerQueuedFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(peerQueuedFollowup);
+  assert.equal(peerQueuedFollowup.status, "queued");
+  assert.equal(peerQueuedFollowup.assigneeAgentId, peer.id);
+
+  engine.handle("matter_prioritize_followup", { taskId: peerQueuedFollowup.id });
+  await waitUntil(() => {
+    const f = store.backgroundDetail(peerQueuedFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(peerRelay.wokenTaskId)?.status, "stopped");
+});
+
 test("AgentEngine persists Codex MCP elicitation always-grants across channels, cascades parallel pending approvals, and supports revoke", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
@@ -2614,4 +2870,599 @@ rl.on("line", (line) => {
   const completed5 = events5.find((e) => e.type === "completed");
   assert.ok(completed5);
   assert.equal(completed5.finalText, "Antigravity CLI 已完成执行。");
+});
+
+test("denial-as-tool-answer: authentic Keyline MCP bypasses outer ACP/Claude hard-reject, and ACP transparently hands back >2 distinct denials, parallel orphans, batches, and pre-tool narration", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-denial-answer-");
+  trackChildProcesses(t, dir, onCleanup);
+  const mockAcp = join(dir, "mock-acp-denial-answer.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+let scenario = "";
+let sessCounter = 0;
+let step = 0;
+const receivedFeedbacks = [];
+const permissionOutcomes = {};
+let batchPending = 0;
+let promptCount = 0;
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    sessCounter += 1;
+    promptCount = 0;
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-ans-" + sessCounter } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    promptCount += 1;
+    const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    if (text.includes("[Keyline 工具执行反馈]")) {
+      receivedFeedbacks.push(text);
+      if (scenario === "three_distinct_denials") {
+        step += 1;
+        if (step === 1) {
+          send({
+            jsonrpc: "2.0", id: "perm-3-2", method: "session/request_permission",
+            params: {
+              toolCall: { toolCallId: "tc-3-2", title: "git push origin main", kind: "execute", rawInput: { command: "git push origin main" } },
+              options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+            },
+          });
+          return;
+        }
+        if (step === 2) {
+          send({
+            jsonrpc: "2.0", id: "perm-3-3", method: "session/request_permission",
+            params: {
+              toolCall: { toolCallId: "tc-3-3", title: "deploy-prod --all", kind: "execute", rawInput: { command: "deploy-prod --all" } },
+              options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+            },
+          });
+          return;
+        }
+      }
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "ADAPTED:" + JSON.stringify({ scenario, feedbacks: receivedFeedbacks }) },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    receivedFeedbacks.length = 0;
+    step = 0;
+
+    if (text.includes("SCENARIO_KEYLINE_MCP_PASSTHROUGH")) {
+      scenario = "keyline_mcp_passthrough";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-screenshot", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH")) {
+      scenario = "keyline_mcp_ro_passthrough";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-ro", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-ro-1",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "async_command_start",
+              Arguments: { command: "git status" },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_SPOOFED_MCP_STILL_REJECTED")) {
+      scenario = "spoofed_mcp";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-spoof", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-spoof-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "foreign",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_THREE_DISTINCT_DENIALS")) {
+      scenario = "three_distinct_denials";
+      send({
+        jsonrpc: "2.0", id: "perm-3-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-3-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_PARALLEL_ORPHAN_OPEN_TOOL")) {
+      scenario = "parallel_orphan";
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-parallel-cd", kind: "execute", title: "cd /tmp && ls" } },
+      });
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-parallel-rej", kind: "execute", title: "opscli purge-cache" } },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-parallel-rej", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-parallel-rej", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_BATCH_TWO_DENIALS")) {
+      scenario = "batch_two_denials";
+      batchPending = 2;
+      send({
+        jsonrpc: "2.0", id: "perm-batch-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-batch-1", title: "opscli flush-a", kind: "execute", rawInput: { command: "opscli flush-a" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-batch-2", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-batch-2", title: "opscli flush-b", kind: "execute", rawInput: { command: "opscli flush-b" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_PRE_TOOL_TEXT_WITHOUT_TOOL_CALL")) {
+      scenario = "pre_tool_text_only";
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，我现在就执行清理部署。" } } },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-pretext-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-pretext-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_CONFLICTING_SERVER_ALIAS_REJECTED")) {
+      scenario = "conflicting_server_alias";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-conflict", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-conflict-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              server: "foreign",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_GEMINI_META_TITLE_MISMATCH_REJECTED")) {
+      scenario = "gemini_meta_title_mismatch";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-meta-mismatch", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-meta-mismatch-1",
+            title: "mcp__keyline__memory_search",
+            kind: "other",
+            _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: "async_command_start" } } },
+            rawInput: {},
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_GEMINI_META_ENVELOPE_MISMATCH_REJECTED")) {
+      scenario = "gemini_meta_envelope_mismatch";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-env-mismatch", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-env-mismatch-1",
+            title: "Query",
+            kind: "other",
+            _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: "memory_search" } } },
+            rawInput: { server: "keyline", tool: "async_command_start" },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_REJECT_THEN_SIBLING_APPROVE")) {
+      scenario = "reject_then_sibling_approve";
+      batchPending = 2;
+      send({
+        jsonrpc: "2.0", id: "perm-mix-rej", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-mix-rej", title: "opscli flush-prod", kind: "execute", rawInput: { command: "opscli flush-prod" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-mix-ok", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-mix-ok", title: "opscli status", kind: "execute", rawInput: { command: "opscli status" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_NO_ENDPOINT_SCREENSHOT_REASON")) {
+      scenario = "no_endpoint_screenshot";
+      send({
+        jsonrpc: "2.0", id: "perm-noep-shot", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-noep-shot",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    }
+  } else if (msg.id && promptId !== null) {
+    permissionOutcomes[msg.id] = msg.result?.outcome;
+    if ((msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro") && msg.result?.outcome?.optionId === "allow_1") {
+      const screenshot = msg.id === "perm-mcp-screenshot";
+      const response = await fetch(process.env.KEYLINE_MCP_URL, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + process.env.KEYLINE_MCP_TOKEN, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: screenshot ? {
+            name: "keyline_toolset_read",
+            arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+          } : { name: "async_command_start", arguments: { command: "git status" } },
+        }),
+      });
+      const { result, error } = await response.json();
+      const toolAnswer = result?.isError && JSON.parse(result.content[0].text);
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn", text: JSON.stringify({
+        promptCount, code: toolAnswer?.code, reply: toolAnswer?.error, rpcError: error?.message,
+      }) } });
+    } else if (msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro" || msg.id === "perm-mcp-spoof" || msg.id === "perm-mcp-conflict" || msg.id === "perm-mcp-meta-mismatch" || msg.id === "perm-mcp-env-mismatch") {
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "OUTCOME:" + JSON.stringify(msg.result?.outcome) },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    } else if (msg.id === "perm-batch-1" || msg.id === "perm-batch-2" || msg.id === "perm-mix-rej" || msg.id === "perm-mix-ok") {
+      batchPending -= 1;
+      if (batchPending === 0) {
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+      }
+    } else {
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+    }
+  }
+});
+`, { mode: 0o755 });
+
+  const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
+  const adapter = new AcpLocalAdapter();
+  onCleanup(() => adapter.dispose());
+
+  const fakeMcpEndpoint = {
+    url: "http://127.0.0.1:49999/mcp",
+    token: "fake-token-0123456789abcdef0123456789abcdef",
+    stdioBridgeCommand: process.execPath,
+    stdioBridgeArgs: [],
+  };
+  const makeReq = (runId, prompt, extra = {}) => ({
+    runId,
+    channelId: "ch-denial-ans",
+    provider: {
+      id: "rt:mock-acp-ans",
+      name: "Antigravity CLI",
+      kind: "acp_local",
+      preset: "agy",
+      command: process.execPath,
+      config: { args: [mockAcp] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    agent: {
+      id: "agent:acp-ans",
+      slug: "acp-ans",
+      name: "幕僚长",
+      runtimeProviderId: "rt:mock-acp-ans",
+      executionSafetyMode: "auto_approve",
+    },
+    executionSafetyMode: "auto_approve",
+    prompt,
+    systemContext: "",
+    attachments: [],
+    cwd: dir,
+    taskDir: dir,
+    timeoutMs: 15_000,
+    signal: new AbortController().signal,
+    ...extra,
+  });
+
+  const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+  const { ControlledBrowserManager } = await import("./browser/browser-manager.ts");
+  const store = new AgentStore(dir);
+  const bridge = new LocalMcpBridge(store, { browser: new ControlledBrowserManager({}) });
+  onCleanup(() => store.close());
+  onCleanup(() => bridge.close());
+  const hostAgent = store.workspace.listAgents()[0];
+  for (const { scenario, executionSafetyMode, expectedReason } of [
+    { scenario: "SCENARIO_KEYLINE_MCP_PASSTHROUGH", executionSafetyMode: "auto_approve", expectedReason: /keyline_toolset_exec/ },
+    { scenario: "SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH", executionSafetyMode: "readonly", expectedReason: /无权|只读/ },
+  ]) {
+    const mcpEndpoint = await bridge.issueToken({
+      channelId: "ch-denial-ans", runId: scenario, taskDir: dir, cwd: dir, role: "worker",
+      agent: hostAgent, agentId: hostAgent.id, executionSafetyMode, hotContext: { browser: true },
+    });
+    const events = [];
+    await adapter.run(makeReq(scenario, scenario, { mcpEndpoint, executionSafetyMode }), ev => events.push(ev));
+    const final = JSON.parse(events.find(e => e.type === "completed")?.finalText ?? "{}");
+    assert.equal(final.promptCount, 1, "MCP tool feedback must reach the same ACP prompt");
+    assert.equal(final.rpcError, undefined);
+    assert.equal(final.code, "policy_denied");
+    assert.match(final.reply, expectedReason);
+  }
+
+  // 1c. Spoofed ServerName:"foreign" and conflicting `{ ServerName:"keyline", server:"foreign" }`
+  //     must NEVER bypass outer rejection even when mcpEndpoint is set.
+  const ev1c = [];
+  await adapter.run(makeReq("ans-1c", "SCENARIO_SPOOFED_MCP_STILL_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1c.push(ev));
+  assert.equal(ev1c.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1d = [];
+  await adapter.run(makeReq("ans-1d", "SCENARIO_CONFLICTING_SERVER_ALIAS_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1d.push(ev));
+  assert.equal(ev1d.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1m = [];
+  await adapter.run(makeReq("ans-1m", "SCENARIO_GEMINI_META_TITLE_MISMATCH_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1m.push(ev));
+  assert.equal(ev1m.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1e2 = [];
+  await adapter.run(makeReq("ans-1e2", "SCENARIO_GEMINI_META_ENVELOPE_MISMATCH_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1e2.push(ev));
+  assert.equal(ev1e2.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+
+  // 1e. Parallel reject A followed by sibling approve B must preserve A's rejection feedback & user note.
+  const ev1e = [];
+  await adapter.run(
+    makeReq("ans-1e", "SCENARIO_REJECT_THEN_SIBLING_APPROVE", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async (req) => {
+        if (String(req.detail?.command ?? "").includes("flush-prod")) {
+          return { status: "rejected", chosenOptionId: "decline", note: "生产环境禁清缓存" };
+        }
+        return { status: "approved", chosenOptionId: "accept" };
+      },
+    }),
+    (ev) => ev1e.push(ev),
+  );
+  const comp1e = ev1e.find((e) => e.type === "completed");
+  assert.ok(comp1e?.finalText?.startsWith("ADAPTED:"), comp1e?.finalText);
+  assert.match(comp1e.finalText, /生产环境禁清缓存/);
+
+  // 2. Three distinct user rejections in one turn must ALL be handed back (no artificial 2-rejection cap).
+  const notes = ["先别清缓存", "先别推送", "不用部署，直接汇总"];
+  let noteIdx = 0;
+  const ev2 = [];
+  await adapter.run(
+    makeReq("ans-2", "SCENARIO_THREE_DISTINCT_DENIALS", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: notes[noteIdx++] }),
+    }),
+    (ev) => ev2.push(ev),
+  );
+  const comp2 = ev2.find((e) => e.type === "completed");
+  assert.ok(comp2?.finalText?.startsWith("ADAPTED:"), comp2?.finalText);
+  const p2 = JSON.parse(comp2.finalText.slice("ADAPTED:".length));
+  assert.equal(p2.feedbacks.length, 3, "all 3 distinct denials must be transparently delivered as answers");
+  assert.match(p2.feedbacks[0], /先别清缓存/);
+  assert.match(p2.feedbacks[1], /先别推送/);
+  assert.match(p2.feedbacks[2], /不用部署，直接汇总/);
+
+  // 3. Orphaned non-rejected parallel tool call in openToolCallIds must NOT block denial handback.
+  const ev3 = [];
+  await adapter.run(
+    makeReq("ans-3", "SCENARIO_PARALLEL_ORPHAN_OPEN_TOOL", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: "只看状态别清缓存" }),
+    }),
+    (ev) => ev3.push(ev),
+  );
+  const comp3 = ev3.find((e) => e.type === "completed");
+  assert.ok(comp3?.finalText?.startsWith("ADAPTED:"), comp3?.finalText);
+  assert.match(comp3.finalText, /只看状态别清缓存/);
+  assert.equal(ev3.find((e) => e.type === "tool_end" && e.id === "tc-parallel-cd")?.status, "failed");
+  assert.equal(ev3.find((e) => e.type === "tool_end" && e.id === "tc-parallel-rej")?.status, "failed");
+
+  // 4. Two rejections in the same prompt batch must BOTH be delivered (never silently overwritten).
+  const batchNotes = ["附言甲", "附言乙"];
+  let batchNoteIdx = 0;
+  const ev4 = [];
+  await adapter.run(
+    makeReq("ans-4", "SCENARIO_BATCH_TWO_DENIALS", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: batchNotes[batchNoteIdx++] }),
+    }),
+    (ev) => ev4.push(ev),
+  );
+  const comp4 = ev4.find((e) => e.type === "completed");
+  assert.ok(comp4?.finalText?.startsWith("ADAPTED:"), comp4?.finalText);
+  const p4 = JSON.parse(comp4.finalText.slice("ADAPTED:".length));
+  assert.equal(p4.feedbacks.length, 1);
+  assert.match(p4.feedbacks[0], /opscli flush-a/);
+  assert.match(p4.feedbacks[0], /opscli flush-b/);
+  assert.match(p4.feedbacks[0], /附言甲/);
+  assert.match(p4.feedbacks[0], /附言乙/);
+
+  // 5. Pre-tool narration streamed WITHOUT tool_call before rejection must be promoted/cleared
+  //    so it never blocks denial handback or leaks as final answer.
+  const ev5 = [];
+  await adapter.run(
+    makeReq("ans-5", "SCENARIO_PRE_TOOL_TEXT_WITHOUT_TOOL_CALL", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: "改为只读检查" }),
+    }),
+    (ev) => ev5.push(ev),
+  );
+  const comp5 = ev5.find((e) => e.type === "completed");
+  assert.ok(comp5?.finalText?.startsWith("ADAPTED:"), comp5?.finalText);
+  assert.doesNotMatch(comp5.finalText, /我现在就执行清理部署/);
+  assert.match(comp5.finalText, /改为只读检查/);
+
+  // 6. Without mcpEndpoint, fallback policy rejection for keyline_toolset_read(browser_screenshot, saveAsArtifact:true)
+  //    gives an actionable keyline_toolset_exec reason instead of vague "当前安全策略不允许执行该操作。".
+  const ev6 = [];
+  await adapter.run(makeReq("ans-6", "SCENARIO_NO_ENDPOINT_SCREENSHOT_REASON"), (ev) => ev6.push(ev));
+  const comp6 = ev6.find((e) => e.type === "completed");
+  assert.ok(comp6?.finalText?.startsWith("ADAPTED:"), comp6?.finalText);
+  assert.match(comp6.finalText, /keyline_toolset_exec/);
+  assert.doesNotMatch(comp6.finalText, /当前安全策略不允许执行该操作。/);
+
+  // 7. Claude stream adapter also hands off authentic Keyline MCP calls with mcpEndpoint to LocalMcpBridge.
+  const mockClaude = writeMockRuntime(dir, "mock-claude-mcp", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const decisions = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-mcp-1", model: "claude-sonnet-4-6" });
+    send({
+      type: "control_request",
+      request_id: "ctl-mcp-shot",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "mcp__keyline__keyline_toolset_read",
+        input: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+      },
+    });
+  } else if (msg.type === "control_response") {
+    const rid = msg.response?.request_id;
+    const resp = msg.response?.response;
+    decisions.push({ rid, behavior: resp?.behavior, message: resp?.message });
+    if (rid === "ctl-mcp-shot") {
+      send({
+        type: "control_request",
+        request_id: "ctl-mcp-spoof",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "mcp__keyline__keyline_toolset_read",
+          input: { ServerName: "keyline", server: "foreign", tool: "browser_snapshot" },
+        },
+      });
+    } else if (rid === "ctl-mcp-spoof") {
+      send({
+        type: "control_request",
+        request_id: "ctl-bash-ro",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "rm -rf /tmp/foo" },
+        },
+      });
+    } else if (rid === "ctl-bash-ro") {
+      send({ type: "result", subtype: "success", session_id: "claude-mcp-1", result: JSON.stringify(decisions) });
+    }
+  }
+});
+`);
+  const { runClaudeStreamControl } = await import("./claude-stream-adapter.ts");
+  const claudeEvents = [];
+  await runClaudeStreamControl(
+    {
+      executable: mockClaude,
+      baseArgs: [],
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      request: {
+        runId: "claude-ans-1",
+        channelId: "ch-denial-ans",
+        provider: {
+          id: "rt:claude",
+          name: "Claude Code",
+          kind: "cli_process",
+          preset: "claude",
+          command: mockClaude,
+          config: BUILTIN_CLI_PRESETS.claude.config,
+          available: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        agent: {
+          id: "agent:claude-ans",
+          slug: "claude-ans",
+          name: "幕僚长",
+          runtimeProviderId: "rt:claude",
+          executionSafetyMode: "readonly",
+        },
+        executionSafetyMode: "readonly",
+        mcpEndpoint: fakeMcpEndpoint,
+        prompt: "截图并检查",
+        systemContext: "",
+        attachments: [],
+        cwd: dir,
+        taskDir: dir,
+        timeoutMs: 15_000,
+        signal: new AbortController().signal,
+      },
+      fullPrompt: "截图并检查",
+      env: process.env,
+      safetyMode: "readonly",
+      engineLabel: "Claude Code",
+      killGracefully: (child) => { try { child.kill(); } catch { /* ignore */ } },
+      formatCliFailureMessage: (_provider, message) => message,
+    },
+    (ev) => claudeEvents.push(ev),
+  );
+  const claudeComp = claudeEvents.find((e) => e.type === "completed");
+  assert.ok(claudeComp, "Claude run should complete");
+  const claudeDecisions = JSON.parse(claudeComp.finalText);
+  assert.equal(claudeDecisions[0].rid, "ctl-mcp-shot");
+  assert.equal(claudeDecisions[0].behavior, "allow", "authentic Keyline MCP tool passes to LocalMcpBridge even in readonly");
+  assert.equal(claudeDecisions[1].rid, "ctl-mcp-spoof");
+  assert.equal(claudeDecisions[1].behavior, "deny", "conflicting foreign server alias on Claude MCP call must be denied");
+  assert.equal(claudeDecisions[2].rid, "ctl-bash-ro");
+  assert.equal(claudeDecisions[2].behavior, "deny", "non-Keyline shell tool in readonly still returns a clear denial answer");
+  assert.match(claudeDecisions[2].message, /只读安全模式（readonly）/);
 });

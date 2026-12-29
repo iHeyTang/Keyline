@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -317,4 +317,154 @@ test("handoff leaves the task unchanged if validation or dispatch fails", async 
     assert.equal(store.listSubtasksForMatter(task.id, false).length, 0);
     assert.equal(store.workspace.listMail({ rootTaskId: task.id }).some(mail => mail.kind === "handoff"), false);
   }
+});
+
+test("WP1 spaceKey stability, skillIds persistence, and space_device_bindings bidirectional path projection", (t) => {
+  const { dir, store, org } = setupOrgAndAgents(t);
+  const cwd1 = join(dir, "repo-1");
+  const wiki1 = join(dir, "wiki-1");
+  const ref1 = join(dir, "ref-1");
+  const cwd2 = join(dir, "repo-2");
+  const wiki2 = join(dir, "wiki-2");
+  const ref2 = join(dir, "ref-2");
+
+  const created = store.workspace.upsertProject({
+    orgId: org.id,
+    name: "Keyline 本体",
+    slug: "keyline",
+    defaultCwd: cwd1,
+    wikiDir: wiki1,
+    referencePaths: [ref1],
+    skillIds: ["superun-development", "data-charts"],
+  });
+  assert.equal(created.spaceKey, "keyline");
+  assert.deepEqual(created.skillIds, ["superun-development", "data-charts"]);
+
+  // Renaming display name preserves spaceKey
+  const renamed = store.workspace.upsertProject({
+    id: created.id,
+    name: "Keyline 桌面工作台",
+  });
+  assert.equal(renamed.spaceKey, "keyline");
+  assert.deepEqual(renamed.skillIds, ["superun-development", "data-charts"]);
+  assert.equal(store.workspace.findProjectBySpaceKey("keyline", org.id)?.id, created.id);
+
+  // Bidirectional projection: project -> local space_device_bindings
+  const localDeviceId = store.workspace.getOrCreateLocalDeviceId();
+  const initialBinding = store.workspace.getSpaceDeviceBinding("keyline", localDeviceId);
+  assert.ok(initialBinding);
+  assert.equal(initialBinding.localCwd, cwd1);
+  assert.equal(initialBinding.localWikiDir, wiki1);
+  assert.deepEqual(initialBinding.localReferencePaths, [ref1]);
+  assert.equal(initialBinding.allowRemoteExec, false);
+
+  // Bidirectional projection: local space_device_bindings -> task_projects
+  const updatedBinding = store.workspace.upsertSpaceDeviceBinding({
+    spaceKey: "keyline",
+    deviceId: localDeviceId,
+    localCwd: cwd2,
+    localWikiDir: wiki2,
+    localReferencePaths: [ref1, ref2],
+    allowRemoteExec: true,
+  });
+  assert.equal(updatedBinding.localCwd, cwd2);
+  assert.equal(updatedBinding.localWikiDir, wiki2);
+  assert.deepEqual(updatedBinding.localReferencePaths, [ref1, ref2]);
+  assert.equal(updatedBinding.allowRemoteExec, true);
+
+  const projected = store.workspace.getProject(created.id);
+  assert.equal(projected.defaultCwd, cwd2);
+  assert.equal(projected.wikiDir, wiki2);
+  assert.deepEqual(projected.referencePaths, [ref1, ref2]);
+
+  // Updating project via upsertProject preserves allowRemoteExec on local binding
+  const afterProjectEdit = store.workspace.upsertProject({
+    id: created.id,
+    name: "Keyline 桌面工作台 v2",
+    defaultCwd: cwd1,
+  });
+  assert.equal(afterProjectEdit.defaultCwd, cwd1);
+  const bindingAfterEdit = store.workspace.getSpaceDeviceBinding("keyline", localDeviceId);
+  assert.equal(bindingAfterEdit?.localCwd, cwd1);
+  assert.equal(bindingAfterEdit?.allowRemoteExec, true);
+
+  // Storing a peer device binding does NOT overwrite local task_projects paths
+  store.workspace.upsertSpaceDeviceBinding({
+    spaceKey: "keyline",
+    deviceId: "dev-winbox000001",
+    localCwd: "D:\\CodeRepo\\Keyline",
+    localWikiDir: "D:\\Docs\\KeylineWiki",
+    localReferencePaths: ["D:\\Refs"],
+    allowRemoteExec: false,
+  });
+  assert.equal(store.workspace.listSpaceDeviceBindings("keyline").length, 2);
+  assert.equal(store.workspace.getProject(created.id).defaultCwd, cwd1);
+  assert.equal(store.workspace.getProject(created.id).wikiDir, wiki2);
+
+  // Second project with colliding name gets unique deterministic spaceKey
+  const otherOrg = store.workspace.upsertOrganization({ name: "另一个组织" });
+  const duplicateName = store.workspace.upsertProject({
+    orgId: otherOrg.id,
+    name: "Keyline",
+    slug: "keyline",
+  });
+  assert.ok(duplicateName.spaceKey && duplicateName.spaceKey !== "keyline");
+
+  // Delete peer binding and then project cleans up bindings
+  assert.equal(store.workspace.deleteSpaceDeviceBinding("keyline", "dev-winbox000001"), true);
+  assert.equal(store.workspace.listSpaceDeviceBindings("keyline").length, 1);
+  store.workspace.deleteProject(created.id);
+  assert.equal(store.workspace.listSpaceDeviceBindings("keyline").length, 0);
+});
+
+test("WP5 + Phase 2 space_device_bindings_get and space_device_binding_update RPCs enforce local allowRemoteExec gates and discover space-local skills", (t) => {
+  const { dir, engine, org } = setupOrgAndAgents(t);
+  const repoDir = join(dir, "keyline-space-rpc");
+  const wikiDir = join(dir, "keyline-custom-wiki");
+  const refDir = join(dir, "keyline-ref");
+  mkdirSync(join(repoDir, ".agents", "skills", "repo-lint"), { recursive: true });
+  mkdirSync(wikiDir, { recursive: true });
+  mkdirSync(refDir, { recursive: true });
+  writeFileSync(
+    join(repoDir, ".agents", "skills", "repo-lint", "SKILL.md"),
+    "---\nname: repo-lint\ndescription: Repo local lint\n---\nRun lint.\n",
+  );
+
+  const proj = engine.handle("project_upsert", {
+    orgId: org.id,
+    name: "Keyline RPC",
+    slug: "keyline-rpc",
+    skillIds: ["data-charts"],
+  });
+  assert.deepEqual(proj.skillIds, ["data-charts"]);
+
+  // Phase 2: enabling allowRemoteExec without localCwd must be rejected
+  assert.throws(
+    () => engine.handle("space_device_binding_update", { projectId: proj.id, allowRemoteExec: true }),
+    /绑定该空间的工作目录/,
+  );
+
+  // Local binding update with localCwd allows enabling allowRemoteExec explicitly
+  const updated = engine.handle("space_device_binding_update", {
+    projectId: proj.id,
+    localCwd: repoDir,
+    localWikiDir: wikiDir,
+    localReferencePaths: [refDir],
+    allowRemoteExec: true,
+  });
+  assert.equal(updated.localBinding.localCwd, repoDir);
+  assert.equal(updated.localBinding.localWikiDir, wikiDir);
+  assert.deepEqual(updated.localBinding.localReferencePaths, [refDir]);
+  assert.equal(updated.localBinding.allowRemoteExec, true);
+  assert.equal(updated.project.defaultCwd, repoDir);
+  assert.equal(updated.project.wikiDir, wikiDir);
+  assert.deepEqual(updated.project.referencePaths, [refDir]);
+
+  const info = engine.handle("space_device_bindings_get", { projectId: proj.id });
+  assert.equal(info.spaceKey, "keyline-rpc");
+  assert.equal(info.localBinding.localCwd, repoDir);
+  assert.deepEqual(info.spaceLocalSkills.map((s) => s.id), ["repo-lint"]);
+  assert.ok(Array.isArray(info.auditLogs));
+  assert.ok(Array.isArray(info.queuedJobs));
+  assert.ok(Array.isArray(info.activePeerCalls));
 });

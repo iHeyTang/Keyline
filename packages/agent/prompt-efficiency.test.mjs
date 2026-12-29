@@ -65,7 +65,7 @@ test("compact instructions retain approval, independent verification and audienc
   const owner = protocol("matter_owner");
   assert.ok(Buffer.byteLength(owner) < 6000);
   for (const marker of ["boss_ask_decision", "boss_request_secret", "ephemeral_secret", "boss_request_capability",
-    "independent_verify", "wakeup_watch_create", "memory_write", "splitMatter", "closeMatter", "waitMatter",
+    "run_engine_subagent", "wakeup_watch_create", "memory_write", "splitMatter", "closeMatter", "waitMatter",
     "Markdown 表格", "Table", "vega-lite", "mermaid", "Timeline", "Callout", "DiffView", "triage",
     "KeyValue 仅用于少量状态", "仅折叠次要明细", "Collapsible", "prefill", "不发推进卡"]) assert.ok(owner.includes(marker), marker);
   assert.doesNotMatch(owner, /\{"type":"KeyValue"|超过 4 行的细节用 Collapsible/);

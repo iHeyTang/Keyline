@@ -231,9 +231,9 @@
 .kl-sc-icon[data-tone="plan"] {
   background: color-mix(in srgb, var(--keyline-accent, #007aff) 13%, transparent);
   color: var(--keyline-accent, #007aff);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 /* Unified compact status/category pill */

@@ -409,6 +409,10 @@ export async function invoke<T = unknown>(
     return (await pickBrowserFiles(limit)) as T;
   }
 
+  if (cmd === "agent_file_list_open_apps") {
+    return { apps: [], fileManagerIcon: null } as T;
+  }
+
   if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
     const id = typeof payload.id === "string" ? payload.id : "";
     if (!id) throw new Error(tr("产物标识无效。", "Invalid artifact ID."));
@@ -448,6 +452,7 @@ export async function invoke<T = unknown>(
     cmd === "agent_open_terminal_dir"
     || cmd === "agent_open_org_dir"
     || cmd === "agent_workspace_reveal"
+    || cmd === "agent_artifact_reveal"
     || cmd === "agent_workspace_trash"
     || cmd === "agent_workspace_open_file"
     || cmd === "agent_pick_directory"

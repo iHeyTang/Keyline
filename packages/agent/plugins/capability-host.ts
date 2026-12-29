@@ -674,10 +674,11 @@ export class CapabilityHost {
     return this.runtime.tools(s,draftProjectId).filter(t=> this.remote.available(t.target.endpointId,s));
   }
 
-  // Allow enough time for the server to finish and the local bridge to return its response.
+  // Allow enough time for long-running local tools (e.g. run_engine_subagent up to 900s)
+  // and plugin MCP calls to finish and return cleanly through the local bridge.
   toolTimeoutSeconds(s: CapabilityScope) {
     const endpoints = new Set(this.listTools(s).map(t=>t.target.endpointId));
-    let limit = 600;
+    let limit = 900;
     for (const {plugin} of this.bindings()) {
       for (const identity of plugin.identities) {
         if (!endpoints.has(identity.endpointId)) continue;

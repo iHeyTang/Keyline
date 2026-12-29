@@ -209,7 +209,13 @@ export function isAdvancedSettingsPage(page: SettingsPageId): boolean {
 
 export type GeneralSubTabId = "general" | "appearance";
 export function resolveGeneralTab(target?: string): GeneralSubTabId {
-  if (target === "appearance" || target === "appearance-mode" || target === "themes" || target === "custom-theme") {
+  if (
+    target === "appearance"
+    || target === "appearance-mode"
+    || target === "sidebar-layout"
+    || target === "themes"
+    || target === "custom-theme"
+  ) {
     return "appearance";
   }
   return "general";
@@ -275,7 +281,7 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
   runtimes: [
     ["primary-brain", "全局主力大脑", "Global Primary Brain", "默认模型 默认引擎 default model"],
     ["engines", "已接入引擎", "Connected Runtimes", "模型 备用 切换 阈值 登录 cli acp codex claude fallback model"],
-    ["assistant-model", "系统辅助模型", "System Assistant Model", "自动标题 辅助模型 概览 资料库"],
+    ["assistant-model", "后台辅助与自动维护", "Background Assistant & Automation", "后台辅助与自动维护（高级） Background Assistant & Automation (Advanced) 系统辅助模型 System Assistant Model 自动标题 辅助模型 概览 资料库"],
   ],
   general: [
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
@@ -288,6 +294,7 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["advanced", "开发者与高级选项", "Developer & Advanced Options", "自定义更新源 快捷指令 唤起链接 keyline:// deep links"],
     ["appearance", "外观与主题", "Appearance & Themes", "外观 主题 皮肤 theme"],
     ["appearance-mode", "外观模式", "Appearance Mode", "亮色 暗色 深色 浅色 跟随系统 dark light"],
+    ["sidebar-layout", "任务侧边栏布局", "Task Sidebar Layout", "单侧栏 双侧栏 侧边栏布局 小屏 合并空间 sidebar layout single dual"],
     ["themes", "内置配色主题", "Built-in Themes", "颜色 配色 colors"],
     ["custom-theme", "自定义主题", "Custom Themes", "导入主题 导出主题"],
   ],

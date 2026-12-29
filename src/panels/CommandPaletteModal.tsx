@@ -25,6 +25,7 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
+import type { SidebarLayoutMode } from "./sidebar-layout-mode";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
 
@@ -117,8 +118,13 @@ export function CommandPaletteModal({
   onNewMicroTool,
   onNavigate,
   onTogglePet,
+  sidebarLayoutMode,
+  onToggleSidebarLayoutMode,
   onOpenCheatsheet,
   onOpenQuickStart,
+  cloudSignedIn,
+  cloudSessionExpired,
+  onOpenCloudSignIn,
 }: {
   open: boolean;
   onClose: () => void;
@@ -152,8 +158,13 @@ export function CommandPaletteModal({
   onNewMicroTool?: () => void;
   onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
+  sidebarLayoutMode?: SidebarLayoutMode;
+  onToggleSidebarLayoutMode?: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
+  cloudSignedIn?: boolean;
+  cloudSessionExpired?: boolean;
+  onOpenCloudSignIn?: () => void;
 }) {
   const { tr, locale } = useI18n();
   const [query, setQuery] = useState("");
@@ -289,6 +300,20 @@ export function CommandPaletteModal({
         keywords: ["tasks", "matters", "renwu", "workspace", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
+      ...(onToggleSidebarLayoutMode
+        ? [{
+            id: "cmd:toggle-sidebar-layout",
+            group: quickCommandsGroup,
+            title: sidebarLayoutMode === "single"
+              ? tr("切换侧边栏模式：双侧栏", "Switch Sidebar Layout: Dual Sidebars")
+              : tr("切换侧边栏模式：单侧栏", "Switch Sidebar Layout: Single Sidebar"),
+            subtitle: sidebarLayoutMode === "single"
+              ? tr("将导航与任务列表拆分为经典双侧栏", "Split navigation and task list into classic dual sidebars")
+              : tr("将空间与任务树合并为单侧栏，为小屏释放更多空间", "Unify Spaces and Tasks into one sidebar for wider content area"),
+            keywords: ["sidebar", "layout", "single", "dual", "侧边栏", "单侧栏", "双侧栏", "布局", "小屏", "模式"],
+            onSelect: onToggleSidebarLayoutMode,
+          }]
+        : []),
       {
         id: "cmd:my-partner",
         group: quickCommandsGroup,
@@ -389,12 +414,26 @@ export function CommandPaletteModal({
         keywords: ["general", "language", "locale", "i18n", "english", "chinese", "yuyan", "tongyong", "语言", "中英文", "通用", "英文", "中文"],
         onSelect: () => onNavigate("settings", "general"),
       },
+      ...(!cloudSignedIn && onOpenCloudSignIn
+        ? [{
+            id: "cmd:cloud-sign-in",
+            group: quickCommandsGroup,
+            title: cloudSessionExpired
+              ? tr("重新登录 Keyline 账号", "Sign In Again to Keyline")
+              : tr("登录 Keyline 账号", "Sign In to Keyline"),
+            subtitle: cloudSessionExpired
+              ? tr("上次登录已失效，重新验证以恢复远程访问与异机审批", "Previous sign-in ended — sign in again to restore remote access and approvals")
+              : tr("直接打开登录窗口，开启手机/异机远程访问、异机审批与内置 AI", "Open sign-in directly for remote computer access, cross-device approvals, and built-in AI"),
+            keywords: ["login", "signin", "sign in", "account", "cloud", "remote", "denglu", "zhanghao", "登录", "重新登录", "账号", "远程", "远程访问", "异机"],
+            onSelect: onOpenCloudSignIn,
+          }]
+        : []),
       {
         id: "cmd:account",
         group: quickCommandsGroup,
         title: tr("Keyline 账号与我的设备", "Keyline Account & My Devices"),
         subtitle: tr("登录或管理统一的 Keyline 云账号、我的设备与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
-        keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "我的设备"],
+        keywords: ["account", "cloud", "login", "device", "remote", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "我的设备", "远程", "远程访问"],
         onSelect: () => onNavigate("settings", "account"),
       },
       {
@@ -598,10 +637,10 @@ export function CommandPaletteModal({
     for (const { doc } of matchedDocs) {
       out.push({
         id: `doc:${doc.id}`,
-        group: tr("文档与计划", "Docs & Plans"),
+        group: tr("方案与文档", "Proposals & Docs"),
         title: doc.title,
-        subtitle: doc.kind === "plan" ? tr("实施计划", "Implementation Plan") : tr("交付文档", "Deliverable"),
-        badge: doc.kind === "plan" ? tr("计划", "Plan") : tr("文档", "Doc"),
+        subtitle: doc.kind === "plan" ? tr("方案文档", "Proposal Document") : tr("交付文档", "Deliverable"),
+        badge: doc.kind === "plan" ? tr("方案", "Proposal") : tr("文档", "Doc"),
         onSelect: () => onSelectDocument(doc),
       });
     }
@@ -820,6 +859,9 @@ export function CommandPaletteModal({
     onNewMicroTool,
     onNavigate,
     onTogglePet,
+    cloudSignedIn,
+    cloudSessionExpired,
+    onOpenCloudSignIn,
     themeState,
   ]);
 

@@ -1,10 +1,11 @@
 import { PROACTIVE_GUIDANCE, type AutonomyPromptMode } from "./autonomy-protocol.ts";
-import { boundText, type ConnectorTrustScope } from "./protocol.ts";
+import { formatReferenceOnlySkillAnnotation } from "./device-capabilities.ts";
+import { boundText, type ConnectorTrustScope, type SkillAvailabilityResult } from "./protocol.ts";
 
 /** Pi can only see host-granted tools. Keep paths, examples and
  * full skill bodies out of the stable prefix. Named skills are loaded separately. */
 export function piCapabilities(
-  skills: readonly { id: string; description: string }[],
+  skills: readonly { id: string; description: string; availability?: SkillAvailabilityResult }[],
   trust: ConnectorTrustScope,
 ): string[] {
   const lines = [
@@ -13,9 +14,16 @@ export function piCapabilities(
   ];
   if (trust !== "owner") lines.push("当前是外部会话。禁止访问或披露主人的私有资料、申请扩权或写入长期记忆。");
   else lines.push("小工具、伙伴装配、渠道、浏览器或交互卡片操作前先通过 skill_read 查阅对应技能。需要共同查看的网页用内置浏览器展示结果页。");
-  if (skills.length) {
-    const index = [...skills].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 24)
-      .map(s => `${s.id} ${boundText(s.description.trim().replace(/\s+/g, " "), 54)}`);
+  const visible = skills.filter((s) => s.availability?.status !== "hidden");
+  if (visible.length) {
+    const index = [...visible].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 24)
+      .map((s) => {
+        const base = boundText(s.description.trim().replace(/\s+/g, " "), 54);
+        const note = s.availability?.status === "reference_only"
+          ? ` ${formatReferenceOnlySkillAnnotation(s.availability)}`
+          : "";
+        return `${s.id} ${base}${note}`;
+      });
     lines.push("按需用 skill_read(id) 读取，省略 id 可列出更多技能。", ...index);
   }
   return lines;

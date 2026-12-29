@@ -42,12 +42,28 @@ function verifiedArtifact(run, api) {
   const path = `runs/${run.id}`;
   const smokeName = "Install, launch the Windows desktop, verify Agent sign-in and uninstall";
   const uploadName = "Upload the verified installer as a workflow artifact";
-  const { jobs } = api(`${path}/attempts/${run.run_attempt}/jobs?per_page=100`);
-  const verified = jobs.filter(job => passed(job) && job.run_id === run.id
-    && job.run_attempt === run.run_attempt && job.head_sha === run.head_sha
-    && job.steps.some(step => step.name === uploadName && passed(step)));
-  assert(verified.length === 1, "Expected one successful installer upload job in this attempt");
-  const { steps } = verified[0];
+  const recovery = run.path === ".github/workflows/release.yml";
+  const isProducer = job => recovery
+    ? job.name === "Verify Windows x64 installer"
+    : (job.name === "windows (release)"
+      || (job.name === "Verify (windows-latest)"
+        && job.steps?.some(step => step.name === uploadName && step.conclusion !== "skipped")));
+
+  let uploadJob = null;
+  for (let attempt = run.run_attempt; attempt >= 1; attempt -= 1) {
+    const { jobs, total_count } = api(`${path}/attempts/${attempt}/jobs?per_page=100`);
+    assert(total_count === jobs.length, "Expected complete workflow job list");
+    const producers = jobs.filter(isProducer);
+    if (producers.length === 0) continue;
+    const verified = producers.filter(job => passed(job) && job.run_id === run.id
+      && positiveId(job.run_attempt) && job.run_attempt <= attempt && job.head_sha === run.head_sha
+      && job.steps?.some(step => step.name === uploadName && passed(step)));
+    assert(verified.length === 1, "Expected one successful installer upload job in this attempt");
+    uploadJob = verified[0];
+    break;
+  }
+  assert(uploadJob, "Expected one successful installer upload job in this run");
+  const { steps } = uploadJob;
   const smoke = steps.find(step => step.name === smokeName);
   const upload = steps.find(step => step.name === uploadName);
   assert(passed(smoke) && passed(upload) && smoke.number < upload.number
@@ -55,20 +71,29 @@ function verifiedArtifact(run, api) {
 
   const { artifacts, total_count } = api(`${path}/artifacts?per_page=100`);
   const matches = artifacts.filter(item => item.name === `Keyline-${tag}-windows-x64`);
-  assert(total_count === artifacts.length && matches.length === 1, `Expected one Windows artifact for ${tag}`);
-  const [artifact] = matches;
-  const origin = artifact.workflow_run;
-  assert(origin.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha
-    && origin.repository_id === run.repository.id && origin.head_repository_id === run.repository.id,
-    "Artifact belongs to a different workflow run or repository");
-  // GitHub associates artifacts with a run, not a run attempt. Avoid stale artifacts on reruns.
-  assert(Date.parse(artifact.created_at) >= Date.parse(upload.started_at)
-    && Date.parse(artifact.created_at) < Date.parse(upload.completed_at) + 1000,
-    "Artifact was not created during the verified upload step");
+  assert(total_count === artifacts.length && matches.length >= 1, `Expected one Windows artifact for ${tag}`);
+  for (const item of matches) {
+    const origin = item.workflow_run;
+    assert(origin.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha
+      && origin.repository_id === run.repository.id && origin.head_repository_id === run.repository.id,
+      "Artifact belongs to a different workflow run or repository");
+  }
+  // GitHub associates artifacts with a run, not a run attempt. Match the artifact
+  // created during the verified upload step (which may come from an earlier attempt
+  // on the same commit when only macOS jobs were rerun).
+  const uploadStart = Date.parse(upload.started_at);
+  const uploadEnd = Date.parse(upload.completed_at) + 1000;
+  const windowMatches = matches.filter(item => {
+    const created = Date.parse(item.created_at);
+    return created >= uploadStart && created < uploadEnd;
+  });
+  assert(windowMatches.length !== 0, "Artifact was not created during the verified upload step");
+  assert(windowMatches.length === 1, `Expected one Windows artifact for ${tag}`);
+  const [artifact] = windowMatches;
   assert(positiveId(artifact.id) && artifact.expired === false && Date.parse(artifact.expires_at) > Date.now(),
     "Invalid or expired Windows artifact");
   assert(positiveId(artifact.size_in_bytes) && artifact.size_in_bytes <= archiveLimit, "Invalid archive size");
-  return artifact;
+  return { artifact, attempt: uploadJob.run_attempt };
 }
 
 function extract(archive, artifact) {
@@ -136,14 +161,14 @@ export function collectWindowsRelease({ run, commit, assets }, api = get) {
   const checkedMacs = verifyMacs(assets, commit);
   const initial = api(`runs/${run}`);
   checkRun(initial, id, commit);
-  const artifact = verifiedArtifact(initial, api);
+  const { artifact, attempt } = verifiedArtifact(initial, api);
   const bytes = extract(api(`artifacts/${artifact.id}/zip`, true), artifact);
   const current = api(`runs/${run}`);
   checkRun(current, id, commit);
   assert.equal(current.run_attempt, initial.run_attempt, "Workflow rerun during download");
   assert.deepEqual(verifyMacs(assets, commit), checkedMacs, "Mac packages changed during download");
   const receipt = {
-    tag, commit, run: id, attempt: initial.run_attempt, artifact: artifact.id, archive: artifact.digest,
+    tag, commit, run: id, attempt, artifact: artifact.id, archive: artifact.digest,
     files: { [exe]: sha(bytes) },
   };
   const sums = Object.entries({ ...checkedMacs, ...receipt.files }).map(([name, digest]) =>

@@ -106,6 +106,7 @@ import {
 } from "../workspace-isolation.ts";
 import {
   MAX_KTOOL_ARCHIVE_BYTES,
+  McpToolDenial,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
@@ -270,6 +271,7 @@ export async function handleTeamMcpTool(
 
           return {
             id: provider.id,
+            engineKey: runtimeEngineKey(provider),
             name: provider.name,
             ...(provider.preset ? { preset: provider.preset } : {}),
             kind: provider.kind,
@@ -292,6 +294,30 @@ export async function handleTeamMcpTool(
           availableCount: allProviders.filter((p) => p.available).length,
           usageHint: "Use provider.id as runtimeProviderId and models[].id as model in team_upsert_agent (pass model: '' to use the CLI default).",
         };
+      }
+
+      case "runtime_failover_get": {
+        if (!ctx.callbacks.getRuntimeFailover) return UNHANDLED_MCP_TOOL;
+        return ctx.callbacks.getRuntimeFailover(args);
+      }
+
+      case "runtime_failover_update": {
+        if (!ctx.callbacks.configureRuntimeFailover) return UNHANDLED_MCP_TOOL;
+        ctx.assertActiveGrant(grant);
+        return ctx.callbacks.configureRuntimeFailover(args, async ({ engineName, targets, reservePercent }) => {
+          const result = await ctx.callbacks.requestApproval({
+            channelId: grant.channelId,
+            taskId: grant.taskId,
+            runId: grant.runId,
+            agentId: grant.agentId,
+            actionKind: "budget_override",
+            title: "确认可能计费的备用模型",
+            summary: `「${engineName}」的备用规则包括 ${targets.join("、")}，接力执行可能从余额扣费或产生 API 费用。`,
+            detail: { engineName, targets, reservePercent, toolName: name },
+          });
+          if (result !== "approved") throw new McpToolDenial("user_denied", "用户未批准可能计费的备用模型，规则保持原值。");
+          ctx.assertActiveGrant(grant);
+        });
       }
 
       case "team_list_agents": {
@@ -535,6 +561,9 @@ export async function handleTeamMcpTool(
         const steps = Array.isArray(args.steps) ? args.steps as Record<string, unknown>[] : [];
         if (!steps.length) throw new Error("至少需要拆解 1 个子步骤。");
         const channel = ws.getChannel(grant.channelId);
+        const sourceTaskId = currentTask && (currentTask.rootTaskId ?? currentTask.id) === matter.id
+          ? currentTask.id
+          : undefined;
         const keyToTaskId = new Map<string, string>();
         const created: {
           key: string;
@@ -543,10 +572,11 @@ export async function handleTeamMcpTool(
           assigneeAgentId: string;
           runtimeProviderId?: string;
           runtimeModel?: string;
+          targetNode?: import("../protocol.ts").TaskTargetNodeSpec;
           dependsOn: string[];
         }[] = [];
 
-        for (const step of steps) {
+        const dispatchSteps = steps.map((step) => {
           const key = String(step.key ?? "").trim();
           const title = String(step.title ?? "").trim();
           const text = String(step.text ?? "").trim();
@@ -558,17 +588,35 @@ export async function handleTeamMcpTool(
           const rawReviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
             ? step.reviewerAgentId.trim() : undefined;
           const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
-          const rawStepProvider = typeof step.runtimeProviderId === "string" && step.runtimeProviderId.trim()
-            ? step.runtimeProviderId.trim()
-            : (typeof step.targetEngine === "string" && step.targetEngine.trim() ? step.targetEngine.trim() : undefined);
-          const resolvedStepProvider = rawStepProvider ? resolveTargetRuntimeProvider(ws, rawStepProvider) : undefined;
-          if (rawStepProvider && !resolvedStepProvider) {
-            throw new Error(`找不到步骤「${title}」指定的执行引擎「${rawStepProvider}」。`);
+          const rawTargetNode = step.targetNode && typeof step.targetNode === "object" && !Array.isArray(step.targetNode)
+            ? (step.targetNode as Record<string, unknown>)
+            : undefined;
+          const targetNode: import("../protocol.ts").TaskTargetNodeSpec | undefined = rawTargetNode
+            ? (() => {
+                const spec: import("../protocol.ts").TaskTargetNodeSpec = {};
+                if (typeof rawTargetNode.nodeId === "string" && rawTargetNode.nodeId.trim()) spec.nodeId = rawTargetNode.nodeId.trim();
+                if (rawTargetNode.os === "darwin" || rawTargetNode.os === "win32" || rawTargetNode.os === "linux") spec.os = rawTargetNode.os;
+                if (typeof rawTargetNode.arch === "string" && rawTargetNode.arch.trim()) spec.arch = rawTargetNode.arch.trim();
+                if (Array.isArray(rawTargetNode.toolchains)) {
+                  const tc = rawTargetNode.toolchains.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim());
+                  if (tc.length) spec.toolchains = tc;
+                }
+                if (typeof rawTargetNode.requireRemoteExec === "boolean") spec.requireRemoteExec = rawTargetNode.requireRemoteExec;
+                if (typeof rawTargetNode.queueIfOffline === "boolean") spec.queueIfOffline = rawTargetNode.queueIfOffline;
+                return Object.keys(spec).length > 0 ? spec : undefined;
+              })()
+            : undefined;
+          const targetsDevice = Boolean(targetNode?.nodeId || targetNode?.os || targetNode?.arch
+            || targetNode?.toolchains?.length || targetNode?.requireRemoteExec);
+          if (assigneeAgentId === grant.agentId && !targetsDevice && args.scheduleSelf !== true) {
+            throw new Error(`子步骤「${title}」将由当前伙伴在后台独立执行。确需排期请设置 scheduleSelf=true；本轮自行推进或记录进度请用 update_plan（若引擎提供）或直接执行。`);
           }
-          const stepModel = typeof step.runtimeModel === "string" && step.runtimeModel.trim()
-            ? step.runtimeModel.trim()
-            : (typeof step.model === "string" && step.model.trim() ? step.model.trim() : undefined);
-          const stepEffort = normalizeReasoningEffort(step.reasoningEffort);
+          return { key, title, text, assigneeAgentId, reviewerAgentId, targetNode, priority: step.priority };
+        });
+
+        for (const { key, title, text, assigneeAgentId, reviewerAgentId, targetNode, priority } of dispatchSteps) {
+          // Locked primary model: task_plan_steps no longer switches main-line execution engines.
+          // Steps inherit the Matter's locked primary model; cross-engine help uses run_engine_subagent.
           const sub = ctx.store.createBackgroundTask({
             ...(matter.orgId ? { orgId: matter.orgId } : {}),
             ...(matter.projectId ? { projectId: matter.projectId } : {}),
@@ -581,20 +629,9 @@ export async function handleTeamMcpTool(
             taskKind: "subtask",
             workspaceMode: matter.workspacePath ? (matter.workspaceMode ?? "shared") : "shared",
             ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
-            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-            ...(stepModel ? { runtimeModel: stepModel } : {}),
-            ...(stepEffort ? { reasoningEffort: stepEffort } : {}),
-            ...(resolvedStepProvider || stepModel || stepEffort
-              ? {
-                  runtimeRoutingMeta: {
-                    source: "handoff",
-                    ...(grant.runtimeProviderId ? { fromProviderId: grant.runtimeProviderId } : {}),
-                    decidedAt: Date.now(),
-                  },
-                }
-              : {}),
+            ...(targetNode ? { targetNode } : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
-            priority: typeof step.priority === "number" ? step.priority : 0,
+            priority: typeof priority === "number" ? priority : 0,
           });
           keyToTaskId.set(key, sub.id);
           ws.sendMail({
@@ -608,9 +645,8 @@ export async function handleTeamMcpTool(
             body: text,
             metadata: {
               stepKey: key,
+              ...(sourceTaskId ? { sourceTaskId } : {}),
               reviewerAgentId,
-              ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-              ...(stepModel ? { runtimeModel: stepModel } : {}),
             },
           });
           created.push({
@@ -618,8 +654,7 @@ export async function handleTeamMcpTool(
             taskId: sub.id,
             title,
             assigneeAgentId,
-            ...(resolvedStepProvider ? { runtimeProviderId: resolvedStepProvider.id } : {}),
-            ...(stepModel ? { runtimeModel: stepModel } : {}),
+            ...(targetNode ? { targetNode } : {}),
             dependsOn: [],
           });
         }

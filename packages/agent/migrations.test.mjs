@@ -1345,3 +1345,218 @@ test("v39 upgrade adds triggers_json to signal_flow_rules, creates signal_trigge
     unregisterUpgradedCleanup();
   }
 });
+
+test("v40 upgrade adds space_key and skill_ids_json to task_projects, creates space_device_bindings, and backfills all three local path types idempotently", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-v40-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const now = 1_700_000_200_000;
+
+  const org = before.workspace.listOrganizations()[0] ?? before.workspace.upsertOrganization({ name: "默认组织", activate: true }, now);
+  const p1 = before.workspace.upsertProject({
+    orgId: org.id,
+    name: "Keyline",
+    defaultCwd: join(dir, "code-keyline"),
+    wikiDir: join(dir, "custom-wiki-keyline"),
+    referencePaths: [join(dir, "ref-a"), join(dir, "ref-b")],
+  }, now);
+  const p2 = before.workspace.upsertProject({
+    orgId: org.id,
+    name: "无目录纯资料空间",
+  }, now + 1);
+
+  // Roll DB schema back to v39 (drop v40 table, index, columns, and device identity to verify creation too)
+  before.db.exec(`
+    DROP TABLE IF EXISTS space_device_bindings;
+    DROP INDEX IF EXISTS idx_task_projects_org_space_key;
+    ALTER TABLE task_projects DROP COLUMN space_key;
+    ALTER TABLE task_projects DROP COLUMN skill_ids_json;
+    DELETE FROM agent_workspace_settings WHERE key = 'sync_device_identity';
+    DELETE FROM schema_migrations WHERE version > 39;
+    UPDATE schema_meta SET value = '39' WHERE key = 'schema_version';
+    PRAGMA user_version = 39;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  let createdDeviceId = "";
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 40).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const identity = upgraded.workspace.getWorkspaceSettingJson("sync_device_identity");
+    assert.ok(identity && typeof identity.deviceId === "string" && /^dev-[a-f0-9]{12}$/.test(identity.deviceId));
+    createdDeviceId = identity.deviceId;
+
+    const up1 = upgraded.workspace.getProject(p1.id);
+    const up2 = upgraded.workspace.getProject(p2.id);
+    assert.equal(up1.spaceKey, "keyline");
+    assert.ok(up2.spaceKey && up2.spaceKey.length > 0);
+    assert.notEqual(up1.spaceKey, up2.spaceKey);
+    assert.equal(up1.skillIds, undefined);
+
+    const b1 = upgraded.workspace.getSpaceDeviceBinding(up1.spaceKey, createdDeviceId);
+    assert.ok(b1);
+    assert.equal(b1.projectId, p1.id);
+    assert.equal(b1.localCwd, join(dir, "code-keyline"));
+    assert.equal(b1.localWikiDir, join(dir, "custom-wiki-keyline"));
+    assert.deepEqual(b1.localReferencePaths, [join(dir, "ref-a"), join(dir, "ref-b")]);
+    assert.equal(b1.allowRemoteExec, false);
+
+    const b2 = upgraded.workspace.getSpaceDeviceBinding(up2.spaceKey, createdDeviceId);
+    assert.ok(b2);
+    assert.equal(b2.projectId, p2.id);
+    assert.equal(b2.localCwd, undefined);
+    assert.equal(b2.localWikiDir, undefined);
+    assert.equal(b2.localReferencePaths, undefined);
+    assert.equal(b2.allowRemoteExec, false);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+
+  // Reopen must be a zero-migration idempotent fast-path preserving deviceId & bindings
+  const reopened = new AgentStore(dir);
+  const unregisterReopenedCleanup = onCleanup(() => reopened.close());
+  try {
+    assert.deepEqual(reopened.migrationReport.appliedVersions, []);
+    assert.equal(reopened.workspace.getOrCreateLocalDeviceId(), createdDeviceId);
+    assert.equal(reopened.workspace.getSpaceDeviceBinding("keyline", createdDeviceId)?.localWikiDir, join(dir, "custom-wiki-keyline"));
+  } finally {
+    reopened.close();
+    unregisterReopenedCleanup();
+  }
+});
+
+test("v40 -> v41 migration adds space_peer_audit_logs, space_peer_job_queue, and background_tasks.target_node_json cleanly", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v40-v41-");
+
+  const before = new AgentStore(dir);
+  const unregisterBefore = onCleanup(() => before.close());
+  before.db.exec(`
+    DROP TABLE IF EXISTS space_peer_audit_logs;
+    DROP TABLE IF EXISTS space_peer_job_queue;
+    ALTER TABLE background_tasks DROP COLUMN target_node_json;
+    DELETE FROM schema_migrations WHERE version > 40;
+    UPDATE schema_meta SET value = '40' WHERE key = 'schema_version';
+    PRAGMA user_version = 40;
+  `);
+  before.close();
+  unregisterBefore();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgraded = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 41).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const audit = upgraded.workspace.recordSpacePeerAuditLog({
+      callerDeviceId: "dev-mac-01",
+      callerDeviceName: "Mac Studio",
+      spaceKey: "keyline",
+      method: "space_peer_exec",
+      summary: "npm test",
+      verdict: "allowed",
+      exitCode: 0,
+      durationMs: 120,
+    });
+    assert.equal(upgraded.workspace.listSpacePeerAuditLogs("keyline").length, 1);
+    assert.equal(audit.verdict, "allowed");
+
+    const { job, deduplicated } = upgraded.workspace.enqueueSpacePeerJob({
+      spaceKey: "keyline",
+      idempotencyKey: "win-build-1",
+      targetCondition: { os: "win32", toolchains: ["rust"] },
+      method: "space_peer_exec",
+      payload: { command: "cargo test" },
+    });
+    assert.equal(deduplicated, false);
+    const dup = upgraded.workspace.enqueueSpacePeerJob({
+      spaceKey: "keyline",
+      idempotencyKey: "win-build-1",
+      method: "space_peer_exec",
+      payload: { command: "cargo test" },
+    });
+    assert.equal(dup.deduplicated, true);
+    assert.equal(dup.job.id, job.id);
+
+    const task = upgraded.createBackgroundTask({
+      requestId: "plan:v41-target-node",
+      title: "Win 回归",
+      text: "在 Windows 节点运行回归",
+      targetNode: { os: "win32", toolchains: ["node", "rust"], queueIfOffline: true },
+    });
+    assert.deepEqual(task.targetNode, { os: "win32", toolchains: ["node", "rust"], queueIfOffline: true });
+  } finally {
+    upgraded.close();
+    unregisterUpgraded();
+  }
+});
+
+test("v41 -> v42 migration adds agent_skills.project_id and backfills single-owner legacy project.skillIds cleanly", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v41-v42-");
+
+  const before = new AgentStore(dir);
+  const unregisterBefore = onCleanup(() => before.close());
+  const org = before.workspace.listOrganizations()[0]
+    ?? before.workspace.upsertOrganization({ name: "迁移测试工作区", activate: true });
+  const orgId = org.id;
+  const superun = before.workspace.upsertProject({
+    orgId,
+    name: "superun",
+    spaceKey: "superun",
+    skillIds: ["superun-dev", "shared-both"],
+  });
+  const mofli = before.workspace.upsertProject({
+    orgId,
+    name: "mofli",
+    spaceKey: "mofli",
+    skillIds: ["shared-both"],
+  });
+  before.skills.import("---\nname: superun-dev\ndescription: Superun dev\n---\nBody\n", true);
+  // Simulate legacy v41 pattern: globally toggled off (`enabled = 0`) while mounted in Space `skill_ids_json`
+  before.skills.setEnabled("superun-dev", false);
+  before.skills.import("---\nname: shared-both\ndescription: Shared\n---\nBody\n", true);
+  before.skills.import("---\nname: pure-global\ndescription: Global\n---\nBody\n", true);
+
+  before.db.exec(`
+    DROP INDEX IF EXISTS idx_agent_skills_project_id;
+    ALTER TABLE agent_skills DROP COLUMN project_id;
+    DELETE FROM schema_migrations WHERE version > 41;
+    UPDATE schema_meta SET value = '41' WHERE key = 'schema_version';
+    PRAGMA user_version = 41;
+  `);
+  before.close();
+  unregisterBefore();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgraded = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 42).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    // Single-owner legacy skill migrated onto agent_skills.project_id with enabled=1 and scrubbed from task_projects.skill_ids_json
+    assert.equal(upgraded.skills.get("superun-dev")?.projectId, superun.id);
+    assert.equal(upgraded.skills.get("superun-dev")?.enabled, true);
+    assert.deepEqual(upgraded.workspace.getProject(superun.id).skillIds, ["shared-both"]);
+    // Multi-owner skill stays global (projectId undefined) so neither space loses it
+    assert.equal(upgraded.skills.get("shared-both")?.projectId, undefined);
+    assert.deepEqual(upgraded.workspace.getProject(mofli.id).skillIds, ["shared-both"]);
+    // Unreferenced skill stays global
+    assert.equal(upgraded.skills.get("pure-global")?.projectId, undefined);
+  } finally {
+    upgraded.close();
+    unregisterUpgraded();
+  }
+});

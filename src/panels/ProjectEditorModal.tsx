@@ -3,10 +3,15 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import {
   normalizeReasoningEffort,
+  type ActiveSpacePeerCall,
   type AgentProfile,
   type ExternalChannelLink,
   type ReasoningEffortLevel,
   type RuntimeProviderRecord,
+  type SpaceDeviceBinding,
+  type SpacePeerAuditLogRecord,
+  type SpacePeerNodeSummary,
+  type SpacePeerQueuedJob,
   type TaskProject,
   type TaskProjectInput,
 } from "../../packages/agent/protocol.ts";
@@ -18,6 +23,12 @@ import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
+  canToggleLocalRemoteExec,
+  formatPeerAuditVerdictLabel,
+  formatPeerNodeOsLabel,
+  formatPeerQueueStatusLabel,
+  formatSpacePeerSummaryLabel,
+  hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
   normalizeProjectColor,
@@ -87,6 +98,14 @@ export function ProjectEditorModal({
   const [contextScopeMode, setContextScopeMode] = useState<"self" | "linked">("self");
   const [linkedProjectIds, setLinkedProjectIds] = useState<string[]>([]);
   const [linkedChannelIds, setLinkedChannelIds] = useState<string[]>([]);
+  const [peerNodes, setPeerNodes] = useState<SpacePeerNodeSummary[]>([]);
+  const [allowRemoteExec, setAllowRemoteExec] = useState(false);
+  const [remoteExecBusy, setRemoteExecBusy] = useState(false);
+  const [resetKeyDeviceId, setResetKeyDeviceId] = useState<string | null>(null);
+  const [peerQueuedJobs, setPeerQueuedJobs] = useState<SpacePeerQueuedJob[]>([]);
+  const [peerAuditLogs, setPeerAuditLogs] = useState<SpacePeerAuditLogRecord[]>([]);
+  const [activePeerCalls, setActivePeerCalls] = useState<ActiveSpacePeerCall[]>([]);
+  const [showPeerDetails, setShowPeerDetails] = useState(false);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeModel, setRuntimeModel] = useState("");
   const [runtimeReasoningEffort, setRuntimeReasoningEffort] = useState<ReasoningEffortLevel | "">("");
@@ -155,6 +174,12 @@ export function ProjectEditorModal({
       setContextScopeMode("self");
       setLinkedProjectIds([]);
       setLinkedChannelIds([]);
+      setPeerNodes([]);
+      setAllowRemoteExec(false);
+      setPeerQueuedJobs([]);
+      setPeerAuditLogs([]);
+      setActivePeerCalls([]);
+      setShowPeerDetails(false);
       setRuntimeProviderId("");
       setRuntimeModel("");
       setRuntimeReasoningEffort("");
@@ -163,6 +188,7 @@ export function ProjectEditorModal({
     }
     setColorPickerOpen(false);
     setColorPopoverPos(null);
+    setShowPeerDetails(false);
     autoFilledNameRef.current = null;
     setConfirmAction(null);
     setDeleteNameInput("");
@@ -170,7 +196,7 @@ export function ProjectEditorModal({
     setSaving(false);
     requestAnimationFrame(() => nameRef.current?.focus());
 
-    // Load organic plugin project settings & installed ExecutionBackends (hidden if none installed)
+    // Load organic plugin project settings, installed ExecutionBackends & space device bindings
     let cancelled = false;
     void Promise.all([
       invoke<ExecutionBackendDescriptor[]>("agent_workspace_rpc", { method: "execution_backends_list", args: {} }).catch(() => []),
@@ -184,7 +210,19 @@ export function ProjectEditorModal({
         method: "plugin_project_settings_list",
         args: project?.id ? { projectId: project.id } : {},
       }).catch(() => []),
-    ]).then(([backends, binding, sections]) => {
+      project?.id
+        ? invoke<{
+            localBinding: SpaceDeviceBinding | null;
+            peerNodes: SpacePeerNodeSummary[];
+            auditLogs?: SpacePeerAuditLogRecord[];
+            queuedJobs?: SpacePeerQueuedJob[];
+            activePeerCalls?: ActiveSpacePeerCall[];
+          }>("agent_workspace_rpc", {
+            method: "space_device_bindings_get",
+            args: { projectId: project.id },
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([backends, binding, sections, spaceBindingInfo]) => {
       if (cancelled) return;
       setExecutionBackends(Array.isArray(backends) ? backends : []);
       setSelectedBackendId(binding?.backendId || "local");
@@ -196,6 +234,32 @@ export function ProjectEditorModal({
         nextDrafts[`${sec.pluginSlug}:${sec.sectionId}`] = { ...sec.values };
       }
       setPluginDrafts(nextDrafts);
+      if (spaceBindingInfo) {
+        setPeerNodes(Array.isArray(spaceBindingInfo.peerNodes) ? spaceBindingInfo.peerNodes : []);
+        setPeerAuditLogs(Array.isArray(spaceBindingInfo.auditLogs) ? spaceBindingInfo.auditLogs : []);
+        setPeerQueuedJobs(Array.isArray(spaceBindingInfo.queuedJobs) ? spaceBindingInfo.queuedJobs : []);
+        setActivePeerCalls(Array.isArray(spaceBindingInfo.activePeerCalls) ? spaceBindingInfo.activePeerCalls : []);
+        if (spaceBindingInfo.localBinding) {
+          setAllowRemoteExec(Boolean(spaceBindingInfo.localBinding.allowRemoteExec));
+          if (spaceBindingInfo.localBinding.localCwd !== undefined) {
+            setDefaultCwd(spaceBindingInfo.localBinding.localCwd ?? "");
+          }
+          if (spaceBindingInfo.localBinding.localWikiDir !== undefined) {
+            setWikiDir(spaceBindingInfo.localBinding.localWikiDir ?? "");
+          }
+          if (spaceBindingInfo.localBinding.localReferencePaths !== undefined) {
+            setReferencePathsText((spaceBindingInfo.localBinding.localReferencePaths ?? []).join("\n"));
+          }
+        } else {
+          setAllowRemoteExec(false);
+        }
+      } else {
+        setPeerNodes([]);
+        setAllowRemoteExec(false);
+        setPeerAuditLogs([]);
+        setPeerQueuedJobs([]);
+        setActivePeerCalls([]);
+      }
     });
     return () => { cancelled = true; };
   }, [open, project, activeAgents.length]);
@@ -433,6 +497,80 @@ export function ProjectEditorModal({
     );
   };
 
+  const peerDetailsSummary = formatSpacePeerSummaryLabel({
+    peerNodes,
+    queuedCount: peerQueuedJobs.filter((j) => j.status === "queued" || j.status === "dispatching" || j.status === "running").length,
+    auditCount: peerAuditLogs.length,
+  });
+  const showPeerDetailsToggle = isEditing && (
+    hasMultiDeviceSpacePeers(peerNodes)
+    || peerQueuedJobs.length > 0
+    || peerAuditLogs.length > 0
+  );
+
+  const handleToggleAllowRemoteExec = async (next: boolean) => {
+    if (!project?.id || remoteExecBusy) return;
+    if (next && !canToggleLocalRemoteExec(defaultCwd)) return;
+    setRemoteExecBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_device_binding_update",
+        args: {
+          projectId: project.id,
+          localCwd: defaultCwd.trim() || null,
+          allowRemoteExec: next,
+        },
+      });
+      setAllowRemoteExec(next);
+      setPeerNodes((prev) => prev.map((n) => (n.isCurrentDevice ? { ...n, allowRemoteExec: next } : n)));
+    } finally {
+      setRemoteExecBusy(false);
+    }
+  };
+
+  const handleSpaceEmergencyStop = async () => {
+    if (!project?.id || remoteExecBusy) return;
+    setRemoteExecBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_emergency_stop",
+        args: { projectId: project.id, disableRemoteExec: true },
+      });
+      setAllowRemoteExec(false);
+      setActivePeerCalls([]);
+      setPeerNodes((prev) => prev.map((n) => (n.isCurrentDevice ? { ...n, allowRemoteExec: false } : n)));
+    } finally {
+      setRemoteExecBusy(false);
+    }
+  };
+
+  const handleCancelQueuedJob = async (jobId: string) => {
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_queue_cancel",
+        args: { jobId },
+      });
+      setPeerQueuedJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: "cancelled" } : j)));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResetTrustedPeerKey = async (deviceId: string) => {
+    if (!deviceId || resetKeyDeviceId) return;
+    setResetKeyDeviceId(deviceId);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_reset_trusted_key",
+        args: { deviceId },
+      });
+    } catch {
+      // ignore
+    } finally {
+      setTimeout(() => setResetKeyDeviceId((cur) => (cur === deviceId ? null : cur)), 1_200);
+    }
+  };
+
   const renderSpaceRuntimeField = () => (
     externalProviders.length > 0 ? (
       <div className="pp-onboard-field">
@@ -601,8 +739,12 @@ export function ProjectEditorModal({
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-cwd">
-            {tr("工作目录", "Working Directory")}
-            <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+            {tr("本机工作目录", "Local Working Directory")}
+            <span className="pp-onboard-optional">
+              {isEditing
+                ? tr("选填 · 仅本机生效，不同步路径", "Optional · This device only, path not synced")
+                : tr("选填 · 仅本机生效", "Optional · This device only")}
+            </span>
           </label>
           <div className="pp-project-dir-row">
             <input
@@ -774,6 +916,23 @@ export function ProjectEditorModal({
           </div>
         )}
 
+        {isEditing && activePeerCalls.length > 0 && (
+          <div className="pp-space-peer-main-alert" role="status">
+            <span className="pp-space-peer-active-pulse" aria-hidden="true" />
+            <span className="pp-space-peer-inline-active-text">
+              {tr("当前有 {count} 个跨设备协同调用正在执行", "{count} remote peer call(s) running", { count: activePeerCalls.length })}
+            </span>
+            <button
+              type="button"
+              className="pp-space-peer-kill-btn pp-space-peer-kill-btn-sm"
+              disabled={remoteExecBusy}
+              onClick={() => { void handleSpaceEmergencyStop(); }}
+            >
+              {tr("立即熔断", "Abort & Disable")}
+            </button>
+          </div>
+        )}
+
         <div className="pp-project-advanced-wrap">
           <button
             type="button"
@@ -820,8 +979,10 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-wiki-dir">
-                  {tr("Wiki 存放目录", "Wiki Directory")}
-                  <span className="pp-onboard-optional">{tr("默认独立托管，不污染原仓库", "Managed separately by default to keep your repo clean")}</span>
+                  {tr("自定义资料库目录", "Custom Wiki Directory")}
+                  <span className="pp-onboard-optional">
+                    {tr("默认独立托管 · 仅本机生效，不同步路径", "Managed by default · This device only, path not synced")}
+                  </span>
                 </label>
                 <div className="pp-project-dir-row">
                   <input
@@ -845,8 +1006,10 @@ export function ProjectEditorModal({
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-ref-paths">
-                  {tr("参考目录 / 文档路径", "Reference Folders / Doc Paths")}
-                  <span className="pp-onboard-optional">{tr("选填 · 每行一个", "Optional · One per line")}</span>
+                  {tr("外部参考目录 / 文档路径", "External Reference Folders / Doc Paths")}
+                  <span className="pp-onboard-optional">
+                    {tr("选填 · 每行一个 · 仅本机生效，不同步路径", "Optional · One per line · This device only, path not synced")}
+                  </span>
                 </label>
                 <textarea
                   id="pp-project-ref-paths"
@@ -857,6 +1020,171 @@ export function ProjectEditorModal({
                   onChange={(e) => setReferencePathsText(e.target.value)}
                 />
               </div>
+
+              {isEditing && (
+                <div className="pp-space-remote-toggle-card">
+                  <div className="pp-space-remote-toggle-row">
+                    <div className="pp-space-remote-toggle-copy">
+                      <span className="pp-space-remote-toggle-title">
+                        {tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                      </span>
+                      <span className="pp-space-remote-toggle-desc">
+                        {canToggleLocalRemoteExec(defaultCwd)
+                          ? tr(
+                              "本空间目录内受控执行，经端到端验签与高危审批，支持一键熔断。",
+                              "Controlled execution inside this Space folder with E2E signing, approval gates, and instant abort.",
+                            )
+                          : tr(
+                              "请先为本机绑定工作目录，再开启跨设备协同授权。",
+                              "Bind a local working directory on this device before enabling remote execution.",
+                            )}
+                      </span>
+                    </div>
+                    <Switch
+                      checked={allowRemoteExec}
+                      disabled={remoteExecBusy || (!allowRemoteExec && !canToggleLocalRemoteExec(defaultCwd))}
+                      aria-label={tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                      onChange={(event) => { void handleToggleAllowRemoteExec(event.target.checked); }}
+                    />
+                  </div>
+
+                  {showPeerDetailsToggle && (
+                    <div className="pp-space-peer-details-wrap">
+                      <button
+                        type="button"
+                        className="pp-space-peer-details-toggle"
+                        aria-expanded={showPeerDetails}
+                        onClick={() => setShowPeerDetails((v) => !v)}
+                      >
+                        <svg
+                          width="9"
+                          height="9"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={{ transform: showPeerDetails ? "rotate(90deg)" : undefined, transition: "transform 120ms ease", flex: "none" }}
+                          aria-hidden="true"
+                        >
+                          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                        </svg>
+                        <span className="pp-space-peer-details-toggle-label">
+                          {tr("协同明细", "Collaboration Details")}
+                        </span>
+                        {peerDetailsSummary && (
+                          <span className="pp-space-peer-details-summary">{peerDetailsSummary}</span>
+                        )}
+                      </button>
+
+                      {showPeerDetails && (
+                        <div className="pp-space-peer-details-body">
+                          {hasMultiDeviceSpacePeers(peerNodes) && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("关联设备", "Linked Devices")}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerNodes.map((node) => (
+                                  <div
+                                    key={node.deviceId}
+                                    className="pp-space-peer-compact-row"
+                                    title={node.publicKeyFingerprint ? `Ed25519: ${node.publicKeyFingerprint}` : undefined}
+                                  >
+                                    <span
+                                      className="pp-space-peer-dot"
+                                      data-online={node.online || undefined}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="pp-space-peer-name">{node.deviceName}</span>
+                                    {node.isCurrentDevice && (
+                                      <span className="pp-space-peer-badge pp-space-peer-badge-self">{tr("本机", "This device")}</span>
+                                    )}
+                                    <span className="pp-space-peer-meta">{formatPeerNodeOsLabel(node.os)}</span>
+                                    <span className="pp-space-peer-status">
+                                      {node.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                                      {node.allowRemoteExec ? ` · ${tr("已授权", "Authorized")}` : ""}
+                                    </span>
+                                    {!node.isCurrentDevice && node.publicKeyFingerprint && (
+                                      <button
+                                        type="button"
+                                        className="pp-space-peer-cancel-btn"
+                                        title={tr("如该设备重装系统导致公钥变更，可点此重置信任记录", "Reset trusted key if this device was reinstalled")}
+                                        disabled={resetKeyDeviceId === node.deviceId}
+                                        onClick={() => { void handleResetTrustedPeerKey(node.deviceId); }}
+                                      >
+                                        {resetKeyDeviceId === node.deviceId
+                                          ? tr("已重置", "Reset")
+                                          : tr("重置公钥", "Reset Key")}
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {peerQueuedJobs.length > 0 && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("离线待执行队列", "Offline Peer Job Queue")}</span>
+                                <span className="pp-space-peers-count">{peerQueuedJobs.length}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerQueuedJobs.slice(0, 6).map((job) => (
+                                  <div key={job.id} className="pp-space-peer-queue-row">
+                                    <div className="pp-space-peer-queue-main">
+                                      <span className="pp-space-peer-badge" data-status={job.status}>
+                                        {formatPeerQueueStatusLabel(job.status)}
+                                      </span>
+                                      <code className="pp-space-peer-queue-cmd">
+                                        {typeof job.payload.command === "string" ? job.payload.command : job.method}
+                                      </code>
+                                    </div>
+                                    {(job.status === "queued" || job.status === "dispatching" || job.status === "running") && (
+                                      <button
+                                        type="button"
+                                        className="pp-space-peer-cancel-btn"
+                                        onClick={() => { void handleCancelQueuedJob(job.id); }}
+                                      >
+                                        {tr("取消", "Cancel")}
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {peerAuditLogs.length > 0 && (
+                            <div className="pp-space-peer-subsection">
+                              <div className="pp-space-peer-subhead">
+                                <span>{tr("协同执行审计记录", "Peer Execution Audit Log")}</span>
+                                <span className="pp-space-peers-count">{peerAuditLogs.length}</span>
+                              </div>
+                              <div className="pp-space-peer-sublist">
+                                {peerAuditLogs.slice(0, 8).map((log) => (
+                                  <div key={log.id} className="pp-space-peer-audit-row">
+                                    <span className="pp-space-peer-badge" data-verdict={log.verdict}>
+                                      {formatPeerAuditVerdictLabel(log.verdict)}
+                                    </span>
+                                    <span className="pp-space-peer-audit-caller">{log.callerDeviceName || log.callerDeviceId}</span>
+                                    <code className="pp-space-peer-queue-cmd">{log.summary || log.method}</code>
+                                    {typeof log.exitCode === "number" && (
+                                      <span className="pp-space-peer-status">exit {log.exitCode}</span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-context-urls">
@@ -1082,8 +1410,8 @@ export function ProjectEditorModal({
                   <span className="pp-org-danger-title">{tr("删除此项目", "Delete This Project")}</span>
                   <span className="pp-org-danger-sub">
                     {tr(
-                      "仅移除项目本身，名下任务、自动化与快捷指令将保留并解除关联",
-                      "Removes only the project itself. Tasks, automations, and Quick Actions are kept and unlinked",
+                      "仅移除项目本身，名下任务、自动化、空间技能与快捷指令将保留并解除关联",
+                      "Removes only the project itself. Tasks, automations, Space Skills, and Quick Actions are kept and unlinked",
                     )}
                   </span>
                 </div>
@@ -1226,8 +1554,8 @@ export function ProjectEditorModal({
               <li>
                 <strong>{tr("将会保留：", "Will be kept: ")}</strong>
                 {tr(
-                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，项目快捷指令将保留并移至全局通用。",
-                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized". Project Quick Actions will be kept and moved to global.',
+                  "名下的历史任务、定时规则与文件夹监听将取消关联并移至「未分类」，空间技能与项目快捷指令将保留并移至全局通用。",
+                  'Associated tasks, scheduled rules, and folder watchers will be unlinked and moved to "Uncategorized". Space Skills and project Quick Actions will be kept and moved to global.',
                 )}
               </li>
               <li>

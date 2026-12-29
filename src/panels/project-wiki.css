@@ -683,12 +683,88 @@
 }
 
 .pw-read-article {
+  --pw-change-inline-space: 6px;
   max-width: 760px;
   min-width: 0;
   margin: 0 auto;
   font-size: 14px;
   line-height: 1.7;
   color: var(--keyline-text-primary);
+}
+
+.pw-read-article [data-source-change] {
+  --pw-change-color: var(--keyline-status-success, #15803d);
+  --pw-change-tint: color-mix(in srgb, var(--pw-change-color) 16%, transparent);
+}
+
+.pw-read-article [data-source-change="mod"] {
+  --pw-change-color: var(--keyline-status-warning, #b45309);
+}
+
+.pw-read-article :where([data-source-change]:not(tr), tr[data-source-change] > :is(th, td)) {
+  position: relative;
+  isolation: isolate;
+}
+
+.pw-read-article :where([data-source-change]:not(tr), tr[data-source-change] > :is(th, td))::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  z-index: -1;
+  background-color: var(--pw-change-tint);
+  opacity: var(--pw-change-opacity, 0);
+  pointer-events: none;
+}
+
+.pw-read-article [data-source-change]:not(tr, pre)::before {
+  inset-inline-start: calc(0px - var(--pw-change-inline-space));
+  inset-inline-end: calc(0px - var(--pw-change-inline-space));
+  border-radius: 4px;
+}
+
+.pw-read-article pre[data-source-change]::before {
+  inset-inline: var(--pw-change-inline-space);
+  border-radius: 4px;
+}
+
+.pw-read-article tr[data-source-change] > :is(th, td):first-child::before {
+  inset-inline-start: var(--pw-change-inline-space);
+  border-start-start-radius: 4px;
+  border-end-start-radius: 4px;
+}
+
+.pw-read-article tr[data-source-change] > :is(th, td):last-child::before {
+  inset-inline-end: var(--pw-change-inline-space);
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+}
+
+.pw-read-scroll[data-change-highlight] {
+  --pw-change-opacity: 1;
+  --pw-change-fade-duration: 0s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pw-read-article :where([data-source-change]:not(tr), tr[data-source-change] > :is(th, td))::before {
+    transition: opacity var(--pw-change-fade-duration, 280ms) ease-out;
+  }
+}
+
+.pw-wiki-change-diff {
+  margin-block-end: 24px;
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pw-wiki-change-diff .pw-diff-line[data-kind="add"] {
+  color: var(--keyline-status-success, #15803d);
+}
+
+.pw-wiki-change-diff .pw-diff-line[data-kind="del"] {
+  color: var(--keyline-status-error, #b91c1c);
 }
 
 .pw-doc-body[data-width="full"] .pw-read-article {

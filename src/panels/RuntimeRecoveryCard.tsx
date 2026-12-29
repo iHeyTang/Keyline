@@ -72,7 +72,9 @@ export function RuntimeRecoveryCard({
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
 
   const info = classifyRuntimeAnomaly(status, error);
-  const canSwitchEngine = Boolean(onRetryWithProvider) && availableProviders.length >= 2;
+  const canSwitchEngine = Boolean(onRetryWithProvider) && (currentProviderId
+    ? availableProviders.some((provider) => provider.id !== currentProviderId)
+    : availableProviders.length >= 2);
   const isBusy = busy || activeKey !== null;
 
   const runAction = async (key: string, fn: () => Promise<void> | void) => {

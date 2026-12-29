@@ -30,6 +30,7 @@ import {
   importMicroToolPackage,
   MICRO_TOOL_PACKAGES_DIR_NAME,
 } from "./micro-tool-runner.ts";
+import { buildSkillMarkdown } from "./skills.ts";
 import type {
   AgentProfile,
   McpServerRecord,
@@ -637,6 +638,7 @@ function normalizeTombstoneList(items: SyncTombstoneEntry[], now = Date.now()): 
   const byKey = new Map<string, SyncTombstoneEntry>();
   for (const item of items) {
     if (!item?.entityType || !item.entityId) continue;
+    if (item.entityType === "memory" && item.entityId.trim().toLowerCase().startsWith("device:")) continue;
     const ts = Number(item.deletedAt) || 0;
     if (ts < cutoff) continue;
     const key = `${item.entityType}::${item.entityId}`;
@@ -668,6 +670,7 @@ export function recordSyncTombstone(
   deletedAt = Date.now(),
 ): void {
   if (!entityId?.trim()) return;
+  if (entityType === "memory" && entityId.trim().toLowerCase().startsWith("device:")) return;
   const identity = getOrCreateSyncDeviceIdentity(store);
   const current = listSyncTombstones(store);
   current.push({
@@ -1071,17 +1074,19 @@ function recordSelfPushedEntityHashes(
     add(logicalKeyForAgent(agent.name), hashCanonicalObject(canonicalAgentProjection(agent)));
   }
   for (const proj of ws.projects ?? []) {
-    add(logicalKeyForProject(proj.name), hashCanonicalObject(canonicalProjectProjection(proj)));
+    const sk = typeof proj.spaceKey === "string" && proj.spaceKey.trim() ? proj.spaceKey.trim() : undefined;
+    add(logicalKeyForProject(proj.name, sk), hashCanonicalObject(canonicalProjectProjection(proj)));
     const slug = proj.slug?.trim();
     if (slug) {
       const wPrefix = `wiki/${slug}/`;
       for (const [name, data] of entryMap.entries()) {
         if (!name.startsWith(wPrefix)) continue;
-        add(logicalKeyForWikiFile(proj.name, name.slice(wPrefix.length)), sha256Hex(data));
+        add(logicalKeyForWikiFile(proj.name, name.slice(wPrefix.length), sk), sha256Hex(data));
       }
     }
   }
   for (const mem of ws.memories ?? []) {
+    if (typeof mem.scope === "string" && mem.scope.trim().toLowerCase().startsWith("device:")) continue;
     add(logicalKeyForMemory(mem.scope, mem.key), hashCanonicalObject(canonicalMemoryProjection(mem)));
   }
   for (const pb of ws.playbooks ?? []) {
@@ -1281,27 +1286,42 @@ export function resolveWorkspaceSyncConflict(
         ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
       });
     } else if (conflict.entityType === "project") {
+      const pSpaceKey = typeof p.spaceKey === "string" && p.spaceKey.trim() ? p.spaceKey.trim().toLowerCase() : undefined;
       const existing = store.workspace.listProjects(true).find((proj) => proj.id === conflict.entityId)
+        ?? (pSpaceKey ? store.workspace.listProjects(true).find((proj) => proj.spaceKey?.trim().toLowerCase() === pSpaceKey) : undefined)
         ?? store.workspace.listProjects(true).find((proj) => proj.name === String(p.name ?? ""));
+      const localBinding = existing?.spaceKey ? store.workspace.getSpaceDeviceBinding(existing.spaceKey) : undefined;
+      const preservedCwd = localBinding?.localCwd ?? existing?.defaultCwd;
+      const preservedWikiDir = localBinding?.localWikiDir ?? existing?.wikiDir;
+      const preservedRefPaths = localBinding?.localReferencePaths ?? existing?.referencePaths;
       store.workspace.upsertProject({
         ...(existing ? { id: existing.id } : {}),
         ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
+        ...(pSpaceKey ? { spaceKey: pSpaceKey } : {}),
         name: String(p.name ?? existing?.name ?? conflict.entityName),
         description: String(p.description ?? ""),
         color: String(p.color ?? existing?.color ?? "#4A80F0"),
-        ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
-        ...(cfg.preserveLocalPaths && existing?.wikiDir ? { wikiDir: existing.wikiDir } : {}),
-        ...(cfg.preserveLocalPaths && existing?.referencePaths?.length ? { referencePaths: existing.referencePaths } : {}),
+        ...(cfg.preserveLocalPaths && preservedCwd ? { defaultCwd: preservedCwd } : {}),
+        ...(cfg.preserveLocalPaths && preservedWikiDir ? { wikiDir: preservedWikiDir } : {}),
+        ...(cfg.preserveLocalPaths && preservedRefPaths?.length ? { referencePaths: preservedRefPaths } : {}),
         ...(typeof p.instructions === "string" ? { instructions: p.instructions } : {}),
         ...(Array.isArray(p.contextUrls) ? { contextUrls: p.contextUrls as string[] } : {}),
+        ...(Array.isArray(p.skillIds)
+          ? { skillIds: p.skillIds as string[] }
+          : pSpaceKey
+            ? { skillIds: [] }
+            : {}),
       });
     } else if (conflict.entityType === "memory") {
-      store.memoryUpdate(
-        String(p.scope ?? "global"),
-        String(p.key ?? ""),
-        String(p.value ?? ""),
-        String(p.source ?? "sync_conflict_resolve"),
-      );
+      const memScope = String(p.scope ?? "global");
+      if (!memScope.trim().toLowerCase().startsWith("device:")) {
+        store.memoryUpdate(
+          memScope,
+          String(p.key ?? ""),
+          String(p.value ?? ""),
+          String(p.source ?? "sync_conflict_resolve"),
+        );
+      }
     } else if (conflict.entityType === "playbook") {
       const existing = store.workspace.listQuickActions().find((q) => q.id === conflict.entityId);
       store.workspace.upsertQuickAction({
@@ -1333,6 +1353,25 @@ export function resolveWorkspaceSyncConflict(
       });
     } else if (conflict.entityType === "skill") {
       const skillId = String(p.id ?? conflict.entityId);
+      const remoteSpaceKey = typeof p.spaceKey === "string" && p.spaceKey.trim()
+        ? p.spaceKey.trim().toLowerCase()
+        : undefined;
+      const remoteProjectId = typeof p.projectId === "string" && p.projectId.trim()
+        ? p.projectId.trim()
+        : undefined;
+      const isRemotelySpaceOwned = Boolean(remoteSpaceKey || remoteProjectId);
+      let resolvedProjectId: string | null = null;
+      if (remoteSpaceKey) {
+        resolvedProjectId = store.workspace
+          .listProjects(true)
+          .find((proj) => proj.spaceKey?.trim().toLowerCase() === remoteSpaceKey)?.id ?? null;
+      }
+      if (!resolvedProjectId && remoteProjectId && store.workspace.findProject(remoteProjectId)) {
+        resolvedProjectId = remoteProjectId;
+      }
+      if (isRemotelySpaceOwned && !resolvedProjectId) {
+        throw new Error(`该远端技能归属的空间（${remoteSpaceKey || remoteProjectId}）在本机不存在，请先同步对应空间后再采用远端。`);
+      }
       if (conflict.remoteFiles && store.skills.skillsDir && Object.keys(conflict.remoteFiles).length > 0) {
         const destDir = join(store.skills.skillsDir, skillId);
         mkdirSync(destDir, { recursive: true, mode: 0o700 });
@@ -1344,11 +1383,20 @@ export function resolveWorkspaceSyncConflict(
         }
         store.skills.reloadFromDisk();
       } else {
-        const md = `---\nname: ${String(p.name ?? skillId)}\ndescription: ${String(p.description ?? "")}\n---\n\n${String(p.instructions ?? "")}\n`;
+        const md = buildSkillMarkdown({
+          id: skillId,
+          name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : undefined,
+          description: String(p.description ?? ""),
+          instructions: String(p.instructions ?? ""),
+        });
         store.skills.import(md, true);
       }
       try {
         store.skills.setEnabled(skillId, Boolean(p.enabled ?? true));
+      } catch { /* ignore */ }
+      try {
+        store.skills.setProject(skillId, resolvedProjectId);
+        store.workspace.scrubLegacyProjectSkillId(skillId);
       } catch { /* ignore */ }
     } else if (conflict.entityType === "micro_tool") {
       const slug = String(p.slug ?? conflict.entityId);
@@ -1413,8 +1461,11 @@ export function resolveWorkspaceSyncConflict(
         ...(Array.isArray(p.contextUrls) ? { contextUrls: p.contextUrls as string[] } : {}),
       });
     } else if (conflict.entityType === "memory") {
-      const copyKey = `${String(p.key ?? conflict.entityName)}（来自 ${suffixTag}）`;
-      store.memoryUpdate(String(p.scope ?? "global"), copyKey, String(p.value ?? ""), "sync_conflict_copy");
+      const memScope = String(p.scope ?? "global");
+      if (!memScope.trim().toLowerCase().startsWith("device:")) {
+        const copyKey = `${String(p.key ?? conflict.entityName)}（来自 ${suffixTag}）`;
+        store.memoryUpdate(memScope, copyKey, String(p.value ?? ""), "sync_conflict_copy");
+      }
     } else if (conflict.entityType === "playbook") {
       const copyTitle = `${String(p.title ?? conflict.entityName)}（来自 ${suffixTag}）`;
       const slugBase = typeof p.slashSlug === "string" && p.slashSlug.trim() ? `${p.slashSlug.trim()}-copy` : undefined;

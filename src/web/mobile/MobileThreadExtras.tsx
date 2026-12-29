@@ -61,7 +61,7 @@ export function MobileInlineDocCard({
       onClick={() => onOpen(doc)}
     >
       <span className={`m-inline-doc-badge${isPlan ? " is-plan" : ""}`} aria-hidden="true">
-        {isPlan ? "PLAN" : "DOC"}
+        {isPlan ? tr("方案", "PROP") : "DOC"}
       </span>
       <div className="m-cell-body">
         <div className="m-inline-doc-head">
@@ -71,7 +71,9 @@ export function MobileInlineDocCard({
           )}
         </div>
         <span className="m-cell-sub">
-          {tr("版本 v{rev}", "v{rev}", { rev: doc.currentRevision ?? 1 })}
+          {isPlan
+            ? tr("方案文档 · v{rev}", "Proposal · v{rev}", { rev: doc.currentRevision ?? 1 })
+            : tr("版本 v{rev}", "v{rev}", { rev: doc.currentRevision ?? 1 })}
           {doc.updatedAt ? ` · ${formatMobileTime(doc.updatedAt)}` : ""}
         </span>
       </div>

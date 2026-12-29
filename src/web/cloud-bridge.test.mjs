@@ -47,6 +47,7 @@ function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
     }
   }
 
+  const listeners = new Map();
   const mockWindow = {
     location: new URL("https://cloud.test/app/"),
     history: {
@@ -65,7 +66,13 @@ function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
     clearTimeout: (id) => clearTimeout(id),
     setInterval: (fn, delay) => setInterval(fn, delay),
     clearInterval: (id) => clearInterval(id),
-    addEventListener: () => {},
+    addEventListener: (event, fn) => {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(fn);
+    },
+    dispatchEvent: (event, payload) => {
+      for (const fn of listeners.get(event) ?? []) fn(payload);
+    },
   };
 
   globalThis.window = mockWindow;
@@ -74,6 +81,7 @@ function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
 
   return {
     storage,
+    dispatchWindowEvent: (event, payload) => mockWindow.dispatchEvent(event, payload),
     restore() {
       globalThis.window = prevWindow;
       globalThis.fetch = prevFetch;
@@ -1093,6 +1101,230 @@ test("all-devices default aggregates online computers, serves offline read-only 
     await bridge.logout();
     assert.equal(env.storage.has("keyline:device-bundle-cache:v1:" + webUser.user.id), false);
   } finally {
+    env.restore();
+  }
+});
+
+test("CloudWebBridge coordinates refresh across tabs via navigator.locks, localStorage re-read, and storage events", async () => {
+  const prevNavigator = globalThis.navigator;
+  let lockTail = Promise.resolve();
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      locks: {
+        request: async (_name, cb) => {
+          const prev = lockTail;
+          let release;
+          lockTail = prev.then(() => new Promise((r) => { release = r; }));
+          await prev;
+          try {
+            return await cb();
+          } finally {
+            release();
+          }
+        },
+      },
+    },
+  });
+
+  let refreshCalls = 0;
+  let releaseRefresh;
+  const refreshGate = new Promise((r) => { releaseRefresh = r; });
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async (path, init) => {
+      if (String(path) === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        assert.equal(body.refreshToken, "rt-tab-1");
+        await refreshGate;
+        return Response.json({
+          user: { id: "u-tabs", email: "tabs@keyline.ai", displayName: "Tabs", plan: "beta", region: "cn-hangzhou" },
+          tokens: { accessToken: "at-tab-2", refreshToken: "rt-tab-2", expiresAt: Date.now() + 3_600_000 },
+        });
+      }
+      return Response.json({ ok: true, auth: new Headers(init?.headers).get("Authorization") });
+    },
+  });
+
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      user: { id: "u-tabs", email: "tabs@keyline.ai", displayName: "Tabs", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_tabs_1",
+      deviceName: "Mac 浏览器",
+      accessToken: "at-tab-1",
+      refreshToken: "rt-tab-1",
+      expiresAt: Date.now() - 5_000,
+    }));
+
+    const tabA = new CloudWebBridge();
+    const tabB = new CloudWebBridge();
+
+    // Both tabs trigger authedJson concurrently while expired: lock serializes them and Tab B reuses Tab A's rotated token!
+    const reqA = tabA.authedJson("/v1/devices");
+    const reqB = tabB.authedJson("/v1/devices");
+    releaseRefresh();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+
+    assert.equal(refreshCalls, 1, "two tabs sharing localStorage must only rotate once");
+    assert.equal(resA.auth, "Bearer at-tab-2");
+    assert.equal(resB.auth, "Bearer at-tab-2");
+    assert.equal(tabA.getSnapshot().session?.refreshToken, "rt-tab-2");
+    assert.equal(tabB.getSnapshot().session?.refreshToken, "rt-tab-2");
+
+    // Storage event updates in-memory session when another tab rotates again.
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      user: { id: "u-tabs", email: "tabs@keyline.ai", displayName: "Tabs", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_tabs_1",
+      deviceName: "Mac 浏览器",
+      accessToken: "at-tab-3",
+      refreshToken: "rt-tab-3",
+      expiresAt: Date.now() + 3_600_000,
+    }));
+    env.dispatchWindowEvent("storage", { key: "keyline_cloud_web_session_v1" });
+    assert.equal(tabB.getSnapshot().session?.refreshToken, "rt-tab-3");
+  } finally {
+    env.restore();
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+  }
+});
+
+test("CloudWebBridge preserves kickedReason on 4003 / device:kicked and terminal 401 refresh failures", async () => {
+  const sockets = [];
+  const env = installMockBrowserEnv({
+    onCreateSocket: (sock) => {
+      sockets.push(sock);
+      queueMicrotask(() => {
+        if (sock.readyState === 0) sock.triggerOpen();
+      });
+    },
+    fetchImpl: async (path) => {
+      if (String(path) === "/v1/auth/refresh") {
+        return new Response(JSON.stringify({
+          ok: false,
+          code: "REFRESH_TOKEN_REUSE",
+          message: "检测到登录令牌重放风险，已安全吊销该设备会话，请重新登录。",
+        }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    bridge.connectRealtime();
+    await waitUntil(() => sockets.length === 1 && bridge.getSnapshot().wsStatus === "connected");
+
+    // Remote kick via WS frame must NOT have kickedReason wiped by logout()!
+    sockets[0].onmessage?.({
+      data: JSON.stringify({ type: "device:kicked", reason: "已在 MacBook 端主动下线" }),
+    });
+    await waitUntil(() => bridge.getSnapshot().session === null);
+    assert.equal(bridge.getSnapshot().kickedReason, "已在 MacBook 端主动下线");
+
+    // Terminal 401 refresh error must also surface server message in kickedReason & lastError.
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      ...webUser,
+      expiresAt: Date.now() - 10_000,
+    }));
+    const bridge2 = new CloudWebBridge();
+    await assert.rejects(() => bridge2.authedJson("/v1/devices"));
+    assert.equal(bridge2.getSnapshot().session, null);
+    assert.match(bridge2.getSnapshot().kickedReason ?? "", /重放风险/);
+    assert.match(bridge2.getSnapshot().lastError ?? "", /重放风险/);
+  } finally {
+    env.restore();
+  }
+});
+
+test("CloudWebBridge discards late refresh responses after logout/account switch and never regresses newer rotated tokens", async () => {
+  let releaseRefresh = null;
+  let nextRefreshResponse = null;
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async (path) => {
+      if (String(path) === "/v1/auth/refresh") {
+        await new Promise((r) => { releaseRefresh = r; });
+        return nextRefreshResponse();
+      }
+      if (String(path) === "/v1/auth/logout") {
+        return Response.json({ ok: true });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  const bridges = [];
+  try {
+    // Case 1: User logs out while refresh R1->R2 is in flight -> late 200 R2 MUST NOT resurrect session.
+    const sessionA = {
+      user: { id: "u-a", email: "a@keyline.ai", displayName: "A", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_race_1",
+      deviceName: "Chrome",
+      accessToken: "at-a1",
+      refreshToken: "rt-a1",
+      expiresAt: Date.now() - 5_000,
+    };
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(sessionA));
+    const bridge1 = new CloudWebBridge();
+    bridges.push(bridge1);
+    releaseRefresh = null;
+    nextRefreshResponse = () => Response.json({
+      user: sessionA.user,
+      tokens: { accessToken: "at-a2", refreshToken: "rt-a2", expiresAt: Date.now() + 3_600_000 },
+    });
+    const req1 = bridge1.authedJson("/v1/devices");
+    while (!releaseRefresh) await new Promise((r) => setTimeout(r, 5));
+    await bridge1.logout();
+    releaseRefresh();
+    await assert.rejects(() => req1);
+    assert.equal(bridge1.getSnapshot().session, null);
+    assert.equal(env.storage.has("keyline_cloud_web_session_v1"), false);
+
+    // Case 2: Another tab switches to Account B while A's refresh fails 401 -> MUST NOT wipe B!
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(sessionA));
+    const bridge2 = new CloudWebBridge();
+    bridges.push(bridge2);
+    releaseRefresh = null;
+    nextRefreshResponse = () => new Response(JSON.stringify({ ok: false, code: "REFRESH_TOKEN_REUSE", message: "A revoked" }), {
+      status: 401, headers: { "content-type": "application/json" },
+    });
+    const req2 = bridge2.authedJson("/v1/devices");
+    while (!releaseRefresh) await new Promise((r) => setTimeout(r, 5));
+    const sessionB = {
+      user: { id: "u-b", email: "b@keyline.ai", displayName: "B", plan: "beta", region: "cn-hangzhou" },
+      deviceId: "web_race_1",
+      deviceName: "Chrome",
+      accessToken: "at-b1",
+      refreshToken: "rt-b1",
+      expiresAt: Date.now() + 3_600_000,
+    };
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(sessionB));
+    releaseRefresh();
+    await assert.rejects(() => req2);
+    assert.equal(bridge2.getSnapshot().session?.user.id, "u-b");
+    assert.equal(JSON.parse(env.storage.get("keyline_cloud_web_session_v1")).user.id, "u-b");
+
+    // Case 3: Another tab already advanced storage to R3 while R1->R2 was in flight -> adopt R3, never regress to R2!
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(sessionA));
+    const bridge3 = new CloudWebBridge();
+    bridges.push(bridge3);
+    releaseRefresh = null;
+    nextRefreshResponse = () => Response.json({
+      user: sessionA.user,
+      tokens: { accessToken: "at-a2", refreshToken: "rt-a2", expiresAt: Date.now() + 3_600_000 },
+    });
+    const req3 = bridge3.authedJson("/v1/devices");
+    while (!releaseRefresh) await new Promise((r) => setTimeout(r, 5));
+    const sessionA3 = { ...sessionA, accessToken: "at-a3", refreshToken: "rt-a3", expiresAt: Date.now() + 3_600_000 };
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(sessionA3));
+    releaseRefresh();
+    await req3;
+    assert.equal(bridge3.getSnapshot().session?.refreshToken, "rt-a3");
+    assert.equal(JSON.parse(env.storage.get("keyline_cloud_web_session_v1")).refreshToken, "rt-a3");
+  } finally {
+    for (const b of bridges) b.disconnectRealtime();
     env.restore();
   }
 });

@@ -54,6 +54,7 @@ import type {
   ToolRegistryRecord,
 } from "./protocol.ts";
 import { DEFAULT_AGENT_ID, normalizeReasoningEffort } from "./protocol.ts";
+import { buildSkillMarkdown, validateCrossPlatformSkillRelPath } from "./skills.ts";
 
 export function buildSyncedAgentRuntimeOverride(
   remote: {
@@ -204,6 +205,7 @@ interface BackupV2WorkspacePayload {
   projects: Array<{
     id: string;
     orgId?: string;
+    spaceKey?: string;
     name: string;
     slug?: string;
     description: string;
@@ -221,6 +223,7 @@ interface BackupV2WorkspacePayload {
     instructions?: string;
     referencePaths?: string[];
     contextUrls?: string[];
+    skillIds?: string[];
   }>;
   agents: Array<{
     id: string;
@@ -256,6 +259,8 @@ interface BackupV2WorkspacePayload {
     description: string;
     instructions: string;
     enabled: boolean;
+    projectId?: string;
+    spaceKey?: string;
     hasPackageFiles: boolean;
     upstream?: {
       kind: "github" | "git" | "skillhub";
@@ -662,6 +667,7 @@ export async function collectWorkspaceBackupV2Entries(
     return {
       id: p.id,
       ...(p.orgId ? { orgId: p.orgId } : {}),
+      ...(p.spaceKey ? { spaceKey: p.spaceKey } : {}),
       name: p.name,
       slug,
       description: p.description,
@@ -679,6 +685,7 @@ export async function collectWorkspaceBackupV2Entries(
         ? { referencePaths: p.referencePaths.map((rp) => normalizeHomePath(rp, home) ?? rp) }
         : {}),
       ...(p.contextUrls?.length ? { contextUrls: [...p.contextUrls] } : {}),
+      ...(p.skillIds?.length ? { skillIds: [...p.skillIds] } : {}),
     };
   });
   counts.projects = projects.length;
@@ -731,10 +738,15 @@ export async function collectWorkspaceBackupV2Entries(
   });
   counts.agents = agents.length;
 
-  // 4. Unified Long-Term Memories (credential-filtered)
+  // 4. Unified Long-Term Memories (credential-filtered; explicitly exclude machine-local `device:*` memories)
   const rawMemories = store.memory.list();
   const memories = rawMemories
-    .filter((m) => m.key.trim() && m.value.trim() && !CREDENTIAL_IN_MEMORY.test(`${m.key}\n${m.value}`))
+    .filter((m) =>
+      m.key.trim()
+      && m.value.trim()
+      && !m.scope.trim().toLowerCase().startsWith("device:")
+      && !CREDENTIAL_IN_MEMORY.test(`${m.key}\n${m.value}`),
+    )
     .map((m) => ({
       scope: m.scope,
       key: m.key,
@@ -746,10 +758,15 @@ export async function collectWorkspaceBackupV2Entries(
   counts.memories = memories.length;
 
   // 5. Non-builtin Skills + multi-file skill packages
+  // Only export skills that are Global or owned by an active (exported) Space so we never emit
+  // unresolvable `spaceKey` references for archived Spaces omitted from `workspace.projects`.
+  const exportedProjectSpaceKeyById = new Map(
+    allProjects.map((p) => [p.id, p.spaceKey?.trim().toLowerCase() || undefined] as const),
+  );
   const upstreamMap = store.skills.listUpstreamSources();
   const skills = store.skills
     .list()
-    .filter((s) => s.source !== "builtin")
+    .filter((s) => s.source !== "builtin" && (!s.projectId || exportedProjectSpaceKeyById.has(s.projectId)))
     .map((s) => {
       const skillDir = store.skills.skillDirPath(s.id);
       let hasPackageFiles = false;
@@ -761,12 +778,15 @@ export async function collectWorkspaceBackupV2Entries(
         hasPackageFiles = added.count > 0;
       }
       const up = upstreamMap.get(s.id);
+      const ownerSpaceKey = s.projectId ? exportedProjectSpaceKeyById.get(s.projectId) : undefined;
       return {
         id: s.id,
         name: s.name,
         description: s.description,
         instructions: s.instructions,
         enabled: s.enabled,
+        ...(s.projectId ? { projectId: s.projectId } : {}),
+        ...(ownerSpaceKey ? { spaceKey: ownerSpaceKey } : {}),
         hasPackageFiles,
         ...(up
           ? {
@@ -1331,13 +1351,52 @@ async function restoreParsedWorkspaceBackupV2(
     return count > 0 ? out : undefined;
   };
 
+  const findKeyedEntry = <T>(
+    map: Record<string, T> | undefined,
+    primaryKey: string,
+    legacyKeys?: readonly string[],
+  ): { key: string; value: T } | undefined => {
+    if (!map) return undefined;
+    if (Object.prototype.hasOwnProperty.call(map, primaryKey) && map[primaryKey] !== undefined) {
+      return { key: primaryKey, value: map[primaryKey]! };
+    }
+    for (const fb of legacyKeys ?? []) {
+      if (fb && fb !== primaryKey && Object.prototype.hasOwnProperty.call(map, fb) && map[fb] !== undefined) {
+        return { key: fb, value: map[fb]! };
+      }
+    }
+    return undefined;
+  };
+
+  const collectSelfPushedHashes = (
+    primaryKey: string,
+    legacyKeys?: readonly string[],
+  ): string[] | undefined => {
+    if (!threeWay) return undefined;
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const k of [primaryKey, ...(legacyKeys ?? [])]) {
+      if (!k) continue;
+      for (const h of threeWay.selfPushedHashes[k] ?? []) {
+        if (!seen.has(h)) {
+          seen.add(h);
+          merged.push(h);
+        }
+      }
+    }
+    return merged.length > 0 ? merged : undefined;
+  };
+
   const decideThreeWayForMatch = (params: {
     entityType: SyncConflictEntityType;
     entityId: string;
     logicalKey: string;
+    legacyLogicalKeys?: string[];
     entityName: string;
     localProj: Record<string, unknown>;
+    legacyLocalProj?: Record<string, unknown>;
     remoteProj: Record<string, unknown>;
+    legacyRemoteProj?: Record<string, unknown>;
     remotePayload: Record<string, unknown>;
     remoteFiles?: Record<string, string>;
     canKeepBoth: boolean;
@@ -1347,33 +1406,53 @@ async function restoreParsedWorkspaceBackupV2(
     }
     const localHash = hashCanonicalObject(params.localProj);
     const remoteHash = hashCanonicalObject(params.remoteProj);
-    if (conflictMode === "overwrite") {
-      threeWay.baselines[params.logicalKey] = remoteHash;
+    const markConverged = (baselineHash: string) => {
+      threeWay.baselines[params.logicalKey] = baselineHash;
       threeWay.convergedLogicalKeys.add(params.logicalKey);
+      for (const legacyKey of params.legacyLogicalKeys ?? []) {
+        if (legacyKey) threeWay.convergedLogicalKeys.add(legacyKey);
+      }
+    };
+    if (conflictMode === "overwrite") {
+      markConverged(remoteHash);
       return "apply";
     }
-    const resolution = threeWay.resolutions[params.logicalKey];
-    const baseHash = threeWay.baselines[params.logicalKey];
+    const resolutionEntry = findKeyedEntry(threeWay.resolutions, params.logicalKey, params.legacyLogicalKeys);
+    const baseEntry = findKeyedEntry(threeWay.baselines, params.logicalKey, params.legacyLogicalKeys);
+    let baseHash = baseEntry?.value;
+    // Smooth pre-v40 -> v40 baseline migration: if baseline came from a legacy name key whose hash
+    // matches an unmodified legacy projection (before spaceKey/skillIds were added), promote baseHash
+    // symmetrically so neither remote-only nor local-only edits trigger false conflicts, while
+    // callers omit legacy*Proj whenever skillIds was added so new skill bindings are never silently lost.
+    if (baseEntry && baseEntry.key !== params.logicalKey) {
+      if (params.legacyLocalProj && hashCanonicalObject(params.legacyLocalProj) === baseEntry.value) {
+        baseHash = localHash;
+      } else if (params.legacyRemoteProj && hashCanonicalObject(params.legacyRemoteProj) === baseEntry.value) {
+        baseHash = remoteHash;
+      }
+    }
     const decision = evaluateThreeWayMerge({
       localHash,
       remoteHash,
       baseHash,
-      selfPushedHashes: threeWay.selfPushedHashes[params.logicalKey],
-      resolution,
+      selfPushedHashes: collectSelfPushedHashes(params.logicalKey, params.legacyLogicalKeys),
+      resolution: resolutionEntry?.value,
     });
     if (decision === "identical") {
-      threeWay.baselines[params.logicalKey] = localHash;
-      threeWay.convergedLogicalKeys.add(params.logicalKey);
+      markConverged(localHash);
       return "skip";
     }
     if (decision === "fast_forward_remote") {
-      threeWay.baselines[params.logicalKey] = remoteHash;
-      threeWay.convergedLogicalKeys.add(params.logicalKey);
+      markConverged(remoteHash);
       return "apply";
     }
     if (decision === "keep_local") {
+      const resolution = resolutionEntry?.value;
       if (resolution && resolution.winningHash === localHash && resolution.supersededHashes.includes(remoteHash)) {
         threeWay.convergedLogicalKeys.add(params.logicalKey);
+        for (const legacyKey of params.legacyLogicalKeys ?? []) {
+          if (legacyKey) threeWay.convergedLogicalKeys.add(legacyKey);
+        }
       }
       return "skip";
     }
@@ -1405,16 +1484,91 @@ async function restoreParsedWorkspaceBackupV2(
     threeWay.convergedLogicalKeys.add(logicalKey);
   };
 
+  const isForeignOsPath = (rawPath: string): boolean => {
+    const trimmed = rawPath.trim();
+    if (!trimmed) return false;
+    if (process.platform === "win32") {
+      return trimmed.startsWith("/") && !trimmed.startsWith("//");
+    }
+    return /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\");
+  };
+
   const resolveRestoredPath = (rawPath: string | undefined, existingLocalPath?: string): string | undefined => {
     if (preserveLocalPaths && existingLocalPath?.trim()) {
       return existingLocalPath;
     }
-    const expanded = expandHomePath(rawPath, home);
-    if (!expanded) return undefined;
+    const trimmedRaw = rawPath?.trim();
+    if (!trimmedRaw || isForeignOsPath(trimmedRaw)) {
+      return undefined;
+    }
+    const expanded = expandHomePath(trimmedRaw, home);
+    if (!expanded || isForeignOsPath(expanded)) return undefined;
     if (preserveLocalPaths && !existsSync(expanded)) {
       return undefined;
     }
     return expanded;
+  };
+
+  const ensureSyncedProviderForLocalDevice = (
+    requestedProviderId?: string,
+  ): { providerId?: string; locallyAvailable: boolean } => {
+    const cleanId = requestedProviderId?.trim();
+    if (!cleanId) return { providerId: undefined, locallyAvailable: true };
+    const found = existingProviders.find((p) => p.id === cleanId);
+    if (found) {
+      const isPlaceholder = found.config?.syncedPlaceholder === true;
+      return { providerId: found.id, locallyAvailable: Boolean(found.available && !isPlaceholder) };
+    }
+    if (!syncOptions) {
+      return { providerId: undefined, locallyAvailable: false };
+    }
+    try {
+      const lower = cleanId.toLowerCase();
+      const presetGuess = (
+        ["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+      ).find((p) => lower === p || lower.includes(p));
+      const placeholder = store.workspace.upsertProvider({
+        id: cleanId,
+        name: presetGuess ? presetGuess.toUpperCase() : cleanId,
+        kind: "cli_process",
+        command: presetGuess || cleanId,
+        ...(presetGuess ? { preset: presetGuess } : {}),
+        available: false,
+        config: { syncedPlaceholder: true },
+      });
+      existingProviders.push(placeholder);
+      return { providerId: placeholder.id, locallyAvailable: false };
+    } catch {
+      return { providerId: undefined, locallyAvailable: false };
+    }
+  };
+
+  const pickLocalFallbackProviderId = (): string => {
+    const keyline = existingProviders.find((p) => p.id === "rt:keyline" && p.available);
+    if (keyline) return keyline.id;
+    const firstAvailable = existingProviders.find((p) => p.available && p.config?.syncedPlaceholder !== true);
+    return firstAvailable?.id ?? "rt:keyline";
+  };
+
+  const syncLocalRuntimeFallbackOverride = (
+    overrideKey: string,
+    providerId: string | undefined,
+    locallyAvailable: boolean,
+  ): void => {
+    if (!syncOptions || !providerId) return;
+    const currentOverride = store.workspace.getLocalRuntimeOverride(overrideKey);
+    if (!locallyAvailable) {
+      // Only auto-manage fallback when user has not set a manual local override
+      if (!currentOverride || currentOverride.autoFallback) {
+        store.workspace.setLocalRuntimeOverride(overrideKey, {
+          runtimeProviderId: pickLocalFallbackProviderId(),
+          fallbackFromSyncedProviderId: providerId,
+          autoFallback: true,
+        }, nowTs);
+      }
+    } else if (currentOverride?.autoFallback) {
+      store.workspace.setLocalRuntimeOverride(overrideKey, null, nowTs);
+    }
   };
 
   // Verify passphrase up front if encrypted secrets exist and passphrase was provided
@@ -1454,27 +1608,70 @@ async function restoreParsedWorkspaceBackupV2(
 
   // 2. Skills (including multi-file skill directories)
   const existingSkills = new Map(store.skills.list().map((s) => [s.id, s]));
+  const localProjectsAtStart = store.workspace.listProjects(true);
+  const localProjectSpaceKeyById = new Map(
+    localProjectsAtStart.map((p) => [p.id, p.spaceKey?.trim().toLowerCase() || undefined] as const),
+  );
+  const availableSpaceKeys = new Set<string>();
+  const availableProjectIds = new Set<string>();
+  for (const p of localProjectsAtStart) {
+    availableProjectIds.add(p.id);
+    const key = p.spaceKey?.trim().toLowerCase();
+    if (key) availableSpaceKeys.add(key);
+  }
+  for (const p of workspace.projects ?? []) {
+    if (p.id) availableProjectIds.add(p.id);
+    const key = typeof p.spaceKey === "string" && p.spaceKey.trim() ? p.spaceKey.trim().toLowerCase() : "";
+    if (key) availableSpaceKeys.add(key);
+  }
+  const pendingSkillProjectBindings: Array<{
+    skillId: string;
+    logicalKey: string;
+    existedBefore: boolean;
+    remoteProjectId?: string;
+    remoteSpaceKey?: string;
+  }> = [];
   for (const sk of workspace.skills ?? []) {
     const exists = existingSkills.get(sk.id);
     const prefix = `skills/${sk.id}/`;
     const remotePkgHashes = collectRemotePrefixFileHashes(prefix);
+    const remoteSpaceKey = typeof sk.spaceKey === "string" && sk.spaceKey.trim()
+      ? sk.spaceKey.trim().toLowerCase()
+      : undefined;
+    const remoteProjectId = typeof sk.projectId === "string" && sk.projectId.trim()
+      ? sk.projectId.trim()
+      : undefined;
+    const isRemotelySpaceOwned = Boolean(remoteSpaceKey || remoteProjectId);
+    // Never silently promote an unresolvable Space-owned skill to Global or poison 3-way sync baselines.
+    if (isRemotelySpaceOwned) {
+      const spaceKeyResolvable = Boolean(remoteSpaceKey && availableSpaceKeys.has(remoteSpaceKey));
+      const projIdResolvable = Boolean(!remoteSpaceKey && remoteProjectId && availableProjectIds.has(remoteProjectId));
+      if (!spaceKeyResolvable && !projIdResolvable) {
+        warnings.push(`跳过空间技能「${sk.name || sk.id}」：所属空间（${remoteSpaceKey || remoteProjectId}）在当前设备与同步清单中均不存在。`);
+        skipped += 1;
+        continue;
+      }
+    }
     const remoteSkillProj = canonicalSkillProjection({
       id: sk.id,
       name: sk.name,
       description: sk.description,
       instructions: sk.instructions,
       enabled: sk.enabled,
+      ...(remoteSpaceKey ? { spaceKey: remoteSpaceKey } : {}),
       packageFileHashes: remotePkgHashes,
     });
     const skillLogicalKey = logicalKeyForSkill(sk.id);
     if (exists) {
       const localSkillDir = store.skills.skillsDir ? join(store.skills.skillsDir, exists.id) : "";
+      const localSpaceKey = exists.projectId ? localProjectSpaceKeyById.get(exists.projectId) : undefined;
       const localSkillProj = canonicalSkillProjection({
         id: exists.id,
         name: exists.name,
         description: exists.description,
         instructions: exists.instructions,
         enabled: exists.enabled,
+        ...(localSpaceKey ? { spaceKey: localSpaceKey } : {}),
         packageFileHashes: collectLocalDirFileHashes(localSkillDir),
       });
       const action = decideThreeWayForMatch({
@@ -1500,6 +1697,11 @@ async function restoreParsedWorkspaceBackupV2(
         mkdirSync(destDir, { recursive: true, mode: 0o700 });
         for (const [entryName, data] of pkgFiles) {
           const rel = entryName.slice(prefix.length);
+          const pathErr = validateCrossPlatformSkillRelPath(rel);
+          if (pathErr) {
+            warnings.push(`跳过技能「${sk.id}」中的跨平台非法路径文件：${rel}`);
+            continue;
+          }
           const target = safeJoinSubpath(destDir, rel);
           if (!target) continue;
           mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -1507,7 +1709,12 @@ async function restoreParsedWorkspaceBackupV2(
         }
         store.skills.reloadFromDisk();
       } else {
-        const md = `---\nname: ${sk.name}\ndescription: ${sk.description}\n---\n\n${sk.instructions}\n`;
+        const md = buildSkillMarkdown({
+          id: sk.id,
+          name: sk.name,
+          description: sk.description,
+          instructions: sk.instructions,
+        });
         store.skills.import(md, Boolean(exists));
       }
       if (sk.upstream) {
@@ -1527,6 +1734,13 @@ async function restoreParsedWorkspaceBackupV2(
       try {
         store.skills.setEnabled(sk.id, sk.enabled);
       } catch { /* ignore */ }
+      pendingSkillProjectBindings.push({
+        skillId: sk.id,
+        logicalKey: skillLogicalKey,
+        existedBefore: Boolean(exists),
+        ...(remoteProjectId ? { remoteProjectId } : {}),
+        ...(remoteSpaceKey ? { remoteSpaceKey } : {}),
+      });
       if (!exists) recordBaselineForNew(skillLogicalKey, remoteSkillProj);
       if (exists) updated.skills += 1;
       else restored.skills += 1;
@@ -1648,34 +1862,8 @@ async function restoreParsedWorkspaceBackupV2(
       }
     }
     try {
-      let validProviderId = agent.runtimeProviderId && existingProviders.some((p) => p.id === agent.runtimeProviderId)
-        ? agent.runtimeProviderId
-        : undefined;
-      // Declare Globally, Resolve Locally: during cross-device sync, preserve the partner's
-      // declared primary engine binding via an unavailable local placeholder so Device B never
-      // silently drops or downgrades the partner's cloud-declared runtime binding.
-      if (!validProviderId && agent.runtimeProviderId && syncOptions) {
-        try {
-          const cleanId = agent.runtimeProviderId.trim();
-          const lower = cleanId.toLowerCase();
-          const presetGuess = (
-            ["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
-          ).find((p) => lower === p || lower.includes(p));
-          const placeholder = store.workspace.upsertProvider({
-            id: cleanId,
-            name: presetGuess ? presetGuess.toUpperCase() : cleanId,
-            kind: "cli_process",
-            command: presetGuess || cleanId,
-            ...(presetGuess ? { preset: presetGuess } : {}),
-            available: false,
-            config: { syncedPlaceholder: true },
-          });
-          existingProviders.push(placeholder);
-          validProviderId = placeholder.id;
-        } catch {
-          // If provider id is malformed, skip silently
-        }
-      }
+      const providerCheck = ensureSyncedProviderForLocalDevice(agent.runtimeProviderId);
+      const validProviderId = providerCheck.providerId;
       const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
       const syncedOverride = buildSyncedAgentRuntimeOverride(agent, match?.runtimeOverride);
       const saved = store.workspace.upsertAgent({
@@ -1695,6 +1883,7 @@ async function restoreParsedWorkspaceBackupV2(
         ...(agent.skillIds?.length ? { skillIds: agent.skillIds } : {}),
         ...(agent.extensionIds?.length ? { extensionIds: agent.extensionIds } : {}),
       });
+      syncLocalRuntimeFallbackOverride(`agent:${saved.id}`, validProviderId, providerCheck.locallyAvailable);
       agentIdMap.set(agent.id, saved.id);
       if (targetOrg) primaryByOrg.set(targetOrg, saved);
       restoredPrimaryOrgIds.add(orgKey);
@@ -1714,46 +1903,99 @@ async function restoreParsedWorkspaceBackupV2(
 
   for (const proj of workspace.projects ?? []) {
     const targetOrg = mapOrgId(proj.orgId);
-    const match = existingProjects.find(
-      (p) => p.id === proj.id || (p.name === proj.name && (!targetOrg || p.orgId === targetOrg)),
-    );
-    const projLogicalKey = logicalKeyForProject(proj.name);
-    const remoteProjProj = canonicalProjectProjection(proj);
+    const incomingSpaceKey = proj.spaceKey?.trim().toLowerCase() || undefined;
+    const match = (incomingSpaceKey
+      ? existingProjects.find((p) => p.spaceKey?.trim().toLowerCase() === incomingSpaceKey && (!targetOrg || p.orgId === targetOrg))
+        ?? existingProjects.find((p) => p.spaceKey?.trim().toLowerCase() === incomingSpaceKey)
+      : undefined)
+      ?? existingProjects.find((p) => p.id === proj.id)
+      ?? existingProjects.find((p) => p.name === proj.name && (!targetOrg || p.orgId === targetOrg));
+    const effectiveSpaceKey = incomingSpaceKey || match?.spaceKey?.trim().toLowerCase() || undefined;
+    const projLogicalKey = logicalKeyForProject(proj.name, effectiveSpaceKey);
+    const legacyProjKeys = [...new Set([
+      logicalKeyForProject(proj.name),
+      ...(match && match.name !== proj.name ? [logicalKeyForProject(match.name)] : []),
+    ])].filter((k) => k !== projLogicalKey);
+    const remoteProjProj = canonicalProjectProjection({
+      ...proj,
+      ...(effectiveSpaceKey ? { spaceKey: effectiveSpaceKey } : {}),
+    });
     let targetProject: TaskProject | undefined = match;
     let shouldApplyProject = !match;
     if (match) {
+      const localProjProj = canonicalProjectProjection({
+        ...match,
+        ...(effectiveSpaceKey ? { spaceKey: effectiveSpaceKey } : {}),
+      });
+      const legacyLocalProj = !(match.skillIds?.length)
+        ? canonicalProjectProjection({
+            name: match.name,
+            description: match.description,
+            color: match.color,
+            instructions: match.instructions,
+            contextUrls: match.contextUrls,
+          })
+        : undefined;
+      const legacyRemoteProj = !(proj.skillIds?.length)
+        ? canonicalProjectProjection({
+            name: proj.name,
+            description: proj.description,
+            color: proj.color,
+            instructions: proj.instructions,
+            contextUrls: proj.contextUrls,
+          })
+        : undefined;
       shouldApplyProject = decideThreeWayForMatch({
         entityType: "project",
         entityId: match.id,
         logicalKey: projLogicalKey,
+        legacyLogicalKeys: legacyProjKeys,
         entityName: proj.name,
-        localProj: canonicalProjectProjection(match),
+        localProj: localProjProj,
+        legacyLocalProj,
         remoteProj: remoteProjProj,
+        legacyRemoteProj,
         remotePayload: proj as unknown as Record<string, unknown>,
         canKeepBoth: true,
       }) === "apply";
     }
     if (shouldApplyProject) {
       try {
-        const resolvedProjCwd = resolveRestoredPath(proj.defaultCwd, match?.defaultCwd);
-        const resolvedWikiDir = resolveRestoredPath(proj.wikiDir, match?.wikiDir);
-        const resolvedRefPaths = preserveLocalPaths && match?.referencePaths?.length
-          ? match.referencePaths
+        const localBinding = match?.spaceKey
+          ? store.workspace.getSpaceDeviceBinding(match.spaceKey)
+          : undefined;
+        const existingLocalCwd = localBinding?.localCwd ?? match?.defaultCwd;
+        const existingLocalWikiDir = localBinding?.localWikiDir ?? match?.wikiDir;
+        const existingLocalRefPaths = localBinding?.localReferencePaths ?? match?.referencePaths;
+
+        const resolvedProjCwd = match && preserveLocalPaths
+          ? existingLocalCwd
+          : resolveRestoredPath(proj.defaultCwd, existingLocalCwd);
+        const resolvedWikiDir = match && preserveLocalPaths
+          ? existingLocalWikiDir
+          : resolveRestoredPath(proj.wikiDir, existingLocalWikiDir);
+        const resolvedRefPaths = match && preserveLocalPaths
+          ? existingLocalRefPaths
           : proj.referencePaths?.length
             ? proj.referencePaths
+              .filter((rp) => typeof rp === "string" && rp.trim().length > 0 && !isForeignOsPath(rp))
               .map((rp) => expandHomePath(rp, home) ?? rp)
-              .filter((rp) => !preserveLocalPaths || existsSync(rp))
+              .filter((rp) => !isForeignOsPath(rp) && (!preserveLocalPaths || existsSync(rp)))
             : undefined;
         const legacyDefaultAgent = proj.defaultAgentId ? incomingAgentsById.get(proj.defaultAgentId) : undefined;
         const spaceRuntimeProviderId = proj.runtimeProviderId ?? legacyDefaultAgent?.runtimeProviderId;
-        const validSpaceProviderId = spaceRuntimeProviderId && existingProviders.some((p) => p.id === spaceRuntimeProviderId)
-          ? spaceRuntimeProviderId
-          : undefined;
+        const spaceProviderCheck = ensureSyncedProviderForLocalDevice(spaceRuntimeProviderId);
+        const validSpaceProviderId = spaceProviderCheck.providerId;
         const spaceRuntimeOverride = proj.runtimeOverride
           ?? (legacyDefaultAgent?.runtimeModel ? { model: legacyDefaultAgent.runtimeModel } : undefined);
+        const nextSkillIds = proj.skillIds !== undefined
+          ? proj.skillIds
+          : (incomingSpaceKey ? [] : match?.skillIds);
+
         targetProject = store.workspace.upsertProject({
           ...(match ? { id: match.id } : {}),
           ...(targetOrg ? { orgId: targetOrg } : {}),
+          ...(effectiveSpaceKey ? { spaceKey: effectiveSpaceKey } : {}),
           name: proj.name,
           description: proj.description,
           ...(proj.icon ? { icon: proj.icon } : {}),
@@ -1767,7 +2009,15 @@ async function restoreParsedWorkspaceBackupV2(
           ...(proj.instructions ? { instructions: proj.instructions } : {}),
           ...(resolvedRefPaths?.length ? { referencePaths: resolvedRefPaths } : {}),
           ...(proj.contextUrls?.length ? { contextUrls: proj.contextUrls } : {}),
+          ...(nextSkillIds !== undefined ? { skillIds: nextSkillIds } : {}),
         });
+        if (targetProject.spaceKey && validSpaceProviderId) {
+          syncLocalRuntimeFallbackOverride(
+            `space:${targetProject.spaceKey}`,
+            validSpaceProviderId,
+            spaceProviderCheck.locallyAvailable,
+          );
+        }
         if (!match) recordBaselineForNew(projLogicalKey, remoteProjProj);
         if (match) updated.projects += 1;
         else restored.projects += 1;
@@ -1790,11 +2040,17 @@ async function restoreParsedWorkspaceBackupV2(
         const isNewlyCreatedProject = !match;
         ensureProjectWikiScaffold(orgWsDir, targetProject);
         const wikiRoot = resolveProjectWikiRoot(orgWsDir, targetProject);
+        const wikiSpaceKey = targetProject.spaceKey?.trim() || effectiveSpaceKey;
         for (const [entryName, data] of wikiEntries) {
           const rel = entryName.slice(prefix.length);
           const target = safeJoinSubpath(wikiRoot.path, rel);
           if (!target) continue;
-          const wikiLogicalKey = logicalKeyForWikiFile(targetProject.name, rel);
+          const wikiLogicalKey = logicalKeyForWikiFile(targetProject.name, rel, wikiSpaceKey);
+          const legacyWikiKeys = [...new Set([
+            logicalKeyForWikiFile(targetProject.name, rel),
+            ...(proj.name !== targetProject.name ? [logicalKeyForWikiFile(proj.name, rel)] : []),
+            ...(match && match.name !== targetProject.name ? [logicalKeyForWikiFile(match.name, rel)] : []),
+          ])].filter((k) => k !== wikiLogicalKey);
           const remoteFileHash = sha256Hex(data);
           const fileExists = existsSync(target);
           let localBytes: Buffer | null = null;
@@ -1805,30 +2061,32 @@ async function restoreParsedWorkspaceBackupV2(
                 if (threeWay) {
                   threeWay.baselines[wikiLogicalKey] = remoteFileHash;
                   threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+                  for (const lk of legacyWikiKeys) threeWay.convergedLogicalKeys.add(lk);
                 }
                 continue;
               }
             } catch { /* ignore */ }
           }
           const localFileHash = localBytes ? sha256Hex(localBytes) : undefined;
-          // Three-way fast-forward check: compare both previousRemoteFileHashes and threeWay baselines + causal resolutions
+          // Three-way fast-forward check: prefer new spaceKey baseline, fall back to legacy name baseline
           const prevRemoteHash = syncOptions?.previousRemoteFileHashes?.[entryName]
-            ?? threeWay?.baselines[wikiLogicalKey];
+            ?? findKeyedEntry(threeWay?.baselines, wikiLogicalKey, legacyWikiKeys)?.value;
+          const wikiResolution = findKeyedEntry(threeWay?.resolutions, wikiLogicalKey, legacyWikiKeys)?.value;
           const wikiDecision = fileExists && !isNewlyCreatedProject && localFileHash
             ? evaluateThreeWayMerge({
                 localHash: localFileHash,
                 remoteHash: remoteFileHash,
                 baseHash: prevRemoteHash,
-                selfPushedHashes: threeWay?.selfPushedHashes[wikiLogicalKey],
-                resolution: threeWay?.resolutions[wikiLogicalKey],
+                selfPushedHashes: collectSelfPushedHashes(wikiLogicalKey, legacyWikiKeys),
+                resolution: wikiResolution,
               })
             : "fast_forward_remote";
           const canFastForward = wikiDecision === "fast_forward_remote";
           if (fileExists && !isNewlyCreatedProject && wikiDecision === "keep_local" && conflictMode !== "overwrite") {
             if (threeWay) {
-              const res = threeWay.resolutions[wikiLogicalKey];
-              if (res && res.winningHash === localFileHash && res.supersededHashes.includes(remoteFileHash)) {
+              if (wikiResolution && wikiResolution.winningHash === localFileHash && wikiResolution.supersededHashes.includes(remoteFileHash)) {
                 threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+                for (const lk of legacyWikiKeys) threeWay.convergedLogicalKeys.add(lk);
               }
             }
             continue;
@@ -1868,6 +2126,7 @@ async function restoreParsedWorkspaceBackupV2(
                   canKeepBoth: true,
                   remotePayload: {
                     projectId: targetProject.id,
+                    ...(targetProject.spaceKey ? { spaceKey: targetProject.spaceKey } : {}),
                     projectName: targetProject.name,
                     relPath: rel,
                     content: remoteText,
@@ -1895,6 +2154,7 @@ async function restoreParsedWorkspaceBackupV2(
           if (threeWay) {
             threeWay.baselines[wikiLogicalKey] = remoteFileHash;
             threeWay.convergedLogicalKeys.add(wikiLogicalKey);
+            for (const lk of legacyWikiKeys) threeWay.convergedLogicalKeys.add(lk);
           }
           if (fileExists && !isNewlyCreatedProject) updated.wikiFiles += 1;
           else restored.wikiFiles += 1;
@@ -1942,11 +2202,59 @@ async function restoreParsedWorkspaceBackupV2(
     }
   }
 
-  // 6. Unified Long-Term Memories (legacy agent:* memories migrate verbatim into global)
+  // 5b. Bind Space-owned skills after projects have been restored (resolve by cross-device spaceKey first, fallback projectIdMap)
+  if (pendingSkillProjectBindings.length > 0) {
+    const refreshedProjects = store.workspace.listProjects(true);
+    const projectBySpaceKey = new Map<string, TaskProject>();
+    for (const p of refreshedProjects) {
+      const key = p.spaceKey?.trim().toLowerCase();
+      if (key && !projectBySpaceKey.has(key)) {
+        projectBySpaceKey.set(key, p);
+      }
+    }
+    for (const binding of pendingSkillProjectBindings) {
+      try {
+        const isRemotelySpaceOwned = Boolean(binding.remoteSpaceKey || binding.remoteProjectId);
+        let targetProjectId: string | null = null;
+        if (binding.remoteSpaceKey) {
+          targetProjectId = projectBySpaceKey.get(binding.remoteSpaceKey)?.id ?? null;
+        }
+        if (!targetProjectId && binding.remoteProjectId) {
+          const mapped = projectIdMap.get(binding.remoteProjectId);
+          if (mapped && store.workspace.findProject(mapped)) {
+            targetProjectId = mapped;
+          } else if (store.workspace.findProject(binding.remoteProjectId)) {
+            targetProjectId = binding.remoteProjectId;
+          }
+        }
+        if (isRemotelySpaceOwned && !targetProjectId) {
+          // Target Space failed/skipped restore in Step 5: never leak into Global or advance baseline.
+          if (threeWay) {
+            delete threeWay.baselines[binding.logicalKey];
+            threeWay.convergedLogicalKeys.delete(binding.logicalKey);
+          }
+          if (!binding.existedBefore) {
+            try { store.skills.remove(binding.skillId); } catch { /* ignore */ }
+          }
+          warnings.push(`空间技能「${binding.skillId}」的目标空间未完成恢复，已取消提升为全局技能。`);
+          continue;
+        }
+        store.skills.setProject(binding.skillId, targetProjectId);
+        // Unconditionally scrub stale legacy `task_projects.skill_ids_json` (including when moving back to Global!)
+        store.workspace.scrubLegacyProjectSkillId(binding.skillId);
+      } catch { /* non-fatal skill project binding */ }
+    }
+  }
+
+  // 6. Unified Long-Term Memories (legacy agent:* memories migrate verbatim into global; never import device:* memories)
   const existingMemories = store.memory.list();
   const existingMemMap = new Map(existingMemories.map((m) => [`${m.scope}::${m.key.toLowerCase()}`, m]));
   for (const mem of workspace.memories ?? []) {
     if (!mem.key?.trim() || !mem.value?.trim()) continue;
+    if (typeof mem.scope === "string" && mem.scope.trim().toLowerCase().startsWith("device:")) {
+      skipped += 1;
+      continue;
+    }
     if (CREDENTIAL_IN_MEMORY.test(`${mem.key}\n${mem.value}`)) continue;
     let targetScope = mem.scope;
     if (targetScope.startsWith("agent:")) {

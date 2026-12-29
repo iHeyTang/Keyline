@@ -651,6 +651,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
             onWidthChange={(next) => sidebar.persistWidth(next, paneLayout.maxRight)}
             onResizingChange={sidebar.setResizing}
             onResetWidth={() => sidebar.resetWidth(paneLayout.maxRight)}
+            onCollapse={() => sidebar.setOpen(false)}
             fullscreen={sidebar.fullscreen}
             onToggleFullscreen={sidebar.toggleFullscreen}
           />

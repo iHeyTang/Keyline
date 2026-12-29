@@ -83,6 +83,40 @@ export function isSwitchingFollowupTimelineItem(ev: MatterTimelineItem): boolean
   return ev.metadata?.deliveryMode === "interrupt" || ev.metadata?.switching === true;
 }
 
+/**
+ * Resolves whether the Matter's lead partner currently has an active turn blocking
+ * new default follow-ups (root turn, follow-up, or a running subtask/review assigned
+ * to the owner partner itself — while keeping peer-only subtasks non-blocking).
+ */
+export function resolveHasActiveMatterLeadTurn(params: {
+  xrayHasActiveLeadTurn?: boolean;
+  rootTaskStatus?: BackgroundTask["status"];
+  ownerAgentId?: string | null;
+  timeline?: readonly MatterTimelineItem[];
+  runsByTask?: Record<string, MatterRunSummary>;
+}): boolean {
+  if (params.xrayHasActiveLeadTurn || params.rootTaskStatus === "running") {
+    return true;
+  }
+  const timeline = params.timeline ?? [];
+  const ownerAgentId = params.ownerAgentId?.trim() || undefined;
+  for (const ev of timeline) {
+    if (ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running")) {
+      return true;
+    }
+    if (ev.kind === "subtask_event" && ownerAgentId) {
+      const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
+      const isRunning = status === "running" || ev.subKind === "running" || ev.subKind === "review_running";
+      if (!isRunning) continue;
+      const runAgentId = ev.taskId ? params.runsByTask?.[ev.taskId]?.agentId : undefined;
+      if ((ev.fromAgentId ?? runAgentId) === ownerAgentId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isFollowupTriggerMail(ev: MatterTimelineItem): boolean {
   return ev.kind === "mail"
     && ev.subKind === "boss_instruction"
@@ -188,6 +222,29 @@ function buildSyntheticQueuedPresentation(
     ...(metaHint ? { metaHint } : {}),
     ...(rawText && rawText !== displaySummary ? { expandedDetail: rawText } : {}),
   });
+
+  if (triggerKind === "async_subagent_completed" || rawText.startsWith("【Keyline 跨引擎异步子代理完成通知】")) {
+    const rawStatus = asTrimmedString(meta?.asyncSubagentStatus);
+    const subStatus = rawStatus
+      || (/超时终止/.test(rawText) ? "timed_out" : /执行失败/.test(rawText) ? "failed" : "completed");
+    const sourceBadge: { label: string; tone: MatterQueuedBadgeTone } = subStatus === "failed"
+      ? { label: tr("子代理失败", "Sub-agent failed"), tone: "warn" }
+      : subStatus === "timed_out"
+        ? { label: tr("子代理超时", "Sub-agent timed out"), tone: "warn" }
+        : { label: tr("子代理完成", "Sub-agent done"), tone: "accent" };
+    const providerName = asTrimmedString(meta?.asyncSubagentProviderName);
+    const subTitle = asTrimmedString(meta?.asyncSubagentTitle);
+    const cleanedTrigger = triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : undefined;
+    const displaySummary = subTitle
+      ? (providerName ? `${providerName} · ${subTitle}` : subTitle)
+      : (cleanedTrigger || tr("跨引擎异步子代理已结束", "Async sub-agent finished"));
+    const metaParts: string[] = [];
+    if (meta?.asyncSubagentDetached === true) metaParts.push(tr("自动转后台", "Auto-detached"));
+    if (typeof meta?.asyncSubagentStepCount === "number" && meta.asyncSubagentStepCount > 0) {
+      metaParts.push(tr("{n} 步", "{n} steps", { n: meta.asyncSubagentStepCount }));
+    }
+    return withDetail(displaySummary, sourceBadge, metaParts.length > 0 ? metaParts.join(" · ") : undefined);
+  }
 
   if (triggerKind === "async_command_completed" || rawText.startsWith("【Keyline 异步后台命令完成通知】")) {
     const rawStatus = asTrimmedString(meta?.asyncCommandStatus);

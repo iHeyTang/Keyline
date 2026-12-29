@@ -1,9 +1,9 @@
 import { parseMaterialInput } from "./material-input.ts";
 import { parseToolRecommendation } from "./tool-recommendation.ts";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createSideChatChannelId, isSideChatChannelRef } from "./task-side-chat.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -56,7 +56,10 @@ import {
   type McpServerInput, type McpServerRecord, type McpServerTransport,
   type MicroToolTriggerIntent,
   type Organization, type OrganizationInput,
-  type TaskProject, type TaskProjectInput,
+  type SpaceDeviceBinding, type SpaceDeviceBindingInput,
+  type SpacePeerAuditLogRecord, type SpacePeerAuditVerdict,
+  type SpacePeerQueuedJob, type SpacePeerQueuedJobInput, type SpacePeerQueueStatus,
+  type TaskProject, type TaskProjectInput, type TaskTargetNodeSpec,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind,
@@ -108,6 +111,9 @@ import {
   providerFromRow,
   organizationFromRow,
   taskProjectFromRow,
+  spaceDeviceBindingFromRow,
+  normalizeSpaceKey,
+  deriveSpaceKey,
   agentFromRow,
   memberFromRow,
   sessionFromRow,
@@ -118,6 +124,7 @@ import {
   type ProviderRow,
   type OrganizationRow,
   type TaskProjectRow,
+  type SpaceDeviceBindingRow,
   type AgentRow,
   type ChannelRow,
   type MemberRow,
@@ -678,6 +685,7 @@ export class WorkspaceStore {
       CREATE TABLE IF NOT EXISTS task_projects (
         id TEXT PRIMARY KEY,
         org_id TEXT NOT NULL,
+        space_key TEXT NOT NULL DEFAULT '',
         slug TEXT NOT NULL DEFAULT '',
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
@@ -688,6 +696,7 @@ export class WorkspaceStore {
         wiki_dir TEXT,
         reference_paths_json TEXT NOT NULL DEFAULT '[]',
         context_urls_json TEXT NOT NULL DEFAULT '[]',
+        skill_ids_json TEXT NOT NULL DEFAULT '[]',
         pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]',
         context_scope_mode TEXT NOT NULL DEFAULT 'self' CHECK(context_scope_mode IN ('self', 'linked')),
         linked_project_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -699,6 +708,74 @@ export class WorkspaceStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS space_device_bindings (
+        space_key TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        project_id TEXT NOT NULL DEFAULT '',
+        local_cwd TEXT NOT NULL DEFAULT '',
+        local_wiki_dir TEXT NOT NULL DEFAULT '',
+        local_reference_paths_json TEXT NOT NULL DEFAULT '[]',
+        allow_remote_exec INTEGER NOT NULL DEFAULT 0 CHECK(allow_remote_exec IN (0, 1)),
+        exec_policy_json TEXT NOT NULL DEFAULT '{}',
+        capabilities_json TEXT NOT NULL DEFAULT '{}',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (space_key, device_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_device_bindings_project
+        ON space_device_bindings(project_id, device_id);
+      CREATE INDEX IF NOT EXISTS idx_space_device_bindings_device
+        ON space_device_bindings(device_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS space_peer_audit_logs (
+        id TEXT PRIMARY KEY,
+        caller_device_id TEXT NOT NULL,
+        caller_device_name TEXT NOT NULL DEFAULT '',
+        space_key TEXT NOT NULL,
+        root_task_id TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        verdict TEXT NOT NULL,
+        exit_code INTEGER,
+        duration_ms INTEGER,
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_peer_audit_space_created
+        ON space_peer_audit_logs(space_key, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS space_peer_job_queue (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT '',
+        project_id TEXT NOT NULL DEFAULT '',
+        space_key TEXT NOT NULL,
+        root_task_id TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '',
+        channel_id TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL DEFAULT '',
+        target_device_id TEXT NOT NULL DEFAULT '',
+        target_condition_json TEXT NOT NULL DEFAULT '{}',
+        method TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'queued',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        expires_at INTEGER NOT NULL,
+        dispatched_device_id TEXT NOT NULL DEFAULT '',
+        result_json TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_peer_queue_status
+        ON space_peer_job_queue(status, space_key, created_at ASC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_space_peer_queue_idempotency
+        ON space_peer_job_queue(space_key, idempotency_key)
+        WHERE idempotency_key != '';
 
       CREATE TABLE IF NOT EXISTS working_routines (
         id TEXT PRIMARY KEY,
@@ -756,6 +833,7 @@ export class WorkspaceStore {
     if (!options?.deferPostV11Indexes) {
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_projects_org_space_key ON task_projects(org_id, space_key);
       `);
     }
   }
@@ -1568,6 +1646,88 @@ export class WorkspaceStore {
     return project;
   }
 
+  findProjectBySpaceKey(spaceKey: string | undefined | null, orgId?: string): TaskProject | undefined {
+    const clean = typeof spaceKey === "string" ? normalizeSpaceKey(spaceKey) : "";
+    if (!clean) return undefined;
+    const row = orgId
+      ? this.db.prepare(`SELECT p.*,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+            AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+          FROM task_projects p WHERE p.org_id = ? AND p.space_key = ? LIMIT 1`).get(orgId, clean) as TaskProjectRow | undefined
+      : this.db.prepare(`SELECT p.*,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter'
+            AND COALESCE(t.matter_phase, 'running') NOT IN ('completed', 'cancelled')) AS active_matter_count,
+          (SELECT COUNT(*) FROM background_tasks t WHERE t.project_id = p.id AND t.task_kind = 'matter') AS total_matter_count
+          FROM task_projects p WHERE p.space_key = ? LIMIT 1`).get(clean) as TaskProjectRow | undefined;
+    return row ? taskProjectFromRow(row) : undefined;
+  }
+
+  getOrCreateLocalDeviceId(at = Date.now()): string {
+    const existing = this.getWorkspaceSettingJson<{
+      deviceId?: string;
+      deviceName?: string;
+      platform?: string;
+      arch?: string;
+      createdAt?: number;
+    }>("sync_device_identity");
+    if (existing?.deviceId && /^[a-zA-Z0-9_-]{4,64}$/.test(existing.deviceId)) {
+      return existing.deviceId;
+    }
+    let deviceName = "";
+    try {
+      deviceName = hostname().trim().replace(/\.local$/i, "").slice(0, 48);
+    } catch {
+      deviceName = "";
+    }
+    if (!deviceName) {
+      deviceName = process.platform === "darwin"
+        ? "Mac"
+        : process.platform === "win32"
+          ? "Windows PC"
+          : process.platform === "linux"
+            ? "Linux Server"
+            : "Keyline 设备";
+    }
+    const deviceId = `dev-${randomBytes(6).toString("hex")}`;
+    this.setWorkspaceSettingJson("sync_device_identity", {
+      deviceId,
+      deviceName,
+      platform: process.platform,
+      arch: process.arch,
+      createdAt: at,
+    }, at);
+    return deviceId;
+  }
+
+  private allocateUniqueSpaceKey(
+    orgId: string,
+    slug: string,
+    name: string,
+    excludeId?: string,
+    explicitSpaceKey?: string,
+  ): string {
+    const existingRows = this.db.prepare(
+      "SELECT id, space_key FROM task_projects",
+    ).all() as Array<{ id: string; space_key?: string | null }>;
+    const taken = new Set(
+      existingRows
+        .filter((r) => r.id !== excludeId && r.space_key && r.space_key.trim())
+        .map((r) => r.space_key!.trim().toLowerCase()),
+    );
+    const normalizedExplicit = explicitSpaceKey ? normalizeSpaceKey(explicitSpaceKey) : "";
+    if (normalizedExplicit && !taken.has(normalizedExplicit)) {
+      return normalizedExplicit;
+    }
+    return deriveSpaceKey({
+      orgId,
+      slug: normalizedExplicit || slug,
+      name,
+      projectId: excludeId,
+      takenKeys: taken,
+    });
+  }
+
   private allocateUniqueProjectSlug(orgId: string, desired: string, excludeId?: string): string {
     const base = slugifyProjectName(desired, excludeId);
     const existingRows = this.db.prepare(
@@ -1599,6 +1759,9 @@ export class WorkspaceStore {
     const slug = input.slug !== undefined && input.slug.trim()
       ? this.allocateUniqueProjectSlug(orgId, input.slug, id)
       : (existing?.slug?.trim() || this.allocateUniqueProjectSlug(orgId, name, id));
+    const spaceKey = input.spaceKey !== undefined && input.spaceKey.trim()
+      ? this.allocateUniqueSpaceKey(orgId, slug, name, id, input.spaceKey)
+      : (existing?.spaceKey?.trim() || this.allocateUniqueSpaceKey(orgId, slug, name, id));
     const description = assertText(input.description ?? existing?.description ?? "", "项目背景与约束", 2_000, true);
     const instructions = input.instructions !== undefined
       ? assertText(input.instructions ?? "", "项目常驻规范", 16_384, true)
@@ -1607,11 +1770,18 @@ export class WorkspaceStore {
       ? assertOptionalPath(input.wikiDir, "项目 Wiki 目录")
       : (existing?.wikiDir ?? null);
     const referencePaths = input.referencePaths !== undefined
-      ? [...new Set(input.referencePaths.map((p) => p.trim()).filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24)
+      ? [...new Set(
+          input.referencePaths
+            .map((p) => assertOptionalPath(p, "项目参考路径"))
+            .filter((p): p is string => Boolean(p)),
+        )].slice(0, 24)
       : (existing?.referencePaths ?? []);
     const contextUrls = input.contextUrls !== undefined
       ? normalizeMatchRulesList(input.contextUrls, 256, 24)
       : (existing?.contextUrls ?? []);
+    const skillIds = input.skillIds !== undefined
+      ? assertStringArray(input.skillIds, "空间技能列表", 64)
+      : (existing?.skillIds ?? []);
     const pinnedDocIds = input.pinnedDocIds !== undefined
       ? [...new Set(input.pinnedDocIds.map((d) => d.trim()).filter((d) => d.length > 0 && SAFE_ID.test(d)))].slice(0, 32)
       : (existing?.pinnedDocIds ?? []);
@@ -1658,11 +1828,12 @@ export class WorkspaceStore {
       ));
 
     this.db.prepare(`INSERT INTO task_projects
-      (id, org_id, slug, name, description, instructions, icon, wiki_dir, reference_paths_json, context_urls_json, pinned_doc_ids_json,
+      (id, org_id, space_key, slug, name, description, instructions, icon, wiki_dir, reference_paths_json, context_urls_json, skill_ids_json, pinned_doc_ids_json,
        context_scope_mode, linked_project_ids_json, linked_channel_ids_json, runtime_provider_id, runtime_override_json,
        color, default_cwd, archived, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        space_key = excluded.space_key,
         slug = excluded.slug,
         name = excluded.name,
         description = excluded.description,
@@ -1671,6 +1842,7 @@ export class WorkspaceStore {
         wiki_dir = excluded.wiki_dir,
         reference_paths_json = excluded.reference_paths_json,
         context_urls_json = excluded.context_urls_json,
+        skill_ids_json = excluded.skill_ids_json,
         pinned_doc_ids_json = excluded.pinned_doc_ids_json,
         context_scope_mode = excluded.context_scope_mode,
         linked_project_ids_json = excluded.linked_project_ids_json,
@@ -1683,14 +1855,513 @@ export class WorkspaceStore {
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
       .run(
-        id, orgId, slug, name, description, instructions, icon, wikiDir,
-        JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(pinnedDocIds),
+        id, orgId, spaceKey, slug, name, description, instructions, icon, wikiDir,
+        JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(skillIds), JSON.stringify(pinnedDocIds),
         contextScopeMode, JSON.stringify(linkedProjectIds), JSON.stringify(linkedChannelIds),
         runtimeProviderId, runtimeOverrideJson,
         color, defaultCwd, archived, sortOrder, existing?.createdAt ?? at, at,
       );
 
+    // Bidirectional compatibility projection: mirror local paths into space_device_bindings
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    const oldSpaceKey = existing?.spaceKey?.trim();
+    const existingBinding = (oldSpaceKey ? this.getSpaceDeviceBinding(oldSpaceKey, localDeviceId) : undefined)
+      ?? this.getSpaceDeviceBinding(spaceKey, localDeviceId);
+    if (oldSpaceKey && oldSpaceKey !== spaceKey) {
+      this.db.prepare("DELETE FROM space_device_bindings WHERE space_key = ? AND device_id = ?")
+        .run(oldSpaceKey, localDeviceId);
+      this.db.prepare("UPDATE OR IGNORE space_device_bindings SET space_key = ?, project_id = ? WHERE space_key = ?")
+        .run(spaceKey, id, oldSpaceKey);
+      this.db.prepare("DELETE FROM space_device_bindings WHERE space_key = ?")
+        .run(oldSpaceKey);
+    }
+    this.db.prepare(`INSERT INTO space_device_bindings
+      (space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+       allow_remote_exec, exec_policy_json, capabilities_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(space_key, device_id) DO UPDATE SET
+        project_id = excluded.project_id,
+        local_cwd = excluded.local_cwd,
+        local_wiki_dir = excluded.local_wiki_dir,
+        local_reference_paths_json = excluded.local_reference_paths_json,
+        updated_at = excluded.updated_at`)
+      .run(
+        spaceKey,
+        localDeviceId,
+        id,
+        defaultCwd ?? "",
+        wikiDir ?? "",
+        JSON.stringify(referencePaths),
+        existingBinding?.allowRemoteExec ? 1 : 0,
+        JSON.stringify(existingBinding?.execPolicy ?? {}),
+        JSON.stringify(existingBinding?.capabilities ?? {}),
+        at,
+      );
+
     return this.getProject(id);
+  }
+
+  getSpaceDeviceBinding(spaceKey: string, deviceId?: string): SpaceDeviceBinding | undefined {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return undefined;
+    const cleanDeviceId = deviceId?.trim() || this.getOrCreateLocalDeviceId();
+    const row = this.db.prepare(
+      "SELECT * FROM space_device_bindings WHERE space_key = ? AND device_id = ?",
+    ).get(cleanSpaceKey, cleanDeviceId) as SpaceDeviceBindingRow | undefined;
+    return row ? spaceDeviceBindingFromRow(row) : undefined;
+  }
+
+  listSpaceDeviceBindings(spaceKey: string): SpaceDeviceBinding[] {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return [];
+    const rows = this.db.prepare(
+      "SELECT * FROM space_device_bindings WHERE space_key = ? ORDER BY updated_at DESC, device_id ASC",
+    ).all(cleanSpaceKey) as unknown as SpaceDeviceBindingRow[];
+    return rows.map(spaceDeviceBindingFromRow);
+  }
+
+  listAllSpaceDeviceBindings(deviceId?: string): SpaceDeviceBinding[] {
+    const rows = deviceId?.trim()
+      ? this.db.prepare(
+          "SELECT * FROM space_device_bindings WHERE device_id = ? ORDER BY space_key ASC",
+        ).all(deviceId.trim()) as unknown as SpaceDeviceBindingRow[]
+      : this.db.prepare(
+          "SELECT * FROM space_device_bindings ORDER BY space_key ASC, device_id ASC",
+        ).all() as unknown as SpaceDeviceBindingRow[];
+    return rows.map(spaceDeviceBindingFromRow);
+  }
+
+  upsertSpaceDeviceBinding(input: SpaceDeviceBindingInput, at = Date.now()): SpaceDeviceBinding {
+    const spaceKey = normalizeSpaceKey(input.spaceKey);
+    if (!spaceKey) throw new Error("空间标识 spaceKey 无效。");
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    const deviceId = input.deviceId?.trim() || localDeviceId;
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(deviceId)) {
+      throw new Error("设备标识 deviceId 无效。");
+    }
+
+    const existing = this.getSpaceDeviceBinding(spaceKey, deviceId);
+    const linkedProject = (input.projectId?.trim() ? this.findProject(input.projectId.trim()) : undefined)
+      ?? (existing?.projectId ? this.findProject(existing.projectId) : undefined)
+      ?? this.findProjectBySpaceKey(spaceKey);
+    const projectId = linkedProject?.id ?? input.projectId?.trim() ?? existing?.projectId ?? "";
+
+    const localCwd = input.localCwd !== undefined
+      ? (assertOptionalPath(input.localCwd, "本机代码目录") ?? "")
+      : (existing?.localCwd ?? "");
+    const localWikiDir = input.localWikiDir !== undefined
+      ? (assertOptionalPath(input.localWikiDir, "本机自定义资料库目录") ?? "")
+      : (existing?.localWikiDir ?? "");
+    const localReferencePaths = input.localReferencePaths !== undefined
+      ? (input.localReferencePaths === null
+        ? []
+        : [...new Set(input.localReferencePaths
+            .filter((p): p is string => typeof p === "string")
+            .map((p) => assertOptionalPath(p, "外部参考路径") ?? "")
+            .filter((p) => p.length > 0 && p.length <= 2_048))].slice(0, 24))
+      : (existing?.localReferencePaths ?? []);
+    const allowRemoteExec = input.allowRemoteExec !== undefined
+      ? (input.allowRemoteExec ? 1 : 0)
+      : (existing?.allowRemoteExec ? 1 : 0);
+    const execPolicy = input.execPolicy !== undefined
+      ? (input.execPolicy === null ? {} : normalizeJsonObject(input.execPolicy, "本机执行策略"))
+      : (existing?.execPolicy ?? {});
+    const capabilities = input.capabilities !== undefined
+      ? (input.capabilities === null ? {} : normalizeJsonObject(input.capabilities, "本机能力摘要"))
+      : (existing?.capabilities ?? {});
+
+    this.db.prepare(`INSERT INTO space_device_bindings
+      (space_key, device_id, project_id, local_cwd, local_wiki_dir, local_reference_paths_json,
+       allow_remote_exec, exec_policy_json, capabilities_json, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(space_key, device_id) DO UPDATE SET
+        project_id = excluded.project_id,
+        local_cwd = excluded.local_cwd,
+        local_wiki_dir = excluded.local_wiki_dir,
+        local_reference_paths_json = excluded.local_reference_paths_json,
+        allow_remote_exec = excluded.allow_remote_exec,
+        exec_policy_json = excluded.exec_policy_json,
+        capabilities_json = excluded.capabilities_json,
+        updated_at = excluded.updated_at`)
+      .run(
+        spaceKey,
+        deviceId,
+        projectId,
+        localCwd,
+        localWikiDir,
+        JSON.stringify(localReferencePaths),
+        allowRemoteExec,
+        JSON.stringify(execPolicy),
+        JSON.stringify(capabilities),
+        at,
+      );
+
+    // Bidirectional compatibility projection: refresh legacy task_projects path columns for current device
+    if (deviceId === localDeviceId && linkedProject) {
+      this.db.prepare(
+        "UPDATE task_projects SET default_cwd = ?, wiki_dir = ?, reference_paths_json = ?, updated_at = ? WHERE id = ?",
+      ).run(
+        localCwd || null,
+        localWikiDir || null,
+        JSON.stringify(localReferencePaths),
+        at,
+        linkedProject.id,
+      );
+    }
+
+    return this.getSpaceDeviceBinding(spaceKey, deviceId)!;
+  }
+
+  deleteSpaceDeviceBinding(spaceKey: string, deviceId?: string): boolean {
+    const cleanSpaceKey = normalizeSpaceKey(spaceKey);
+    if (!cleanSpaceKey) return false;
+    const cleanDeviceId = deviceId?.trim() || this.getOrCreateLocalDeviceId();
+    const res = this.db.prepare(
+      "DELETE FROM space_device_bindings WHERE space_key = ? AND device_id = ?",
+    ).run(cleanSpaceKey, cleanDeviceId);
+    return Number(res.changes) > 0;
+  }
+
+  disableLocalSpaceRemoteExec(spaceKey?: string, at = Date.now()): number {
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    if (spaceKey?.trim()) {
+      const clean = normalizeSpaceKey(spaceKey);
+      if (!clean) return 0;
+      const res = this.db.prepare(
+        "UPDATE space_device_bindings SET allow_remote_exec = 0, updated_at = ? WHERE space_key = ? AND device_id = ? AND allow_remote_exec != 0",
+      ).run(at, clean, localDeviceId);
+      return Number(res.changes);
+    }
+    const res = this.db.prepare(
+      "UPDATE space_device_bindings SET allow_remote_exec = 0, updated_at = ? WHERE device_id = ? AND allow_remote_exec != 0",
+    ).run(at, localDeviceId);
+    return Number(res.changes);
+  }
+
+  recordSpacePeerAuditLog(input: {
+    callerDeviceId: string;
+    callerDeviceName?: string;
+    spaceKey: string;
+    rootTaskId?: string;
+    method: string;
+    summary?: string;
+    verdict: SpacePeerAuditVerdict;
+    exitCode?: number | null;
+    durationMs?: number | null;
+    errorMessage?: string;
+    createdAt?: number;
+  }): SpacePeerAuditLogRecord {
+    const id = `spaud_${randomUUID().slice(0, 12)}`;
+    const createdAt = input.createdAt ?? Date.now();
+    const spaceKey = normalizeSpaceKey(input.spaceKey) || input.spaceKey.trim().slice(0, 80);
+    const callerDeviceId = input.callerDeviceId.trim().slice(0, 80);
+    const callerDeviceName = (input.callerDeviceName ?? "").trim().slice(0, 120);
+    const rootTaskId = (input.rootTaskId ?? "").trim().slice(0, 80);
+    const method = input.method.trim().slice(0, 80);
+    const summary = boundText((input.summary ?? "").trim(), 400);
+    const errorMessage = boundText((input.errorMessage ?? "").trim(), 500);
+    const exitCode = typeof input.exitCode === "number" && Number.isFinite(input.exitCode) ? Math.trunc(input.exitCode) : null;
+    const durationMs = typeof input.durationMs === "number" && Number.isFinite(input.durationMs) ? Math.max(0, Math.trunc(input.durationMs)) : null;
+
+    this.db.prepare(`INSERT INTO space_peer_audit_logs
+      (id, caller_device_id, caller_device_name, space_key, root_task_id, method, summary, verdict, exit_code, duration_ms, error_message, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, callerDeviceId, callerDeviceName, spaceKey, rootTaskId, method, summary, input.verdict, exitCode, durationMs, errorMessage, createdAt);
+
+    // Keep bounded audit history per space (latest 500 entries)
+    this.db.prepare(`DELETE FROM space_peer_audit_logs WHERE space_key = ? AND id NOT IN (
+      SELECT id FROM space_peer_audit_logs WHERE space_key = ? ORDER BY created_at DESC LIMIT 500
+    )`).run(spaceKey, spaceKey);
+
+    return {
+      id,
+      callerDeviceId,
+      callerDeviceName,
+      spaceKey,
+      ...(rootTaskId ? { rootTaskId } : {}),
+      method,
+      summary,
+      verdict: input.verdict,
+      ...(exitCode !== null ? { exitCode } : {}),
+      ...(durationMs !== null ? { durationMs } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
+      createdAt,
+    };
+  }
+
+  listSpacePeerAuditLogs(spaceKey?: string, limit = 40): SpacePeerAuditLogRecord[] {
+    const cap = Math.max(1, Math.min(200, Math.floor(limit)));
+    type AuditRow = {
+      id: string;
+      caller_device_id: string;
+      caller_device_name: string;
+      space_key: string;
+      root_task_id: string;
+      method: string;
+      summary: string;
+      verdict: SpacePeerAuditVerdict;
+      exit_code: number | null;
+      duration_ms: number | null;
+      error_message: string;
+      created_at: number;
+    };
+    const rows = (spaceKey?.trim()
+      ? this.db.prepare(
+          "SELECT * FROM space_peer_audit_logs WHERE space_key = ? ORDER BY created_at DESC LIMIT ?",
+        ).all(normalizeSpaceKey(spaceKey) || spaceKey.trim(), cap)
+      : this.db.prepare(
+          "SELECT * FROM space_peer_audit_logs ORDER BY created_at DESC LIMIT ?",
+        ).all(cap)) as unknown as AuditRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      callerDeviceId: r.caller_device_id,
+      callerDeviceName: r.caller_device_name,
+      spaceKey: r.space_key,
+      ...(r.root_task_id ? { rootTaskId: r.root_task_id } : {}),
+      method: r.method,
+      summary: r.summary,
+      verdict: r.verdict,
+      ...(r.exit_code !== null ? { exitCode: r.exit_code } : {}),
+      ...(r.duration_ms !== null ? { durationMs: r.duration_ms } : {}),
+      ...(r.error_message ? { errorMessage: r.error_message } : {}),
+      createdAt: r.created_at,
+    }));
+  }
+
+  private spacePeerQueuedJobFromRow(row: {
+    id: string;
+    org_id: string;
+    project_id: string;
+    space_key: string;
+    root_task_id: string;
+    task_id: string;
+    channel_id: string;
+    idempotency_key: string;
+    target_device_id: string;
+    target_condition_json: string;
+    method: string;
+    payload_json: string;
+    status: SpacePeerQueueStatus;
+    attempts: number;
+    max_attempts: number;
+    expires_at: number;
+    dispatched_device_id: string;
+    result_json: string;
+    error_message: string;
+    created_at: number;
+    updated_at: number;
+    completed_at: number | null;
+  }): SpacePeerQueuedJob {
+    let targetCondition: TaskTargetNodeSpec | undefined;
+    try {
+      const parsed = JSON.parse(row.target_condition_json || "{}") as TaskTargetNodeSpec;
+      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) targetCondition = parsed;
+    } catch { /* ignore */ }
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.payload_json || "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+    } catch { /* ignore */ }
+    let result: Record<string, unknown> | undefined;
+    if (row.result_json) {
+      try {
+        const parsed = JSON.parse(row.result_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) result = parsed as Record<string, unknown>;
+      } catch { /* ignore */ }
+    }
+    return {
+      id: row.id,
+      ...(row.org_id ? { orgId: row.org_id } : {}),
+      ...(row.project_id ? { projectId: row.project_id } : {}),
+      spaceKey: row.space_key,
+      ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
+      ...(row.task_id ? { taskId: row.task_id } : {}),
+      ...(row.channel_id ? { channelId: row.channel_id } : {}),
+      ...(row.idempotency_key ? { idempotencyKey: row.idempotency_key } : {}),
+      ...(row.target_device_id ? { targetDeviceId: row.target_device_id } : {}),
+      ...(targetCondition ? { targetCondition } : {}),
+      method: row.method,
+      payload,
+      status: row.status,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      expiresAt: row.expires_at,
+      ...(row.dispatched_device_id ? { dispatchedDeviceId: row.dispatched_device_id } : {}),
+      ...(result ? { result } : {}),
+      ...(row.error_message ? { errorMessage: row.error_message } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.completed_at !== null ? { completedAt: row.completed_at } : {}),
+    };
+  }
+
+  enqueueSpacePeerJob(input: SpacePeerQueuedJobInput, at = Date.now()): { job: SpacePeerQueuedJob; deduplicated: boolean } {
+    const spaceKey = normalizeSpaceKey(input.spaceKey);
+    if (!spaceKey) throw new Error("入队失败：spaceKey 无效。");
+    const idempotencyKey = (input.idempotencyKey ?? "").trim().slice(0, 128);
+    if (idempotencyKey) {
+      const existing = this.db.prepare(
+        "SELECT * FROM space_peer_job_queue WHERE space_key = ? AND idempotency_key = ? LIMIT 1",
+      ).get(spaceKey, idempotencyKey) as Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0] | undefined;
+      if (existing) {
+        return { job: this.spacePeerQueuedJobFromRow(existing), deduplicated: true };
+      }
+    }
+    const id = `spq_${randomUUID().slice(0, 12)}`;
+    const maxAttempts = Math.max(1, Math.min(5, Math.floor(input.maxAttempts ?? 3)));
+    const ttlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60_000, Math.floor(input.ttlMs ?? 24 * 60 * 60_000)));
+    const expiresAt = at + ttlMs;
+    this.db.prepare(`INSERT INTO space_peer_job_queue
+      (id, org_id, project_id, space_key, root_task_id, task_id, channel_id, idempotency_key,
+       target_device_id, target_condition_json, method, payload_json, status, attempts, max_attempts,
+       expires_at, dispatched_device_id, result_json, error_message, created_at, updated_at, completed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, '', '', '', ?, ?, NULL)`)
+      .run(
+        id,
+        (input.orgId ?? "").trim(),
+        (input.projectId ?? "").trim(),
+        spaceKey,
+        (input.rootTaskId ?? "").trim(),
+        (input.taskId ?? "").trim(),
+        (input.channelId ?? "").trim(),
+        idempotencyKey,
+        (input.targetDeviceId ?? "").trim(),
+        JSON.stringify(input.targetCondition ?? {}),
+        input.method.trim(),
+        JSON.stringify(input.payload ?? {}),
+        maxAttempts,
+        expiresAt,
+        at,
+        at,
+      );
+    return { job: this.getSpacePeerJob(id)!, deduplicated: false };
+  }
+
+  getSpacePeerJob(id: string): SpacePeerQueuedJob | undefined {
+    const row = this.db.prepare("SELECT * FROM space_peer_job_queue WHERE id = ?")
+      .get(id.trim()) as Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0] | undefined;
+    return row ? this.spacePeerQueuedJobFromRow(row) : undefined;
+  }
+
+  listSpacePeerJobs(opts?: { spaceKey?: string; statuses?: SpacePeerQueueStatus[]; rootTaskId?: string; limit?: number }): SpacePeerQueuedJob[] {
+    const conds: string[] = [];
+    const params: (string | number)[] = [];
+    if (opts?.spaceKey?.trim()) {
+      conds.push("space_key = ?");
+      params.push(normalizeSpaceKey(opts.spaceKey) || opts.spaceKey.trim());
+    }
+    if (opts?.rootTaskId?.trim()) {
+      conds.push("root_task_id = ?");
+      params.push(opts.rootTaskId.trim());
+    }
+    if (opts?.statuses?.length) {
+      conds.push(`status IN (${opts.statuses.map(() => "?").join(", ")})`);
+      params.push(...opts.statuses);
+    }
+    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+    const cap = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 60)));
+    params.push(cap);
+    const rows = this.db.prepare(
+      `SELECT * FROM space_peer_job_queue ${where} ORDER BY created_at DESC LIMIT ?`,
+    ).all(...params) as unknown as Array<Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0]>;
+    return rows.map((r) => this.spacePeerQueuedJobFromRow(r));
+  }
+
+  claimSpacePeerJob(id: string, dispatchedDeviceId: string, at = Date.now()): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'dispatching', attempts = attempts + 1, dispatched_device_id = ?, updated_at = ?
+       WHERE id = ? AND status = 'queued' AND attempts < max_attempts AND expires_at > ?`,
+    ).run(dispatchedDeviceId.trim(), at, id.trim(), at);
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  requeueSpacePeerJob(id: string, errorMessage?: string, at = Date.now()): SpacePeerQueuedJob | undefined {
+    const current = this.getSpacePeerJob(id);
+    if (!current || current.status !== "dispatching") return undefined;
+    const nextStatus: SpacePeerQueueStatus = current.attempts >= current.maxAttempts ? "failed" : "queued";
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status = 'dispatching'`,
+    ).run(
+      nextStatus,
+      boundText((errorMessage ?? "").trim(), 600),
+      at,
+      nextStatus === "failed" ? at : null,
+      id.trim(),
+    );
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  completeSpacePeerJob(
+    id: string,
+    outcome: { status: "completed" | "failed"; result?: Record<string, unknown>; errorMessage?: string },
+    at = Date.now(),
+  ): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = ?, result_json = ?, error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status = 'dispatching'`,
+    ).run(
+      outcome.status,
+      outcome.result ? JSON.stringify(outcome.result) : "",
+      boundText((outcome.errorMessage ?? "").trim(), 600),
+      at,
+      at,
+      id.trim(),
+    );
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  cancelSpacePeerJob(id: string, reason = "已取消排队作业", at = Date.now()): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'cancelled', error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status IN ('queued', 'dispatching', 'running')`,
+    ).run(boundText(reason, 300), at, at, id.trim());
+    if (Number(res.changes) === 0) return this.getSpacePeerJob(id);
+    return this.getSpacePeerJob(id);
+  }
+
+  expireStaleSpacePeerJobs(now = Date.now()): number {
+    // 1. Expire both queued and dispatching jobs whose TTL has elapsed
+    const expired = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'expired', error_message = '等待目标节点超时已过期', updated_at = ?, completed_at = ?
+       WHERE status IN ('queued', 'dispatching') AND expires_at <= ?`,
+    ).run(now, now, now);
+    // 2. Recover stale dispatching jobs still within TTL (respecting max_attempts)
+    const staleBefore = now - 15 * 60_000;
+    this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'queued', updated_at = ?
+       WHERE status = 'dispatching' AND updated_at < ? AND expires_at > ? AND attempts < max_attempts`,
+    ).run(now, staleBefore, now);
+    this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'failed', error_message = '跨设备派发中断且达到最大重试次数', updated_at = ?, completed_at = ?
+       WHERE status = 'dispatching' AND updated_at < ? AND expires_at > ? AND attempts >= max_attempts`,
+    ).run(now, now, staleBefore, now);
+    return Number(expired.changes);
+  }
+
+  recoverOrphanedSpacePeerJobs(now = Date.now()): number {
+    const expired = this.expireStaleSpacePeerJobs(now);
+    const requeued = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'queued', error_message = '应用重启后自动恢复排队', updated_at = ?
+       WHERE status = 'dispatching' AND expires_at > ? AND attempts < max_attempts`,
+    ).run(now, now);
+    const failed = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'failed', error_message = '应用重启时派发中断且已达最大重试次数', updated_at = ?, completed_at = ?
+       WHERE status = 'dispatching' AND expires_at > ? AND attempts >= max_attempts`,
+    ).run(now, now, now);
+    return expired + Number(requeued.changes) + Number(failed.changes);
   }
 
   reorderProjects(projectIds: string[], orgId?: string, at = Date.now()): TaskProject[] {
@@ -1770,6 +2441,7 @@ export class WorkspaceStore {
     unlinkedSignalFlows: number;
     unlinkedTools: number;
     unlinkedQuickActions: number;
+    unlinkedSkills: number;
   } {
     const cleanId = assertId(id, "项目标识");
     const existing = this.findProject(cleanId);
@@ -1782,6 +2454,7 @@ export class WorkspaceStore {
         unlinkedSignalFlows: 0,
         unlinkedTools: 0,
         unlinkedQuickActions: 0,
+        unlinkedSkills: 0,
       };
     }
     const now = Date.now();
@@ -1793,6 +2466,15 @@ export class WorkspaceStore {
     const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes)
       + Number(this.db.prepare("UPDATE github_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedQuickActions = Number(this.db.prepare("UPDATE quick_actions SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    let unlinkedSkills = 0;
+    if (hasTable("agent_skills")) {
+      const skillCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+      if (skillCols.some((c) => c.name === "project_id")) {
+        unlinkedSkills = Number(
+          this.db.prepare("UPDATE agent_skills SET project_id = NULL WHERE project_id = ?").run(cleanId).changes,
+        );
+      }
+    }
 
     // Unlink deleted space from peer Signal Flow rules (both rule-level project_id and target_json.projectId)
     let unlinkedSignalFlows = 0;
@@ -1872,6 +2554,15 @@ export class WorkspaceStore {
       }
     }
 
+    if (hasTable("space_device_bindings")) {
+      if (existing.spaceKey) {
+        this.db.prepare("DELETE FROM space_device_bindings WHERE project_id = ? OR space_key = ?")
+          .run(cleanId, existing.spaceKey);
+      } else {
+        this.db.prepare("DELETE FROM space_device_bindings WHERE project_id = ?").run(cleanId);
+      }
+    }
+
     this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
     return {
       deleted: true,
@@ -1881,7 +2572,33 @@ export class WorkspaceStore {
       unlinkedSignalFlows,
       unlinkedTools: 0,
       unlinkedQuickActions,
+      unlinkedSkills,
     };
+  }
+
+  /**
+   * Removes a skill ID from any project's legacy `skill_ids_json` array so moving a skill
+   * via `agent_skills.project_id` is authoritative with no stale legacy override.
+   */
+  scrubLegacyProjectSkillId(skillId: string): number {
+    const cleanSkillId = skillId.trim();
+    if (!cleanSkillId) return 0;
+    const cols = this.db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "skill_ids_json")) return 0;
+    const rows = this.db.prepare("SELECT id, skill_ids_json FROM task_projects").all() as Array<{
+      id: string;
+      skill_ids_json: string | null;
+    }>;
+    const update = this.db.prepare("UPDATE task_projects SET skill_ids_json = ?, updated_at = ? WHERE id = ?");
+    const now = Date.now();
+    let changedCount = 0;
+    for (const row of rows) {
+      const ids = parseJson<string[]>(row.skill_ids_json ?? "[]", []);
+      if (!ids.includes(cleanSkillId)) continue;
+      update.run(JSON.stringify(ids.filter((id) => id !== cleanSkillId)), now, row.id);
+      changedCount += 1;
+    }
+    return changedCount;
   }
 
   // --- Runtime Providers ---
@@ -1914,8 +2631,11 @@ export class WorkspaceStore {
       throw new Error("外部执行器需要填写可执行命令。");
     }
     const command = assertOptionalPath(input.command, "执行命令");
-    const config = normalizeJsonObject(input.config, "执行器配置");
+    const config = { ...normalizeJsonObject(input.config, "执行器配置") };
     const available = input.available ?? false;
+    if (available && config.syncedPlaceholder === true) {
+      delete config.syncedPlaceholder;
+    }
     const detectedVersion = input.detectedVersion ? assertText(input.detectedVersion, "版本号", 128) : null;
     const lastCheckedAt = input.lastCheckedAt ?? null;
 
@@ -2933,6 +3653,20 @@ export class WorkspaceStore {
     const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
       ORDER BY created_at ASC LIMIT ?`).all(...params, limit) as unknown as MailboxRow[];
     return rows.map(mailFromRow);
+  }
+
+  findFollowupTriggerMail(rootTaskId: string, followupTaskId: string): MailboxMessage | undefined {
+    const cleanRoot = rootTaskId.trim();
+    const cleanFollowup = followupTaskId.trim();
+    if (!cleanRoot || !cleanFollowup) return undefined;
+    const row = this.db.prepare(
+      `SELECT * FROM agent_mailbox
+       WHERE root_task_id = ? AND kind = 'boss_instruction'
+         AND json_extract(metadata_json, '$.followupTaskId') = ?
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`,
+    ).get(cleanRoot, cleanFollowup) as MailboxRow | undefined;
+    return row ? mailFromRow(row) : undefined;
   }
 
   markMailRead(ids: string[], at = Date.now()): { updated: number } {
@@ -4662,6 +5396,81 @@ export class WorkspaceStore {
       VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
       .run(key, JSON.stringify(value), at);
+  }
+
+  listLocalRuntimeOverrides(): Record<string, {
+    runtimeProviderId?: string;
+    runtimeOverride?: Record<string, unknown>;
+    fallbackFromSyncedProviderId?: string;
+    autoFallback?: boolean;
+    updatedAt: number;
+  }> {
+    const raw = this.getWorkspaceSettingJson<Record<string, {
+      runtimeProviderId?: string;
+      runtimeOverride?: Record<string, unknown>;
+      fallbackFromSyncedProviderId?: string;
+      autoFallback?: boolean;
+      updatedAt?: number;
+    }>>("local_runtime_overrides");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, {
+      runtimeProviderId?: string;
+      runtimeOverride?: Record<string, unknown>;
+      fallbackFromSyncedProviderId?: string;
+      autoFallback?: boolean;
+      updatedAt: number;
+    }> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k.trim() || !v || typeof v !== "object" || Array.isArray(v)) continue;
+      out[k.trim()] = {
+        ...(typeof v.runtimeProviderId === "string" && v.runtimeProviderId.trim() ? { runtimeProviderId: v.runtimeProviderId.trim() } : {}),
+        ...(v.runtimeOverride && typeof v.runtimeOverride === "object" && !Array.isArray(v.runtimeOverride)
+          ? { runtimeOverride: v.runtimeOverride }
+          : {}),
+        ...(typeof v.fallbackFromSyncedProviderId === "string" && v.fallbackFromSyncedProviderId.trim()
+          ? { fallbackFromSyncedProviderId: v.fallbackFromSyncedProviderId.trim() }
+          : {}),
+        ...(v.autoFallback ? { autoFallback: true } : {}),
+        updatedAt: Number(v.updatedAt) || 0,
+      };
+    }
+    return out;
+  }
+
+  getLocalRuntimeOverride(targetKey: string) {
+    const clean = targetKey.trim();
+    if (!clean) return undefined;
+    return this.listLocalRuntimeOverrides()[clean];
+  }
+
+  setLocalRuntimeOverride(
+    targetKey: string,
+    entry: {
+      runtimeProviderId?: string | null;
+      runtimeOverride?: Record<string, unknown> | null;
+      fallbackFromSyncedProviderId?: string | null;
+      autoFallback?: boolean;
+    } | null,
+    at = Date.now(),
+  ): void {
+    const clean = targetKey.trim();
+    if (!clean) return;
+    const all = this.listLocalRuntimeOverrides();
+    if (!entry || (!entry.runtimeProviderId?.trim() && (!entry.runtimeOverride || Object.keys(entry.runtimeOverride).length === 0))) {
+      if (clean in all) {
+        delete all[clean];
+        this.setWorkspaceSettingJson("local_runtime_overrides", all, at);
+      }
+      return;
+    }
+    all[clean] = {
+      ...(entry.runtimeProviderId?.trim() ? { runtimeProviderId: entry.runtimeProviderId.trim() } : {}),
+      ...(entry.runtimeOverride && Object.keys(entry.runtimeOverride).length > 0 ? { runtimeOverride: entry.runtimeOverride } : {}),
+      ...(entry.fallbackFromSyncedProviderId?.trim() ? { fallbackFromSyncedProviderId: entry.fallbackFromSyncedProviderId.trim() } : {}),
+      ...(entry.autoFallback ? { autoFallback: true } : {}),
+      updatedAt: at,
+    };
+    this.setWorkspaceSettingJson("local_runtime_overrides", all, at);
   }
 
   deleteWorkspaceSetting(key: string): void {

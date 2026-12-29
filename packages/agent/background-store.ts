@@ -11,7 +11,7 @@ import {
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterExecutionPlan, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
   type ReasoningEffortLevel, type RunStatus, type RuntimeRoutingMeta, type ScheduleWorkflowMode,
-  type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
+  type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type TaskTargetNodeSpec, type WorkspacePolicy,
 } from "./protocol.ts";
 
 export type BackgroundTaskInput = Pick<BackgroundTask,
@@ -19,7 +19,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "maxReviewRounds" | "priority"
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "targetNode" | "maxReviewRounds" | "priority"
 > & {
   /** Only assigned by the authenticated offline job consumer. */
   queuedMatterId?: string;
@@ -42,7 +42,7 @@ type TaskRow = Omit<BackgroundTask,
   "taskKind" | "rootTaskId" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" | "executionPlan" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
-  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
+  "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "targetNode" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
   "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
 > & {
   scheduleListMode?: BackgroundTask["scheduleListMode"] | null;
@@ -83,6 +83,7 @@ type TaskRow = Omit<BackgroundTask,
   runtimeProviderId: string | null;
   runtimeModel: string | null;
   runtimeRoutingMetaJson: string | null;
+  targetNodeJson: string | null;
   reviewRound: number | null;
   maxReviewRounds: number | null;
   priority: number | null;
@@ -158,7 +159,7 @@ const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
   workspace_mode AS workspaceMode,
-  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, runtime_routing_meta_json AS runtimeRoutingMetaJson, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
+  workspace_path AS workspacePath, execution_safety_mode AS executionSafetyMode, reasoning_effort AS reasoningEffort, runtime_provider_id AS runtimeProviderId, runtime_model AS runtimeModel, runtime_routing_meta_json AS runtimeRoutingMetaJson, target_node_json AS targetNodeJson, review_round AS reviewRound, max_review_rounds AS maxReviewRounds,
   priority,
   mode, COALESCE(source_message_id, (SELECT user_id FROM runs WHERE id = background_tasks.source_run_id)) AS sourceMessageId,
   ${DISCUSSION_ONLY} AS discussionOnly,
@@ -301,7 +302,7 @@ function taskFromRow({
   taskKind, rootTaskId, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, executionPlanJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
-  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, reviewRound, maxReviewRounds, priority,
+  workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, targetNodeJson, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
 }: TaskRow): BackgroundTask {
   const attachmentIds = parseStringList(attachmentsJson);
@@ -309,6 +310,7 @@ function taskFromRow({
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
   const executionPlan = parseJsonObject<MatterExecutionPlan>(executionPlanJson);
   const runtimeRoutingMeta = parseJsonObject<RuntimeRoutingMeta>(runtimeRoutingMetaJson);
+  const targetNode = parseJsonObject<TaskTargetNodeSpec>(targetNodeJson);
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
@@ -348,6 +350,7 @@ function taskFromRow({
     ...(runtimeProviderId ? { runtimeProviderId } : {}),
     ...(runtimeModel ? { runtimeModel } : {}),
     ...(runtimeRoutingMeta ? { runtimeRoutingMeta } : {}),
+    ...(targetNode ? { targetNode } : {}),
     ...(reviewRound ? { reviewRound } : {}),
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
@@ -621,6 +624,7 @@ export class BackgroundStore {
         runtime_provider_id TEXT,
         runtime_model TEXT,
         runtime_routing_meta_json TEXT,
+        target_node_json TEXT,
         title_source TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS folder_watchers (
@@ -730,7 +734,7 @@ export class BackgroundStore {
     const {
       orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel,
-      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMeta, maxReviewRounds = 3, priority = 0,
+      parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMeta, targetNode, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
     const id = input.queuedMatterId ?? randomUUID();
@@ -822,9 +826,9 @@ export class BackgroundStore {
        task_kind, root_task_id, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
-       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, runtime_routing_meta_json, max_review_rounds, priority,
+       workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, runtime_routing_meta_json, target_node_json, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, effectiveAssignee ?? null,
@@ -834,6 +838,7 @@ export class BackgroundStore {
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
         workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, resolvedRuntimeProviderId, resolvedRuntimeModel,
         runtimeRoutingMeta ? JSON.stringify(runtimeRoutingMeta) : null,
+        targetNode ? JSON.stringify(targetNode) : null,
         maxReviewRounds, priority, schedule?.id ?? null, schedule?.at ?? null, at, at);
     const created = this.findRequest(requestId)!;
     if (inserted.changes === 1 && created.taskKind === "subtask" && created.rootTaskId && created.rootTaskId !== created.id) {
@@ -1113,12 +1118,15 @@ export class BackgroundStore {
   }
 
   hasActiveMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
-      WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
-        AND status = 'running'
-        AND assignee_agent_id = ?
-      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+    const cleanAgentId = agentId.trim();
+    if (!cleanAgentId) return false;
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks bt
+      LEFT JOIN runs r ON r.id = bt.run_id
+      WHERE (bt.id = ? OR bt.root_task_id = ?)
+        AND COALESCE(bt.task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND bt.status = 'running'
+        AND COALESCE(NULLIF(trim(bt.assignee_agent_id), ''), r.agent_id) = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, cleanAgentId));
   }
 
   /**
@@ -1155,11 +1163,24 @@ export class BackgroundStore {
     return rows.map((r) => resolve(r.wp));
   }
 
-  listRunningLeadTaskIds(rootTaskId: string): string[] {
-    const rows = this.db.prepare(`SELECT id FROM background_tasks
-      WHERE (id = ? OR root_task_id = ?)
-        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
-        AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
+  listRunningLeadTaskIds(rootTaskId: string, blockingAgentId?: string): string[] {
+    const cleanAgentId = blockingAgentId?.trim();
+    const rows = cleanAgentId
+      ? this.db.prepare(`SELECT bt.id FROM background_tasks bt
+          LEFT JOIN runs r ON r.id = bt.run_id
+          WHERE (bt.id = ? OR bt.root_task_id = ?)
+            AND bt.status = 'running'
+            AND (
+              COALESCE(bt.task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+              OR (
+                COALESCE(bt.task_kind, 'matter') IN ('subtask', 'review')
+                AND COALESCE(NULLIF(trim(bt.assignee_agent_id), ''), r.agent_id) = ?
+              )
+            )`).all(rootTaskId, rootTaskId, cleanAgentId) as { id: string }[]
+      : this.db.prepare(`SELECT id FROM background_tasks
+          WHERE (id = ? OR root_task_id = ?)
+            AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+            AND status = 'running'`).all(rootTaskId, rootTaskId) as { id: string }[];
     return rows.map((r) => r.id);
   }
 
@@ -1636,7 +1657,13 @@ export class BackgroundStore {
 
   queuedTasks(limit = 32) {
     const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      WHERE status = 'queued'
+        AND (COALESCE(task_kind, 'matter') NOT IN ('matter', 'followup', 'recovery') OR NOT EXISTS (
+          SELECT 1 FROM background_tasks AS root
+          WHERE root.id = COALESCE(background_tasks.root_task_id, background_tasks.id)
+            AND json_extract(root.waiting_meta_json, '$.lockedRuntimeTaskId') IS NOT NULL
+        ))
+      ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
       .all(limit) as unknown as (TaskRow & { attachments: string })[];
     return rows.map(({ attachments, ...task }) => ({
       task: taskFromRow(task),

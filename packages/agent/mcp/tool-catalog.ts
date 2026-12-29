@@ -30,6 +30,7 @@ import { MICRO_TOOL_ALLOWED_PERMISSIONS } from "../micro-tool-runner.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../runtime-catalog.ts";
 import {
   annotateKeylineMcpTool,
+  isGrantReadonly,
   type McpRunGrant,
   type McpToolContext,
   type McpToolDescriptor,
@@ -56,7 +57,7 @@ const DEFER_ON_GREETING = new Set([
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "independent_verify", "skill_read",
+  "team_list_agents", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "skill_read",
   "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
@@ -70,7 +71,7 @@ const DEFER_ON_FOCUSED_CODING = new Set([
   "project_wiki_list", "project_wiki_read", "space_list_linked", "space_read_digest", "space_read_wiki", "channel_read_digest",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "independent_verify",
+  "team_list_agents",
   "partner_list_channel_threads", "partner_search_channel_history",
   "workspace_create_temp_file", "workspace_cleanup_temp_file",
 ]);
@@ -138,6 +139,7 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "mcp_server_upsert",
   "mcp_server_delete",
   "team_upsert_agent",
+  "runtime_failover_update",
   "connector_test",
   "connector_upsert",
   "connector_update_binding",
@@ -154,6 +156,8 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "keyline_install_pack",
   "async_command_start",
   "async_command_cancel",
+  "space_node_exec",
+  "space_node_pipeline",
 ]);
 
 const DECISION_OPTIONS_SCHEMA = {
@@ -217,7 +221,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   const connectors = connectorSchemas(ctx.callbacks.connectorCatalog?.());
   const trustScope = grant.externalTrustScope ?? "owner";
   const isOwner = trustScope === "owner";
-  const isReadonlyMode = grant.agent.executionSafetyMode === "readonly";
+  const isReadonlyMode = isGrantReadonly(grant);
   const inMatter = Boolean(grant.rootTaskId);
 
   const unlocked = new Set<McpToolsetId>([
@@ -424,13 +428,15 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "artifact_materialize",
-        description: "Save an authorized artifact (image/PDF/ZIP/file) to local workspace (`cwd`, `inputs`, or `shared`) for direct inspection.",
+        description: isReadonlyMode
+          ? "Save an authorized artifact (image/PDF/ZIP/file) to the isolated read-only `inputs` inspection directory."
+          : "Save an authorized artifact (image/PDF/ZIP/file) to local workspace (`cwd`, `inputs`, or `shared`) for direct inspection.",
         inputSchema: {
           type: "object",
           properties: {
             artifactId: { type: "string" },
             destPath: { type: "string" },
-            scope: { type: "string", enum: ["cwd", "inputs", "shared"] },
+            scope: { type: "string", enum: isReadonlyMode ? ["inputs"] : ["cwd", "inputs", "shared"] },
           },
           required: ["artifactId"],
           additionalProperties: false,
@@ -463,7 +469,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "memory_search",
-        description: "Search Keyline unified long-term memory across global, agent, and channel scopes.",
+        description: "Search Keyline unified long-term memory across global, device (this machine only), agent, and channel scopes.",
         inputSchema: {
           type: "object",
           properties: { query: { type: "string" } },
@@ -478,12 +484,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "memory_write",
-        description: "Save (`action='save'`, requires `value`) or delete (`action='forget'`) a durable preference/fact in Keyline unified long-term memory.",
+        description: "Save (`action='save'`, requires `value`) or delete (`action='forget'`) a durable preference/fact in Keyline unified long-term memory. Use `scope='device'` for machine-local paths, local CLI binaries, or keychain locations (never synced across devices).",
         inputSchema: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["save", "forget"] },
-            scope: { type: "string", enum: ["agent", "channel", "global"] },
+            scope: { type: "string", enum: ["agent", "channel", "global", "device"] },
             key: { type: "string" },
             value: { type: "string", description: "Required when action='save'." },
             scopeIntent: { type: "string", enum: ["cross_project_preference", "role_methodology", "personal_context"] },
@@ -513,7 +519,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       { expose: true },
     );
 
-    if (grant.agent.executionSafetyMode !== "readonly") {
+    if (!isReadonlyMode) {
       register(
         {
           name: "working_routine_update",
@@ -797,8 +803,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   // 6. Async Commands (owner)
+  let hasHostedUpdatePlan = false;
   if (grant.piHostMode) {
-    for (const tool of piHostDescriptors(ctx, grant)) register(tool, { expose: true });
+    for (const tool of piHostDescriptors(ctx, grant)) {
+      if (tool.name === "update_plan") hasHostedUpdatePlan = true;
+      register(tool, { expose: true });
+    }
   }
   if (isOwner && grant.piHostMode !== "external" && ctx.callbacks.asyncCommands) {
     register(
@@ -1157,27 +1167,152 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     );
   }
 
-  if (isOwner) {
+  const readyEngineSummary = (() => {
+    try {
+      const seen = new Set<string>();
+      const labels: string[] = [];
+      const currentProvId = grant.runtimeProviderId ?? grant.agent.runtimeProviderId;
+      for (const p of ctx.store.workspace.listProviders()) {
+        if (!p.available) continue;
+        if (p.kind !== "cli_process" && p.kind !== "acp_local" && p.id !== KEYLINE_RUNTIME_ID) continue;
+        const key = runtimeEngineKey(p);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const shortName = findRuntimeCatalogEntry(p)?.shortName ?? p.name;
+        const isCurrent = p.id === currentProvId || (currentProvId && (() => {
+          const cur = ctx.store.workspace.findProvider(currentProvId);
+          return Boolean(cur && runtimeEngineKey(cur) === key);
+        })());
+        labels.push(`\`${key}\` (${shortName}, id: ${p.id}${isCurrent ? ", current" : ""})`);
+      }
+      return labels.length > 0 ? ` Ready local engines: ${labels.join(", ")}.` : "";
+    } catch {
+      return "";
+    }
+  })();
+
+  if (isOwner && !(grant.piSubagentDepth && grant.piSubagentDepth > 0)) {
     register(
       {
-        name: "independent_verify",
-        description: "Use only for an explicit fresh assessment. Supply original goals and sources and set `reviewerAgentId` for a named reviewer. Handle ordinary checks yourself. In a Matter, inform the user and end your turn after dispatch. Outside a Matter or with `synchronous: true`, wait for the report.",
+        name: "run_engine_subagent",
+        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Keep 1–2 turn hot-cache wrap-ups on the main thread; pass \`tier: "light"\` for 3-15-2 dirty-log search or cold-cache mechanical steps, and \`tier: "heavy"\` for high-stakes architecture/migration/security review, fail-once root-cause debugging, or pre-release deep audit (feed only a 2K–8K distilled problem brief, never raw logs). Zero-config 3-layer tier resolution applies automatically (explicit \`model\` overrides \`tier\`, with \`reasoningEffort\` fallback when no distinct tier model is discovered). Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
-            objective: { type: "string" },
-            deliverable: { type: "string" },
-            focusPoints: { type: "string" },
-            targetPaths: { type: "array", items: { type: "string" } },
-            documentIds: { type: "array", items: { type: "string" } },
-            reviewerAgentId: { type: "string" },
-            reviewerProviderId: { type: "string" },
-            returnToAgentId: { type: "string" },
-            readOnly: { type: "boolean" },
-            synchronous: { type: "boolean" },
+            engine: {
+              type: "string",
+              description: "Required target local engine key/name or provider ID (e.g. 'codex', 'claude-code', 'antigravity', 'keyline-ai').",
+            },
+            prompt: {
+              type: "string",
+              description: "Required self-contained task brief with goal, scope, constraints, and expected output format (for tier: 'heavy', provide a distilled 2K–8K brief + exact file slices).",
+            },
+            title: {
+              type: "string",
+              description: "Optional short natural-language title for live progress display (e.g. '核查认证模块改动').",
+            },
+            tier: {
+              type: "string",
+              enum: ["light", "balanced", "heavy"],
+              description: "Optional semantic capability tier ('light' for dirty-log/read-only offload or mechanical steps, 'balanced' for standard work, 'heavy' for deep reasoning/root-cause/audit). Zero-config auto-resolved per target engine; explicit `model` takes precedence.",
+            },
+            model: {
+              type: "string",
+              description: "Optional explicit model ID override for the target engine (takes precedence over `tier`; use when honoring user, memory, or space wiki model preferences).",
+            },
+            reasoningEffort: {
+              type: "string",
+              enum: ["low", "medium", "high", "max", "xhigh"],
+              description: "Optional reasoning effort level for the target engine.",
+            },
+            readOnly: {
+              type: "boolean",
+              description: "Defaults to true (read-only inspection/research/review). Set false only when scoped workspace writes are explicitly required (subject to task safety mode & approvals).",
+            },
+            cwd: {
+              type: "string",
+              description: "Optional subdirectory inside the authorized workspace.",
+            },
+            paths: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional file or directory paths to highlight for the subagent (resolved relative to cwd when cwd is set).",
+            },
+            documentIds: {
+              type: "array",
+              items: { type: "string" },
+              description: "Optional Matter document IDs whose contents should be included.",
+            },
+            timeoutSec: {
+              type: "integer",
+              minimum: 15,
+              maximum: 900,
+              description: "Optional total timeout in seconds (default 600, max 900).",
+            },
+            async: {
+              type: "boolean",
+              description: "Set true to launch immediately as an independent background timeline node and auto-wake this main model/session upon completion (recommended for deep multi-file audits or parallel subagents).",
+            },
+            syncWaitSec: {
+              type: "integer",
+              minimum: 1,
+              maximum: 900,
+              description: "Optional synchronous wait budget in seconds before losslessly detaching to background async mode with auto-wakeup (defaults to 120s on Antigravity to stay safely under its 3-minute MCP ceiling).",
+            },
+            wakeNote: {
+              type: "string",
+              description: "Optional note echoed back when an async or detached subagent finishes and wakes this turn.",
+            },
           },
-          required: ["objective"],
+          required: ["engine", "prompt"],
           additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "engine_subagent_status",
+        description: "Inspect one async/detached cross-engine subagent job by `jobId` or list jobs in this task/channel (do not poll in a loop).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            jobId: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "engine_subagent_cancel",
+        description: "Cancel a running async/detached cross-engine subagent job by `jobId`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            jobId: { type: "string" },
+            reason: { type: "string" },
+          },
+          required: ["jobId"],
+          additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: false,
         },
       },
       { expose: true },
@@ -1190,107 +1325,17 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   if (policy.team) {
     const exposeMatterTeam = inMatter;
     const teamToolset: McpToolsetId | undefined = exposeMatterTeam ? undefined : "team_advanced";
-    const readyEngineSummary = (() => {
-      try {
-        const seen = new Set<string>();
-        const labels: string[] = [];
-        const currentProvId = grant.runtimeProviderId ?? grant.agent.runtimeProviderId;
-        for (const p of ctx.store.workspace.listProviders()) {
-          if (!p.available) continue;
-          if (p.kind !== "cli_process" && p.kind !== "acp_local" && p.id !== KEYLINE_RUNTIME_ID) continue;
-          const key = runtimeEngineKey(p);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const shortName = findRuntimeCatalogEntry(p)?.shortName ?? p.name;
-          const isCurrent = p.id === currentProvId || (currentProvId && (() => {
-            const cur = ctx.store.workspace.findProvider(currentProvId);
-            return Boolean(cur && runtimeEngineKey(cur) === key);
-          })());
-          labels.push(`\`${key}\` (${shortName}, id: ${p.id}${isCurrent ? ", current" : ""})`);
-        }
-        return labels.length > 0 ? ` Ready local engines: ${labels.join(", ")}.` : "";
-      } catch {
-        return "";
-      }
-    })();
-
-    register(
-      {
-        name: "engine_handoff",
-        description: `Hand off this Matter turn to another locally ready execution engine (each engine preserves its own independent session & prompt cache; \`autoWake\` defaults true). Set \`targetEngine\` (or \`runtimeProviderId\`) and optional \`model\` / \`reasoningEffort\`. Set \`autoReturn: true\` whenever you need the target engine's output returned back to your current engine to continue, apply changes, or finalize with your preserved session. Set \`contextMode: "clean"\` when an unbiased fresh session without prior discussion is needed. Omit \`autoReturn\` only when handing off final delivery directly to the target engine. End your turn after dispatch.${readyEngineSummary}`,
-        inputSchema: {
-          type: "object",
-          properties: {
-            targetEngine: {
-              type: "string",
-              description: "Logical target engine key or name (e.g. 'codex', 'antigravity', 'claude-code', 'opencode', 'keyline-ai').",
-            },
-            runtimeProviderId: {
-              type: "string",
-              description: "Optional exact runtime provider/slot ID (takes precedence over targetEngine if specified).",
-            },
-            model: {
-              type: "string",
-              description: "Optional model ID override for the target engine (e.g. 'gpt-5.4', 'claude-opus-4-6').",
-            },
-            reasoningEffort: {
-              type: "string",
-              enum: ["low", "medium", "high", "max", "xhigh"],
-              description: "Optional reasoning effort override for the target engine.",
-            },
-            autoReturn: {
-              type: "boolean",
-              description: "Set true to automatically return the target engine's result back to your current engine and resume your preserved session.",
-            },
-            returnToProviderId: {
-              type: "string",
-              description: "Optional explicit provider ID to return to when the target engine finishes.",
-            },
-            returnToEngine: {
-              type: "string",
-              description: "Optional logical engine key to return to when the target engine finishes.",
-            },
-            toAgentId: { type: "string" },
-            taskId: { type: "string" },
-            rootTaskId: { type: "string" },
-            projectId: {
-              type: "string",
-              description: "For the current unassigned Matter, provide the ID of an active project in its space only when the work clearly belongs to it. Use the task and project context as evidence. Omit if uncertain or already assigned.",
-            },
-            transferOwnership: {
-              type: "boolean",
-              description: "Legacy multi-partner ownership transfer flag. Omit for cross-engine handoff.",
-            },
-            subject: { type: "string" },
-            summary: { type: "string" },
-            nextAction: { type: "string" },
-            contextMode: {
-              type: "string",
-              enum: ["clean", "continue"],
-              description: "Each engine keeps its own independent Matter session by default. Choose 'clean' only for an explicitly requested fresh session.",
-            },
-            intent: { type: "string", enum: ["collaborate", "review", "revision", "report_back"] },
-            freshContext: { type: "boolean" },
-            returnToAgentId: { type: "string" },
-            artifactIds: { type: "array", items: { type: "string" } },
-            autoWake: { type: "boolean" },
-          },
-          required: ["subject", "summary"],
-          additionalProperties: false,
-        },
-      },
-      { expose: exposeMatterTeam, ...(teamToolset ? { toolset: teamToolset } : {}) },
-    );
 
     register(
       {
         name: "task_plan_steps",
-        description: `Split this Matter into ordered/parallel steps with DAG dependencies (\`dependsOnKeys\`), optionally assigning each step to a specific local execution engine (\`targetEngine\` / \`runtimeProviderId\`), \`model\`, and \`reasoningEffort\`.${readyEngineSummary}`,
+        description: "Create and dispatch persistent background subtasks for this Matter, optionally with dependencies (dependsOnKeys). Use this when steps need independent scheduling, a partner assignee, or a target device. For work within the current turn, run it directly (in parallel where possible), use the engine's update_plan for progress, or use subagent/run_engine_subagent to delegate bounded work. This tool can schedule steps for the current partner when scheduleSelf is true, and it preserves the locked primary model.",
         inputSchema: {
           type: "object",
           properties: {
             rootTaskId: { type: "string" },
             bossSummary: { type: "string" },
+            scheduleSelf: { type: "boolean", description: "Set true to deliberately dispatch steps for the calling partner without a device requirement. Such steps are separate background runs." },
             steps: {
               type: "array",
               minItems: 1,
@@ -1301,15 +1346,23 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                   key: { type: "string" },
                   title: { type: "string" },
                   text: { type: "string" },
-                  targetEngine: { type: "string" },
-                  runtimeProviderId: { type: "string" },
-                  model: { type: "string" },
-                  runtimeModel: { type: "string" },
-                  reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max", "xhigh"] },
-                  assigneeAgentId: { type: "string" },
+                  assigneeAgentId: { type: "string", description: "Partner responsible for this step. Defaults to the caller." },
                   reviewerAgentId: { type: "string" },
                   dependsOnKeys: { type: "array", items: { type: "string" } },
                   priority: { type: "integer" },
+                  targetNode: {
+                    type: "object",
+                    description: "Optional Phase 3 multi-device target node condition (e.g. { os: 'win32', toolchains: ['rust', 'node'], queueIfOffline: true }).",
+                    properties: {
+                      nodeId: { type: "string" },
+                      os: { type: "string", enum: ["darwin", "win32", "linux"] },
+                      arch: { type: "string" },
+                      toolchains: { type: "array", items: { type: "string" } },
+                      requireRemoteExec: { type: "boolean" },
+                      queueIfOffline: { type: "boolean" },
+                    },
+                    additionalProperties: false,
+                  },
                 },
                 required: ["key", "title", "text"],
                 additionalProperties: false,
@@ -1469,7 +1522,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "matter_doc_write",
-        description: "Create or update a versioned Matter document (e.g. `plan.md`, `review.md`, `spec.md`, or general notes). Documents use `draft` or `archived` status.",
+        description: "Create or update a versioned Matter document for user review or reference (e.g. `plan` for long-form design/release proposals to present to the user, `review`, `spec`, or `doc`). Do NOT use this as a live step progress tracker; use `matter_plan_update` / `update_plan` for in-thread execution progress.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1492,6 +1545,42 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   if (inMatter) {
+    if (isOwner && !hasHostedUpdatePlan) {
+      register(
+        {
+          name: "matter_plan_update",
+          description: "Update the live in-thread Execution Plan card shown directly in the conversation stream (updates task progress state only; no filesystem or external side effects). Call before starting multi-step work (>=3 steps or long-running work) and at each stage transition so the user can see what you plan to do and where you are now. Pass `linkedDocKey` or `linkedDocId` when executing an approved proposal document (`matter_doc_write` with kind `plan`).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              title: { type: "string", maxLength: 120, description: "Concise plan title shown on the live card (e.g. 'FDE 服务端正式发布')." },
+              explanation: { type: "string", maxLength: 280, description: "Optional brief note on this plan update or replanning reason." },
+              linkedDocKey: { type: "string", maxLength: 160, description: "Optional docKey of the proposal document this execution plan implements." },
+              linkedDocId: { type: "string", maxLength: 120, description: "Optional documentId of the proposal document this execution plan implements." },
+              steps: {
+                type: "array",
+                minItems: 1,
+                maxItems: 24,
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string", minLength: 1, maxLength: 180 },
+                    status: { type: "string", enum: ["pending", "in_progress", "completed", "blocked", "skipped"] },
+                    note: { type: "string", maxLength: 200, description: "Optional brief outcome or blocker note." },
+                  },
+                  required: ["title", "status"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["steps"],
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
+
     register(
       {
         name: "matter_overview_curate",
@@ -1852,7 +1941,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
         name: "browser_screenshot",
         description: isReadonlyMode
           ? "Capture a PNG screenshot of a tab or page mention (bref_ tabId) without publishing an artifact."
-          : "Capture a PNG screenshot of the tab and optionally publish it as an artifact (default true). A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+          : "Capture a PNG screenshot of the tab. Direct calls and keyline_toolset_exec publish an artifact by default. Use keyline_toolset_read with saveAsArtifact: false for an inline image. A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+        ...(isReadonlyMode ? {
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        } : {}),
         inputSchema: {
           type: "object",
           properties: {
@@ -2694,7 +2786,22 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             name: { type: "string" },
             description: { type: "string" },
             instructions: { type: "string" },
+            requires: {
+              type: "object",
+              description: "Optional local capability requirements (`os`, `bins`, `connectors`, `spaceBound`) written into SKILL.md frontmatter.",
+              properties: {
+                os: { type: "array", items: { type: "string", enum: ["darwin", "win32", "linux"] } },
+                bins: { type: "array", items: { type: "string" } },
+                connectors: { type: "array", items: { type: "string" } },
+                spaceBound: { type: "boolean" },
+              },
+              additionalProperties: false,
+            },
             files: { type: "object", additionalProperties: { type: "string" } },
+            projectId: {
+              type: ["string", "null"],
+              description: "Optional Space ownership (`projectId` or `spaceKey`) for a Space-internal skill; pass `null` to make it global; omit on update to preserve existing ownership.",
+            },
             replace: { type: "boolean" },
           },
           additionalProperties: false,
@@ -2707,12 +2814,16 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "skill_manage",
-          description: "Enable, disable, or remove a skill from Keyline's shared catalog (remove requires approval).",
+          description: "Enable, disable, move between Spaces / global (`set_project`), or remove a skill from Keyline's catalog (remove requires approval).",
           inputSchema: {
             type: "object",
             properties: {
               id: { type: "string" },
-              action: { type: "string", enum: ["enable", "disable", "remove"] },
+              action: { type: "string", enum: ["enable", "disable", "set_project", "remove"] },
+              projectId: {
+                type: ["string", "null"],
+                description: "For `action=\"set_project\"`: target Space `projectId` or `spaceKey`, or `null` to move back to global skills.",
+              },
             },
             required: ["id", "action"],
             additionalProperties: false,
@@ -2743,6 +2854,53 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: exposePartnerAdmin, toolset: "partner_admin" },
     );
+  }
+
+  if (isOwner && policy.partnerAdmin) {
+    const engineKeySchema = { type: "string", description: "Use engineKey from runtime_list_providers." };
+    if (ctx.callbacks.getRuntimeFailover) register({
+      name: "runtime_failover_get",
+      description: "Read the saved backup rules and numeric quota availability for an engine. Read before editing and after saving. Set verify: true to simulate routing for a new unpinned run using cached health, without invoking a model. Rules with no sourceModels cover models without a specific rule.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          engineKey: engineKeySchema,
+          model: { type: "string", description: "Optional primary model ID. Omit to use the engine default." },
+          verify: { type: "boolean", description: "Evaluate the saved rule and selected target without running the model." },
+        },
+        required: ["engineKey"],
+        additionalProperties: false,
+      },
+    }, { expose: exposePartnerAdmin, toolset: "partner_admin" });
+    const interactiveOwner = !isReadonlyMode && !grant.automated && !grant.piSubagentDepth
+      && (!grant.externalLink || grant.externalLink.sourceKind === "owner_dm");
+    if (interactiveOwner && ctx.callbacks.configureRuntimeFailover) register({
+      name: "runtime_failover_update",
+      description: "Patch one engine backup rule using the same settings as the desktop. Omit ruleId for the default rule; use an exact existing ID or a new ID with sourceModels for a model-specific rule. Change only fields requested by the owner. Inspect runtime_list_providers for valid target engine and model IDs; omit the target model for the default model of a different engine. Return the saved rule and whether a quota percentage is available. Potentially metered targets require native approval.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          engineKey: engineKeySchema,
+          ruleId: { type: "string" },
+          sourceModels: { type: "array", items: { type: "string" } },
+          backups: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { engineKey: engineKeySchema, model: { type: "string" } },
+              required: ["engineKey"],
+              additionalProperties: false,
+            },
+          },
+          reservePercent: { type: "integer", minimum: 0, maximum: 99, description: "Remaining percentage at which to prefer backup. Set 0 to switch only on failure or rate limits." },
+          preferredBackupIndex: { type: "integer", minimum: -1, description: "Zero-based index in the new backup order. Use -1 to restore automatic switching." },
+          remove: { type: "boolean", description: "Remove only this rule." },
+          preview: { type: "boolean", description: "Return the proposed rules and potential metered targets without saving." },
+        },
+        required: ["engineKey"],
+        additionalProperties: false,
+      },
+    }, { expose: exposePartnerAdmin, toolset: "partner_admin" });
   }
 
   if (policy.team || policy.extensions || policy.partnerAdmin) {
@@ -3030,6 +3188,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             defaultCwd: { type: "string" },
             wikiDir: { type: "string" },
             contextUrls: { type: "array", items: { type: "string" } },
+            skillIds: { type: "array", items: { type: "string" }, description: "Optional space-scoped skill IDs mounted automatically whenever working in this Space." },
             defaultAgentId: { type: "string" },
             archived: { type: "boolean" },
           },
@@ -3220,6 +3379,142 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: exposeApple, toolset: "apple" },
     );
+  }
+
+  // =========================================================================
+  // LAYER 2B: SAME-SPACE PEER NODE COLLABORATION TOOLS (Zero-noise dynamic mount)
+  // Exposed ONLY when the active Space has >=1 peer node with remote collab
+  // bound in the same Space. Single-device users see zero extra tools/tokens.
+  // =========================================================================
+  const spaceKeyForPeer = grant.spaceKey?.trim()
+    || (grant.projectId ? ctx.store.workspace.findProject(grant.projectId)?.spaceKey?.trim() : undefined);
+  const isTurnReadonly = isReadonlyMode;
+  if (
+    isOwner
+    && spaceKeyForPeer
+    && ctx.callbacks.spacePeer?.hasSpacePeers(spaceKeyForPeer)
+  ) {
+    register(
+      {
+        name: "space_node_list",
+        description: "List peer devices linked to the current Space, including OS/arch, online status, allowRemoteExec authorization, engines, toolchains, and queued offline jobs.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            spaceId: { type: "string", description: "Optional Space projectId or spaceKey; defaults to current Space." },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    if (!isTurnReadonly) {
+      register(
+        {
+          name: "space_node_exec",
+          description: "Execute a constrained command inside a peer device's bound directory for the current Space (E2E Ed25519 signed, target sandbox/approval enforced, output redacted). Supports nodeId or targetCondition ({os, toolchains}), async jobs, and queueIfOffline auto-resume.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["run", "status", "cancel", "queue_list", "queue_cancel"] },
+              nodeId: { type: "string", description: "Target peer deviceId from space_node_list." },
+              targetCondition: {
+                type: "object",
+                properties: {
+                  nodeId: { type: "string" },
+                  os: { type: "string", enum: ["darwin", "win32", "linux"] },
+                  arch: { type: "string" },
+                  toolchains: { type: "array", items: { type: "string" } },
+                  requireRemoteExec: { type: "boolean" },
+                },
+                additionalProperties: false,
+              },
+              command: { type: "string", description: "Command to run within the target peer's bound Space directory." },
+              relCwd: { type: "string", description: "Optional relative subdirectory inside the Space directory." },
+              timeoutSec: { type: "integer", minimum: 5, maximum: 600 },
+              async: { type: "boolean", description: "Start asynchronously and return jobId." },
+              queueIfOffline: { type: "boolean", description: "Persist to offline job queue and auto-dispatch when a matching peer comes online." },
+              idempotencyKey: { type: "string" },
+              jobId: { type: "string", description: "Remote async jobId for action='status' or 'cancel'." },
+              queueJobId: { type: "string", description: "Queued jobId for action='queue_cancel'." },
+              spaceId: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
+
+    register(
+      {
+        name: "space_node_read",
+        description: "Read a line slice of a non-sensitive text file inside a peer device's bound Space directory (relative path only; sensitive files blocked; output redacted).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            nodeId: { type: "string" },
+            relPath: { type: "string" },
+            startLine: { type: "integer", minimum: 1 },
+            endLine: { type: "integer", minimum: 1 },
+            spaceId: { type: "string" },
+          },
+          required: ["nodeId", "relPath"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "space_node_capture",
+        description: "Capture a build report/log/image file or controlled browser screenshot from a peer device in the current Space and publish it as a shared Matter artifact.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            nodeId: { type: "string" },
+            kind: { type: "string", enum: ["file", "browser_screenshot"] },
+            relPath: { type: "string", description: "Required when kind='file'; relative path inside bound Space directory." },
+            tabId: { type: "string", description: "Optional browser tabId when kind='browser_screenshot'." },
+            spaceId: { type: "string" },
+          },
+          required: ["nodeId", "kind"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    if (!isTurnReadonly) {
+      register(
+        {
+          name: "space_node_pipeline",
+          description: "Run a multi-node verification pipeline (dual_os_git_verify or cross_node_command_matrix) across local and peer nodes in the current Space, optionally queueing offline nodes and collecting artifacts into a unified report.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              template: { type: "string", enum: ["dual_os_git_verify", "cross_node_command_matrix"] },
+              branch: { type: "string", description: "Git branch to fetch/checkout on remote peer for dual_os_git_verify." },
+              localVerifyCommand: { type: "string" },
+              remoteVerifyCommand: { type: "string" },
+              targetOs: { type: "string", enum: ["darwin", "win32", "linux"] },
+              targetNodeId: { type: "string" },
+              toolchains: { type: "array", items: { type: "string" } },
+              captureRelPaths: { type: "array", items: { type: "string" } },
+              captureBrowserScreenshot: { type: "boolean" },
+              queueIfOffline: { type: "boolean" },
+              timeoutSec: { type: "integer", minimum: 15, maximum: 600 },
+              spaceId: { type: "string" },
+            },
+            required: ["remoteVerifyCommand"],
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
   }
 
   // =========================================================================

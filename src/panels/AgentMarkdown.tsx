@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
+import type { Element, Root } from "hast";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
@@ -42,6 +43,7 @@ interface AgentMarkdownProps {
   turnAttachments?: readonly Artifact[];
   /** Optional map of frozen inline tool snapshots for read-only shared views. */
   sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
+  sourceLineHighlights?: ReadonlyMap<number, "add" | "mod">;
   onOpenLink: (href: string) => void;
   onOpenVisual?: (visual: AgentVisualSpec) => void;
 }
@@ -50,6 +52,31 @@ const NOOP_OPEN_LINK = () => {};
 const REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remarkPlugins"]> = [
   [remarkGfm, { singleTilde: false }],
 ];
+
+const SOURCE_HIGHLIGHT_BLOCKS = new Set([
+  "h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "tr", "pre", "hr",
+]);
+
+function rehypeSourceHighlights(lines: ReadonlyMap<number, "add" | "mod">) {
+  return (tree: Root) => {
+    const remaining = new Map(lines);
+    const visit = (node: Root | Element) => {
+      for (const child of node.children) {
+        if (child.type === "element") visit(child);
+      }
+      if (node.type !== "element" || !SOURCE_HIGHLIGHT_BLOCKS.has(node.tagName) || !node.position) return;
+      let kind: "add" | "mod" | undefined;
+      for (let line = node.position.start.line; line <= node.position.end.line; line += 1) {
+        const hit = remaining.get(line);
+        if (!hit) continue;
+        if (!kind || hit === "mod") kind = hit;
+        remaining.delete(line);
+      }
+      if (kind) node.properties.dataSourceChange = kind;
+    };
+    visit(tree);
+  };
+}
 
 const VisualContext = createContext<{
   lines?: string[];
@@ -397,6 +424,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   footnotePrefix,
   footnoteLabelId,
   remarkRehypeOptions,
+  sourceLineHighlights,
   urlTransform,
   onOpenLink,
   onOpenVisual,
@@ -415,6 +443,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
     footnoteBackLabel: string;
   };
   urlTransform: (url: string, key: string) => string | undefined;
+  sourceLineHighlights?: AgentMarkdownProps["sourceLineHighlights"];
   onOpenLink: (href: string) => void;
   onOpenVisual?: AgentMarkdownProps["onOpenVisual"];
 }) {
@@ -438,6 +467,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       <Markdown
         skipHtml
         remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={sourceLineHighlights?.size ? [[rehypeSourceHighlights, sourceLineHighlights]] : undefined}
         remarkRehypeOptions={remarkRehypeOptions}
         urlTransform={urlTransform}
         components={MARKDOWN_COMPONENTS}
@@ -538,6 +568,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   superseded,
   turnAttachments,
   sharedInlineTools,
+  sourceLineHighlights,
   onOpenLink,
   onOpenVisual,
 }: AgentMarkdownProps) {
@@ -634,6 +665,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
       ) : (
         <MarkdownBlock
           text={displayText}
+          sourceLineHighlights={!incomplete && displayText === text ? sourceLineHighlights : undefined}
           incomplete={incomplete}
           superseded={superseded}
           turnAttachments={turnAttachments}

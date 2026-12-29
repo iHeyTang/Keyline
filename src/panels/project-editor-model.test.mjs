@@ -4,13 +4,20 @@ import test from "node:test";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
+  canToggleLocalRemoteExec,
   extractFolderBaseName,
+  formatPeerAuditVerdictLabel,
+  formatPeerNodeOsLabel,
+  formatPeerQueueStatusLabel,
+  formatSpacePeerSummaryLabel,
+  hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
   normalizeProjectColor,
   pickNextProjectColor,
   resolveAutoProjectName,
   shortProjectDirLabel,
+  summarizeToolchainTags,
 } from "./project-editor-model.ts";
 
 test("extractFolderBaseName extracts clean directory names across POSIX and Windows paths", () => {
@@ -115,4 +122,80 @@ test("ProjectEditorModal keeps new-space form minimal (folder, name, reference s
   const advancedStart = modalSrc.indexOf("{showMore && (");
   const bootstrapPos = modalSrc.indexOf('className="pp-project-bootstrap-card"');
   assert.ok(advancedStart > 0 && bootstrapPos > advancedStart);
+});
+
+test("WP5 space peer helpers, local-only path copy, space skills, device memory UI, and skill requires badges", () => {
+  assert.equal(formatPeerNodeOsLabel("darwin"), "macOS");
+  assert.equal(formatPeerNodeOsLabel("win32"), "Windows");
+  assert.equal(formatPeerNodeOsLabel("linux"), "Linux");
+  assert.equal(hasMultiDeviceSpacePeers([]), false);
+  assert.equal(hasMultiDeviceSpacePeers([{ isCurrentDevice: true }]), false);
+  assert.equal(hasMultiDeviceSpacePeers([{ isCurrentDevice: true }, { isCurrentDevice: false }]), true);
+  assert.deepEqual(summarizeToolchainTags(["node", "git", "cargo", "rustc", "python3"], 4), {
+    visible: ["node", "git", "cargo", "rustc"],
+    overflow: 1,
+  });
+
+  const modalSrc = readFileSync(new URL("./ProjectEditorModal.tsx", import.meta.url), "utf8");
+  assert.match(modalSrc, /仅本机生效，不同步路径/);
+  // Plan 1: Space Settings no longer shows a global skill chip picker; space skills are Space-internal assets
+  assert.doesNotMatch(modalSrc, /空间专属技能|sharedCustomSkills|toggleSpaceSkill/);
+  // Slim Plan A: peer toggle & collapsible details stay tucked inside "More Settings" (no main-view device wall)
+  const showMoreIdx = modalSrc.indexOf("{showMore && (");
+  const remoteToggleIdx = modalSrc.indexOf('className="pp-space-remote-toggle-card"');
+  const detailsToggleIdx = modalSrc.indexOf('className="pp-space-peer-details-toggle"');
+  assert.ok(showMoreIdx > 0 && remoteToggleIdx > showMoreIdx && detailsToggleIdx > remoteToggleIdx);
+  assert.doesNotMatch(modalSrc, /pp-space-peers-card|summarizeToolchainTags/);
+  assert.match(modalSrc, /allowRemoteExec/);
+  assert.match(modalSrc, /允许同空间可信设备远程协同执行/);
+  assert.match(modalSrc, /离线待执行队列/);
+  assert.match(modalSrc, /协同执行审计记录/);
+  assert.match(modalSrc, /space_peer_emergency_stop/);
+
+  assert.equal(canToggleLocalRemoteExec(""), false);
+  assert.equal(canToggleLocalRemoteExec("   "), false);
+  assert.equal(canToggleLocalRemoteExec("/Users/dev/Keyline"), true);
+  assert.match(formatPeerQueueStatusLabel("queued"), /等待上线|Queued/);
+  assert.match(formatPeerAuditVerdictLabel("denied_signature"), /验签拦截|Bad signature/);
+  assert.equal(
+    formatSpacePeerSummaryLabel({ peerNodes: [{ isCurrentDevice: true, online: true }], queuedCount: 0, auditCount: 0 }),
+    "",
+  );
+  assert.match(
+    formatSpacePeerSummaryLabel({
+      peerNodes: [
+        { isCurrentDevice: true, online: true },
+        { isCurrentDevice: false, online: true },
+        { isCurrentDevice: false, online: false },
+      ],
+      queuedCount: 1,
+      auditCount: 3,
+    }),
+    /3 台设备（2 在线） · 1 排队 · 3 条审计|3 devices \(2 online\) · 1 queued · 3 audit/,
+  );
+
+  const bannerSrc = readFileSync(new URL("./SpacePeerActiveBanner.tsx", import.meta.url), "utf8");
+  assert.match(bannerSrc, /中止并关闭远程执行/);
+  assert.match(bannerSrc, /onEmergencyStop/);
+
+  const memSrc = readFileSync(new URL("./PartnerMemoryPanel.tsx", import.meta.url), "utf8");
+  assert.match(memSrc, /本机环境 · 仅本机不同步/);
+  assert.match(memSrc, /data-scope-filter="device"/);
+
+  const skillsSrc = readFileSync(new URL("../shared/SkillsManagerPanel.tsx", import.meta.url), "utf8");
+  assert.match(skillsSrc, /缺依赖·仅参考/);
+  assert.match(skillsSrc, /本机不适用/);
+  assert.match(skillsSrc, /skm-pill-ready/);
+  assert.match(skillsSrc, /mode === "space"/);
+  assert.match(skillsSrc, /skill_set_project/);
+  assert.match(skillsSrc, /移入空间/);
+  assert.match(skillsSrc, /移回全局通用/);
+  assert.match(skillsSrc, /空间专属技能/);
+  assert.match(skillsSrc, /\.agents\/skills\//);
+
+  const viewsSrc = readFileSync(new URL("./PaperclipViews.tsx", import.meta.url), "utf8");
+  assert.match(viewsSrc, /label=\{tr\("空间技能", "Space Skills"\)\}/);
+  assert.match(viewsSrc, /activeStage\.kind === "skills"/);
+  assert.match(viewsSrc, /activeStage\.kind === "skills" && \(\s*<DeskHeader/s);
+  assert.match(viewsSrc, /mode="space"/);
 });

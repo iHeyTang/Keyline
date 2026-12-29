@@ -3,7 +3,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { buildMacOsSeatbeltProfile } from "./os-sandbox.ts";
-import { AcpLocalAdapter, resolveRuntimeSandboxStateDirs } from "./runtime-adapter.ts";
+import {
+  ACP_POOL_IDLE_TTL_MS,
+  AcpLocalAdapter,
+  CODEBUDDY_ACP_POOL_IDLE_TTL_MS,
+  resolveAcpPoolIdleTtlMs,
+  resolveRuntimeSandboxStateDirs,
+} from "./runtime-adapter.ts";
 import {
   classifyKeylineNativeMcpPermission,
   classifyRuntimePermissionAction,
@@ -19,6 +25,7 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     GEMINI_CLI_HOME: "/tmp/custom-gemini-home",
     CODEX_HOME: "/tmp/custom-codex-home",
     CLAUDE_CONFIG_DIR: "/tmp/custom-claude-home",
+    DSH_HOME: "/tmp/custom-dsh-home",
     GROK_HOME: "/tmp/custom-grok-home",
     AMP_HOME: "/tmp/custom-amp-home",
     COPILOT_HOME: "/tmp/custom-copilot-home",
@@ -37,6 +44,9 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     join(fakeHome, ".codebuddy"),
     join(fakeHome, ".workbuddy"),
     join(fakeHome, ".doubao"),
+    join(fakeHome, "Doubao"),
+    join(fakeHome, ".dsh"),
+    join(fakeHome, "DSH"),
     join(fakeHome, ".iflow"),
     join(fakeHome, ".augment"),
     join(fakeHome, ".config"),
@@ -45,6 +55,7 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     join("/tmp/custom-gemini-home", ".gemini"),
     "/tmp/custom-codex-home",
     "/tmp/custom-claude-home",
+    "/tmp/custom-dsh-home",
     "/tmp/custom-grok-home",
     "/tmp/custom-amp-home",
     "/tmp/custom-copilot-home",
@@ -54,12 +65,18 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
       join(fakeHome, "Library", "Application Support", "CodeBuddy"),
       join(fakeHome, "Library", "Application Support", "WorkBuddy"),
       join(fakeHome, "Library", "Application Support", "doubao_cli"),
+      join(fakeHome, "Library", "Application Support", "DeepSeek"),
+      join(fakeHome, "Library", "Application Support", "@deepseek-ai"),
+      join(fakeHome, "Library", "Application Support", "DeepSeek Harness"),
+      join(fakeHome, "Library", "Logs", "DeepSeek Harness"),
+      join(fakeHome, "Library", "Caches", "com.deepseek.dsh"),
+      join(fakeHome, "Library", "Caches", "keyline-node"),
     ] : []),
   ]) {
     assert.ok(dirs.includes(expected), `expected ${expected} in sandbox state dirs`);
   }
 
-  // Seatbelt profile with these state dirs allows ~/.gemini and CodeBuddyExtension writes while still denying ~/.ssh and ~/.aws
+  // Seatbelt profile with these state dirs allows ~/.gemini, CodeBuddyExtension, and keyline-node cache writes while still denying ~/.ssh and ~/.aws
   const posixDirs = dirs.map((d) => d.replace(/\\/g, "/"));
   const sbpl = buildMacOsSeatbeltProfile({
     safetyMode: "auto_approve",
@@ -70,9 +87,20 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
   assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/\.gemini"\)\)/);
   if (process.platform === "darwin") {
     assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/Library\/Application Support\/CodeBuddyExtension"\)\)/);
+    assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/Library\/Caches\/keyline-node"\)\)/);
   }
   assert.match(sbpl, /\(deny file-read\* file-write\* \(subpath ".*\/\.ssh"\)\)/);
   assert.match(sbpl, /\(deny file-read\* file-write\* \(subpath ".*\/\.aws"\)\)/);
+});
+
+test("Harness #1b: resolveAcpPoolIdleTtlMs extends idle keepalive for WorkBuddy/CodeBuddy while preserving 5m default for others", () => {
+  assert.equal(ACP_POOL_IDLE_TTL_MS, 300_000);
+  assert.equal(CODEBUDDY_ACP_POOL_IDLE_TTL_MS, 2 * 60 * 60_000);
+  assert.equal(resolveAcpPoolIdleTtlMs({ id: "rt:codebuddy", preset: "codebuddy" }), CODEBUDDY_ACP_POOL_IDLE_TTL_MS);
+  assert.equal(resolveAcpPoolIdleTtlMs({ id: "rt:codebuddy" }), CODEBUDDY_ACP_POOL_IDLE_TTL_MS);
+  assert.equal(resolveAcpPoolIdleTtlMs({ id: "rt:codebuddy:slot-2", preset: "codebuddy" }), CODEBUDDY_ACP_POOL_IDLE_TTL_MS);
+  assert.equal(resolveAcpPoolIdleTtlMs({ id: "rt:agy", preset: "agy" }), ACP_POOL_IDLE_TTL_MS);
+  assert.equal(resolveAcpPoolIdleTtlMs({ id: "rt:claude", preset: "claude" }), ACP_POOL_IDLE_TTL_MS);
 });
 
 test("Harness #2a: project_wiki_history is fast-allowed as read-only Keyline native MCP tool without AI review", () => {

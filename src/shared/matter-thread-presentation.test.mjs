@@ -11,8 +11,10 @@ import {
   isSyntheticBossInstructionItem,
   resolveRootInterimBody,
 } from "./matter-thread-presentation.ts";
+import { buildMatterThreadModel } from "./matter-thread-order.ts";
 import {
   buildRunExecutionTrace,
+  classifyToolExecution,
   formatApprovalDecisionOutcome,
   summarizeExecutionTrace,
 } from "../../packages/agent/execution-trace.ts";
@@ -657,7 +659,7 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(decidedReviewPres.kind, "agent_message");
   assert.equal(decidedReviewPres.badge.label, "审校通过");
 
-  // B12: Subtask delegate -> system_notice
+  // B12: Ordinary delegate still uses a system notice
   const subDelegate = classifyMatterTimelineItem({
     id: "mail:sub-del",
     kind: "mail",
@@ -668,10 +670,44 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
     subKind: "delegate",
     title: "分工子任务：核对接口",
     body: "请核对接口契约。",
-    metadata: { stepKey: "s1" },
   }, ctx);
   assert.equal(subDelegate.kind, "system_notice");
   assert.equal(subDelegate.label, "指派子步骤「核对接口」→ 代码审校官");
+
+  const plannedDispatch = {
+    id: "mail:planned", kind: "mail", subKind: "delegate", taskId: "planned-1",
+    at: 1_200, title: "分工子任务：验证构建", body: "检查构建产物。", metadata: { stepKey: "build" },
+  };
+  const plannedChild = {
+    id: "subtask-done:planned-1", kind: "subtask_event", subKind: "queued", taskId: "planned-1",
+    at: 1_300, title: "验证构建", body: "",
+  };
+  const plannedCtx = { ...ctx, timeline: [plannedDispatch, plannedChild] };
+  assert.equal(classifyMatterTimelineItem(plannedDispatch, plannedCtx).kind, "hidden");
+  assert.equal(isQuietInTurnSystemTimelineItem(plannedDispatch, ctx.rootTaskId), true);
+  for (const status of ["queued", "running", "completed", "failed", "interrupted", "stopped"]) {
+    const node = classifyMatterTimelineItem({ ...plannedChild, subKind: status }, plannedCtx);
+    assert.equal(node.kind, "agent_message");
+    assert.equal(node.taskStatus, status);
+    assert.deepEqual(node.plannedSubtask, { instructions: "检查构建产物。" });
+  }
+  const projectedChild = { ...plannedChild, metadata: { plannedSubtask: true, subtaskInstructions: "检查构建产物。" } };
+  assert.deepEqual(classifyMatterTimelineItem(projectedChild, ctx).plannedSubtask, { instructions: "检查构建产物。" });
+
+  const dispatchTool = {
+    id: "tool-dispatch", name: "mcp__keyline__task_plan_steps", status: "completed", startedAt: 1_100,
+    finishedAt: 1_240, input: JSON.stringify({ steps: [{ key: "build" }] }), output: '{"created":[{"key":"build"}]}',
+  };
+  assert.equal(classifyToolExecution(dispatchTool, 0).title, "派发 1 个后台子任务");
+  const thread = buildMatterThreadModel({
+    matter: makeMatter(),
+    timeline: [plannedDispatch, { ...plannedChild, subKind: "completed" }],
+    rootRunSummary: {
+      runId: "run-main", taskId: "matter-1", status: "completed", startedAt: 1_000,
+      updatedAt: 5_000, tools: [dispatchTool, { id: "tool-after", name: "bash", status: "completed", startedAt: 2_000 }],
+    },
+  });
+  assert.ok(!thread.entries.some((entry) => entry.kind === "run_segment"), "dispatch mail should not split the owner run");
 
   // Quiet in-turn runtime events never slice run segments
   assert.equal(isQuietInTurnSystemTimelineItem({
@@ -716,6 +752,33 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "browser_takeover", status: "approved" }).label, "已完成接管");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "rejected" }).label, "已拒绝");
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "expired" }).label, "授权已失效");
+});
+
+test("attaches all scheduled children to their originating trace, with one compact fallback for history", () => {
+  const children = ["a", "b", "c"].map((taskId, index) => ({
+    kind: "subtask_event", id: "child:" + taskId, taskId, subKind: "completed",
+    at: 2_400 + index * 500, title: taskId, body: "Completed", fromAgentId: "agent:dev",
+    metadata: { plannedSubtask: true, createdAt: 1_400 + index },
+  }));
+  const dispatches = children.map((child, index) => ({
+    kind: "mail", id: "dispatch:" + child.taskId, taskId: child.taskId, subKind: "delegate",
+    at: 1_400 + index, title: child.title, body: "Instructions", fromAgentId: "agent:dev",
+    metadata: { stepKey: child.taskId },
+  }));
+  const matter = makeMatter();
+  const rootRunSummary = {
+    runId: "r1", taskId: matter.task.id, agentId: "agent:dev",
+    status: "completed", startedAt: 1_010, updatedAt: 2_000, tools: [],
+  };
+  const withOrigin = buildMatterThreadModel({ matter, timeline: [...dispatches, ...children], rootRunSummary });
+  assert.deepEqual(withOrigin.plannedSubtasksByEntryId.get("root-report")?.children.map(({ entry }) => entry.id),
+    children.map(({ id }) => id));
+  assert.deepEqual([...withOrigin.foldedPlannedSubtaskEntryIds], children.map(({ id }) => id));
+  assert.equal(withOrigin.plannedSubtasksByEntryId.get("root-report")?.fallback, false);
+  const historyPage = buildMatterThreadModel({ matter, timeline: children, includeRoot: false });
+  assert.equal(historyPage.plannedSubtasksByEntryId.size, 1);
+  assert.equal(historyPage.plannedSubtasksByEntryId.get("child:a")?.fallback, true);
+  assert.deepEqual([...historyPage.foldedPlannedSubtaskEntryIds], ["child:b", "child:c"]);
 });
 
 test("hasSubsequentConversationAfter detects superseded interrupted turns while preserving retry on the latest turn", () => {

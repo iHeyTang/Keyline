@@ -12,6 +12,7 @@ import {
   formatElapsedDuration,
   hasMeaningfulExecutionSteps,
   parseMediaToolStep,
+  parseSubagentProgressPayload,
   resolveNativeMediaEngineLabel,
   resolveUsageBreakdown,
   stripAnsi,
@@ -23,9 +24,11 @@ import {
   type FileChangeItem,
   type MediaStepCategory,
   type MediaStepMetadata,
+  type SubagentProgressPayload,
 } from "../../packages/agent/execution-trace.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text.ts";
 import { MediaModelIcon } from "../shared/MediaModelIcon";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   AgentArtifactPreview,
   FileTypeIcon,
@@ -82,6 +85,8 @@ export interface RunExecutionTraceProps {
    * on a single header row, with any expanded step rail directly beneath.
    */
   headerLeading?: ReactNode;
+  plannedSubtasks?: ReactNode;
+  revealPlannedSubtasks?: boolean;
   onPreviewArtifact?: (artifact: AgentArtifactFile) => void;
   onPreviewToolImage?: (target: ToolImageTarget) => void;
   /** Resolved in-run permission/capability/secret approvals folded chronologically into this trace. */
@@ -132,6 +137,14 @@ function StepGlyph({ kind, mediaKind }: { kind: ExecutionStepKind; mediaKind?: M
   switch (kind) {
     case "media_gen":
       return <MediaCategoryGlyph kind={mediaKind ?? "image"} />;
+    case "subagent":
+      return (
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="5" cy="4.2" r="2.1" />
+          <circle cx="11.4" cy="11.8" r="2.1" />
+          <path d="M5 6.3v1.6a2 2 0 0 0 2 2h2.3" />
+        </svg>
+      );
     case "thinking":
       return (
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -687,6 +700,314 @@ function MediaStepItem({
   );
 }
 
+function SubagentStepItem({
+  runId,
+  step,
+  nowMs,
+  inMatterTimeline = false,
+}: {
+  runId: string;
+  step: ExecutionStep;
+  nowMs?: number;
+  inMatterTimeline?: boolean;
+}) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const [showOutput, setShowOutput] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
+  const loadingRef = useRef(false);
+
+  const isDeferred = Boolean(step.tool?.outputDeferred);
+  useEffect(() => {
+    if ((!expanded && !showOutput) || !isDeferred || !step.tool || deferredRead || loadingRef.current) return;
+    loadingRef.current = true;
+    void (async () => {
+      try {
+        const res = await invoke<{ output: string }>("agent_tool_output", {
+          runId,
+          toolCallId: step.tool!.id,
+        });
+        setDeferredRead(res);
+      } catch (err) {
+        setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        loadingRef.current = false;
+      }
+    })();
+  }, [expanded, showOutput, isDeferred, step.tool, deferredRead, runId]);
+
+  const progress = useMemo<SubagentProgressPayload | null>(() => {
+    if (deferredRead && "output" in deferredRead) {
+      const parsed = parseSubagentProgressPayload(deferredRead.output);
+      if (parsed) return parsed;
+    }
+    return step.subagent ?? parseSubagentProgressPayload(step.tool?.output);
+  }, [deferredRead, step.subagent, step.tool?.output]);
+
+  const isAsyncMode = progress?.asyncMode === "async" || progress?.asyncMode === "detached";
+  const dispatchedToTimeline = Boolean(inMatterTimeline && isAsyncMode);
+  const isRunning = !dispatchedToTimeline
+    && (progress?.status ?? step.status) === "running"
+    && (Boolean(nowMs) || Boolean(isAsyncMode));
+  const isFailed = (progress?.status ?? step.status) === "failed";
+  const elapsedMs = isRunning && progress?.startedAt
+    ? Math.max(0, (nowMs ?? Date.now()) - progress.startedAt)
+    : (progress?.durationMs ?? (step.startedAt && step.finishedAt ? Math.max(0, step.finishedAt - step.startedAt) : undefined));
+  const durationLabel = elapsedMs !== undefined && elapsedMs >= 500
+    ? formatElapsedDuration(Math.max(1, Math.round(elapsedMs / 1000)), tr)
+    : undefined;
+  const providerStub = useMemo<RuntimeProviderRecord | undefined>(() => {
+    if (!progress) return undefined;
+    return {
+      id: progress.providerId,
+      name: progress.providerName,
+      preset: (progress.providerPreset as RuntimeProviderRecord["preset"]) ?? undefined,
+      kind: progress.executionPath === "in_process_pi" ? "acp_local" : "cli_process",
+      command: "",
+      available: true,
+    } as RuntimeProviderRecord;
+  }, [progress]);
+
+  const steps = progress?.steps ?? [];
+  const activeAction = isRunning ? (progress?.activeLabel ?? step.subtitle) : undefined;
+  const finalOutput = progress?.output ?? (deferredRead && "output" in deferredRead && !parseSubagentProgressPayload(deferredRead.output) ? deferredRead.output : undefined);
+  const errorText = progress?.error ?? step.error;
+  const hasExpandable = dispatchedToTimeline
+    ? Boolean(isFailed && (errorText?.trim() || steps.length > 0))
+    : (steps.length > 0 || Boolean(finalOutput?.trim()) || Boolean(errorText?.trim()) || isDeferred);
+
+  if (dispatchedToTimeline) {
+    const receiptPrefix = progress?.asyncMode === "detached"
+      ? tr("已转后台独立节点", "Detached to timeline node")
+      : tr("已派发独立节点", "Dispatched to timeline node");
+    const receiptFailedLabel = errorText && /取消/.test(errorText)
+      ? tr("已取消", "Cancelled")
+      : errorText && /重启|中断/.test(errorText)
+        ? tr("已中断", "Interrupted")
+        : tr("失败", "Failed");
+    const receiptRow = (
+      <>
+        <span className="pp-trace-glyph pp-subagent-step-icon" aria-hidden="true">
+          {providerStub ? <RuntimeEngineIcon provider={providerStub} size={13} /> : <StepGlyph kind="subagent" />}
+        </span>
+        <span className="pp-subagent-step-main">
+          <span className="pp-subagent-step-title">{receiptPrefix} · {step.title}</span>
+        </span>
+        <span className="pp-trace-row-meta pp-subagent-step-meta">
+          {isFailed && steps.length > 0 && (
+            <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
+          )}
+          {isFailed ? (
+            <span className="pp-trace-state" data-tone="failed">{receiptFailedLabel}</span>
+          ) : (
+            <span className="pp-subagent-step-count">
+              {progress?.asyncMode === "detached"
+                ? tr("已转独立节点", "Detached")
+                : tr("见下方独立节点", "See node below")}
+            </span>
+          )}
+          {hasExpandable && (
+            <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+          )}
+        </span>
+      </>
+    );
+    return (
+      <li
+        className="pp-trace-item pp-subagent-step"
+        data-kind="subagent"
+        data-dispatched="true"
+        data-inline-glyph="true"
+        data-status={isFailed ? "failed" : "completed"}
+        data-open={expanded || undefined}
+      >
+        {hasExpandable ? (
+          <button
+            type="button"
+            className="pp-trace-row pp-trace-row-btn pp-subagent-step-row"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {receiptRow}
+          </button>
+        ) : (
+          <div className="pp-trace-row pp-subagent-step-row">{receiptRow}</div>
+        )}
+        {expanded && hasExpandable && (
+          <div className="pp-trace-item-sub pp-subagent-step-body">
+            {steps.length > 0 && (
+              <ul className="pp-subagent-step-list" role="list">
+                {steps.map((sub) => {
+                  const subMs = sub.finishedAt && sub.finishedAt >= sub.startedAt
+                    ? sub.finishedAt - sub.startedAt
+                    : undefined;
+                  const subDur = subMs && subMs >= 1000
+                    ? formatElapsedDuration(Math.max(1, Math.round(subMs / 1000)), tr)
+                    : undefined;
+                  return (
+                    <li key={sub.id} className="pp-subagent-subitem" data-status={sub.status} data-kind={sub.kind}>
+                      <span className="pp-subagent-subitem-mark" aria-hidden="true">
+                        {sub.status === "running" ? "●" : sub.status === "failed" ? "×" : "✓"}
+                      </span>
+                      <span className="pp-subagent-subitem-label">{sub.label}</span>
+                      {subDur && <span className="pp-subagent-subitem-dur">{subDur}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {errorText?.trim() && <div className="pp-trace-err-text">{errorText.trim()}</div>}
+          </div>
+        )}
+      </li>
+    );
+  }
+
+  const handleCopy = () => {
+    if (!finalOutput?.trim()) return;
+    void copyTextToClipboard(finalOutput).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1_600);
+    }).catch(() => {});
+  };
+
+  return (
+    <li
+      className="pp-trace-item pp-subagent-step"
+      data-kind="subagent"
+      data-inline-glyph="true"
+      data-status={progress?.status ?? step.status}
+      data-open={expanded || undefined}
+    >
+      {hasExpandable ? (
+        <button
+          type="button"
+          className="pp-trace-row pp-trace-row-btn pp-subagent-step-row"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          <span className="pp-trace-glyph pp-subagent-step-icon" aria-hidden="true">
+            {providerStub ? <RuntimeEngineIcon provider={providerStub} size={13} /> : <StepGlyph kind="subagent" />}
+          </span>
+          <span className="pp-subagent-step-main">
+            <span className="pp-subagent-step-title">{step.title}</span>
+            {activeAction && (
+              <span className="pp-subagent-step-live-action" title={activeAction}>{activeAction}</span>
+            )}
+          </span>
+          <span className="pp-trace-row-meta pp-subagent-step-meta">
+            {progress?.asyncMode === "detached" && (
+              <span className="pp-subagent-step-count">{tr("已转后台", "Detached")}</span>
+            )}
+            {progress?.asyncMode === "async" && (
+              <span className="pp-subagent-step-count">{tr("后台节点", "Async")}</span>
+            )}
+            {!isRunning && steps.length > 0 && (
+              <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
+            )}
+            {isRunning && (
+              <span className="pp-subagent-step-state" data-tone="running">
+                <span className="pp-subagent-step-dot" aria-hidden="true" />
+                <span>{durationLabel ?? tr("执行中", "Running")}</span>
+              </span>
+            )}
+            {isFailed && (
+              <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>
+            )}
+            {!isRunning && !isFailed && durationLabel && (
+              <span className="pp-trace-dur">{durationLabel}</span>
+            )}
+            <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+          </span>
+        </button>
+      ) : (
+        <div className="pp-trace-row pp-subagent-step-row">
+          <span className="pp-trace-glyph pp-subagent-step-icon" aria-hidden="true">
+            {providerStub ? <RuntimeEngineIcon provider={providerStub} size={13} /> : <StepGlyph kind="subagent" />}
+          </span>
+          <span className="pp-subagent-step-main">
+            <span className="pp-subagent-step-title">{step.title}</span>
+            {activeAction && <span className="pp-subagent-step-live-action">{activeAction}</span>}
+          </span>
+          <span className="pp-trace-row-meta pp-subagent-step-meta">
+            {isRunning && (
+              <span className="pp-subagent-step-state" data-tone="running">
+                <span className="pp-subagent-step-dot" aria-hidden="true" />
+                <span>{durationLabel ?? tr("执行中", "Running")}</span>
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+
+      {expanded && hasExpandable && (
+        <div className="pp-trace-item-sub pp-subagent-step-body">
+          {steps.length > 0 && (
+            <ul className="pp-subagent-step-list" role="list">
+              {steps.map((sub) => {
+                const subMs = sub.finishedAt && sub.finishedAt >= sub.startedAt
+                  ? sub.finishedAt - sub.startedAt
+                  : undefined;
+                const subDur = subMs && subMs >= 1000
+                  ? formatElapsedDuration(Math.max(1, Math.round(subMs / 1000)), tr)
+                  : undefined;
+                return (
+                  <li key={sub.id} className="pp-subagent-subitem" data-status={sub.status} data-kind={sub.kind}>
+                    <span className="pp-subagent-subitem-mark" aria-hidden="true">
+                      {sub.status === "running" ? "●" : sub.status === "failed" ? "×" : "✓"}
+                    </span>
+                    <span className="pp-subagent-subitem-label">{sub.label}</span>
+                    {subDur && <span className="pp-subagent-subitem-dur">{subDur}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {errorText && (
+            <div className="pp-trace-err-text">{errorText}</div>
+          )}
+
+          {!isRunning && (finalOutput?.trim() || isDeferred) && (
+            <div className="pp-subagent-output-wrap">
+              <div className="pp-subagent-output-bar">
+                <button
+                  type="button"
+                  className="pp-trace-more-btn"
+                  onClick={() => setShowOutput((v) => !v)}
+                >
+                  {showOutput ? tr("收起完整输出", "Hide full output") : tr("查看完整输出", "View full output")}
+                </button>
+                {showOutput && finalOutput?.trim() && (
+                  <button
+                    type="button"
+                    className="pp-subagent-copy-btn"
+                    data-copied={copied || undefined}
+                    title={copied ? tr("已复制", "Copied") : tr("复制输出", "Copy output")}
+                    onClick={handleCopy}
+                  >
+                    <CopyActionIcon copied={copied} />
+                  </button>
+                )}
+              </div>
+              {showOutput && (
+                isDeferred && deferredRead === undefined ? (
+                  <div className="pp-trace-muted">{tr("正在读取完整输出…", "Loading full output…")}</div>
+                ) : deferredRead && "error" in deferredRead ? (
+                  <div className="pp-trace-err-text">{deferredRead.error}</div>
+                ) : finalOutput?.trim() ? (
+                  <pre className="pp-subagent-output-pre">{finalOutput}</pre>
+                ) : null
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function TraceStepImageThumb({
   runId,
   toolCallId,
@@ -1157,6 +1478,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   showDiagnostics = false,
   disableLogStepFallback = false,
   headerLeading,
+  plannedSubtasks,
+  revealPlannedSubtasks,
   onPreviewArtifact,
   onPreviewToolImage,
   approvals,
@@ -1345,8 +1668,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
 
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
   const hasAccessibleRawLogs = !isPriorSegment && trace.hasRawLogs && Boolean(onLoadLogs || (cliLogs !== undefined && cliLogs.length > 0));
-  const canExpand = canLoadTrace || visibleSteps.length > 0 || hasAccessibleRawLogs;
-  const showTraceTrigger = showLiveWorking
+  const canExpand = canLoadTrace || visibleSteps.length > 0 || hasAccessibleRawLogs || Boolean(plannedSubtasks);
+  const showTraceTrigger = showLiveWorking || Boolean(plannedSubtasks)
     || (canExpand && (showAnsweringPulse || (!running && (canLoadTrace || meaningful || hasAccessibleRawLogs))));
   const usageLabel = useMemo(() => {
     const u = run.usage;
@@ -1380,6 +1703,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
         : (liveDeferredActiveSummary
             ?? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr })))
     : "";
+  useEffect(() => {
+    if (revealPlannedSubtasks) setManualOpen(true);
+  }, [revealPlannedSubtasks, run.id]);
   const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];
 
@@ -1421,6 +1747,14 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
                 onOpenArtifact={handleOpenArtifact}
                 onOpenToolImage={handleOpenToolImage}
               />
+            ) : step.kind === "subagent" ? (
+              <SubagentStepItem
+                key={`${run.id}:${step.id}`}
+                runId={run.id}
+                step={step}
+                nowMs={running ? now : undefined}
+                inMatterTimeline={Boolean(matterTaskId)}
+              />
             ) : (
               <TraceStepItem
                 key={step.id}
@@ -1434,6 +1768,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
           ))}
         </ol>
       )}
+
+      {plannedSubtasks}
 
       {hasAccessibleRawLogs && (
         <div className="pp-trace-diag">

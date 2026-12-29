@@ -681,6 +681,9 @@
   position: fixed;
   z-index: 120;
   min-width: 184px;
+  max-height: min(420px, calc(100vh - 16px));
+  overflow-y: auto;
+  scrollbar-width: thin;
   padding: 4px;
   border-radius: 9px;
   border: 1px solid var(--pp-hairline-strong);
@@ -725,6 +728,53 @@
   height: 1px;
   background: var(--pp-hairline);
   margin: 3px 4px;
+}
+
+.kfe-context-label {
+  padding: 4px 9px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
+  user-select: none;
+}
+
+.kfe-context-app-item {
+  padding: 5px 9px;
+}
+
+.kfe-context-app-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kfe-context-app-icon,
+.kfe-context-app-icon-fallback {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 3.5px;
+  object-fit: contain;
+}
+
+.kfe-context-app-icon-fallback {
+  background: var(--keyline-state-hover);
+}
+
+.kfe-context-app-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kfe-context-app-tag {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--pp-ink-faint, var(--keyline-text-secondary));
 }
 
 /* Lightweight VS Code-Style Editor */

@@ -221,6 +221,107 @@
   color: var(--keyline-text-secondary);
 }
 
+/* ── Task Sidebar Layout Selector ─────────────────────────────────────────── */
+
+.kl-layout-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.kl-layout-mode-card {
+  text-align: center;
+}
+
+.kl-layout-thumb {
+  width: 100%;
+  height: 58px;
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  gap: 5px;
+  border: 1px solid var(--keyline-surface-border);
+  background: var(--pp-window-bg, var(--keyline-surface-canvas));
+  box-sizing: border-box;
+}
+
+.kl-layout-thumb-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 4px;
+  border-radius: 5px;
+  background: var(--pp-sidebar-bg, var(--keyline-surface-control));
+  box-sizing: border-box;
+}
+
+.kl-layout-thumb[data-layout-kind="single"] .kl-layout-thumb-rail.is-primary {
+  width: 28%;
+}
+
+.kl-layout-thumb[data-layout-kind="dual"] .kl-layout-thumb-rail.is-primary {
+  width: 20%;
+}
+
+.kl-layout-thumb-rail.is-secondary {
+  width: 25%;
+  background: transparent;
+  border-right: 1px solid var(--pp-hairline, var(--keyline-surface-border));
+  border-radius: 0;
+  padding-inline: 3px;
+}
+
+.kl-layout-thumb-dot {
+  width: 14px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  opacity: 0.72;
+}
+
+.kl-layout-thumb-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 18%, transparent);
+}
+
+.kl-layout-thumb-bar.is-short {
+  width: 66%;
+}
+
+.kl-layout-thumb-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 5px;
+}
+
+.kl-layout-thumb-line {
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
+}
+
+.kl-layout-thumb-line.is-short {
+  width: 62%;
+}
+
+.kl-layout-thumb-accent {
+  width: 26px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  margin-top: auto;
+}
+
+@media (max-width: 520px) {
+  .kl-layout-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
 /* ── Theme Swatch Card Grid ───────────────────────────────────────────────── */
 
 .kl-theme-grid {

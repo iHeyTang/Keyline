@@ -1,6 +1,6 @@
 import { partnerCreationReply } from "../../packages/agent/partner-creation-reply";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -35,9 +35,10 @@ import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
-import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
-import { formatShortcutKey } from "../shared/platform-copy";
-import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
+import { copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
+import { formatBrowserReference, isBrowserReference } from "../../packages/agent/browser/references";
+import { AgentComposer } from "./AgentComposer";
+import { emptyAgentDraft, type AgentDraft } from "./agent-draft";
 import { UserMessageText } from "./UserMessageText";
 import {
   StreamCard,
@@ -159,11 +160,39 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 }: ChatTurnRowProps) {
   const { tr } = useI18n();
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState("");
-  const [editRefs, setEditRefs] = useState<BrowserReference[]>([]);
-  const editText = [editDraft.trim(), editRefs.map(formatBrowserReference).join("\n")].filter(Boolean).join("\n\n");
+  const [editComposerDraft, setEditComposerDraft] = useState<AgentDraft>(() => emptyAgentDraft());
   const [resendingEdit, setResendingEdit] = useState(false);
+  const editComposerRef = useRef<HTMLTextAreaElement>(null);
   const [expandedSystemNoticeIds, setExpandedSystemNoticeIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!editingMsgId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = editComposerRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [editingMsgId]);
+
+  const handleEditResendSubmit = async (draftToSend: AgentDraft) => {
+    if (!onEditResend || resendingEdit) return;
+    const browserRefs = (draftToSend.contextRefs ?? []).filter(isBrowserReference);
+    const nextText = [
+      draftToSend.text.trim(),
+      browserRefs.map(formatBrowserReference).join("\n"),
+    ].filter(Boolean).join("\n\n");
+    if (!nextText) return;
+    setResendingEdit(true);
+    try {
+      await onEditResend(run, nextText);
+      setEditingMsgId(null);
+    } finally {
+      setResendingEdit(false);
+    }
+  };
 
   const { prompts, visibleReplies, combinedReplyText } = useMemo(() => {
     const nextPrompts: Snapshot["messages"] = [];
@@ -342,81 +371,82 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                 Boolean(msg.attachments?.length),
               );
               if (editingMsgId === msg.id) {
-                return (
-                  <div className="pp-user-inline-edit">
-                    {editRefs.length > 0 && (
-                      <div className="agent-composer-chips">
-                        {editRefs.map((ref) => (
-                          <span key={ref.id} className="agent-composer-chip" data-kind="browser" title={ref.host}>
-                            <span className="agent-composer-chip-label">@{browserReferenceName(ref)}</span>
-                            <button type="button" className="agent-composer-chip-remove" disabled={resendingEdit}
-                              aria-label={tr("移除引用 {label}", "Remove reference {label}", { label: ref.label })}
-                              onClick={() => setEditRefs((refs) => refs.filter((r) => r.id !== ref.id))}>×</button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <textarea
-                      className="pp-user-inline-edit-textarea"
-                      value={editDraft}
-                      autoFocus
-                      disabled={resendingEdit}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape" && !resendingEdit) {
-                          e.preventDefault();
-                          setEditingMsgId(null);
-                        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && editText && onEditResend) {
-                          e.preventDefault();
-                          setResendingEdit(true);
-                          void Promise.resolve(onEditResend(run, editText))
-                            .then(() => setEditingMsgId(null))
-                            .finally(() => setResendingEdit(false));
-                        }
-                      }}
-                    />
-                    <div className="pp-user-inline-edit-foot">
-                      <span className="pp-user-inline-edit-hint">
-                        {subsequentTurnCount > 0
-                          ? tr(
-                              "重发将移除本条及之后 {count} 轮对话，避免旧上下文干扰",
-                              subsequentTurnCount === 1
-                                ? "Resending removes this message and the next {count} turn to avoid stale context"
-                                : "Resending removes this message and the next {count} turns to avoid stale context",
-                              { count: subsequentTurnCount },
-                            )
-                          : tr(
-                              "重发将替换本轮回复并重新生成（{shortcut} 发送）",
-                              "Resending replaces this reply and regenerates ({shortcut} to send)",
-                              { shortcut: formatShortcutKey("Enter") },
-                            )}
-                      </span>
-                      <div style={{ display: "inline-flex", gap: 6 }}>
-                        <Button
-                          variant="text"
-                          size="small"
-                          disabled={resendingEdit}
-                          onClick={() => setEditingMsgId(null)}
-                        >
-                          {tr("取消", "Cancel")}
-                        </Button>
-                        <Button
-                          variant="filled"
-                          size="small"
-                          disabled={resendingEdit || !editText}
-                          onClick={() => {
-                            if (!onEditResend || !editText) return;
-                            setResendingEdit(true);
-                            void Promise.resolve(onEditResend(run, editText))
-                              .then(() => setEditingMsgId(null))
-                              .finally(() => setResendingEdit(false));
-                          }}
-                        >
-                          {resendingEdit ? tr("发送中…", "Sending…") : tr("重新发送", "Resend")}
-                        </Button>
-                      </div>
+                const editHintCopy = subsequentTurnCount > 0
+                  ? tr(
+                      "重发将移除本条及之后 {count} 轮对话，避免旧上下文干扰",
+                      subsequentTurnCount === 1
+                        ? "Resending removes this message and the next {count} turn to avoid stale context"
+                        : "Resending removes this message and the next {count} turns to avoid stale context",
+                      { count: subsequentTurnCount },
+                    )
+                  : tr(
+                      "重发将替换本轮回复并重新生成",
+                      "Resending replaces this reply and regenerates",
+                    );
+                const inlineEditBanner = (
+                  <div
+                    className="pp-ext-composer-strip pp-inline-edit-strip"
+                    data-tone={subsequentTurnCount > 0 ? "warn" : "neutral"}
+                    role="status"
+                  >
+                    <span className="pp-ext-composer-strip-copy" title={editHintCopy}>
+                      <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z" />
+                      </svg>
+                      <span>{editHintCopy}</span>
+                    </span>
+                    <div className="pp-ext-composer-strip-actions">
+                      <button
+                        type="button"
+                        className="pp-ext-composer-strip-close"
+                        disabled={resendingEdit}
+                        aria-label={tr("取消编辑", "Cancel editing")}
+                        onClick={() => setEditingMsgId(null)}
+                      >
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+                          <path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" />
+                        </svg>
+                      </button>
                     </div>
                   </div>
+                );
+                return (
+                  <AgentComposer
+                    className="pp-inline-edit-composer"
+                    composer={editComposerRef}
+                    draft={editComposerDraft}
+                    onDraftChange={setEditComposerDraft}
+                    allowAttachments={false}
+                    showReviewQueue={false}
+                    showCommandButtons={false}
+                    label={tr("编辑消息", "Edit message")}
+                    placeholder={tr("修改消息内容…", "Edit your message…")}
+                    pending={resendingEdit}
+                    available={Boolean(canEditResend && onEditResend) && !resendingEdit}
+                    showStop={false}
+                    submitMode="enter"
+                    submitLabel={resendingEdit ? tr("发送中…", "Sending…") : tr("重新发送", "Resend")}
+                    submitTooltip={tr(
+                      "回车重新发送 · Shift+回车换行 · Esc 取消",
+                      "Enter to resend · Shift+Enter for new line · Esc to cancel",
+                    )}
+                    submitKeyShortcuts="Enter"
+                    statusBanner={inlineEditBanner}
+                    secondarySubmitAction={(
+                      <Button
+                        variant="text"
+                        size="small"
+                        disabled={resendingEdit}
+                        onClick={() => setEditingMsgId(null)}
+                      >
+                        {tr("取消", "Cancel")}
+                      </Button>
+                    )}
+                    onEscape={() => {
+                      if (!resendingEdit) setEditingMsgId(null);
+                    }}
+                    onSubmit={handleEditResendSubmit}
+                  />
                 );
               }
               if (!displayBody.trim() && msg.attachments?.length) return null;
@@ -455,8 +485,12 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                               Boolean(msg.attachments?.length),
                             );
                             const edit = splitBrowserReferences(body || cleanBody);
-                            setEditDraft(edit.body);
-                            setEditRefs(edit.refs);
+                            setEditComposerDraft({
+                              requestId: crypto.randomUUID(),
+                              text: edit.body,
+                              attachments: [],
+                              contextRefs: edit.refs,
+                            });
                             setEditingMsgId(msg.id);
                           }}
                         >

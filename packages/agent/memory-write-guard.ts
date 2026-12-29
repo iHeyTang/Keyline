@@ -10,7 +10,8 @@ export interface MemoryWriteGuardDecision {
   blocked: boolean;
   reason?: string;
   matchedSignal?: string;
-  redirectTool?: "project_wiki_write";
+  redirectTool?: "project_wiki_write" | "memory_write";
+  redirectScope?: "device";
   suggestedProjectId?: string;
   suggestedPath?: string;
 }
@@ -81,8 +82,8 @@ export function evaluateMemoryWriteInProjectContext(params: {
 }): MemoryWriteGuardDecision {
   const { project, scope, key, value, scopeIntent } = params;
   if (!project) return { blocked: false };
-  // Channel-scoped memory is isolated to the current thread/channel, not cross-project
-  if (scope.startsWith("channel:")) return { blocked: false };
+  // Channel-scoped and device-scoped memories are isolated from cross-project/cross-device sync
+  if (scope.startsWith("channel:") || scope.startsWith("device:")) return { blocked: false };
 
   const combined = `${key}\n${value}`;
   const lower = combined.toLowerCase();
@@ -177,6 +178,83 @@ export function evaluateMemoryWriteInProjectContext(params: {
   return { blocked: false };
 }
 
+const LOCAL_URI_SCHEME_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`)\],，。；;）】]+/gi;
+const LOCAL_UNIX_HOME_DIR_RE = /(?:^|[\s"'`(\[：:=（【,\u4e00-\u9fff])(?:\/Users\/[A-Za-z0-9._-]+(?:\/[^\s"'`)\],，。；;）】]*)?|\/home\/[A-Za-z0-9._-]+(?:\/[^\s"'`)\],，。；;）】]*)?)/;
+const LOCAL_TILDE_DIR_RE = /(?:^|[\s"'`(\[：:=（【,\u4e00-\u9fff])~\/(?:Library|Documents|Desktop|Downloads|Applications|\.ssh|\.config|\.aws|\.kube|\.gnupg|\.codex|\.gemini|\.claude)\/[^\s"'`)\],，。；;）】]*/i;
+const LOCAL_WINDOWS_PATH_RE = /(?:^|[\s"'`(\[：:=（【,\u4e00-\u9fff])[A-Za-z]:(?:\\[^\s"'`)\],，。；;）】]+|\/(?:Users|Program Files|Windows|CodeRepo|Work|Projects|Dev)\b[^\s"'`)\],，。；;）】]*)/i;
+const LOCAL_BINARY_PATH_RE = /(?:^|[\s"'`(\[：:=（【,\u4e00-\u9fff])(?:\/usr\/local\/bin\/|\/opt\/homebrew\/|\/opt\/local\/bin\/|\/Applications\/[^/\s"'`)\]]+\.app)[^\s"'`)\],，。；;）】]*/i;
+const LOCAL_KEY_FILE_PATH_RE = /(?:^|[\s"'`(\[：:=（【,\u4e00-\u9fff])(?:~\/|\/|[A-Za-z]:\\)[^\s"'`)\],，。；;）】]+\.(?:pem|p12|pfx|key|jks|keystore|mobileprovision)\b/i;
+const KEYCHAIN_MENTION_RE = /(?:钥匙串|keychain|凭据管理器|credential\s+manager)/i;
+const KEYCHAIN_LOCAL_ENTRY_RE = /(?:service\s*=|account\s*=|security\s+find-|generic-password|internet-password|公证凭据|签名证书|Developer\s+ID|Notarization|本机.*(?:钥匙串|凭据库)|登录钥匙串)/i;
+
+/**
+ * Deterministic 0-token guard preventing machine-local paths, binary locations, and local keychain/private-key
+ * references from polluting cross-device `global` memories. Guides callers to `scope: "device"` (never synced).
+ */
+export function evaluateMemoryWriteForMachineLocalLeak(params: {
+  scope: string;
+  key: string;
+  value: string;
+  scopeIntent?: string;
+}): MemoryWriteGuardDecision {
+  const { scope, key, value } = params;
+  if (scope.trim().toLowerCase() !== "global") {
+    return { blocked: false };
+  }
+
+  const combined = `${key}\n${value}`;
+  // Strip public/remote URIs (https://..., file://..., etc.) before scanning for local filesystem paths
+  // so URLs like https://certs.apple.com/AppleWWDRCA.pem never trigger false positives.
+  const combinedWithoutUrls = combined.replace(LOCAL_URI_SCHEME_RE, " ");
+
+  const keyFileMatch = LOCAL_KEY_FILE_PATH_RE.exec(combinedWithoutUrls);
+  if (keyFileMatch) {
+    return {
+      blocked: true,
+      matchedSignal: `local_key_file_path:${keyFileMatch[0].trim()}`,
+      redirectTool: "memory_write",
+      redirectScope: "device",
+      reason: "该条目包含本机私钥/证书文件绝对路径，写入 global 会同步到其他设备并造成路径失效或误判；请改存 scope=\"device\"（仅本机生效，绝不同步）。",
+    };
+  }
+
+  if (KEYCHAIN_MENTION_RE.test(combined) && KEYCHAIN_LOCAL_ENTRY_RE.test(combined)) {
+    return {
+      blocked: true,
+      matchedSignal: "local_keychain_entry",
+      redirectTool: "memory_write",
+      redirectScope: "device",
+      reason: "该条目包含当前设备钥匙串/公证凭据定位信息，仅对本机有效；请改存 scope=\"device\"（仅本机生效，绝不同步）。",
+    };
+  }
+
+  const binMatch = LOCAL_BINARY_PATH_RE.exec(combinedWithoutUrls);
+  if (binMatch) {
+    return {
+      blocked: true,
+      matchedSignal: `local_binary_path:${binMatch[0].trim()}`,
+      redirectTool: "memory_write",
+      redirectScope: "device",
+      reason: "该条目包含本机二进制或应用绝对路径，跨设备（如 Mac/Windows）环境不一致；请改存 scope=\"device\"（仅本机生效，绝不同步）。",
+    };
+  }
+
+  const dirMatch = LOCAL_UNIX_HOME_DIR_RE.exec(combinedWithoutUrls)
+    ?? LOCAL_TILDE_DIR_RE.exec(combinedWithoutUrls)
+    ?? LOCAL_WINDOWS_PATH_RE.exec(combinedWithoutUrls);
+  if (dirMatch) {
+    return {
+      blocked: true,
+      matchedSignal: `local_dir_path:${dirMatch[0].trim()}`,
+      redirectTool: "memory_write",
+      redirectScope: "device",
+      reason: "该条目包含单机绝对目录路径，写入 global 会污染其他设备的上下文；请改存 scope=\"device\"（仅本机生效，绝不同步）或将通用规则写入对应项目资料库。",
+    };
+  }
+
+  return { blocked: false };
+}
+
 /**
  * Audits existing cross-project memories (`global` / `agent:*`) for legacy entries that appear
  * to belong to a specific Project Library so users/agents can migrate or prune them.
@@ -189,7 +267,7 @@ export function findMisplacedProjectMemories(
   const findings: MemoryMisplacedProjectEntry[] = [];
   for (const item of memories) {
     if (findings.length >= 30) break;
-    if (item.scope.startsWith("channel:")) continue;
+    if (item.scope.startsWith("channel:") || item.scope.startsWith("device:")) continue;
     const combined = `${item.key}\n${item.value}`;
     const lower = combined.toLowerCase();
     for (const proj of projects) {
