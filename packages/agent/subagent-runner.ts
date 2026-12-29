@@ -212,7 +212,7 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
   if (!prompt) {
     throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
   }
-  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
+  const title = typeof args.title === "string" ? redactSensitiveSubagentText(args.title.trim()).slice(0, 120) : undefined;
   const rawModel = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
   const parsedModel = parseSubagentModelArg(rawModel);
   const explicitTier = normalizeSubagentTierArg(args.tier);
@@ -255,7 +255,7 @@ export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubag
   if (!prompt) {
     throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
   }
-  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
+  const title = typeof args.title === "string" ? redactSensitiveSubagentText(args.title.trim()).slice(0, 120) : undefined;
   const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
   const tier = normalizeSubagentTierArg(args.tier);
   const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
@@ -418,25 +418,24 @@ export function buildSubagentUserPrompt(params: {
   documents?: readonly MatterDocument[];
 }): string {
   let out = redactSensitiveSubagentText(params.prompt.trim());
+  const inline = (value: string) => redactSensitiveSubagentText(value).replace(/[\r\n]+/g, " ");
+  const inlinePath = (path: string) => inline(path).split(/([/\\])/).map(inline).join("");
   if (params.checkedPaths && params.checkedPaths.length > 0) {
     const pathLines = params.checkedPaths.map((item) => {
       const status = item.exists ? item.kind : "missing";
-      return `- ${item.raw} -> ${item.resolved} (${status})`;
+      return `- ${inlinePath(item.raw)} -> ${inlinePath(item.resolved)} (${status})`;
     });
     out = appendOutsideMarkdownFence(out, `## 重点关注路径\n${pathLines.join("\n")}`);
   }
   if (params.documents && params.documents.length > 0) {
+    out = appendOutsideMarkdownFence(out, "## 附带任务文档");
     let remaining = SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES;
-    const docBlocks: string[] = [];
     for (const doc of params.documents.slice(0, SUBAGENT_MAX_DOCUMENTS)) {
-      if (remaining <= 0) break;
+      if (remaining < 3) break;
       const budget = Math.min(SUBAGENT_MAX_DOCUMENT_BYTES, remaining);
-      const excerpt = redactSensitiveSubagentText(boundText(doc.content ?? "", budget));
+      const excerpt = boundText(redactSensitiveSubagentText(doc.content ?? ""), budget);
       remaining -= Buffer.byteLength(excerpt, "utf8");
-      docBlocks.push(`### ${doc.title} (${doc.id}, v${doc.currentRevision})\n${excerpt}`);
-    }
-    if (docBlocks.length > 0) {
-      out = appendOutsideMarkdownFence(out, `## 附带任务文档\n${docBlocks.join("\n\n")}`);
+      out = appendOutsideMarkdownFence(out, `### ${inline(doc.title)} (${inline(doc.id)}, v${doc.currentRevision})\n${excerpt}`);
     }
   }
   return out;
@@ -859,12 +858,12 @@ export async function runIsolatedEngineSubagent(
   // Strictly isolated agent profile: disable all host MCP mutations/recursion and never pass mcpEndpoint.
   const isolatedAgent: AgentProfile = {
     ...resolvedAgent,
-    ...(resolvedModel || resolvedReasoningEffort
+    ...(effectiveTier || resolvedModel || resolvedReasoningEffort
       ? {
           runtimeOverride: {
             ...(resolvedAgent.runtimeOverride ?? {}),
-            ...(resolvedModel ? { model: resolvedModel } : {}),
-            ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
+            ...(effectiveTier || resolvedModel ? { model: resolvedModel } : {}),
+            ...(effectiveTier || resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
           },
         }
       : {}),

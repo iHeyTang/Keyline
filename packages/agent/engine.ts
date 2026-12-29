@@ -12975,7 +12975,7 @@ export class AgentEngine {
       explicitModel: input.model,
       requestedTier: input.tier,
       explicitReasoningEffort: input.reasoningEffort,
-      defaultModel: attemptModel,
+      defaultModel: input.tier ? attempt.model : attemptModel,
       defaultReasoningEffort: attemptReasoningEffort,
       catalog: targetCatalog,
       readOnly: input.readOnly !== false,

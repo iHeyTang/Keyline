@@ -2020,6 +2020,8 @@ export interface RuntimeModelOption {
   displayName: string;
   description?: string;
   isDefault?: boolean;
+  /** Selection evidence when a catalog mixes discovered entries and suggestions. */
+  availableForAutoSelection?: boolean;
 }
 
 export interface RuntimeModelCatalog {

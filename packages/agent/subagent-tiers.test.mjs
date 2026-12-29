@@ -5,15 +5,18 @@ import { join } from "node:path";
 import test from "node:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { buildAutonomyProtocolLines } from "./autonomy-protocol.ts";
+import { buildAsyncSubagentWakeupPrompt } from "./async-subagent-manager.ts";
 import { AgentEngine } from "./engine.ts";
 import { PI_SUBAGENT_DESCRIPTOR } from "./pi-host-tools.ts";
 import { resolveKeylineSubagentModel, runInProcessPiSubagent } from "./pi-subagent.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import { buildCliProcessArgs, discoverRuntimeModels } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 import { buildMcpCatalogForGrant } from "./mcp/tool-catalog.ts";
 import {
   buildSubagentSystemPrompt,
   buildSubagentUserPrompt,
+  SUBAGENT_MAX_DOCUMENT_BYTES,
   normalizePiSubagentInput,
   normalizeRunEngineSubagentInput,
 } from "./subagent-runner.ts";
@@ -445,6 +448,31 @@ test("Static bidirectional scheduling guidance, MCP schemas, cache stability, an
   assert.equal(launched[0].agent.runtimeOverride?.model, undefined, "must not fabricate model ID on empty catalog");
   assert.equal(launched[0].agent.runtimeOverride?.reasoningEffort, "high");
 
+  const claudeSlot = store.workspace.upsertProvider({
+    id: "slot:claude-test", name: "Claude test slot", preset: "claude", kind: "cli_process",
+    command: process.execPath, available: true, config: { model: "haiku", reasoningEffort: "max" },
+  });
+  const agy = store.workspace.upsertProvider({
+    id: "rt:agy", name: "Antigravity", preset: "agy", kind: "cli_process",
+    command: process.execPath, available: true, config: { model: "Gemini Flash", reasoningEffort: "xhigh" },
+  });
+  engine.listRuntimeModels = async (providerId) => ({ providerId, source: "none", models: [] });
+  for (const [target, executable, model, effort] of [
+    [claudeSlot, "claude", "haiku", "high"],
+    [agy, "agy", "Gemini Flash", undefined],
+  ]) {
+    await engine.executeRunEngineSubagent(grant, normalizeRunEngineSubagentInput({
+      engine: target.id, tier: "heavy", reasoningEffort: "max", prompt: "只读深度核查",
+    }));
+    const request = launched.at(-1);
+    const cfg = { ...target.config, ...request.agent.runtimeOverride };
+    assert.equal(cfg.model, model);
+    assert.equal(cfg.reasoningEffort, effort);
+    const args = buildCliProcessArgs({ executable, provider: target, cfg, vars: {}, useResume: false });
+    assert.deepEqual(args.filter((arg) => arg === "--effort"), effort ? ["--effort"] : []);
+    if (effort) assert.equal(args[args.indexOf("--effort") + 1], effort);
+  }
+
   // Pi subagent forwards tier into promptCacheKeySeed & runHarness.
   const piSeeds = [];
   const piGrant = { ...grant, runtimeProviderId: KEYLINE_RUNTIME_ID, piHostMode: "local" };
@@ -467,4 +495,109 @@ test("Static bidirectional scheduling guidance, MCP schemas, cache stability, an
   assert.equal(piSeeds[0].requestedTier, "heavy");
   assert.ok(piSeeds[0].promptCacheKeySeed.endsWith("|heavy"));
   void workDir;
+});
+
+test("Handoff redacts credentials before truncation across every input field", () => {
+  const syntheticSecrets = ["SyntheticQuoted123", "SyntheticJson456", "U3ludGhldGljQmFzaWM=", "MIIQuotedSyntheticPayload123", "SyntheticPath789", "SyntheticTitle321"];
+  const prompt = [
+    `api_key="${syntheticSecrets[0]}"`,
+    `{"access_token":"${syntheticSecrets[1]}"}`,
+    `Authorization: Basic ${syntheticSecrets[2]}`,
+    "> -----BEGIN PRIVATE KEY-----",
+    `> ${syntheticSecrets[3]}`,
+    "> -----END PRIVATE KEY-----",
+    JSON.stringify({ pem: "-----BEGIN PRIVATE KEY-----\nMIIEscapedSyntheticPayload999\n-----END PRIVATE KEY-----" }),
+    'access_token="IncompleteSyntheticQuoted789',
+    "Review src/api_key=lookup.ts and password=disabled; never deploy.",
+  ].join("\n");
+  const rendered = buildSubagentUserPrompt({
+    prompt,
+    checkedPaths: [{ raw: `src/ghp_${syntheticSecrets[4]}.ts`, resolved: `/repo/access_token=${syntheticSecrets[4]}.ts`, exists: true, kind: "file" }],
+    documents: [{
+      id: "doc-1",
+      title: `password='${syntheticSecrets[5]}'`,
+      currentRevision: 1,
+      content: `${"x".repeat(SUBAGENT_MAX_DOCUMENT_BYTES - 10)}\nghp_SyntheticCutoffCredential12345`,
+    }],
+  });
+  for (const secret of syntheticSecrets) assert.ok(!rendered.includes(secret), "synthetic credential must be removed");
+  assert.doesNotMatch(rendered, /ghp_/);
+  assert.doesNotMatch(rendered, /MIIEscapedSyntheticPayload999|IncompleteSyntheticQuoted789/);
+  assert.match(rendered, /\{"access_token":"\[已脱敏\]"}/);
+  assert.equal(redactSensitiveSubagentText(redactSensitiveSubagentText(prompt)), redactSensitiveSubagentText(prompt));
+  assert.match(rendered, /src\/api_key=lookup\.ts and password=disabled; never deploy/);
+
+  const input = normalizeRunEngineSubagentInput({ engine: "codex", prompt: "check", wakeNote: `api_key="${syntheticSecrets[0]}"` });
+  assert.ok(!input.wakeNote.includes(syntheticSecrets[0]));
+});
+
+test("Handoff documents and host wake instructions each start outside preceding Markdown blocks", () => {
+  for (const content of ["```sh\nraw", "<pre>\nraw", "<!--\nraw"]) {
+    const rendered = buildSubagentUserPrompt({ prompt: "check", documents: [
+      { id: "first", title: "First", currentRevision: 1, content },
+      { id: "second", title: "Second", currentRevision: 1, content: "never deploy" },
+    ] });
+    const { children } = fromMarkdown(rendered);
+    assert.equal(children.filter((node) => node.type === "heading").length, 3);
+    assert.equal(children.at(-1).children[0].value, "never deploy");
+
+    const wake = buildAsyncSubagentWakeupPrompt({
+      jobId: "sub_test", providerName: "Codex", title: "check", status: "completed",
+      durationMs: 1, stepCount: 0, wakeNote: `check\n\n${content}`,
+      output: "result\n```\n<pre>\nraw",
+    });
+    const wakeNodes = fromMarkdown(wake).children;
+    assert.ok(wakeNodes.some((node) => node.type === "code" && node.value.includes("result\n```\n<pre>")));
+    assert.match(wakeNodes.at(-1).children[0].value, /请直接基于上述子代理结果/);
+  }
+});
+
+test("External automatic routing only selects verified, concrete model IDs from the target slot", async () => {
+  const gemini = { id: "rt:gemini", name: "Gemini", preset: "gemini", kind: "cli_process" };
+  const discovery = await discoverRuntimeModels(gemini);
+  assert.equal(resolveExternalSubagentTierSelection({ targetProvider: gemini, requestedTier: "heavy", catalog: discovery }).model, undefined);
+  for (const source of ["preset", "builtin_catalog", "local_config", "live_cli"]) {
+    const model = { id: source === "live_cli" ? "balanced" : "gemini-pro", displayName: "Gemini Pro", isDefault: true };
+    const catalog = { providerId: gemini.id, source, configuredDefault: "inherit", models: [model] };
+    const result = resolveExternalSubagentTierSelection({ targetProvider: gemini, requestedTier: "heavy", defaultModel: "inherit", catalog });
+    assert.equal(result.model, undefined);
+  }
+  const available = { id: "gemini-pro", displayName: "Gemini Pro", availableForAutoSelection: true };
+  const suggestion = { id: "gemini-ultra", displayName: "Gemini Ultra", availableForAutoSelection: false };
+  for (const source of ["live_cli", "local_config"]) {
+    assert.equal(resolveExternalSubagentTierSelection({
+      targetProvider: gemini, requestedTier: "heavy",
+      catalog: { providerId: gemini.id, source, models: [suggestion, available] },
+    }).model, available.id);
+  }
+});
+
+test("Automatic writes filter extreme models on both selection and fallback", () => {
+  const weak = { id: "gemini-flash-lite", tier: "light" };
+  const standard = { id: "gemini-standard", tier: "balanced" };
+  const cloud = { requestedTier: "light", parentModelId: weak.id, defaultModelId: standard.id, readOnly: false };
+  assert.equal(resolveKeylineSubagentSelection({ ...cloud, models: [weak, standard] }).model.id, standard.id);
+  assert.throws(() => resolveKeylineSubagentSelection({ ...cloud, models: [weak] }), /可写/);
+  assert.equal(resolveKeylineSubagentSelection({ ...cloud, models: [weak], requestedModel: weak.id }).model.id, weak.id);
+
+  const targetProvider = { id: "rt:opencode", preset: "opencode", kind: "acp_local" };
+  const catalog = { providerId: targetProvider.id, source: "live_cli", models: [
+    { id: "foo-flash_lite", displayName: "Flash Lite" }, { id: "foo-flash", displayName: "Flash" },
+  ] };
+  const args = { targetProvider, catalog, requestedTier: "light", readOnly: false };
+  assert.equal(resolveExternalSubagentTierSelection(args).model, "foo-flash");
+  assert.throws(() => resolveExternalSubagentTierSelection({ ...args, catalog: null, defaultModel: "foo-flash_lite" }), /可写/);
+});
+
+test("Tier fallback clamps explicit and inherited efforts and skips unsupported transports", () => {
+  const claude = { id: "rt:claude", preset: "claude", kind: "cli_process" };
+  const result = resolveExternalSubagentTierSelection({
+    targetProvider: claude, defaultModel: "haiku", requestedTier: "heavy", explicitReasoningEffort: "max",
+  });
+  const args = buildCliProcessArgs({ executable: "claude", provider: claude, cfg: result, vars: {}, useResume: false });
+  assert.equal(args[args.indexOf("--effort") + 1], "high");
+  const agy = { id: "rt:agy", preset: "agy", kind: "acp_local" };
+  assert.equal(resolveExternalSubagentTierSelection({
+    targetProvider: agy, defaultModel: "Gemini Flash", requestedTier: "heavy", defaultReasoningEffort: "xhigh",
+  }).reasoningEffort, undefined);
 });

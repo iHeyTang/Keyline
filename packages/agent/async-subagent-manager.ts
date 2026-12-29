@@ -31,6 +31,7 @@ import {
   type SubagentModelTier,
   type SubagentProgressTracker,
 } from "./subagent-runner.ts";
+import { appendOutsideMarkdownFence, redactSensitiveSubagentText } from "./subagent-tiers.ts";
 
 export type AsyncSubagentStatus =
   | "running"
@@ -156,9 +157,9 @@ const STATE_PUBLISH_THROTTLE_MS = 800;
 const WAKEUP_INLINE_OUTPUT_CHARS = 6_000;
 
 function deriveSubagentTitle(input: RunEngineSubagentInput, providerName: string): string {
-  const explicit = input.title?.replace(/\s+/g, " ").trim();
+  const explicit = redactSensitiveSubagentText(input.title ?? "").replace(/\s+/g, " ").trim();
   if (explicit) return boundText(explicit, 72);
-  const firstLine = input.prompt
+  const firstLine = redactSensitiveSubagentText(input.prompt)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => Boolean(l));
@@ -204,25 +205,31 @@ export function buildAsyncSubagentWakeupPrompt(job: AsyncSubagentJobSnapshot): s
   if (job.outputPath) {
     lines.push(`- 完整输出文件：\`${job.outputPath}\``);
   }
-  if (job.wakeNote) {
-    lines.push(`- 唤醒备注：${job.wakeNote}`);
-  }
   if (job.error) {
-    lines.push(`- 错误信息：${boundText(job.error, 600)}`);
+    const error = redactSensitiveSubagentText(job.error).replace(/[\r\n]+/g, " ");
+    lines.push(`- 错误信息：${boundText(error, 600)}`);
   }
-  const output = job.output?.trim() ?? "";
+  let prompt = lines.join("\n");
+  if (job.wakeNote) {
+    prompt = appendOutsideMarkdownFence(prompt, `唤醒备注：\n\n${boundText(redactSensitiveSubagentText(job.wakeNote), 500)}`);
+  }
+  const output = redactSensitiveSubagentText(job.output ?? "").trim();
   if (output) {
     const truncated = output.length > WAKEUP_INLINE_OUTPUT_CHARS;
     const excerpt = truncated
       ? `${output.slice(0, WAKEUP_INLINE_OUTPUT_CHARS).trimEnd()}\n…（输出已截断，完整正文见上方输出文件）`
       : output;
-    lines.push("", "子代理返回正文：", "```markdown", excerpt, "```");
+    let fenceLength = 3;
+    for (const marker of excerpt.matchAll(/`+/g)) {
+      fenceLength = Math.max(fenceLength, marker[0].length + 1);
+    }
+    const fence = "`".repeat(fenceLength);
+    prompt = appendOutsideMarkdownFence(prompt, `子代理返回正文：\n\n${fence}markdown\n${excerpt}\n${fence}`);
   }
-  lines.push(
-    "",
+  return appendOutsideMarkdownFence(
+    prompt,
     "请直接基于上述子代理结果在当前主模型与会话中继续推进或收口（主对话模型保持不变，无需重复调用同一子代理）。",
   );
-  return lines.join("\n");
 }
 
 export class AsyncSubagentManager {
@@ -464,7 +471,7 @@ export class AsyncSubagentManager {
       startedAt: Date.now(),
       timeoutSec,
       wakeOnComplete: explicitAsync,
-      wakeNote: input.wakeNote,
+      wakeNote: input.wakeNote ? boundText(redactSensitiveSubagentText(input.wakeNote), 500) : undefined,
       wakeTriggered: false,
       wakeAcknowledged: false,
       suppressWakeup: false,
