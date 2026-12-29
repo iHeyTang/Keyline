@@ -132,15 +132,48 @@ interface MediaDimensions {
   height: number;
 }
 
+type MediaFooterTone = "light" | "dark";
+
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
+const mediaFooterToneCache = new Map<string, MediaFooterTone>();
+
+function mediaFooterToneCacheKey(source: string, fit?: MediaGalleryTileFit): string {
+  return `${source}\0${fit ?? ""}`;
+}
+
+function readCachedMediaFooterTone(
+  source: string | null | undefined,
+  fit?: MediaGalleryTileFit,
+): MediaFooterTone | undefined {
+  if (!source || source.startsWith("blob:")) return undefined;
+  return mediaFooterToneCache.get(mediaFooterToneCacheKey(source, fit));
+}
+
+function rememberMediaFooterTone(
+  source: string,
+  tone: MediaFooterTone,
+  fit?: MediaGalleryTileFit,
+): MediaFooterTone {
+  if (!source || source.startsWith("blob:")) return tone;
+  const key = mediaFooterToneCacheKey(source, fit);
+  mediaFooterToneCache.delete(key);
+  mediaFooterToneCache.set(key, tone);
+  if (mediaFooterToneCache.size > 120) {
+    const oldest = mediaFooterToneCache.keys().next().value;
+    if (oldest !== undefined) mediaFooterToneCache.delete(oldest);
+  }
+  return tone;
+}
 
 function sampleMediaFooterTone(
   media: HTMLImageElement | HTMLVideoElement,
   { width, height }: MediaDimensions,
   fit?: MediaGalleryTileFit,
-) {
+): { tone: MediaFooterTone; cacheable: boolean } | null {
   const { clientWidth, clientHeight } = media;
-  if (!width || !height || !clientWidth || !clientHeight) return "dark";
+  if (!width || !height || !clientWidth || !clientHeight) {
+    return null;
+  }
 
   // Sample the visible bottom strip behind the overlay controls, matching contain or cover fit.
   const isCover = fit === "exact" || fit === "cover-center" || fit === "cover-top";
@@ -158,7 +191,7 @@ function sampleMediaFooterTone(
   canvas.width = 24;
   canvas.height = 8;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return "dark";
+  if (!context) return { tone: "dark", cacheable: false };
 
   try {
     context.scale(canvas.width / clientWidth, canvas.height / stripHeight);
@@ -168,10 +201,13 @@ function sampleMediaFooterTone(
     for (let i = 0; i < data.length; i += 4) {
       brightness += (0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!) * data[i + 3]! / 255;
     }
-    return brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark";
+    return {
+      tone: brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark",
+      cacheable: true,
+    };
   } catch {
     // Canvas readback is optional on webviews that restrict custom-scheme media.
-    return "dark";
+    return { tone: "dark", cacheable: false };
   }
 }
 
@@ -895,15 +931,18 @@ export function useMediaStreamSource(options: {
   const { sourceKey, streamUrl, loadBlob, enabled, allowBlobFallback = true } = options;
   const loadBlobRef = useRef(loadBlob);
   loadBlobRef.current = loadBlob;
+  const targetKey = `${sourceKey}\0${streamUrl}`;
+  const [prevTargetKey, setPrevTargetKey] = useState(targetKey);
   const [stage, setStage] = useState<"stream" | "blob" | "failed">("stream");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  if (prevTargetKey !== targetKey) {
+    setPrevTargetKey(targetKey);
     setStage("stream");
     setBlobUrl(null);
     setError(null);
-  }, [sourceKey, streamUrl]);
+  }
 
   useEffect(() => {
     if (!enabled || stage !== "blob") return;
@@ -1687,33 +1726,41 @@ function InlineMediaArtifactCard({
     () => (kind === "video" && supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined),
     [artifact.id, artifact.name, kind],
   );
+  const [prevArtifactId, setPrevArtifactId] = useState(artifact.id);
   const [playingInline, setPlayingInline] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
   const [unsampleableSource, setUnsampleableSource] = useState<string>();
-  const [footer, setFooter] = useState<{ source: string; tone: "light" | "dark" }>();
+  const [footer, setFooter] = useState<{ source: string; tone: MediaFooterTone }>();
+  const [pendingLayoutSample, setPendingLayoutSample] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
-
-  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
   const [dimensions, setDimensions] = useState<MediaDimensions | null>(
     () => mediaDimensionsCache.get(artifact.id) ?? null,
   );
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const posterImageRef = useRef<HTMLImageElement | null>(null);
 
-  useEffect(() => {
+  // Reset synchronously during render only when artifact.id actually changes in place,
+  // avoiding a passive mount useEffect race that can wipe out a fast cached img.onLoad.
+  if (prevArtifactId !== artifact.id) {
+    setPrevArtifactId(artifact.id);
     setDimensions(mediaDimensionsCache.get(artifact.id) ?? null);
     setPlayingInline(false);
     setPosterFailed(false);
     setPosterLoaded(false);
     setUnsampleableSource(undefined);
     setFooter(undefined);
+    setPendingLayoutSample(false);
     setSaveError("");
-  }, [artifact.id]);
+  }
+
+  const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
+  const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
     if (saved) {
-      setDimensions(saved);
+      setDimensions((prev) => (prev && prev.width === saved.width && prev.height === saved.height ? prev : saved));
       onDimensionsChange?.(artifact.id, saved);
     }
   }, [artifact.id, onDimensionsChange]);
@@ -1726,15 +1773,23 @@ function InlineMediaArtifactCard({
   );
 
   const visibleSource = showPosterCover ? posterUrl : url;
-  const overlayTone = stage !== "failed" && footer && (footer.source === visibleSource
-    || (url && posterLoaded && !posterFailed && footer.source === posterUrl)) ? footer.tone : undefined;
-  const visualActionsClass = `agent-media-bar-actions${overlayTone ? " keyline-action-capsule" : ""}`;
+  const currentFit = galleryTile?.fit ?? mediaLayout?.fit;
+  const cachedTone = readCachedMediaFooterTone(visibleSource, currentFit);
+  const matchedFooterTone = footer && (footer.source === visibleSource
+    || (url && posterLoaded && !posterFailed && footer.source === posterUrl))
+    ? footer.tone
+    : undefined;
+  const footerOverlay = stage !== "failed";
+  const overlayTone = footerOverlay ? (matchedFooterTone ?? cachedTone) : undefined;
+  const visualActionsClass = `agent-media-bar-actions${footerOverlay ? " keyline-action-capsule" : ""}`;
 
   function mediaCrossOrigin(source: string): "anonymous" | undefined {
     return source === unsampleableSource ? undefined : "anonymous";
   }
 
-  function handleVisualLoad(element: HTMLImageElement | HTMLVideoElement, source: string) {
+  const layoutSettled = Boolean(galleryTile ? dimensions : mediaLayout);
+
+  const handleVisualLoad = useCallback((element: HTMLImageElement | HTMLVideoElement, source: string) => {
     const dims = element instanceof HTMLImageElement
       ? { width: element.naturalWidth, height: element.naturalHeight }
       : { width: element.videoWidth, height: element.videoHeight };
@@ -1744,8 +1799,78 @@ function InlineMediaArtifactCard({
       ?? (kind === "video" || kind === "image"
         ? computeInlineMediaLayout(dims.width, dims.height, kind)?.fit
         : undefined);
-    setFooter({ source, tone: sampleMediaFooterTone(element, dims, resolvedFit) });
-  }
+    const sampled = sampleMediaFooterTone(element, dims, resolvedFit);
+    if (!sampled) {
+      setPendingLayoutSample(true);
+      return;
+    }
+    setPendingLayoutSample(false);
+    const existingCached = readCachedMediaFooterTone(source, resolvedFit);
+    if (!sampled.cacheable && existingCached) {
+      setFooter((prev) => (prev && prev.source === source && prev.tone === existingCached
+        ? prev
+        : { source, tone: existingCached }));
+      return;
+    }
+    if (sampled.cacheable && layoutSettled) {
+      rememberMediaFooterTone(source, sampled.tone, resolvedFit);
+    }
+    setFooter((prev) => (prev && prev.source === source && prev.tone === sampled.tone
+      ? prev
+      : { source, tone: sampled.tone }));
+  }, [galleryTile?.fit, handleDimensions, kind, layoutSettled]);
+
+  // Recover dimensions and footer tone when a cached <img> is already complete on mount,
+  // after mediaLayout/gallery sizing settles, or once an offscreen content-visibility turn gains layout.
+  useLayoutEffect(() => {
+    let img: HTMLImageElement | null = null;
+    let source: string | undefined;
+    let markPosterLoaded = false;
+
+    if (kind === "image" && url && stage !== "failed") {
+      img = imageRef.current;
+      source = url;
+    } else if (kind === "video" && showPosterCover && posterUrl) {
+      img = posterImageRef.current;
+      source = posterUrl;
+      markPosterLoaded = true;
+    }
+
+    if (!img || !source || !img.complete || !img.naturalWidth || !img.naturalHeight) return;
+    if (markPosterLoaded) setPosterLoaded(true);
+    if (img.clientWidth > 0 && img.clientHeight > 0) {
+      handleVisualLoad(img, source);
+      return;
+    }
+
+    // Still record natural dimensions immediately; defer tone sampling until laid out.
+    handleDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+    if (typeof ResizeObserver === "undefined") return;
+    const targetImg = img;
+    const targetSource = source;
+    const observer = new ResizeObserver(() => {
+      if (targetImg.clientWidth > 0 && targetImg.clientHeight > 0) {
+        observer.disconnect();
+        handleVisualLoad(targetImg, targetSource);
+      }
+    });
+    observer.observe(targetImg);
+    return () => observer.disconnect();
+  }, [
+    kind,
+    url,
+    stage,
+    showPosterCover,
+    posterUrl,
+    unsampleableSource,
+    galleryTile?.height,
+    mediaLayout?.fit,
+    mediaLayout?.stageWidth,
+    mediaLayout?.stageHeight,
+    pendingLayoutSample,
+    handleDimensions,
+    handleVisualLoad,
+  ]);
 
   function handleVisualError(source: string, onError: () => void) {
     // Preserve the normal media request when a webview rejects anonymous CORS mode.
@@ -1784,7 +1909,11 @@ function InlineMediaArtifactCard({
         data-gallery-fit={galleryTile?.fit}
         style={cardStyle}
       >
-        <div className="agent-media-visual" data-footer-tone={overlayTone}>
+        <div
+          className="agent-media-visual"
+          data-footer-overlay={footerOverlay ? "true" : undefined}
+          data-footer-tone={overlayTone}
+        >
           <div className="agent-media-stage" data-sized={isSized || undefined} style={stageStyle}>
             {showPosterCover && posterUrl ? (
               <button
@@ -1803,6 +1932,7 @@ function InlineMediaArtifactCard({
                 )}
                 <img
                   key={`${posterUrl}:${mediaCrossOrigin(posterUrl) ?? ""}`}
+                  ref={posterImageRef}
                   className="agent-media-poster-img"
                   data-loaded={posterLoaded || undefined}
                   crossOrigin={mediaCrossOrigin(posterUrl)}
@@ -1939,7 +2069,11 @@ function InlineMediaArtifactCard({
       data-media-fit={imageFit}
       style={imageCardStyle}
     >
-      <div className="agent-media-visual" data-footer-tone={overlayTone}>
+      <div
+        className="agent-media-visual"
+        data-footer-overlay={footerOverlay ? "true" : undefined}
+        data-footer-tone={overlayTone}
+      >
         <button
           type="button"
           className="agent-image-inline-stage"
@@ -1951,6 +2085,7 @@ function InlineMediaArtifactCard({
           {url && stage !== "failed" ? (
             <img
               key={`${url}:${mediaCrossOrigin(url) ?? ""}`}
+              ref={imageRef}
               className="agent-media-image"
               crossOrigin={mediaCrossOrigin(url)}
               src={url}

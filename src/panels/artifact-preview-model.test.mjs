@@ -656,3 +656,27 @@ test("AgentArtifactList and gallery CSS wire justified equal-height multi-media 
   assert.match(inboxSrc, /<AgentArtifactList\b/);
   assert.match(autoRowSrc, /<AgentArtifactList\b/);
 });
+
+test("InlineMediaArtifactCard avoids mount-effect footer reset race and keeps overlay positioning independent of tone sampling", () => {
+  const previewSrc = readFileSync(new URL("./AgentArtifactPreview.tsx", import.meta.url), "utf8");
+  const artifactCss = readFileSync(new URL("./agent-artifact.css", import.meta.url), "utf8");
+
+  // Regression guard: passive mount useEffect must not wipe footer or stream stage after fast cached img.onLoad/onError.
+  assert.doesNotMatch(previewSrc, /useEffect\(\(\)\s*=>\s*\{[^}]*setFooter\(undefined\)/s);
+  assert.doesNotMatch(previewSrc, /useEffect\(\(\)\s*=>\s*\{[^}]*setStage\("stream"\)/s);
+
+  // Render-time prop-change reset + cached-image layout-effect recovery + fit-aware tone cache.
+  assert.match(previewSrc, /if\s*\(prevArtifactId\s*!==\s*artifact\.id\)/);
+  assert.match(previewSrc, /if\s*\(prevTargetKey\s*!==\s*targetKey\)/);
+  assert.match(previewSrc, /mediaFooterToneCacheKey\(/);
+  assert.match(previewSrc, /if\s*\(!width\s*\|\|\s*!height\s*\|\|\s*!clientWidth\s*\|\|\s*!clientHeight\)\s*\{\s*return null;/s);
+  assert.match(previewSrc, /useLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?imageRef\.current[\s\S]*?posterImageRef\.current[\s\S]*?img\.complete[\s\S]*?ResizeObserver/);
+  assert.match(previewSrc, /data-footer-overlay=\{footerOverlay \? "true" : undefined\}/);
+
+  // CSS: overlay layout positioning is driven by [data-footer-overlay="true"] (not solely by [data-footer-tone]),
+  // while hover-hiding only hides overlay bars so failed fallback bars remain legible in document flow.
+  assert.match(artifactCss, /\.agent-media-visual\[data-footer-overlay="true"\]\s+\.agent-media-bar\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*auto 0 0;/s);
+  assert.match(artifactCss, /\.agent-media-visual\[data-footer-overlay="true"\]:not\(:hover,\s*:has\(:focus-visible\),\s*:has\(\[aria-expanded="true"\]\)\)/);
+  assert.match(artifactCss, /@media\s*\(hover:\s*none\)\s*\{[^}]*--agent-media-footer-offset:\s*0px;[^}]*--agent-media-center-play-offset:\s*0px;/s);
+  assert.match(artifactCss, /\.agent-media-visual\[data-footer-tone="light"\]\s*\{[^}]*--agent-media-footer-ink:\s*#17191e;/s);
+});
