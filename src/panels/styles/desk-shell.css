@@ -19,7 +19,7 @@
   --pp-window-bg: #ffffff;
   --pp-onboarding-bg: #f7f7f8;
   --pp-sidebar-bg: #f7f7f8;
-  --pp-sidebar-shadow: 0 2px 14px rgb(0 0 0 / 5.5%), 0 0 0 0.5px rgb(0 0 0 / 4.5%);
+  --pp-sidebar-shadow: 0 1px 6px rgb(0 0 0 / 5.5%), 0 0 0 0.5px rgb(0 0 0 / 4.5%);
   --pp-paper-bg: #ffffff;
   --pp-paper-rail-bg: #ffffff;
   --pp-paper-border: transparent;
@@ -90,7 +90,7 @@
     --pp-window-bg: #1c1c1e;
     --pp-onboarding-bg: #151517;
     --pp-sidebar-bg: #252528;
-    --pp-sidebar-shadow: 0 4px 20px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(255 255 255 / 7%);
+    --pp-sidebar-shadow: 0 1px 6px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 7%);
     --pp-paper-bg: #1c1c1e;
     --pp-paper-rail-bg: #1c1c1e;
     --pp-paper-border: transparent;
@@ -129,7 +129,7 @@
   --pp-window-bg: #1c1c1e;
   --pp-onboarding-bg: #151517;
   --pp-sidebar-bg: #252528;
-  --pp-sidebar-shadow: 0 4px 20px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(255 255 255 / 7%);
+  --pp-sidebar-shadow: 0 1px 6px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 7%);
   --pp-paper-bg: #1c1c1e;
   --pp-paper-rail-bg: #1c1c1e;
   --pp-paper-border: transparent;
@@ -913,7 +913,7 @@
   width: calc(var(--pp-sidebar-width) - 8px);
   min-width: 0;
   min-height: 0;
-  margin: 8px 0 8px 8px;
+  margin: 8px;
   border: 0;
   border-radius: 16px;
   background: var(--pp-sidebar-bg);
@@ -946,8 +946,8 @@
   position: absolute;
   top: 14px;
   bottom: 14px;
-  right: -5px;
-  width: 9px;
+  right: -8px;
+  width: 10px;
   cursor: col-resize;
   z-index: 12;
   display: flex;

@@ -322,4 +322,14 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   );
   assert.match(railCss, /\.pp-tasks-split-layout\[data-unified-sidebar="true"\]/);
   assert.match(railCss, /\.pp-tasks-split-layout\[data-alternate-rails\]:has\(\.pp-ws-drawer\[data-open\]\)/);
+
+  // Floating sidebar card keeps equal 8px breathing margin on all sides and
+  // tightens its lift shadow so neither the right pane nor the window bottom edge clips it.
+  const sidebarRule = shellCss.match(/(?:^|\n)\.pp-sidebar\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(sidebarRule, /\bmargin:\s*8px;/);
+  assert.doesNotMatch(shellCss, /--pp-sidebar-shadow:\s*0\s+4px\s+20px/);
+  assert.doesNotMatch(shellCss, /--pp-sidebar-shadow:\s*0\s+2px\s+14px/);
+  const themeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-system.ts"), "utf8");
+  assert.doesNotMatch(themeSrc, /0\s+4px\s+20px\s+rgb\(0\s+0\s+0\s*\/\s*34%\)/);
+  assert.doesNotMatch(themeSrc, /0\s+2px\s+14px\s+rgb\(0\s+0\s+0\s*\/\s*5\.5%\)/);
 });
