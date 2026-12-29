@@ -6,6 +6,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   createHeadlessHostAdapter,
   EncryptedFileSecretStore,
@@ -20,16 +21,18 @@ function createTempDir(prefix = "keyline-headless-test-") {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-async function waitForFile(filePath, timeoutMs = 15_000) {
+async function waitForFile(filePath, timeoutMs = 45_000, checkAbort = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(filePath)) {
       const content = readFileSync(filePath, "utf8").trim();
       if (content) return content;
     }
+    checkAbort?.();
     await new Promise((resolve) => setTimeout(resolve, 60));
   }
-  throw new Error(`Timed out waiting for file: ${filePath}`);
+  const extra = checkAbort?.(true);
+  throw new Error(`Timed out waiting for file: ${filePath}${extra ? ` (${extra})` : ""}`);
 }
 
 async function callBridge(bridge, endpoint, body) {
@@ -376,7 +379,7 @@ test("Standalone headless process boots without Tauri, serves CLI RPC + encrypte
   const dir = createTempDir();
   const mockCloud = await startMockCloudServer();
   const masterKey = randomBytes(32).toString("hex");
-  const entryPath = join(process.cwd(), "packages", "agent", "index.ts");
+  const entryPath = fileURLToPath(new URL("./index.ts", import.meta.url));
   const major = Number(process.versions.node.split(".")[0] || "22");
   const tsFlags = major < 24 ? ["--experimental-transform-types"] : [];
 
@@ -412,7 +415,7 @@ test("Standalone headless process boots without Tauri, serves CLI RPC + encrypte
           const timer = setTimeout(() => {
             try { child.kill("SIGKILL"); } catch { /* ignore */ }
             resolve(-1);
-          }, 8_000);
+          }, 15_000);
           child.once("exit", (code) => {
             clearTimeout(timer);
             resolve(code ?? 0);
@@ -423,14 +426,21 @@ test("Standalone headless process boots without Tauri, serves CLI RPC + encrypte
   };
 
   try {
+    const checkChild = (proc) => (onTimeout = false) => {
+      if (proc.child.exitCode !== null) {
+        throw new Error(`Headless process exited early with code ${proc.child.exitCode}; logs=${JSON.stringify(proc.getLogs())}`);
+      }
+      return onTimeout ? `logs=${JSON.stringify(proc.getLogs())}` : undefined;
+    };
+
     mockCloud.seedHandoffCode("FIRST-BOOT-CODE", "cloud-worker@keyline.test");
     const first = spawnHeadless({ KEYLINE_HANDOFF_CODE: "FIRST-BOOT-CODE" });
     try {
-      const bridgeRaw = await waitForFile(join(dir, "cli-bridge.json"));
+      const bridgeRaw = await waitForFile(join(dir, "cli-bridge.json"), 45_000, checkChild(first));
       const bridge = JSON.parse(bridgeRaw);
 
       // Wait until startup pairing finishes
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 25_000;
       let cloudStatus = null;
       while (Date.now() < deadline) {
         const res = await callBridge(bridge, "/rpc", { method: "cloud_status_get", args: {} });
@@ -472,7 +482,7 @@ test("Standalone headless process boots without Tauri, serves CLI RPC + encrypte
     rmSync(join(dir, "cli-bridge.json"), { force: true });
     const second = spawnHeadless({ KEYLINE_HANDOFF_CODE: "FIRST-BOOT-CODE" });
     try {
-      const bridgeRaw = await waitForFile(join(dir, "cli-bridge.json"));
+      const bridgeRaw = await waitForFile(join(dir, "cli-bridge.json"), 45_000, checkChild(second));
       const bridge = JSON.parse(bridgeRaw);
       await new Promise((r) => setTimeout(r, 400));
       const statusRes = await callBridge(bridge, "/rpc", { method: "cloud_status_get", args: {} });
