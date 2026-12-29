@@ -417,7 +417,7 @@ test("WP1 spaceKey stability, skillIds persistence, and space_device_bindings bi
   assert.equal(store.workspace.listSpaceDeviceBindings("keyline").length, 0);
 });
 
-test("WP5 space_device_bindings_get and space_device_binding_update RPCs enforce Phase 1 boundaries and discover space-local skills", (t) => {
+test("WP5 + Phase 2 space_device_bindings_get and space_device_binding_update RPCs enforce local allowRemoteExec gates and discover space-local skills", (t) => {
   const { dir, engine, org } = setupOrgAndAgents(t);
   const repoDir = join(dir, "keyline-space-rpc");
   const wikiDir = join(dir, "keyline-custom-wiki");
@@ -438,7 +438,13 @@ test("WP5 space_device_bindings_get and space_device_binding_update RPCs enforce
   });
   assert.deepEqual(proj.skillIds, ["data-charts"]);
 
-  // Update local bindings via WP5 RPC; Phase 1 MUST ignore allowRemoteExec writes
+  // Phase 2: enabling allowRemoteExec without localCwd must be rejected
+  assert.throws(
+    () => engine.handle("space_device_binding_update", { projectId: proj.id, allowRemoteExec: true }),
+    /绑定该空间的工作目录/,
+  );
+
+  // Local binding update with localCwd allows enabling allowRemoteExec explicitly
   const updated = engine.handle("space_device_binding_update", {
     projectId: proj.id,
     localCwd: repoDir,
@@ -449,7 +455,7 @@ test("WP5 space_device_bindings_get and space_device_binding_update RPCs enforce
   assert.equal(updated.localBinding.localCwd, repoDir);
   assert.equal(updated.localBinding.localWikiDir, wikiDir);
   assert.deepEqual(updated.localBinding.localReferencePaths, [refDir]);
-  assert.equal(updated.localBinding.allowRemoteExec, false, "Phase 1 must keep allowRemoteExec at default false");
+  assert.equal(updated.localBinding.allowRemoteExec, true);
   assert.equal(updated.project.defaultCwd, repoDir);
   assert.equal(updated.project.wikiDir, wikiDir);
   assert.deepEqual(updated.project.referencePaths, [refDir]);
@@ -458,4 +464,7 @@ test("WP5 space_device_bindings_get and space_device_binding_update RPCs enforce
   assert.equal(info.spaceKey, "keyline-rpc");
   assert.equal(info.localBinding.localCwd, repoDir);
   assert.deepEqual(info.spaceLocalSkills.map((s) => s.id), ["repo-lint"]);
+  assert.ok(Array.isArray(info.auditLogs));
+  assert.ok(Array.isArray(info.queuedJobs));
+  assert.ok(Array.isArray(info.activePeerCalls));
 });

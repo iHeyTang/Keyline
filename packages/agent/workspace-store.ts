@@ -57,7 +57,9 @@ import {
   type MicroToolTriggerIntent,
   type Organization, type OrganizationInput,
   type SpaceDeviceBinding, type SpaceDeviceBindingInput,
-  type TaskProject, type TaskProjectInput,
+  type SpacePeerAuditLogRecord, type SpacePeerAuditVerdict,
+  type SpacePeerQueuedJob, type SpacePeerQueuedJobInput, type SpacePeerQueueStatus,
+  type TaskProject, type TaskProjectInput, type TaskTargetNodeSpec,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind,
@@ -725,6 +727,55 @@ export class WorkspaceStore {
         ON space_device_bindings(project_id, device_id);
       CREATE INDEX IF NOT EXISTS idx_space_device_bindings_device
         ON space_device_bindings(device_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS space_peer_audit_logs (
+        id TEXT PRIMARY KEY,
+        caller_device_id TEXT NOT NULL,
+        caller_device_name TEXT NOT NULL DEFAULT '',
+        space_key TEXT NOT NULL,
+        root_task_id TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        verdict TEXT NOT NULL,
+        exit_code INTEGER,
+        duration_ms INTEGER,
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_peer_audit_space_created
+        ON space_peer_audit_logs(space_key, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS space_peer_job_queue (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT '',
+        project_id TEXT NOT NULL DEFAULT '',
+        space_key TEXT NOT NULL,
+        root_task_id TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '',
+        channel_id TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL DEFAULT '',
+        target_device_id TEXT NOT NULL DEFAULT '',
+        target_condition_json TEXT NOT NULL DEFAULT '{}',
+        method TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'queued',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        expires_at INTEGER NOT NULL,
+        dispatched_device_id TEXT NOT NULL DEFAULT '',
+        result_json TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_space_peer_queue_status
+        ON space_peer_job_queue(status, space_key, created_at ASC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_space_peer_queue_idempotency
+        ON space_peer_job_queue(space_key, idempotency_key)
+        WHERE idempotency_key != '';
 
       CREATE TABLE IF NOT EXISTS working_routines (
         id TEXT PRIMARY KEY,
@@ -1969,6 +2020,348 @@ export class WorkspaceStore {
       "DELETE FROM space_device_bindings WHERE space_key = ? AND device_id = ?",
     ).run(cleanSpaceKey, cleanDeviceId);
     return Number(res.changes) > 0;
+  }
+
+  disableLocalSpaceRemoteExec(spaceKey?: string, at = Date.now()): number {
+    const localDeviceId = this.getOrCreateLocalDeviceId(at);
+    if (spaceKey?.trim()) {
+      const clean = normalizeSpaceKey(spaceKey);
+      if (!clean) return 0;
+      const res = this.db.prepare(
+        "UPDATE space_device_bindings SET allow_remote_exec = 0, updated_at = ? WHERE space_key = ? AND device_id = ? AND allow_remote_exec != 0",
+      ).run(at, clean, localDeviceId);
+      return Number(res.changes);
+    }
+    const res = this.db.prepare(
+      "UPDATE space_device_bindings SET allow_remote_exec = 0, updated_at = ? WHERE device_id = ? AND allow_remote_exec != 0",
+    ).run(at, localDeviceId);
+    return Number(res.changes);
+  }
+
+  recordSpacePeerAuditLog(input: {
+    callerDeviceId: string;
+    callerDeviceName?: string;
+    spaceKey: string;
+    rootTaskId?: string;
+    method: string;
+    summary?: string;
+    verdict: SpacePeerAuditVerdict;
+    exitCode?: number | null;
+    durationMs?: number | null;
+    errorMessage?: string;
+    createdAt?: number;
+  }): SpacePeerAuditLogRecord {
+    const id = `spaud_${randomUUID().slice(0, 12)}`;
+    const createdAt = input.createdAt ?? Date.now();
+    const spaceKey = normalizeSpaceKey(input.spaceKey) || input.spaceKey.trim().slice(0, 80);
+    const callerDeviceId = input.callerDeviceId.trim().slice(0, 80);
+    const callerDeviceName = (input.callerDeviceName ?? "").trim().slice(0, 120);
+    const rootTaskId = (input.rootTaskId ?? "").trim().slice(0, 80);
+    const method = input.method.trim().slice(0, 80);
+    const summary = boundText((input.summary ?? "").trim(), 400);
+    const errorMessage = boundText((input.errorMessage ?? "").trim(), 500);
+    const exitCode = typeof input.exitCode === "number" && Number.isFinite(input.exitCode) ? Math.trunc(input.exitCode) : null;
+    const durationMs = typeof input.durationMs === "number" && Number.isFinite(input.durationMs) ? Math.max(0, Math.trunc(input.durationMs)) : null;
+
+    this.db.prepare(`INSERT INTO space_peer_audit_logs
+      (id, caller_device_id, caller_device_name, space_key, root_task_id, method, summary, verdict, exit_code, duration_ms, error_message, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, callerDeviceId, callerDeviceName, spaceKey, rootTaskId, method, summary, input.verdict, exitCode, durationMs, errorMessage, createdAt);
+
+    // Keep bounded audit history per space (latest 500 entries)
+    this.db.prepare(`DELETE FROM space_peer_audit_logs WHERE space_key = ? AND id NOT IN (
+      SELECT id FROM space_peer_audit_logs WHERE space_key = ? ORDER BY created_at DESC LIMIT 500
+    )`).run(spaceKey, spaceKey);
+
+    return {
+      id,
+      callerDeviceId,
+      callerDeviceName,
+      spaceKey,
+      ...(rootTaskId ? { rootTaskId } : {}),
+      method,
+      summary,
+      verdict: input.verdict,
+      ...(exitCode !== null ? { exitCode } : {}),
+      ...(durationMs !== null ? { durationMs } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
+      createdAt,
+    };
+  }
+
+  listSpacePeerAuditLogs(spaceKey?: string, limit = 40): SpacePeerAuditLogRecord[] {
+    const cap = Math.max(1, Math.min(200, Math.floor(limit)));
+    type AuditRow = {
+      id: string;
+      caller_device_id: string;
+      caller_device_name: string;
+      space_key: string;
+      root_task_id: string;
+      method: string;
+      summary: string;
+      verdict: SpacePeerAuditVerdict;
+      exit_code: number | null;
+      duration_ms: number | null;
+      error_message: string;
+      created_at: number;
+    };
+    const rows = (spaceKey?.trim()
+      ? this.db.prepare(
+          "SELECT * FROM space_peer_audit_logs WHERE space_key = ? ORDER BY created_at DESC LIMIT ?",
+        ).all(normalizeSpaceKey(spaceKey) || spaceKey.trim(), cap)
+      : this.db.prepare(
+          "SELECT * FROM space_peer_audit_logs ORDER BY created_at DESC LIMIT ?",
+        ).all(cap)) as unknown as AuditRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      callerDeviceId: r.caller_device_id,
+      callerDeviceName: r.caller_device_name,
+      spaceKey: r.space_key,
+      ...(r.root_task_id ? { rootTaskId: r.root_task_id } : {}),
+      method: r.method,
+      summary: r.summary,
+      verdict: r.verdict,
+      ...(r.exit_code !== null ? { exitCode: r.exit_code } : {}),
+      ...(r.duration_ms !== null ? { durationMs: r.duration_ms } : {}),
+      ...(r.error_message ? { errorMessage: r.error_message } : {}),
+      createdAt: r.created_at,
+    }));
+  }
+
+  private spacePeerQueuedJobFromRow(row: {
+    id: string;
+    org_id: string;
+    project_id: string;
+    space_key: string;
+    root_task_id: string;
+    task_id: string;
+    channel_id: string;
+    idempotency_key: string;
+    target_device_id: string;
+    target_condition_json: string;
+    method: string;
+    payload_json: string;
+    status: SpacePeerQueueStatus;
+    attempts: number;
+    max_attempts: number;
+    expires_at: number;
+    dispatched_device_id: string;
+    result_json: string;
+    error_message: string;
+    created_at: number;
+    updated_at: number;
+    completed_at: number | null;
+  }): SpacePeerQueuedJob {
+    let targetCondition: TaskTargetNodeSpec | undefined;
+    try {
+      const parsed = JSON.parse(row.target_condition_json || "{}") as TaskTargetNodeSpec;
+      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) targetCondition = parsed;
+    } catch { /* ignore */ }
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.payload_json || "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+    } catch { /* ignore */ }
+    let result: Record<string, unknown> | undefined;
+    if (row.result_json) {
+      try {
+        const parsed = JSON.parse(row.result_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) result = parsed as Record<string, unknown>;
+      } catch { /* ignore */ }
+    }
+    return {
+      id: row.id,
+      ...(row.org_id ? { orgId: row.org_id } : {}),
+      ...(row.project_id ? { projectId: row.project_id } : {}),
+      spaceKey: row.space_key,
+      ...(row.root_task_id ? { rootTaskId: row.root_task_id } : {}),
+      ...(row.task_id ? { taskId: row.task_id } : {}),
+      ...(row.channel_id ? { channelId: row.channel_id } : {}),
+      ...(row.idempotency_key ? { idempotencyKey: row.idempotency_key } : {}),
+      ...(row.target_device_id ? { targetDeviceId: row.target_device_id } : {}),
+      ...(targetCondition ? { targetCondition } : {}),
+      method: row.method,
+      payload,
+      status: row.status,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      expiresAt: row.expires_at,
+      ...(row.dispatched_device_id ? { dispatchedDeviceId: row.dispatched_device_id } : {}),
+      ...(result ? { result } : {}),
+      ...(row.error_message ? { errorMessage: row.error_message } : {}),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.completed_at !== null ? { completedAt: row.completed_at } : {}),
+    };
+  }
+
+  enqueueSpacePeerJob(input: SpacePeerQueuedJobInput, at = Date.now()): { job: SpacePeerQueuedJob; deduplicated: boolean } {
+    const spaceKey = normalizeSpaceKey(input.spaceKey);
+    if (!spaceKey) throw new Error("入队失败：spaceKey 无效。");
+    const idempotencyKey = (input.idempotencyKey ?? "").trim().slice(0, 128);
+    if (idempotencyKey) {
+      const existing = this.db.prepare(
+        "SELECT * FROM space_peer_job_queue WHERE space_key = ? AND idempotency_key = ? LIMIT 1",
+      ).get(spaceKey, idempotencyKey) as Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0] | undefined;
+      if (existing) {
+        return { job: this.spacePeerQueuedJobFromRow(existing), deduplicated: true };
+      }
+    }
+    const id = `spq_${randomUUID().slice(0, 12)}`;
+    const maxAttempts = Math.max(1, Math.min(5, Math.floor(input.maxAttempts ?? 3)));
+    const ttlMs = Math.max(60_000, Math.min(7 * 24 * 60 * 60_000, Math.floor(input.ttlMs ?? 24 * 60 * 60_000)));
+    const expiresAt = at + ttlMs;
+    this.db.prepare(`INSERT INTO space_peer_job_queue
+      (id, org_id, project_id, space_key, root_task_id, task_id, channel_id, idempotency_key,
+       target_device_id, target_condition_json, method, payload_json, status, attempts, max_attempts,
+       expires_at, dispatched_device_id, result_json, error_message, created_at, updated_at, completed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, '', '', '', ?, ?, NULL)`)
+      .run(
+        id,
+        (input.orgId ?? "").trim(),
+        (input.projectId ?? "").trim(),
+        spaceKey,
+        (input.rootTaskId ?? "").trim(),
+        (input.taskId ?? "").trim(),
+        (input.channelId ?? "").trim(),
+        idempotencyKey,
+        (input.targetDeviceId ?? "").trim(),
+        JSON.stringify(input.targetCondition ?? {}),
+        input.method.trim(),
+        JSON.stringify(input.payload ?? {}),
+        maxAttempts,
+        expiresAt,
+        at,
+        at,
+      );
+    return { job: this.getSpacePeerJob(id)!, deduplicated: false };
+  }
+
+  getSpacePeerJob(id: string): SpacePeerQueuedJob | undefined {
+    const row = this.db.prepare("SELECT * FROM space_peer_job_queue WHERE id = ?")
+      .get(id.trim()) as Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0] | undefined;
+    return row ? this.spacePeerQueuedJobFromRow(row) : undefined;
+  }
+
+  listSpacePeerJobs(opts?: { spaceKey?: string; statuses?: SpacePeerQueueStatus[]; rootTaskId?: string; limit?: number }): SpacePeerQueuedJob[] {
+    const conds: string[] = [];
+    const params: (string | number)[] = [];
+    if (opts?.spaceKey?.trim()) {
+      conds.push("space_key = ?");
+      params.push(normalizeSpaceKey(opts.spaceKey) || opts.spaceKey.trim());
+    }
+    if (opts?.rootTaskId?.trim()) {
+      conds.push("root_task_id = ?");
+      params.push(opts.rootTaskId.trim());
+    }
+    if (opts?.statuses?.length) {
+      conds.push(`status IN (${opts.statuses.map(() => "?").join(", ")})`);
+      params.push(...opts.statuses);
+    }
+    const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+    const cap = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 60)));
+    params.push(cap);
+    const rows = this.db.prepare(
+      `SELECT * FROM space_peer_job_queue ${where} ORDER BY created_at DESC LIMIT ?`,
+    ).all(...params) as unknown as Array<Parameters<WorkspaceStore["spacePeerQueuedJobFromRow"]>[0]>;
+    return rows.map((r) => this.spacePeerQueuedJobFromRow(r));
+  }
+
+  claimSpacePeerJob(id: string, dispatchedDeviceId: string, at = Date.now()): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'dispatching', attempts = attempts + 1, dispatched_device_id = ?, updated_at = ?
+       WHERE id = ? AND status = 'queued' AND attempts < max_attempts AND expires_at > ?`,
+    ).run(dispatchedDeviceId.trim(), at, id.trim(), at);
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  requeueSpacePeerJob(id: string, errorMessage?: string, at = Date.now()): SpacePeerQueuedJob | undefined {
+    const current = this.getSpacePeerJob(id);
+    if (!current || current.status !== "dispatching") return undefined;
+    const nextStatus: SpacePeerQueueStatus = current.attempts >= current.maxAttempts ? "failed" : "queued";
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status = 'dispatching'`,
+    ).run(
+      nextStatus,
+      boundText((errorMessage ?? "").trim(), 600),
+      at,
+      nextStatus === "failed" ? at : null,
+      id.trim(),
+    );
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  completeSpacePeerJob(
+    id: string,
+    outcome: { status: "completed" | "failed"; result?: Record<string, unknown>; errorMessage?: string },
+    at = Date.now(),
+  ): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = ?, result_json = ?, error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status = 'dispatching'`,
+    ).run(
+      outcome.status,
+      outcome.result ? JSON.stringify(outcome.result) : "",
+      boundText((outcome.errorMessage ?? "").trim(), 600),
+      at,
+      at,
+      id.trim(),
+    );
+    if (Number(res.changes) !== 1) return undefined;
+    return this.getSpacePeerJob(id);
+  }
+
+  cancelSpacePeerJob(id: string, reason = "已取消排队作业", at = Date.now()): SpacePeerQueuedJob | undefined {
+    const res = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'cancelled', error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ? AND status IN ('queued', 'dispatching', 'running')`,
+    ).run(boundText(reason, 300), at, at, id.trim());
+    if (Number(res.changes) === 0) return this.getSpacePeerJob(id);
+    return this.getSpacePeerJob(id);
+  }
+
+  expireStaleSpacePeerJobs(now = Date.now()): number {
+    // 1. Expire both queued and dispatching jobs whose TTL has elapsed
+    const expired = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'expired', error_message = '等待目标节点超时已过期', updated_at = ?, completed_at = ?
+       WHERE status IN ('queued', 'dispatching') AND expires_at <= ?`,
+    ).run(now, now, now);
+    // 2. Recover stale dispatching jobs still within TTL (respecting max_attempts)
+    const staleBefore = now - 15 * 60_000;
+    this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'queued', updated_at = ?
+       WHERE status = 'dispatching' AND updated_at < ? AND expires_at > ? AND attempts < max_attempts`,
+    ).run(now, staleBefore, now);
+    this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'failed', error_message = '跨设备派发中断且达到最大重试次数', updated_at = ?, completed_at = ?
+       WHERE status = 'dispatching' AND updated_at < ? AND expires_at > ? AND attempts >= max_attempts`,
+    ).run(now, now, staleBefore, now);
+    return Number(expired.changes);
+  }
+
+  recoverOrphanedSpacePeerJobs(now = Date.now()): number {
+    const expired = this.expireStaleSpacePeerJobs(now);
+    const requeued = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'queued', error_message = '应用重启后自动恢复排队', updated_at = ?
+       WHERE status = 'dispatching' AND expires_at > ? AND attempts < max_attempts`,
+    ).run(now, now);
+    const failed = this.db.prepare(
+      `UPDATE space_peer_job_queue
+       SET status = 'failed', error_message = '应用重启时派发中断且已达最大重试次数', updated_at = ?, completed_at = ?
+       WHERE status = 'dispatching' AND expires_at > ? AND attempts >= max_attempts`,
+    ).run(now, now, now);
+    return expired + Number(requeued.changes) + Number(failed.changes);
   }
 
   reorderProjects(projectIds: string[], orgId?: string, at = Date.now()): TaskProject[] {

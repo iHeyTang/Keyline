@@ -32,7 +32,7 @@ test("3-tier runtime inheritance (task > space > partner), matter_set_runtime, m
   // Prevent automatic execution so we inspect persisted tasks and resolved runtime agents deterministically
   engine.tickBackground = () => ({ needsConnection: false });
 
-  assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 40);
+  assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 41);
 
   const codex = store.workspace.upsertProvider({
     id: "rt:codex",

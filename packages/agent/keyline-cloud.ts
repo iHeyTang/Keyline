@@ -20,7 +20,8 @@ import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-ve
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate } from "./remote-workspace.ts";
+import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate, SPACE_PEER_EXEC_METHODS } from "./remote-workspace.ts";
+import { computePublicKeyFingerprint, signSpacePeerRequest } from "./space-peer-crypto.ts";
 import {
   emptyMediaCatalogSnapshot,
   parseMediaCatalogSnapshot,
@@ -184,6 +185,7 @@ export interface KeylineCloudDeviceCapabilities {
   arch?: string;
   toolchains?: string[];
   boundSpaces?: KeylineCloudBoundSpaceSummary[];
+  devicePublicKeyFingerprint?: string;
   engines: KeylineCloudEngineCapability[];
   agents?: KeylineCloudAgentCapability[];
   projects: Array<{ id: string; spaceKey?: string; name: string; hasLocalCwd: boolean }>;
@@ -314,6 +316,7 @@ const REMOTE_WATCH_TTL_MS = 100_000;
 export interface KeylineCloudCallbacks {
   onRemoteWorkspaceEvent?: (event: { watchId: string; targetDeviceId: string; event: string; payload: unknown }) => void;
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
+  onDevicesUpdated?: (devices: KeylineCloudDevice[]) => void;
   onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
   onRpcRequest?: (req: CloudInboundRpcRequest) => Promise<unknown> | unknown;
   onPluginWebhookEvent?: (event: CloudInboundPluginWebhookEvent) => Promise<void> | void;
@@ -433,11 +436,17 @@ export function buildDeviceCapabilitiesSnapshot(
     ? [...new Set(options.toolchains.filter((t) => typeof t === "string" && t.trim().length > 0).map((t) => t.trim()))].sort((a, b) => a.localeCompare(b, "en"))
     : [];
 
+  const savedPub = store.workspace.getWorkspaceSettingJson<{ publicKey?: string }>(CLOUD_DEVICE_PUBKEY_SETTING_KEY);
+  const devicePublicKeyFingerprint = savedPub?.publicKey?.trim()
+    ? computePublicKeyFingerprint(savedPub.publicKey)
+    : undefined;
+
   return {
     os: options?.platform ?? process.platform,
     arch: options?.arch ?? process.arch,
     ...(toolchains.length > 0 ? { toolchains } : {}),
     boundSpaces,
+    ...(devicePublicKeyFingerprint ? { devicePublicKeyFingerprint } : {}),
     engines: providers.map((p) => ({
       id: p.id,
       name: p.name,
@@ -469,6 +478,7 @@ export function buildDeviceCapabilitiesSnapshot(
       "workspace_attachment_stream.v1",
       "zero_retention.v1",
       "spaces.v1",
+      "space_peer_exec.v1",
       "marketplace.v1",
       "runtime_pool.v1",
       ...(options?.hostMode === "headless" ? ["headless_node.v1"] : []),
@@ -546,6 +556,15 @@ export class KeylineCloudService {
     refresh: sourceDeviceId => this.receiveRemoteEvent({ type: "workspace:updated", sourceDeviceId }),
   });
   private remoteWatch?: RemoteWatch;
+  private pendingPeerRpcs = new Map<string, {
+    targetDeviceId: string;
+    resolve: (value: unknown) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    chunkParts?: string[];
+    chunkTotal?: number;
+    chunkReceived?: number;
+  }>();
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
@@ -764,7 +783,8 @@ export class KeylineCloudService {
   async ensureDeviceKeyPair(): Promise<string> {
     const existingPub = this.store.workspace.getWorkspaceSettingJson<{ publicKey?: string }>(CLOUD_DEVICE_PUBKEY_SETTING_KEY);
     if (existingPub?.publicKey) {
-      return existingPub.publicKey;
+      const existingPriv = await this.secrets.get(cloudDevicePrivkeyKeychainKey()).catch(() => null);
+      if (existingPriv) return existingPub.publicKey;
     }
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const pubDer = publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -775,6 +795,104 @@ export class KeylineCloudService {
       createdAt: Date.now(),
     });
     return `ed25519:${pubDer}`;
+  }
+
+  async getLocalDevicePrivateKey(): Promise<{ publicKey: string; privateKeyDerBase64: string }> {
+    const publicKey = await this.ensureDeviceKeyPair();
+    const privateKeyDerBase64 = await this.secrets.get(cloudDevicePrivkeyKeychainKey());
+    if (!privateKeyDerBase64) {
+      throw new Error("本机 Ed25519 签名私钥不可用，无法发起端到端签名协同调用。");
+    }
+    return { publicKey, privateKeyDerBase64 };
+  }
+
+  pushPresenceHeartbeatNow(): void {
+    if (this.closed || !this.ws || this.ws.readyState !== 1) return;
+    this.sendWsFrame({
+      type: "presence:heartbeat",
+      capabilities: this.deviceCapabilities(),
+    });
+  }
+
+  async callSpacePeerRpc<T = unknown>(params: {
+    targetDeviceId: string;
+    spaceKey: string;
+    method: string;
+    payload: Record<string, unknown>;
+    timeoutMs?: number;
+  }): Promise<T> {
+    await this.init();
+    const method = params.method.trim();
+    if (!SPACE_PEER_EXEC_METHODS.has(method)) {
+      throw new Error(`不允许通过空间对等协同通道调用方法：${method}`);
+    }
+    if (!this.isSignedIn()) {
+      throw new Error("请先登录 Keyline 官方云，再发起跨设备空间协同调用。");
+    }
+    const identity = getOrCreateSyncDeviceIdentity(this.store);
+    const targetDeviceId = params.targetDeviceId.trim();
+    if (!targetDeviceId || targetDeviceId === identity.deviceId) {
+      throw new Error("无效的目标协同设备标识。");
+    }
+    const reqId = `sp_rpc_${randomUUID()}`;
+    const { privateKeyDerBase64 } = await this.getLocalDevicePrivateKey();
+    const signedArgs = signSpacePeerRequest({
+      reqId,
+      callerDeviceId: identity.deviceId,
+      targetDeviceId,
+      spaceKey: params.spaceKey.trim(),
+      method,
+      payload: params.payload,
+      privateKeyDerBase64,
+    });
+
+    const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, params.payload);
+    if (needsPersonalCloud && this.personalCloudEnabled === false) {
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
+    }
+
+    // Primary path: blind WebSocket relay preserving exact callerDeviceId, E2E signed envelope,
+    // 660s long timeout, and chunked response reassembly. (Direct WebRTC data channel is not used
+    // here until workspace-peers explicitly whitelists space_peer_* with per-retry nonce re-signing.)
+    if (this.ws && this.ws.readyState === 1) {
+      const timeoutMs = Math.max(5_000, Math.min(660_000, params.timeoutMs ?? 180_000));
+      return new Promise<T>((resolveRpc, rejectRpc) => {
+        const timer = setTimeout(() => {
+          this.pendingPeerRpcs.delete(reqId);
+          rejectRpc(new Error(`跨设备协同调用 ${method} 超时（目标设备：${targetDeviceId}）。`));
+        }, timeoutMs);
+        timer.unref();
+        this.pendingPeerRpcs.set(reqId, {
+          targetDeviceId,
+          resolve: resolveRpc as (value: unknown) => void,
+          reject: rejectRpc,
+          timer,
+        });
+        this.sendWsFrame({
+          type: "rpc:request",
+          reqId,
+          targetDeviceId,
+          method,
+          args: signedArgs,
+        });
+      });
+    }
+
+    // Fallback path: HTTP /v1/workspace/rpc when WS is reconnecting
+    const response = await this.authenticatedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
+      method: "POST",
+      body: {
+        method,
+        args: { ...signedArgs, targetDeviceId },
+      },
+    });
+    if (!response.ok) {
+      throw new Error(`跨设备协同调用 ${method} 失败。`);
+    }
+    return response.result;
   }
 
   private async loadTokensFromKeychain(): Promise<KeylineCloudTokenBundle | null> {
@@ -2377,6 +2495,57 @@ export class KeylineCloudService {
     if (type === "pong") {
       return;
     }
+    if (type === "rpc:response") {
+      const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+      const pending = reqId ? this.pendingPeerRpcs.get(reqId) : undefined;
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.pendingPeerRpcs.delete(reqId);
+        if (msg.ok === true) {
+          pending.resolve(msg.result);
+        } else {
+          const err = new Error(typeof msg.error === "string" && msg.error ? msg.error : "对端协同执行失败。") as Error & { code?: string };
+          if (typeof msg.code === "string" && msg.code) err.code = msg.code;
+          pending.reject(err);
+        }
+      }
+      return;
+    }
+    if (type === "rpc:chunk" && msg.kind === "rpc:response" && typeof msg.reqId === "string") {
+      const pending = this.pendingPeerRpcs.get(msg.reqId);
+      if (pending) {
+        const chunkIndex = Number(msg.chunkIndex);
+        const totalChunks = Number(msg.totalChunks);
+        const data = typeof msg.data === "string" ? msg.data : "";
+        if (Number.isInteger(chunkIndex) && Number.isInteger(totalChunks) && totalChunks >= 1 && totalChunks <= 400 && chunkIndex >= 0 && chunkIndex < totalChunks) {
+          if (!pending.chunkParts) {
+            pending.chunkParts = new Array<string>(totalChunks);
+            pending.chunkTotal = totalChunks;
+            pending.chunkReceived = 0;
+          }
+          if (pending.chunkParts[chunkIndex] === undefined) {
+            pending.chunkParts[chunkIndex] = data;
+            pending.chunkReceived = (pending.chunkReceived ?? 0) + 1;
+          }
+          if ((pending.chunkReceived ?? 0) >= (pending.chunkTotal ?? totalChunks)) {
+            clearTimeout(pending.timer);
+            this.pendingPeerRpcs.delete(msg.reqId);
+            try {
+              const parsed = JSON.parse(pending.chunkParts.join("")) as { ok?: boolean; result?: unknown; error?: string; code?: string };
+              if (parsed.ok) pending.resolve(parsed.result);
+              else {
+                const err = new Error(parsed.error || "对端协同执行失败。") as Error & { code?: string };
+                if (parsed.code) err.code = parsed.code;
+                pending.reject(err);
+              }
+            } catch (err) {
+              pending.reject(new Error(`分片协同响应解析失败：${err instanceof Error ? err.message : String(err)}`));
+            }
+          }
+        }
+        return;
+      }
+    }
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
       if (msg.sourceDeviceId && msg.sourceDeviceId === this.remoteWatch?.targetDeviceId
           && (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event"))) {
@@ -2396,6 +2565,7 @@ export class KeylineCloudService {
         }));
       }
       this.emitState();
+      this.callbacks.onDevicesUpdated?.(this.devices);
       if (this.remoteWatch) this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: this.remoteWatch.targetDeviceId });
       return;
     }
@@ -2407,6 +2577,7 @@ export class KeylineCloudService {
           isCurrentDevice: d.deviceId === identity.deviceId,
         }));
         this.emitState();
+        this.callbacks.onDevicesUpdated?.(this.devices);
       }
       return;
     }
@@ -2514,8 +2685,12 @@ export class KeylineCloudService {
           this.sendRpcResponse(reqId, { ok: true, result });
         },
         (err: unknown) => {
+          const code = err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+            ? (err as { code: string }).code
+            : undefined;
           this.sendRpcResponse(reqId, {
             ok: false,
+            ...(code ? { code } : {}),
             error: err instanceof Error ? err.message : String(err),
           });
         },
@@ -2541,6 +2716,11 @@ export class KeylineCloudService {
     this.peerViewerCount = 0;
     this.rpcWatcherCount = 0;
     this.clearPendingSnapshotTimer();
+    for (const [reqId, pending] of this.pendingPeerRpcs.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("与云端实时连接已断开，跨设备协同调用已中止。"));
+      this.pendingPeerRpcs.delete(reqId);
+    }
   }
 
   hasRpcWatchers(): boolean {
@@ -2622,7 +2802,7 @@ export class KeylineCloudService {
     // 32,000 UTF-16 code units <= 96,000 UTF-8 bytes even for 100% 3-byte CJK
     const CHUNK_CHARS = 32_000;
     const totalChunks = Math.ceil(params.bodyJson.length / CHUNK_CHARS);
-    if (totalChunks > 200) {
+    if (totalChunks > 400) {
       if (params.kind === "rpc:response" && params.reqId) {
         this.sendWsFrame({
           type: "rpc:response",

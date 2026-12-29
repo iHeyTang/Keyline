@@ -11,6 +11,7 @@ import {
   type RegisteredPluginExtension,
 } from "./plugins/plugin-extensions.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { WorkbenchReferences } from "./workbench-references.ts";
 import { withoutWorkbenchReference, workbenchReferenceIds } from "./workbench-reference.ts";
@@ -93,6 +94,22 @@ import {
 import { normalizeA2UIResponse, type A2UIUserAction } from "./a2ui.ts";
 import { runBuiltinToolHeadless } from "./builtin-tools.ts";
 import { LocalMcpBridge, type McpToolsetId } from "./mcp-bridge.ts";
+import { HEADLESS_ADMIN_METHODS, SPACE_PEER_EXEC_METHODS, WORKSPACE_METHODS } from "./remote-workspace.ts";
+import {
+  buildSafePeerChildEnv,
+  inspectSpacePeerCommand,
+  killChildProcessTree,
+  redactPeerText,
+  resolveSafeSpacePath,
+  SpacePeerExecError,
+  SpacePeerExecutor,
+} from "./space-peer-exec.ts";
+import {
+  formatTaskTargetNodeDirective,
+  matchSpacePeerNode,
+  SpacePeerQueueManager,
+} from "./space-peer-orchestrator.ts";
+import { computePublicKeyFingerprint } from "./space-peer-crypto.ts";
 import { detectMcpHotContext } from "./mcp/toolset-registry.ts";
 import { resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
 import {
@@ -586,6 +603,7 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_read", "work_history_save",
   "trigger_revision", "schedule_revision", "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
   "cloud_remote_workspace", "cloud_remote_watch",
+  "space_peer_reset_trusted_key",
   "first_use_account",
   "first_use_begin",
   "secret_approval_submit",
@@ -897,6 +915,8 @@ export class AgentEngine {
     updatedAt: number;
   }>();
   readonly cloudService: KeylineCloudService;
+  readonly spacePeerExecutor: SpacePeerExecutor;
+  readonly spacePeerQueue: SpacePeerQueueManager;
   readonly spaceClient: SpaceCloudClient;
   readonly marketplaceClient: TemplateMarketplaceClient;
   readonly shareViewClient: ShareViewCloudClient;
@@ -1673,6 +1693,15 @@ export class AgentEngine {
     });
     this.mcp = new LocalMcpBridge(store, {
       readWorkbenchContext: (grant, id) => this.workbenchReferences.read(grant, id),
+      spacePeer: {
+        hasSpacePeers: (spaceKey) => this.listSpacePeerNodesBySpaceKey(spaceKey).some((n) => !n.isCurrentDevice),
+        listSpaceNodes: (spaceKey) => this.listSpacePeerNodesBySpaceKey(spaceKey),
+        callPeerRpc: (params) => this.cloudService.callSpacePeerRpc(params),
+        enqueuePeerJob: (input) => this.spacePeerQueue.enqueue(input),
+        listQueuedJobs: (spaceKey) => this.spacePeerQueue.list({ spaceKey }),
+        cancelQueuedJob: (jobId) => this.spacePeerQueue.cancel(jobId),
+        runLocalSpaceCommand: (params) => this.runLocalSpacePeerCommand(params),
+      },
       mediaCloud: {
         getMediaAccountId: () => this.cloudService.getMediaAccountId(),
         hasMediaCapability: (capability) => this.cloudService.hasMediaCapability(capability),
@@ -2652,6 +2681,11 @@ export class AgentEngine {
           this.emitCustomEvent?.("cloud-state-update", status);
           this.syncAiAccount();
         },
+        onDevicesUpdated: () => {
+          if (!this.closed) {
+            void this.spacePeerQueue.drainReadyJobs().catch(() => {});
+          }
+        },
         onRemoteApprovalResolve: (resolved) => {
           try {
             const existing = this.store.workspace.getApproval(resolved.approvalId);
@@ -2680,6 +2714,137 @@ export class AgentEngine {
         onPluginWebhookEvent: (event) => this.connectors.handleLiveWebhookEvent(event),
       },
     });
+    this.spacePeerExecutor = new SpacePeerExecutor({
+      store,
+      getLocalDeviceInfo: () => {
+        const status = this.cloudService.getStatusSnapshot();
+        return {
+          deviceId: this.store.workspace.getOrCreateLocalDeviceId(),
+          deviceName: status.deviceName || "本机",
+          os: process.platform,
+          arch: process.arch,
+        };
+      },
+      getLocalCapabilities: () => {
+        const capSnap = this.deviceCapabilities.getSnapshot();
+        return {
+          engines: [...capSnap.engines],
+          toolchains: [...capSnap.toolchains],
+        };
+      },
+      getTrustedCloudDevice: (deviceId) => {
+        const status = this.cloudService.getStatusSnapshot();
+        const found = status.devices.find((d) => d.deviceId === deviceId);
+        if (!found) return undefined;
+        const isWebClient =
+          found.platform === "web"
+          || found.platform === "ios-web"
+          || found.platform === "android-web"
+          || Boolean(found.capabilities?.isWebClient);
+        return {
+          deviceId: found.deviceId,
+          name: found.remark?.trim() || found.name || found.deviceId,
+          publicKey: found.publicKey,
+          online: found.online,
+          isWebClient,
+        };
+      },
+      requestLocalApproval: async (input) => {
+        const defaultAgent = this.store.workspace.findPrimaryPartner() ?? this.store.workspace.listAgents(false)[0];
+        return this.orchestrator.requestApprovalDecision({
+          channelId: DEFAULT_CHANNEL_ID,
+          ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+          agentId: defaultAgent?.id ?? DEFAULT_AGENT_ID,
+          actionKind: "destructive_command",
+          title: input.title,
+          summary: input.summary,
+          options: [
+            { id: "allow_once", label: "允许本次协同执行", description: "仅允许本次在目标空间目录内执行该命令", tone: "primary", recommended: true },
+            { id: "cancel", label: "拒绝", description: "阻止本次跨设备协同命令", tone: "destructive" },
+          ],
+          detail: input.detail,
+        });
+      },
+      captureBrowserScreenshot: async (tabId) => {
+        const shot = await this.browser.screenshot(tabId ? { tabId } : undefined);
+        return {
+          name: `peer-browser-${shot.tabId || Date.now()}.png`,
+          mimeType: shot.mimeType || "image/png",
+          data: Buffer.from(shot.base64, "base64"),
+        };
+      },
+      onActiveCallsChanged: (calls) => {
+        if (!this.closed) {
+          this.emitCustomEvent?.("space-peer-active-calls", { calls });
+          this.publish(this.snapshot());
+        }
+      },
+      onRemoteExecToggled: () => {
+        if (!this.closed) {
+          this.cloudService.pushPresenceHeartbeatNow();
+          this.publish(this.snapshot());
+        }
+      },
+    });
+    this.spacePeerQueue = new SpacePeerQueueManager({
+      store,
+      listSpacePeerNodes: (spaceKey) => this.listSpacePeerNodesBySpaceKey(spaceKey),
+      dispatchToPeer: ({ targetDeviceId, spaceKey, method, payload }) => {
+        const reqTimeoutSec = Math.max(5, Math.min(600, Number(payload.timeoutSec) || 180));
+        const timeoutMs = Math.min(660_000, (reqTimeoutSec + 45) * 1000);
+        return this.cloudService.callSpacePeerRpc<Record<string, unknown>>({
+          targetDeviceId,
+          spaceKey,
+          method,
+          payload,
+          timeoutMs,
+        });
+      },
+      onJobSettled: async (job) => {
+        if (this.closed) return;
+        this.emitCustomEvent?.("space-peer-queue-updated", { spaceKey: job.spaceKey, job });
+        if (job.rootTaskId && job.channelId) {
+          const outcomeLabel = job.status === "completed" ? "已自动续跑完成" : "自动续跑失败";
+          const cmd = typeof job.payload.command === "string" ? job.payload.command : job.method;
+          const exitCode = typeof job.result?.exitCode === "number" ? job.result.exitCode : undefined;
+          const stdoutTail = typeof job.result?.stdout === "string" ? job.result.stdout.slice(-1200) : "";
+          const stderrTail = typeof job.result?.stderr === "string" ? job.result.stderr.slice(-800) : "";
+          const body = [
+            `离线节点待执行作业「${job.id}」${outcomeLabel}（目标设备：${job.dispatchedDeviceId || job.targetDeviceId || "unknown"}，空间：${job.spaceKey}）。`,
+            `- 命令：\`${cmd}\``,
+            ...(exitCode !== undefined ? [`- 退出码：${exitCode}`] : []),
+            ...(job.errorMessage ? [`- 错误：${job.errorMessage}`] : []),
+            ...(stdoutTail ? [`- 标准输出尾段：\n\`\`\`\n${stdoutTail}\n\`\`\``] : []),
+            ...(stderrTail ? [`- 错误输出尾段：\n\`\`\`\n${stderrTail}\n\`\`\``] : []),
+          ].join("\n");
+          try {
+            const rootTask = this.store.background.findTask(job.rootTaskId);
+            if (rootTask) {
+              this.handle("matter_instruct", {
+                orgId: rootTask.orgId,
+                taskId: rootTask.id,
+                instruction: `【跨设备离线队列自动续跑回执】\n${body}\n请根据上述对端执行结果汇总结论或推进下一步。`,
+                requestId: `space-peer-queue:${job.id}:${job.status}`,
+                deliveryMode: "queue",
+              });
+            }
+          } catch {
+            // Non-fatal wake attempt
+          }
+        }
+        this.publish(this.snapshot());
+      },
+      onQueueChanged: () => {
+        if (!this.closed) {
+          this.publish(this.snapshot());
+        }
+      },
+    });
+    // Recover any dispatching queue entries orphaned by an abrupt prior exit & start periodic sweep
+    try {
+      this.store.workspace.recoverOrphanedSpacePeerJobs();
+    } catch { /* ignore */ }
+    this.spacePeerQueue.startPeriodicSweep(60_000);
     this.keylineAI = new KeylineAiAdapter(isolated?.aiCloud ?? this.cloudService, {
       read: account => this.store.workspace.getWorkspaceSettingJson<string>(`keyline_ai_model:${account}`),
       write: (account, model) => this.store.workspace.setWorkspaceSettingJson(`keyline_ai_model:${account}`, model),
@@ -3219,6 +3384,10 @@ export class AgentEngine {
     if (topicRun && active?.id === topicRun.id) topicRun.phase = active.phase;
     snapshot.activeAsyncCommands = this.asyncCommands.listActiveSummaries({ channelId });
     snapshot.activeWakeupWatches = this.asyncWakeups.listActiveSummaries({ channelId });
+    const activePeerCalls = this.spacePeerExecutor.listActiveCalls();
+    if (activePeerCalls.length > 0) {
+      snapshot.activeSpacePeerCalls = activePeerCalls;
+    }
     return snapshot;
   }
 
@@ -4299,53 +4468,10 @@ export class AgentEngine {
               fileCount: s.fileCount,
             }))
           : [];
-        const peerNodes: import("./protocol.ts").SpacePeerNodeSummary[] = [];
-        const cloudDevices = this.cloudService.getStatusSnapshot().devices ?? [];
-        for (const dev of cloudDevices) {
-          const caps = dev.capabilities ?? {};
-          const boundList = Array.isArray(caps.boundSpaces)
-            ? (caps.boundSpaces as Array<{ spaceKey?: string; allowRemoteExec?: boolean; hasLocalCwd?: boolean }>)
-            : [];
-          const matchedBound = spaceKey
-            ? boundList.find((b) => typeof b?.spaceKey === "string" && b.spaceKey.trim().toLowerCase() === spaceKey.toLowerCase())
-            : undefined;
-          const legacyProjList = Array.isArray(caps.projects)
-            ? (caps.projects as Array<{ id?: string; spaceKey?: string; name?: string; hasLocalCwd?: boolean }>)
-            : [];
-          const matchedLegacy = matchedBound
-            ? undefined
-            : legacyProjList.find((p) =>
-              (spaceKey && typeof p?.spaceKey === "string" && p.spaceKey.trim().toLowerCase() === spaceKey.toLowerCase())
-              || (typeof p?.name === "string" && p.name.trim().toLowerCase() === project.name.trim().toLowerCase()),
-            );
-          if (!matchedBound && !matchedLegacy) continue;
-          const engines = Array.isArray(caps.engines)
-            ? (caps.engines as Array<{ id?: string; available?: boolean }>)
-                .filter((e) => e?.available && typeof e?.id === "string")
-                .map((e) => e.id!)
-            : undefined;
-          const toolchains = Array.isArray(caps.toolchains)
-            ? (caps.toolchains as unknown[]).filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-            : undefined;
-          peerNodes.push({
-            deviceId: dev.deviceId,
-            deviceName: dev.remark?.trim() || dev.name || dev.deviceId,
-            os: typeof caps.os === "string" ? caps.os : dev.platform,
-            arch: typeof caps.arch === "string" ? caps.arch : dev.arch,
-            online: Boolean(dev.online),
-            ...(dev.isCurrentDevice || dev.deviceId === localDeviceId ? { isCurrentDevice: true } : {}),
-            allowRemoteExec: Boolean(matchedBound?.allowRemoteExec),
-            hasLocalCwd: Boolean(matchedBound?.hasLocalCwd ?? matchedLegacy?.hasLocalCwd),
-            ...(engines?.length ? { engines } : {}),
-            ...(toolchains?.length ? { toolchains } : {}),
-            lastSeenAt: dev.lastSeenAt,
-          });
-        }
-        peerNodes.sort((a, b) => (
-          Number(Boolean(b.isCurrentDevice)) - Number(Boolean(a.isCurrentDevice))
-          || Number(b.online) - Number(a.online)
-          || a.deviceName.localeCompare(b.deviceName, "zh-CN")
-        ));
+        const peerNodes = this.listSpacePeerNodesBySpaceKey(spaceKey, project);
+        const auditLogs = spaceKey ? this.store.workspace.listSpacePeerAuditLogs(spaceKey, 20) : [];
+        const queuedJobs = spaceKey ? this.spacePeerQueue.list({ spaceKey, limit: 20 }) : [];
+        const activePeerCalls = this.spacePeerExecutor.listActiveCalls().filter((c) => !spaceKey || c.spaceKey === spaceKey);
         return {
           projectId: project.id,
           spaceKey,
@@ -4353,6 +4479,9 @@ export class AgentEngine {
           localBinding,
           peerNodes,
           spaceLocalSkills,
+          auditLogs,
+          queuedJobs,
+          activePeerCalls,
         };
       }
       case "space_device_binding_update": {
@@ -4363,7 +4492,14 @@ export class AgentEngine {
           throw new Error("当前空间尚未完成初始化，请先保存一次空间设置。");
         }
         const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
-        // Phase 1 intentionally ignores allowRemoteExec mutations (kept at DB default 0 until Phase 2).
+        const existingBinding = this.store.workspace.getSpaceDeviceBinding(spaceKey, localDeviceId);
+        const nextLocalCwd = args.localCwd !== undefined
+          ? (typeof args.localCwd === "string" ? args.localCwd.trim() : "")
+          : (existingBinding?.localCwd?.trim() || project.defaultCwd?.trim() || "");
+        const wantsAllowRemoteExec = typeof args.allowRemoteExec === "boolean" ? args.allowRemoteExec : undefined;
+        if (wantsAllowRemoteExec === true && !nextLocalCwd) {
+          throw new Error("开启同空间远程协同执行前，请先为本机绑定该空间的工作目录。");
+        }
         const bindingInput: import("./protocol.ts").SpaceDeviceBindingInput = {
           spaceKey,
           deviceId: localDeviceId,
@@ -4377,16 +4513,58 @@ export class AgentEngine {
                   : null,
               }
             : {}),
+          ...(wantsAllowRemoteExec !== undefined ? { allowRemoteExec: wantsAllowRemoteExec } : {}),
         };
         const updatedBinding = this.store.workspace.upsertSpaceDeviceBinding(bindingInput);
         const updatedProject = this.store.workspace.getProject(project.id);
         this.deviceCapabilities.invalidate();
         void this.deviceCapabilities.refresh().catch(() => {});
+        if (wantsAllowRemoteExec !== undefined) {
+          this.cloudService.pushPresenceHeartbeatNow();
+        }
         this.publish(this.snapshot());
         return {
           project: this.decorateProjectWithRuntimeMeta(updatedProject),
           localBinding: updatedBinding,
         };
+      }
+      case "space_peer_emergency_stop": {
+        const spaceKey = typeof args.spaceKey === "string" && args.spaceKey.trim()
+          ? args.spaceKey.trim()
+          : (typeof args.projectId === "string" && args.projectId.trim()
+            ? this.store.workspace.findProject(args.projectId.trim())?.spaceKey
+            : undefined);
+        const disableRemoteExec = args.disableRemoteExec !== false;
+        return this.spacePeerExecutor.emergencyStop({ spaceKey, disableRemoteExec });
+      }
+      case "space_peer_active_calls_get": {
+        return { calls: this.spacePeerExecutor.listActiveCalls() };
+      }
+      case "space_peer_queue_list": {
+        const spaceKey = typeof args.spaceKey === "string" && args.spaceKey.trim()
+          ? args.spaceKey.trim()
+          : (typeof args.projectId === "string" && args.projectId.trim()
+            ? this.store.workspace.findProject(args.projectId.trim())?.spaceKey
+            : undefined);
+        return { jobs: this.spacePeerQueue.list({ ...(spaceKey ? { spaceKey } : {}), limit: 50 }) };
+      }
+      case "space_peer_queue_cancel": {
+        const jobId = validation(args.jobId, "排队作业标识", 80);
+        const job = this.spacePeerQueue.cancel(jobId, typeof args.reason === "string" ? args.reason : undefined);
+        return { ok: Boolean(job), job: job ?? null };
+      }
+      case "space_peer_audit_list": {
+        const spaceKey = typeof args.spaceKey === "string" && args.spaceKey.trim()
+          ? args.spaceKey.trim()
+          : (typeof args.projectId === "string" && args.projectId.trim()
+            ? this.store.workspace.findProject(args.projectId.trim())?.spaceKey
+            : undefined);
+        const limit = typeof args.limit === "number" ? args.limit : 40;
+        return { logs: this.store.workspace.listSpacePeerAuditLogs(spaceKey, limit) };
+      }
+      case "space_peer_reset_trusted_key": {
+        const deviceId = validation(args.deviceId, "设备标识", 80);
+        return { ok: this.spacePeerExecutor.resetTrustedPeerPublicKey(deviceId) };
       }
       case "project_bootstrap_task": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
@@ -5338,6 +5516,7 @@ export class AgentEngine {
             : [],
           inbox: this.store.listInboxItems(false, orgScope, baseMatters),
           activeWakeupWatches: this.asyncWakeups.listActiveSummaries(),
+          activeSpacePeerCalls: this.spacePeerExecutor.listActiveCalls(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
           snapshot: hasActiveChannel && args.includeSnapshot !== false
@@ -16012,19 +16191,211 @@ export class AgentEngine {
     };
   }
 
+  private listSpacePeerNodesBySpaceKey(
+    spaceKey: string,
+    knownProject?: TaskProject,
+  ): import("./protocol.ts").SpacePeerNodeSummary[] {
+    const cleanSpaceKey = spaceKey.trim();
+    if (!cleanSpaceKey) return [];
+    const project = knownProject ?? this.store.workspace.findProjectBySpaceKey(cleanSpaceKey);
+    const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+    const localBinding = this.store.workspace.getSpaceDeviceBinding(cleanSpaceKey, localDeviceId);
+    const queuedCountByDevice = new Map<string, number>();
+    for (const j of this.store.workspace.listSpacePeerJobs({ spaceKey: cleanSpaceKey, statuses: ["queued", "dispatching"], limit: 100 })) {
+      const k = j.targetDeviceId || "*";
+      queuedCountByDevice.set(k, (queuedCountByDevice.get(k) ?? 0) + 1);
+    }
+    const peerNodes: import("./protocol.ts").SpacePeerNodeSummary[] = [];
+    const cloudDevices = this.cloudService.getStatusSnapshot().devices ?? [];
+    for (const dev of cloudDevices) {
+      const caps = dev.capabilities ?? {};
+      const boundList = Array.isArray(caps.boundSpaces)
+        ? (caps.boundSpaces as Array<{ spaceKey?: string; allowRemoteExec?: boolean; hasLocalCwd?: boolean }>)
+        : [];
+      const matchedBound = boundList.find(
+        (b) => typeof b?.spaceKey === "string" && b.spaceKey.trim().toLowerCase() === cleanSpaceKey.toLowerCase(),
+      );
+      const legacyProjList = Array.isArray(caps.projects)
+        ? (caps.projects as Array<{ id?: string; spaceKey?: string; name?: string; hasLocalCwd?: boolean }>)
+        : [];
+      const matchedLegacy = matchedBound
+        ? undefined
+        : legacyProjList.find((p) =>
+          (typeof p?.spaceKey === "string" && p.spaceKey.trim().toLowerCase() === cleanSpaceKey.toLowerCase())
+          || (project && typeof p?.name === "string" && p.name.trim().toLowerCase() === project.name.trim().toLowerCase()),
+        );
+      if (!matchedBound && !matchedLegacy) continue;
+      const engines = Array.isArray(caps.engines)
+        ? (caps.engines as Array<{ id?: string; available?: boolean }>)
+            .filter((e) => e?.available && typeof e?.id === "string")
+            .map((e) => e.id!)
+        : undefined;
+      const toolchains = Array.isArray(caps.toolchains)
+        ? (caps.toolchains as unknown[]).filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+        : undefined;
+      const isSelf = Boolean(dev.isCurrentDevice || dev.deviceId === localDeviceId);
+      const pubFp = typeof caps.devicePublicKeyFingerprint === "string"
+        ? caps.devicePublicKeyFingerprint
+        : (dev.publicKey ? computePublicKeyFingerprint(dev.publicKey) : undefined);
+      peerNodes.push({
+        deviceId: dev.deviceId,
+        deviceName: dev.remark?.trim() || dev.name || dev.deviceId,
+        os: typeof caps.os === "string" ? caps.os : dev.platform,
+        arch: typeof caps.arch === "string" ? caps.arch : dev.arch,
+        online: isSelf ? true : Boolean(dev.online),
+        ...(isSelf ? { isCurrentDevice: true } : {}),
+        allowRemoteExec: isSelf ? Boolean(localBinding?.allowRemoteExec) : Boolean(matchedBound?.allowRemoteExec),
+        hasLocalCwd: isSelf
+          ? Boolean(localBinding?.localCwd?.trim() || project?.defaultCwd?.trim())
+          : Boolean(matchedBound?.hasLocalCwd ?? matchedLegacy?.hasLocalCwd),
+        ...(dev.publicKey ? { publicKey: dev.publicKey } : {}),
+        ...(pubFp ? { publicKeyFingerprint: pubFp } : {}),
+        ...(queuedCountByDevice.get(dev.deviceId) ? { queuedPeerJobs: queuedCountByDevice.get(dev.deviceId) } : {}),
+        ...(engines?.length ? { engines } : {}),
+        ...(toolchains?.length ? { toolchains } : {}),
+        lastSeenAt: dev.lastSeenAt,
+      });
+    }
+    peerNodes.sort((a, b) => (
+      Number(Boolean(b.isCurrentDevice)) - Number(Boolean(a.isCurrentDevice))
+      || Number(b.online) - Number(a.online)
+      || Number(b.allowRemoteExec) - Number(a.allowRemoteExec)
+      || a.deviceName.localeCompare(b.deviceName, "zh-CN")
+    ));
+    return peerNodes;
+  }
+
+  private async runLocalSpacePeerCommand(params: {
+    spaceKey: string;
+    projectId?: string;
+    channelId?: string;
+    agentId?: string;
+    rootTaskId?: string;
+    cwd: string;
+    command: string;
+    timeoutSec: number;
+  }): Promise<import("./protocol.ts").SpacePeerExecResult> {
+    const localDeviceId = this.store.workspace.getOrCreateLocalDeviceId();
+    const localName = this.cloudService.getStatusSnapshot().deviceName || "本机";
+    const binding = this.store.workspace.getSpaceDeviceBinding(params.spaceKey, localDeviceId);
+    const project = (params.projectId ? this.store.workspace.findProject(params.projectId) : undefined)
+      ?? this.store.workspace.findProjectBySpaceKey(params.spaceKey);
+    const spaceRoot = binding?.localCwd?.trim() || project?.defaultCwd?.trim() || "";
+    if (!spaceRoot || !existsSync(spaceRoot)) {
+      throw new SpacePeerExecError("SPACE_NOT_BOUND", `本机尚未为空间「${project?.name || params.spaceKey}」绑定有效工作目录，无法执行本机阶段命令。`, "denied_path");
+    }
+    const candidateRel = params.cwd && params.cwd !== spaceRoot
+      ? relative(resolve(spaceRoot), resolve(params.cwd))
+      : ".";
+    if (candidateRel.startsWith("..") || isAbsolute(candidateRel)) {
+      throw new SpacePeerExecError("PATH_OUTSIDE_SPACE", "流水线本机阶段的工作目录超出当前空间绑定目录范围，已拦截。", "denied_path");
+    }
+    const { resolvedPath: execCwd, relPath: relCwd } = resolveSafeSpacePath(spaceRoot, candidateRel || ".", {
+      mustExist: true,
+      rejectSensitive: false,
+    });
+
+    // Enforce the same local security redlines, sensitive-file guards, and approval gate as peer commands
+    const verdict = inspectSpacePeerCommand(params.command, execCwd, binding?.execPolicy);
+    if (verdict.action === "hard_deny") {
+      throw new SpacePeerExecError("COMMAND_HARD_DENIED", verdict.reason, "denied_policy");
+    }
+    if (verdict.action === "require_approval") {
+      const defaultAgent = (params.agentId ? this.store.workspace.findAgent(params.agentId) : undefined)
+        ?? this.store.workspace.findPrimaryPartner()
+        ?? this.store.workspace.listAgents(false)[0];
+      const decision = await this.orchestrator.requestApprovalDecision({
+        channelId: params.channelId || DEFAULT_CHANNEL_ID,
+        ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
+        agentId: defaultAgent?.id ?? DEFAULT_AGENT_ID,
+        actionKind: "destructive_command",
+        title: `多节点流水线本机阶段审批 · ${project?.name || params.spaceKey}`,
+        summary: `流水线将在本机空间「${project?.name || params.spaceKey}」（目录：${relCwd}）执行命令：${params.command.slice(0, 200)}\n拦截原因：${verdict.reason}`,
+        options: [
+          { id: "allow_once", label: "允许本次执行", description: "仅允许本次在本空间目录内执行该流水线命令", tone: "primary", recommended: true },
+          { id: "cancel", label: "拒绝", description: "阻止本次流水线命令执行", tone: "destructive" },
+        ],
+        detail: {
+          source: "space_node_pipeline_local",
+          spaceKey: params.spaceKey,
+          relCwd,
+          command: params.command,
+          reason: verdict.reason,
+        },
+      });
+      if (decision.status !== "approved") {
+        throw new SpacePeerExecError("APPROVAL_REJECTED", `本机未批准该流水线命令：${decision.note || "已拒绝或超时"}`, "denied_approval");
+      }
+    }
+
+    return new Promise((resolveRun) => {
+      const startedAt = Date.now();
+      const shellCmd = process.platform === "win32" ? (process.env.ComSpec || "cmd.exe") : (process.env.SHELL || "/bin/sh");
+      const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", params.command] : ["-lc", params.command];
+      const child = spawn(shellCmd, shellArgs, {
+        cwd: execCwd,
+        env: buildSafePeerChildEnv(params.spaceKey),
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killChildProcessTree(child);
+      }, Math.max(5, Math.min(600, params.timeoutSec)) * 1000);
+      timer.unref();
+      child.stdout?.on("data", (d: Buffer) => { stdout += d.toString("utf8"); if (stdout.length > 65_536) stdout = stdout.slice(-65_536); });
+      child.stderr?.on("data", (d: Buffer) => { stderr += d.toString("utf8"); if (stderr.length > 65_536) stderr = stderr.slice(-65_536); });
+      let settled = false;
+      const done = (code: number | null, err?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const status = timedOut ? "timed_out" : code === 0 ? "completed" : "failed";
+        const outRedacted = redactPeerText(stdout.slice(-32_768), "local-pipeline-stdout");
+        const errRedacted = redactPeerText((err ? `${stderr}\n${err}`.trim() : stderr).slice(-32_768), "local-pipeline-stderr");
+        resolveRun({
+          ok: status === "completed",
+          nodeId: localDeviceId,
+          nodeName: localName,
+          os: process.platform,
+          spaceKey: params.spaceKey,
+          relCwd,
+          exitCode: code,
+          stdout: outRedacted.text,
+          stderr: errRedacted.text,
+          durationMs: Date.now() - startedAt,
+          redactedCount: outRedacted.redactedCount + errRedacted.redactedCount,
+          status,
+        });
+      };
+      child.once("error", (err) => done(null, err.message));
+      child.once("close", (code) => done(code));
+    });
+  }
+
   private async handleInboundCloudRpc(req: CloudInboundRpcRequest): Promise<unknown> {
     if (this.closed) {
       throw new Error("桌面端 Agent 引擎已关闭。");
     }
     const method = req.method.trim();
+    // Strictly isolated peer-to-peer space execution route (never mixed with WORKSPACE_METHODS).
+    if (SPACE_PEER_EXEC_METHODS.has(method)) {
+      return await this.spacePeerExecutor.handleInboundPeerRpc(req);
+    }
     const headlessFsAdminMethod = this.headlessRemoteAdmin && (
       method === "workspace_fs_places"
       || method === "workspace_file_write"
       || method === "workspace_fs_create"
       || method === "workspace_fs_rename"
     );
+    const allowedRemoteMethod = WORKSPACE_METHODS.has(method)
+      || (this.headlessRemoteAdmin && HEADLESS_ADMIN_METHODS.has(method));
     if (
       !method
+      || !allowedRemoteMethod
       || method.startsWith("plugin_capability_")
       || method.startsWith("signal_flow_delivery_")
       || (REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method) && !headlessFsAdminMethod)
@@ -16041,6 +16412,10 @@ export class AgentEngine {
     }
 
     const args: Record<string, unknown> = { ...(req.args ?? {}) };
+    // Never allow remote callers to silently enable local allowRemoteExec via workspace RPC.
+    if (method === "space_device_binding_update" && Object.hasOwn(args, "allowRemoteExec")) {
+      delete args.allowRemoteExec;
+    }
 
     // Security guardrail: never allow approving blind secret input remotely
     if (method === "approval_resolve" && args.status === "approved" && typeof args.approvalId === "string") {
@@ -19795,6 +20170,15 @@ export class AgentEngine {
             }),
           })
         : undefined;
+      const taskTargetNodeGuidance = (() => {
+        const spec = task?.targetNode;
+        const spaceKey = activeTaskProject?.spaceKey?.trim();
+        if (!spec || !spaceKey) return undefined;
+        const nodes = this.listSpacePeerNodesBySpaceKey(spaceKey, activeTaskProject);
+        const localNode = nodes.find((n) => n.isCurrentDevice);
+        const match = matchSpacePeerNode(spec, localNode, nodes);
+        return formatTaskTargetNodeDirective(spec, match);
+      })();
       const buildPerTurnContext = (
         targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord,
         turnHints: string[], connectorTurnGuidance: (string | undefined)[], turnRelevantMemoryHint?: string,
@@ -19816,6 +20200,7 @@ export class AgentEngine {
           ...(workingRoutineRunwayBrief ? [workingRoutineRunwayBrief] : []),
           ...(executionPlanGuidance ? [executionPlanGuidance] : []),
           ...(workingLedgerGuidance ? [workingLedgerGuidance] : []),
+          ...(taskTargetNodeGuidance ? [taskTargetNodeGuidance] : []),
           ...(staleWikiDriftWarning ? [staleWikiDriftWarning] : []),
           ...(projectLivePulseHint ? [projectLivePulseHint] : []),
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
@@ -20254,6 +20639,8 @@ export class AgentEngine {
           ...(attemptConfiguredModel ? { runtimeModel: attemptConfiguredModel } : {}),
           taskId: backgroundTaskId,
           rootTaskId,
+          ...(activeTaskProject?.id ? { projectId: activeTaskProject.id } : {}),
+          ...(activeTaskProject?.spaceKey ? { spaceKey: activeTaskProject.spaceKey } : {}),
           role,
           // A turn proposing a partner cannot also authorize its creation.
           agent: replyRoot
@@ -25350,6 +25737,8 @@ export class AgentEngine {
       this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
     }
     this.closed = true;
+    this.spacePeerQueue.stop();
+    this.spacePeerExecutor.emergencyStop({ disableRemoteExec: false });
     this.partnerCreation.close();
     clearInterval(this.engineReserveQuotaTimer);
     clearImmediate(this.memoryJob);

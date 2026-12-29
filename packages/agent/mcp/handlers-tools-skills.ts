@@ -1492,10 +1492,21 @@ export async function handleToolsAndSkillsMcpTool(
           const description = String(args.description ?? "").trim();
           const instructions = String(args.instructions ?? "").trim();
           const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : undefined;
+          const rawReq = args.requires && typeof args.requires === "object" && !Array.isArray(args.requires)
+            ? args.requires as Record<string, unknown>
+            : undefined;
+          const requires = rawReq
+            ? {
+                ...(Array.isArray(rawReq.os) ? { os: rawReq.os.filter((v): v is "darwin" | "win32" | "linux" => v === "darwin" || v === "win32" || v === "linux") } : {}),
+                ...(Array.isArray(rawReq.bins) ? { bins: rawReq.bins.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()) } : {}),
+                ...(Array.isArray(rawReq.connectors) ? { connectors: rawReq.connectors.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()) } : {}),
+                ...(rawReq.spaceBound === true ? { spaceBound: true } : {}),
+              }
+            : undefined;
           if (!id || !description || !instructions) {
             throw new Error("技能标识（id）、简介（description）与正文（instructions）不能为空（或提供 sourceDir 导入完整技能目录）。");
           }
-          const markdown = buildSkillMarkdown({ id, name, description, instructions });
+          const markdown = buildSkillMarkdown({ id, name, description, instructions, ...(requires ? { requires } : {}) });
           const imported = ctx.store.skills.import(markdown, args.replace !== false);
           if ("conflict" in imported) return imported;
           saved = imported;

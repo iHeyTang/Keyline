@@ -38,6 +38,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
+import { handleSpacePeerMcpTool } from "./mcp/handlers-space-peer.ts";
 import {
   canUseMediaJob,
   handleMediaMcpTool,
@@ -59,6 +60,7 @@ const MCP_TOOL_HANDLERS = [
   handleConnectorsMcpTool,
   handleBrowserMcpTool,
   handleMediaMcpTool,
+  handleSpacePeerMcpTool,
 ] as const;
 
 export const MAX_MCP_TEXT_CHARS = 16_384;

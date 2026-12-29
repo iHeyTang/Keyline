@@ -154,6 +154,8 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "keyline_install_pack",
   "async_command_start",
   "async_command_cancel",
+  "space_node_exec",
+  "space_node_pipeline",
 ]);
 
 const DECISION_OPTIONS_SCHEMA = {
@@ -1278,6 +1280,19 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                   reviewerAgentId: { type: "string" },
                   dependsOnKeys: { type: "array", items: { type: "string" } },
                   priority: { type: "integer" },
+                  targetNode: {
+                    type: "object",
+                    description: "Optional Phase 3 multi-device target node condition (e.g. { os: 'win32', toolchains: ['rust', 'node'], queueIfOffline: true }).",
+                    properties: {
+                      nodeId: { type: "string" },
+                      os: { type: "string", enum: ["darwin", "win32", "linux"] },
+                      arch: { type: "string" },
+                      toolchains: { type: "array", items: { type: "string" } },
+                      requireRemoteExec: { type: "boolean" },
+                      queueIfOffline: { type: "boolean" },
+                    },
+                    additionalProperties: false,
+                  },
                 },
                 required: ["key", "title", "text"],
                 additionalProperties: false,
@@ -2662,6 +2677,17 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             name: { type: "string" },
             description: { type: "string" },
             instructions: { type: "string" },
+            requires: {
+              type: "object",
+              description: "Optional local capability requirements (`os`, `bins`, `connectors`, `spaceBound`) written into SKILL.md frontmatter.",
+              properties: {
+                os: { type: "array", items: { type: "string", enum: ["darwin", "win32", "linux"] } },
+                bins: { type: "array", items: { type: "string" } },
+                connectors: { type: "array", items: { type: "string" } },
+                spaceBound: { type: "boolean" },
+              },
+              additionalProperties: false,
+            },
             files: { type: "object", additionalProperties: { type: "string" } },
             replace: { type: "boolean" },
           },
@@ -2998,6 +3024,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             defaultCwd: { type: "string" },
             wikiDir: { type: "string" },
             contextUrls: { type: "array", items: { type: "string" } },
+            skillIds: { type: "array", items: { type: "string" }, description: "Optional space-scoped skill IDs mounted automatically whenever working in this Space." },
             defaultAgentId: { type: "string" },
             archived: { type: "boolean" },
           },
@@ -3188,6 +3215,142 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: exposeApple, toolset: "apple" },
     );
+  }
+
+  // =========================================================================
+  // LAYER 2B: SAME-SPACE PEER NODE COLLABORATION TOOLS (Zero-noise dynamic mount)
+  // Exposed ONLY when the active Space has >=1 peer node with remote collab
+  // bound in the same Space. Single-device users see zero extra tools/tokens.
+  // =========================================================================
+  const spaceKeyForPeer = grant.spaceKey?.trim()
+    || (grant.projectId ? ctx.store.workspace.findProject(grant.projectId)?.spaceKey?.trim() : undefined);
+  const isTurnReadonly = isReadonlyMode || grant.executionSafetyMode === "readonly";
+  if (
+    isOwner
+    && spaceKeyForPeer
+    && ctx.callbacks.spacePeer?.hasSpacePeers(spaceKeyForPeer)
+  ) {
+    register(
+      {
+        name: "space_node_list",
+        description: "List peer devices linked to the current Space, including OS/arch, online status, allowRemoteExec authorization, engines, toolchains, and queued offline jobs.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            spaceId: { type: "string", description: "Optional Space projectId or spaceKey; defaults to current Space." },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    if (!isTurnReadonly) {
+      register(
+        {
+          name: "space_node_exec",
+          description: "Execute a constrained command inside a peer device's bound directory for the current Space (E2E Ed25519 signed, target sandbox/approval enforced, output redacted). Supports nodeId or targetCondition ({os, toolchains}), async jobs, and queueIfOffline auto-resume.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["run", "status", "cancel", "queue_list", "queue_cancel"] },
+              nodeId: { type: "string", description: "Target peer deviceId from space_node_list." },
+              targetCondition: {
+                type: "object",
+                properties: {
+                  nodeId: { type: "string" },
+                  os: { type: "string", enum: ["darwin", "win32", "linux"] },
+                  arch: { type: "string" },
+                  toolchains: { type: "array", items: { type: "string" } },
+                  requireRemoteExec: { type: "boolean" },
+                },
+                additionalProperties: false,
+              },
+              command: { type: "string", description: "Command to run within the target peer's bound Space directory." },
+              relCwd: { type: "string", description: "Optional relative subdirectory inside the Space directory." },
+              timeoutSec: { type: "integer", minimum: 5, maximum: 600 },
+              async: { type: "boolean", description: "Start asynchronously and return jobId." },
+              queueIfOffline: { type: "boolean", description: "Persist to offline job queue and auto-dispatch when a matching peer comes online." },
+              idempotencyKey: { type: "string" },
+              jobId: { type: "string", description: "Remote async jobId for action='status' or 'cancel'." },
+              queueJobId: { type: "string", description: "Queued jobId for action='queue_cancel'." },
+              spaceId: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
+
+    register(
+      {
+        name: "space_node_read",
+        description: "Read a line slice of a non-sensitive text file inside a peer device's bound Space directory (relative path only; sensitive files blocked; output redacted).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            nodeId: { type: "string" },
+            relPath: { type: "string" },
+            startLine: { type: "integer", minimum: 1 },
+            endLine: { type: "integer", minimum: 1 },
+            spaceId: { type: "string" },
+          },
+          required: ["nodeId", "relPath"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "space_node_capture",
+        description: "Capture a build report/log/image file or controlled browser screenshot from a peer device in the current Space and publish it as a shared Matter artifact.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            nodeId: { type: "string" },
+            kind: { type: "string", enum: ["file", "browser_screenshot"] },
+            relPath: { type: "string", description: "Required when kind='file'; relative path inside bound Space directory." },
+            tabId: { type: "string", description: "Optional browser tabId when kind='browser_screenshot'." },
+            spaceId: { type: "string" },
+          },
+          required: ["nodeId", "kind"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    if (!isTurnReadonly) {
+      register(
+        {
+          name: "space_node_pipeline",
+          description: "Run a multi-node verification pipeline (dual_os_git_verify or cross_node_command_matrix) across local and peer nodes in the current Space, optionally queueing offline nodes and collecting artifacts into a unified report.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              template: { type: "string", enum: ["dual_os_git_verify", "cross_node_command_matrix"] },
+              branch: { type: "string", description: "Git branch to fetch/checkout on remote peer for dual_os_git_verify." },
+              localVerifyCommand: { type: "string" },
+              remoteVerifyCommand: { type: "string" },
+              targetOs: { type: "string", enum: ["darwin", "win32", "linux"] },
+              targetNodeId: { type: "string" },
+              toolchains: { type: "array", items: { type: "string" } },
+              captureRelPaths: { type: "array", items: { type: "string" } },
+              captureBrowserScreenshot: { type: "boolean" },
+              queueIfOffline: { type: "boolean" },
+              timeoutSec: { type: "integer", minimum: 15, maximum: 600 },
+              spaceId: { type: "string" },
+            },
+            required: ["remoteVerifyCommand"],
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
   }
 
   // =========================================================================

@@ -4,8 +4,11 @@ import test from "node:test";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
+  canToggleLocalRemoteExec,
   extractFolderBaseName,
+  formatPeerAuditVerdictLabel,
   formatPeerNodeOsLabel,
+  formatPeerQueueStatusLabel,
   hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
@@ -137,8 +140,22 @@ test("WP5 space peer helpers, local-only path copy, space skills, device memory 
   assert.match(modalSrc, /本空间已关联设备/);
   assert.match(modalSrc, /空间专属技能/);
   assert.match(modalSrc, /\.agents\/skills\//);
-  // Phase 1 must NOT expose an interactive allowRemoteExec toggle
-  assert.doesNotMatch(modalSrc, /allowRemoteExec/);
+  // Phase 2 & 3: explicit per-space allowRemoteExec switch, offline queue, audit log, and emergency stop
+  assert.match(modalSrc, /allowRemoteExec/);
+  assert.match(modalSrc, /允许同空间可信设备远程协同执行/);
+  assert.match(modalSrc, /离线待执行队列/);
+  assert.match(modalSrc, /协同执行审计记录/);
+  assert.match(modalSrc, /space_peer_emergency_stop/);
+
+  assert.equal(canToggleLocalRemoteExec(""), false);
+  assert.equal(canToggleLocalRemoteExec("   "), false);
+  assert.equal(canToggleLocalRemoteExec("/Users/dev/Keyline"), true);
+  assert.match(formatPeerQueueStatusLabel("queued"), /等待上线|Queued/);
+  assert.match(formatPeerAuditVerdictLabel("denied_signature"), /验签拦截|Bad signature/);
+
+  const bannerSrc = readFileSync(new URL("./SpacePeerActiveBanner.tsx", import.meta.url), "utf8");
+  assert.match(bannerSrc, /中止并关闭远程执行/);
+  assert.match(bannerSrc, /onEmergencyStop/);
 
   const memSrc = readFileSync(new URL("./PartnerMemoryPanel.tsx", import.meta.url), "utf8");
   assert.match(memSrc, /本机环境 · 仅本机不同步/);

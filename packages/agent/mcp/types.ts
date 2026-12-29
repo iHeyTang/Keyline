@@ -167,6 +167,8 @@ export interface McpRunGrant {
   runtimeModel?: string;
   taskId?: string;
   rootTaskId?: string;
+  projectId?: string;
+  spaceKey?: string;
   role: ChannelRole;
   agent: AgentProfile;
   taskDir: string;
@@ -623,6 +625,33 @@ export interface McpBridgeCallbacks {
   resolvePiMcpServer?: (agent: AgentProfile, serverId: string) => Promise<import("../protocol.ts").AgentMcpServerConfig | undefined>;
   resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
   onAsyncCommandChanged?: (channelId: string) => void;
+  spacePeer?: {
+    hasSpacePeers: (spaceKey: string) => boolean;
+    listSpaceNodes: (spaceKey: string) => import("../protocol.ts").SpacePeerNodeSummary[];
+    callPeerRpc: <T = unknown>(params: {
+      targetDeviceId: string;
+      spaceKey: string;
+      method: string;
+      payload: Record<string, unknown>;
+      timeoutMs?: number;
+    }) => Promise<T>;
+    enqueuePeerJob: (input: import("../protocol.ts").SpacePeerQueuedJobInput) => {
+      job: import("../protocol.ts").SpacePeerQueuedJob;
+      deduplicated: boolean;
+    };
+    listQueuedJobs: (spaceKey: string) => import("../protocol.ts").SpacePeerQueuedJob[];
+    cancelQueuedJob: (jobId: string) => import("../protocol.ts").SpacePeerQueuedJob | undefined;
+    runLocalSpaceCommand: (params: {
+      spaceKey: string;
+      projectId?: string;
+      channelId?: string;
+      agentId?: string;
+      rootTaskId?: string;
+      cwd: string;
+      command: string;
+      timeoutSec: number;
+    }) => Promise<import("../protocol.ts").SpacePeerExecResult>;
+  };
   asyncWakeups?: AsyncWakeupManager;
   onWakeupWatchChanged?: (channelId: string, rootTaskId?: string) => void;
   getRunAbortSignal?: (runId: string) => AbortSignal | undefined;
@@ -728,6 +757,9 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "space_list_linked",
   "space_read_digest",
   "space_read_wiki",
+  "space_node_list",
+  "space_node_read",
+  "space_node_capture",
   "channel_read_digest",
   "skill_list",
   "skill_read",

@@ -1568,4 +1568,116 @@ test("WP4 buildDeviceCapabilitiesSnapshot reports sanitized os, arch, toolchains
   assert.equal(serialized.includes(secretWiki), false, "heartbeat must never leak localWikiDir");
   assert.equal(serialized.includes(secretRef), false, "heartbeat must never leak localReferencePaths");
   assert.equal(serialized.includes("top-secret-local"), false);
+  assert.ok(caps.supportedFeatures?.includes("space_peer_exec.v1"));
+});
+
+test("Phase 2 KeylineCloudService.callSpacePeerRpc signs Ed25519 envelope, sends over WS, and reassembles chunked responses", async (t) => {
+  const { KeylineCloudService, buildDeviceCapabilitiesSnapshot, cloudSessionKeychainKey } = await import("./keyline-cloud.ts");
+  const { verifySpacePeerRequest, computePublicKeyFingerprint } = await import("./space-peer-crypto.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-peer-rpc-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const secretsMap = new Map();
+  const sentFrames = [];
+  const fakeSocket = {
+    readyState: 1,
+    send(raw) {
+      sentFrames.push(JSON.parse(String(raw)));
+    },
+    close() {},
+  };
+
+  let devicesUpdatedCount = 0;
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async (k) => secretsMap.get(k) ?? null,
+      set: async (k, v) => { secretsMap.set(k, v); },
+      delete: async (k) => { secretsMap.delete(k); },
+    },
+    callbacks: {
+      onDevicesUpdated: () => { devicesUpdatedCount += 1; },
+    },
+  });
+  t.after(() => cloud.close());
+
+  const pubKey = await cloud.ensureDeviceKeyPair();
+  const caps = buildDeviceCapabilitiesSnapshot(store);
+  assert.equal(caps.devicePublicKeyFingerprint, computePublicKeyFingerprint(pubKey));
+
+  // Inject authenticated WS state & Keychain session bundle for deterministic transport test
+  const localId = store.workspace.getOrCreateLocalDeviceId();
+  cloud.state.user = { id: "u1", email: "a@b.c", displayName: "A", plan: "pro", region: "cn" };
+  const tokenBundle = {
+    accessToken: "tok-access",
+    refreshToken: "tok-refresh",
+    expiresAt: Date.now() + 3600_000,
+    deviceId: localId,
+    userId: "u1",
+    serverUrl: cloud.state.serverUrl,
+  };
+  secretsMap.set(cloudSessionKeychainKey(cloud.state.serverUrl), JSON.stringify(tokenBundle));
+  cloud.cachedTokens = tokenBundle;
+  cloud.ws = fakeSocket;
+
+  const rpcPromise = cloud.callSpacePeerRpc({
+    targetDeviceId: "dev-win-02",
+    spaceKey: "keyline",
+    method: "space_peer_exec",
+    payload: { spaceKey: "keyline", command: "npm test" },
+    timeoutMs: 10_000,
+  });
+
+  // Wait a microtask for async init & signing
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sentFrames.length, 1);
+  const frame = sentFrames[0];
+  assert.equal(frame.type, "rpc:request");
+  assert.equal(frame.targetDeviceId, "dev-win-02");
+  assert.equal(frame.method, "space_peer_exec");
+
+  const verified = verifySpacePeerRequest({
+    rawArgs: frame.args,
+    expectedTargetDeviceId: "dev-win-02",
+    expectedCallerDeviceId: localId,
+    expectedMethod: "space_peer_exec",
+    trustedPublicKey: pubKey,
+  });
+  assert.equal(verified.ok, true);
+
+  // Deliver chunked rpc:response back over WS
+  const fullBody = JSON.stringify({ ok: true, result: { exitCode: 0, stdout: "CHUNKED_OK" } });
+  const mid = Math.floor(fullBody.length / 2);
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "rpc:chunk",
+    transferId: "tx-1",
+    kind: "rpc:response",
+    reqId: frame.reqId,
+    chunkIndex: 0,
+    totalChunks: 2,
+    data: fullBody.slice(0, mid),
+  }));
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "rpc:chunk",
+    transferId: "tx-1",
+    kind: "rpc:response",
+    reqId: frame.reqId,
+    chunkIndex: 1,
+    totalChunks: 2,
+    data: fullBody.slice(mid),
+  }));
+
+  const res = await rpcPromise;
+  assert.deepEqual(res, { exitCode: 0, stdout: "CHUNKED_OK" });
+
+  // presence:update invokes onDevicesUpdated callback (drives Phase 3 offline queue auto-resume)
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "presence:update",
+    devices: [{ deviceId: "dev-win-02", name: "Win", platform: "win32", arch: "x64", appVersion: "0.5.1", online: true, lastSeenAt: Date.now(), capabilities: {} }],
+  }));
+  assert.equal(devicesUpdatedCount, 1);
 });
