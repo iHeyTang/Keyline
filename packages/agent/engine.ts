@@ -2004,7 +2004,7 @@ export class AgentEngine {
       }).hidden,
       listPluginSkills: grant => listReadableSkills(this.capabilities.listSkills({
         agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
-      },grant.agent.executionSafetyMode==="readonly")),
+      }, grant.executionSafetyMode === "readonly" || grant.agent.executionSafetyMode === "readonly")),
       listPluginAgentTools: scope => [
         ...this.plugins.listPluginAgentTools(),
         ...this.capabilities.listTools(scope).map(entry => ({ ...entry, capability: true })),

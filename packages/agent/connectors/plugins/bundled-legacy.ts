@@ -1,4 +1,4 @@
-import type { McpRunGrant, McpToolContext, McpToolDescriptor, McpToolsetId } from "../../mcp/types.ts";
+import { isGrantReadonly, type McpRunGrant, type McpToolContext, type McpToolDescriptor, type McpToolsetId } from "../../mcp/types.ts";
 import {
   callPluginLegacyTool,
   callPluginWorkspaceRpc,
@@ -46,7 +46,9 @@ function buildLegacyProvider(ext: RegisteredPluginExtension): OutOfProcessLegacy
           id: grant.agent.id,
           orgId: grant.agent.orgId,
           name: grant.agent.name,
-          executionSafetyMode: grant.agent.executionSafetyMode,
+          executionSafetyMode: isGrantReadonly(grant)
+            ? "readonly"
+            : (grant.executionSafetyMode ?? grant.agent.executionSafetyMode),
           skillIds: grant.agent.skillIds,
           mcpPolicy: grant.agent.mcpPolicy,
         },
@@ -61,7 +63,7 @@ function buildLegacyProvider(ext: RegisteredPluginExtension): OutOfProcessLegacy
     },
     register(ctx, grant, unlocked, register) {
       const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
-      const isReadOnly = grant.agent.executionSafetyMode === "readonly";
+      const isReadOnly = isGrantReadonly(grant);
       const hiddenInReadOnly = new Set(lt.hiddenInReadOnly ?? []);
       const endpoints = ctx.store.connectors.listEndpoints(lt.platform as Parameters<typeof ctx.store.connectors.listEndpoints>[0]);
       const hasAnyConnector = endpoints.length > 0;

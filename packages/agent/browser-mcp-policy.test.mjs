@@ -999,3 +999,79 @@ test("buildUploadFilesScript verifies destination URL/origin/form action on the 
   assert.equal(multiOriginBlocked.destinationMismatch, true);
   assert.equal(assignedFiles, null);
 });
+
+test("browser_screenshot toolset help matches non-readonly default artifact write and turn-level readonly grants enforce single-point MCP answers", async t => {
+  const { bridge, store, dir } = fixture(t);
+  const baseAgent = store.workspace.listAgents()[0];
+  const channelId = store.workspace.listChannels()[0].id;
+  const { id: realRunId } = store.begin(
+    { requestId: "shot-req", channelId, agentId: baseAgent.id, text: "screenshot", attachments: [] },
+    "screenshot",
+  );
+  const writable = await bridge.issueToken({
+    channelId,
+    runId: realRunId,
+    agent: { ...baseAgent, executionSafetyMode: "auto_approve" },
+    agentId: baseAgent.id,
+    role: "worker",
+    taskDir: dir,
+    cwd: dir,
+    hotContext: { browser: true },
+  });
+  const helpWritable = await call(writable, "keyline_toolset_help", { toolset: "browser" });
+  const shotWritable = helpWritable.tools.find(tool => tool.name === "browser_screenshot");
+  assert.ok(shotWritable, "browser_screenshot should appear in browser toolset help");
+  assert.equal(shotWritable.mode, "exec", "non-readonly browser_screenshot defaults to saveAsArtifact=true and must declare mode=exec");
+
+  // Calling browser_screenshot(saveAsArtifact:true) via keyline_toolset_read returns an actionable
+  // tool-level error telling the agent to use keyline_toolset_exec (not an opaque outer hard-reject).
+  await assert.rejects(
+    call(writable, "browser_screenshot", { saveAsArtifact: true }, "read"),
+    /keyline_toolset_exec/,
+  );
+  // Explicit read-only screenshot AND omitted saveAsArtifact via keyline_toolset_read
+  // must stay strictly read-only (returning base64 without publishing an artifact).
+  const { tabId } = await call(writable, "browser_open", { url });
+  const readOnlyShot = await call(writable, "browser_screenshot", { tabId, saveAsArtifact: false }, "read");
+  assert.equal(readOnlyShot.base64, "YQ==");
+  assert.equal(readOnlyShot.artifact, undefined);
+  const defaultReadGatewayShot = await call(writable, "browser_screenshot", { tabId }, "read");
+  assert.equal(defaultReadGatewayShot.base64, "YQ==");
+  assert.equal(defaultReadGatewayShot.artifact, undefined, "keyline_toolset_read must never publish an artifact when saveAsArtifact is omitted");
+
+  // Calling browser_screenshot via keyline_toolset_exec publishes the artifact by default.
+  const execGatewayShot = await call(writable, "browser_screenshot", { tabId }, "exec");
+  assert.ok(execGatewayShot.artifact?.id, "keyline_toolset_exec browser_screenshot should publish artifact by default");
+
+  // Turn-level readonly narrowing (`grant.executionSafetyMode === "readonly"` on a writable agent)
+  // must be enforced uniformly inside LocalMcpBridge for catalog, toolset help, browser, artifact_materialize & gateway dispatch.
+  const writableAgent = { ...bridge.grants.get(writable.token).agent, executionSafetyMode: "auto_approve" };
+  const turnReadonly = await bridge.issueToken({
+    channelId: "chat-turn-ro",
+    runId: "run-turn-ro",
+    agent: writableAgent,
+    agentId: writableAgent.id,
+    executionSafetyMode: "readonly",
+    role: "worker",
+    taskDir: bridge.grants.get(writable.token).taskDir,
+    cwd: bridge.grants.get(writable.token).cwd,
+    hotContext: { browser: true },
+  });
+  const helpTurnRo = await call(turnReadonly, "keyline_toolset_help", { toolset: "browser" });
+  assert.equal(helpTurnRo.readonlyMode, true);
+  assert.equal(helpTurnRo.tools.find(tool => tool.name === "browser_screenshot")?.mode, "read");
+  await assert.rejects(call(turnReadonly, "browser_screenshot", { saveAsArtifact: true }, "read"), /只读|写\/执行|enum|saveAsArtifact/);
+  await assert.rejects(call(turnReadonly, "browser_open", { url }, "exec"), /只读/);
+  await assert.rejects(call(turnReadonly, "async_command_start", { command: "echo hi" }), /无权|只读/);
+  await assert.rejects(
+    call(turnReadonly, "run_engine_subagent", { engine: "codex", prompt: "edit", readOnly: false }),
+    /只读|无权/,
+  );
+  // Turn-level readonly artifact_materialize must reject scope:"cwd" and default to isolated inputs dir.
+  await assert.rejects(
+    call(turnReadonly, "artifact_materialize", { artifactId: execGatewayShot.artifact.id, scope: "cwd" }),
+    /只读/,
+  );
+  const materializedRo = await call(turnReadonly, "artifact_materialize", { artifactId: execGatewayShot.artifact.id });
+  assert.ok(materializedRo.path.includes("/inputs/") || materializedRo.path.includes("\\inputs\\"), materializedRo.path);
+});

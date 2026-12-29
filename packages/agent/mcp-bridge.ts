@@ -16,6 +16,7 @@ import {
   MAX_BODY_BYTES,
   McpStructuredToolError,
   UNHANDLED_MCP_TOOL,
+  isGrantReadonly,
   resolveBridgeScript,
   type McpBridgeCallbacks,
   type McpRunGrant,
@@ -715,7 +716,7 @@ export class LocalMcpBridge {
       agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
     }) ?? [];
     if (listed.length === 0) return [];
-    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const readonlyMode = isGrantReadonly(grant);
     const seen = new Set<string>(builtInNames);
     const counts = new Map<string,number>();
     for (const item of listed) {
@@ -901,7 +902,7 @@ export class LocalMcpBridge {
     }
 
     const meta = MCP_TOOLSET_METADATA[rawToolset];
-    const readonlyMode = grant.agent.executionSafetyMode === "readonly";
+    const readonlyMode = isGrantReadonly(grant);
     return {
       toolset: rawToolset,
       summary: meta.summary,
@@ -927,7 +928,7 @@ export class LocalMcpBridge {
     isDisconnected?: () => boolean,
     requestSignal?: AbortSignal,
   ): Promise<unknown> {
-    if (mode === "exec" && grant.agent.executionSafetyMode === "readonly") {
+    if (mode === "exec" && isGrantReadonly(grant)) {
       throw new Error("当前伙伴处于只读安全模式（readonly），禁止通过 keyline_toolset_exec 执行写操作。");
     }
     const rawToolName = String(args.tool ?? "").trim();
@@ -978,8 +979,13 @@ export class LocalMcpBridge {
         `工具 ${rawToolName} 属于写/执行操作，不能通过 keyline_toolset_read 调用；请改用 keyline_toolset_exec({ tool: "${canonicalName}", input: ... })。`,
       );
     }
+    const effectiveHandlerArgs = mode === "read"
+      && handlerToolName === "browser_screenshot"
+      && handlerArgs.saveAsArtifact === undefined
+      ? { ...handlerArgs, saveAsArtifact: false }
+      : handlerArgs;
 
-    return this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected, requestSignal);
+    return this.executeHandlerTool(grant, handlerToolName, effectiveHandlerArgs, isDisconnected, requestSignal);
   }
 
   private async handleRpc(
@@ -1041,6 +1047,9 @@ export class LocalMcpBridge {
             return formatResult(resolveCanonicalToolName(String(args.tool ?? name)), payload);
           }
           if (name === "keyline_toolset_exec") {
+            if (isGrantReadonly(grant)) {
+              throw new Error("当前伙伴或任务处于只读安全模式（readonly），无权通过 keyline_toolset_exec 执行写操作；请改用只读方式或向用户说明限制。");
+            }
             if (!catalog.authorizedTools.has("keyline_toolset_exec")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }

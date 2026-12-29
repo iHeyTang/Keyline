@@ -17,6 +17,7 @@ import {
 import type { Artifact } from "../protocol.ts";
 import {
   McpStructuredToolError,
+  isGrantReadonly,
   type McpRunGrant,
   type McpToolContext,
   UNHANDLED_MCP_TOOL,
@@ -255,7 +256,7 @@ export const mediaGetJobTool = {
 
 function hasBaseMediaGrant(ctx: McpToolContext, grant: McpRunGrant): boolean {
   return Boolean(grant.mediaAccountId && grant.mediaAccountId === ctx.callbacks.mediaCloud?.getMediaAccountId()
-    && grant.agent.mcpPolicy.artifacts && grant.agent.executionSafetyMode !== "readonly"
+    && grant.agent.mcpPolicy.artifacts && !isGrantReadonly(grant)
     && (grant.externalTrustScope ?? "owner") === "owner"
     && !grant.externalLink && !grant.externalInboundMessageId);
 }
@@ -293,7 +294,7 @@ export function isMediaJobSessionExpired(ctx: McpToolContext, grant: McpRunGrant
   if (grant.mediaAccountId === cloud.getMediaAccountId()) return false;
   return Boolean(
     grant.agent.mcpPolicy.artifacts
-    && grant.agent.executionSafetyMode !== "readonly"
+    && !isGrantReadonly(grant)
     && !grant.privateChatTaskRouting
     && (grant.externalTrustScope ?? "owner") === "owner"
     && !grant.externalLink

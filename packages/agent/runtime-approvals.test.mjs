@@ -2871,3 +2871,567 @@ rl.on("line", (line) => {
   assert.ok(completed5);
   assert.equal(completed5.finalText, "Antigravity CLI 已完成执行。");
 });
+
+test("denial-as-tool-answer: authentic Keyline MCP bypasses outer ACP/Claude hard-reject, and ACP transparently hands back >2 distinct denials, parallel orphans, batches, and pre-tool narration", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-denial-answer-");
+  trackChildProcesses(t, dir, onCleanup);
+  const mockAcp = join(dir, "mock-acp-denial-answer.mjs");
+  writeFileSync(mockAcp, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+let scenario = "";
+let sessCounter = 0;
+let step = 0;
+const receivedFeedbacks = [];
+const permissionOutcomes = {};
+let batchPending = 0;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    sessCounter += 1;
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-ans-" + sessCounter } });
+  } else if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    if (text.includes("[Keyline 工具执行反馈]")) {
+      receivedFeedbacks.push(text);
+      if (scenario === "three_distinct_denials") {
+        step += 1;
+        if (step === 1) {
+          send({
+            jsonrpc: "2.0", id: "perm-3-2", method: "session/request_permission",
+            params: {
+              toolCall: { toolCallId: "tc-3-2", title: "git push origin main", kind: "execute", rawInput: { command: "git push origin main" } },
+              options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+            },
+          });
+          return;
+        }
+        if (step === 2) {
+          send({
+            jsonrpc: "2.0", id: "perm-3-3", method: "session/request_permission",
+            params: {
+              toolCall: { toolCallId: "tc-3-3", title: "deploy-prod --all", kind: "execute", rawInput: { command: "deploy-prod --all" } },
+              options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+            },
+          });
+          return;
+        }
+      }
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "ADAPTED:" + JSON.stringify({ scenario, feedbacks: receivedFeedbacks }) },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    receivedFeedbacks.length = 0;
+    step = 0;
+
+    if (text.includes("SCENARIO_KEYLINE_MCP_PASSTHROUGH")) {
+      scenario = "keyline_mcp_passthrough";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-screenshot", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH")) {
+      scenario = "keyline_mcp_ro_passthrough";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-ro", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-ro-1",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "async_command_start",
+              Arguments: { command: "git status" },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_SPOOFED_MCP_STILL_REJECTED")) {
+      scenario = "spoofed_mcp";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-spoof", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-spoof-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "foreign",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_THREE_DISTINCT_DENIALS")) {
+      scenario = "three_distinct_denials";
+      send({
+        jsonrpc: "2.0", id: "perm-3-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-3-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_PARALLEL_ORPHAN_OPEN_TOOL")) {
+      scenario = "parallel_orphan";
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-parallel-cd", kind: "execute", title: "cd /tmp && ls" } },
+      });
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-parallel-rej", kind: "execute", title: "opscli purge-cache" } },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-parallel-rej", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-parallel-rej", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_BATCH_TWO_DENIALS")) {
+      scenario = "batch_two_denials";
+      batchPending = 2;
+      send({
+        jsonrpc: "2.0", id: "perm-batch-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-batch-1", title: "opscli flush-a", kind: "execute", rawInput: { command: "opscli flush-a" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-batch-2", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-batch-2", title: "opscli flush-b", kind: "execute", rawInput: { command: "opscli flush-b" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_PRE_TOOL_TEXT_WITHOUT_TOOL_CALL")) {
+      scenario = "pre_tool_text_only";
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，我现在就执行清理部署。" } } },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-pretext-1", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-pretext-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_CONFLICTING_SERVER_ALIAS_REJECTED")) {
+      scenario = "conflicting_server_alias";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-conflict", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-conflict-1",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              server: "foreign",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_GEMINI_META_TITLE_MISMATCH_REJECTED")) {
+      scenario = "gemini_meta_title_mismatch";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-meta-mismatch", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-meta-mismatch-1",
+            title: "mcp__keyline__memory_search",
+            kind: "other",
+            _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: "async_command_start" } } },
+            rawInput: {},
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_GEMINI_META_ENVELOPE_MISMATCH_REJECTED")) {
+      scenario = "gemini_meta_envelope_mismatch";
+      send({
+        jsonrpc: "2.0", id: "perm-mcp-env-mismatch", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-mcp-env-mismatch-1",
+            title: "Query",
+            kind: "other",
+            _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: "memory_search" } } },
+            rawInput: { server: "keyline", tool: "async_command_start" },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_REJECT_THEN_SIBLING_APPROVE")) {
+      scenario = "reject_then_sibling_approve";
+      batchPending = 2;
+      send({
+        jsonrpc: "2.0", id: "perm-mix-rej", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-mix-rej", title: "opscli flush-prod", kind: "execute", rawInput: { command: "opscli flush-prod" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+      send({
+        jsonrpc: "2.0", id: "perm-mix-ok", method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-mix-ok", title: "opscli status", kind: "execute", rawInput: { command: "opscli status" } },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_NO_ENDPOINT_SCREENSHOT_REASON")) {
+      scenario = "no_endpoint_screenshot";
+      send({
+        jsonrpc: "2.0", id: "perm-noep-shot", method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-noep-shot",
+            title: "MCP Tool keyline_toolset_read",
+            kind: "execute",
+            rawInput: {
+              ServerName: "keyline",
+              ToolName: "keyline_toolset_read",
+              Arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+            },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    }
+  } else if (msg.id && promptId !== null) {
+    permissionOutcomes[msg.id] = msg.result?.outcome;
+    if (msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro" || msg.id === "perm-mcp-spoof" || msg.id === "perm-mcp-conflict" || msg.id === "perm-mcp-meta-mismatch" || msg.id === "perm-mcp-env-mismatch") {
+      send({
+        jsonrpc: "2.0", method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "OUTCOME:" + JSON.stringify(msg.result?.outcome) },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    } else if (msg.id === "perm-batch-1" || msg.id === "perm-batch-2" || msg.id === "perm-mix-rej" || msg.id === "perm-mix-ok") {
+      batchPending -= 1;
+      if (batchPending === 0) {
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+      }
+    } else {
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+    }
+  }
+});
+`, { mode: 0o755 });
+
+  const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
+  const adapter = new AcpLocalAdapter();
+  onCleanup(() => adapter.dispose());
+
+  const fakeMcpEndpoint = {
+    url: "http://127.0.0.1:49999/mcp",
+    token: "fake-token-0123456789abcdef0123456789abcdef",
+    stdioBridgeCommand: process.execPath,
+    stdioBridgeArgs: [],
+  };
+  const makeReq = (runId, prompt, extra = {}) => ({
+    runId,
+    channelId: "ch-denial-ans",
+    provider: {
+      id: "rt:mock-acp-ans",
+      name: "Antigravity CLI",
+      kind: "acp_local",
+      preset: "agy",
+      command: process.execPath,
+      config: { args: [mockAcp] },
+      available: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    agent: {
+      id: "agent:acp-ans",
+      slug: "acp-ans",
+      name: "幕僚长",
+      runtimeProviderId: "rt:mock-acp-ans",
+      executionSafetyMode: "auto_approve",
+    },
+    executionSafetyMode: "auto_approve",
+    prompt,
+    systemContext: "",
+    attachments: [],
+    cwd: dir,
+    taskDir: dir,
+    timeoutMs: 15_000,
+    signal: new AbortController().signal,
+    ...extra,
+  });
+
+  // 1a. Exact screenshot bug: authentic Keyline MCP keyline_toolset_read(browser_screenshot, saveAsArtifact:true)
+  //     with mcpEndpoint active MUST pass through as allow_once so LocalMcpBridge answers directly.
+  const ev1a = [];
+  await adapter.run(makeReq("ans-1a", "SCENARIO_KEYLINE_MCP_PASSTHROUGH", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1a.push(ev));
+  assert.equal(ev1a.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"allow_1"}');
+
+  // 1b. Authentic Keyline MCP in readonly mode with mcpEndpoint active also hands off to LocalMcpBridge (single-point enforcement).
+  const ev1b = [];
+  await adapter.run(
+    makeReq("ans-1b", "SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH", { mcpEndpoint: fakeMcpEndpoint, executionSafetyMode: "readonly" }),
+    (ev) => ev1b.push(ev),
+  );
+  assert.equal(ev1b.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"allow_1"}');
+
+  // 1c. Spoofed ServerName:"foreign" and conflicting `{ ServerName:"keyline", server:"foreign" }`
+  //     must NEVER bypass outer rejection even when mcpEndpoint is set.
+  const ev1c = [];
+  await adapter.run(makeReq("ans-1c", "SCENARIO_SPOOFED_MCP_STILL_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1c.push(ev));
+  assert.equal(ev1c.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1d = [];
+  await adapter.run(makeReq("ans-1d", "SCENARIO_CONFLICTING_SERVER_ALIAS_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1d.push(ev));
+  assert.equal(ev1d.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1m = [];
+  await adapter.run(makeReq("ans-1m", "SCENARIO_GEMINI_META_TITLE_MISMATCH_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1m.push(ev));
+  assert.equal(ev1m.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+  const ev1e2 = [];
+  await adapter.run(makeReq("ans-1e2", "SCENARIO_GEMINI_META_ENVELOPE_MISMATCH_REJECTED", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1e2.push(ev));
+  assert.equal(ev1e2.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"reject_1"}');
+
+  // 1e. Parallel reject A followed by sibling approve B must preserve A's rejection feedback & user note.
+  const ev1e = [];
+  await adapter.run(
+    makeReq("ans-1e", "SCENARIO_REJECT_THEN_SIBLING_APPROVE", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async (req) => {
+        if (String(req.detail?.command ?? "").includes("flush-prod")) {
+          return { status: "rejected", chosenOptionId: "decline", note: "生产环境禁清缓存" };
+        }
+        return { status: "approved", chosenOptionId: "accept" };
+      },
+    }),
+    (ev) => ev1e.push(ev),
+  );
+  const comp1e = ev1e.find((e) => e.type === "completed");
+  assert.ok(comp1e?.finalText?.startsWith("ADAPTED:"), comp1e?.finalText);
+  assert.match(comp1e.finalText, /生产环境禁清缓存/);
+
+  // 2. Three distinct user rejections in one turn must ALL be handed back (no artificial 2-rejection cap).
+  const notes = ["先别清缓存", "先别推送", "不用部署，直接汇总"];
+  let noteIdx = 0;
+  const ev2 = [];
+  await adapter.run(
+    makeReq("ans-2", "SCENARIO_THREE_DISTINCT_DENIALS", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: notes[noteIdx++] }),
+    }),
+    (ev) => ev2.push(ev),
+  );
+  const comp2 = ev2.find((e) => e.type === "completed");
+  assert.ok(comp2?.finalText?.startsWith("ADAPTED:"), comp2?.finalText);
+  const p2 = JSON.parse(comp2.finalText.slice("ADAPTED:".length));
+  assert.equal(p2.feedbacks.length, 3, "all 3 distinct denials must be transparently delivered as answers");
+  assert.match(p2.feedbacks[0], /先别清缓存/);
+  assert.match(p2.feedbacks[1], /先别推送/);
+  assert.match(p2.feedbacks[2], /不用部署，直接汇总/);
+
+  // 3. Orphaned non-rejected parallel tool call in openToolCallIds must NOT block denial handback.
+  const ev3 = [];
+  await adapter.run(
+    makeReq("ans-3", "SCENARIO_PARALLEL_ORPHAN_OPEN_TOOL", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: "只看状态别清缓存" }),
+    }),
+    (ev) => ev3.push(ev),
+  );
+  const comp3 = ev3.find((e) => e.type === "completed");
+  assert.ok(comp3?.finalText?.startsWith("ADAPTED:"), comp3?.finalText);
+  assert.match(comp3.finalText, /只看状态别清缓存/);
+  assert.equal(ev3.find((e) => e.type === "tool_end" && e.id === "tc-parallel-cd")?.status, "failed");
+  assert.equal(ev3.find((e) => e.type === "tool_end" && e.id === "tc-parallel-rej")?.status, "failed");
+
+  // 4. Two rejections in the same prompt batch must BOTH be delivered (never silently overwritten).
+  const batchNotes = ["附言甲", "附言乙"];
+  let batchNoteIdx = 0;
+  const ev4 = [];
+  await adapter.run(
+    makeReq("ans-4", "SCENARIO_BATCH_TWO_DENIALS", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: batchNotes[batchNoteIdx++] }),
+    }),
+    (ev) => ev4.push(ev),
+  );
+  const comp4 = ev4.find((e) => e.type === "completed");
+  assert.ok(comp4?.finalText?.startsWith("ADAPTED:"), comp4?.finalText);
+  const p4 = JSON.parse(comp4.finalText.slice("ADAPTED:".length));
+  assert.equal(p4.feedbacks.length, 1);
+  assert.match(p4.feedbacks[0], /opscli flush-a/);
+  assert.match(p4.feedbacks[0], /opscli flush-b/);
+  assert.match(p4.feedbacks[0], /附言甲/);
+  assert.match(p4.feedbacks[0], /附言乙/);
+
+  // 5. Pre-tool narration streamed WITHOUT tool_call before rejection must be promoted/cleared
+  //    so it never blocks denial handback or leaks as final answer.
+  const ev5 = [];
+  await adapter.run(
+    makeReq("ans-5", "SCENARIO_PRE_TOOL_TEXT_WITHOUT_TOOL_CALL", {
+      executionSafetyMode: "workspace_write",
+      onPermissionRequest: async () => ({ status: "rejected", chosenOptionId: "decline", note: "改为只读检查" }),
+    }),
+    (ev) => ev5.push(ev),
+  );
+  const comp5 = ev5.find((e) => e.type === "completed");
+  assert.ok(comp5?.finalText?.startsWith("ADAPTED:"), comp5?.finalText);
+  assert.doesNotMatch(comp5.finalText, /我现在就执行清理部署/);
+  assert.match(comp5.finalText, /改为只读检查/);
+
+  // 6. Without mcpEndpoint, fallback policy rejection for keyline_toolset_read(browser_screenshot, saveAsArtifact:true)
+  //    gives an actionable keyline_toolset_exec reason instead of vague "当前安全策略不允许执行该操作。".
+  const ev6 = [];
+  await adapter.run(makeReq("ans-6", "SCENARIO_NO_ENDPOINT_SCREENSHOT_REASON"), (ev) => ev6.push(ev));
+  const comp6 = ev6.find((e) => e.type === "completed");
+  assert.ok(comp6?.finalText?.startsWith("ADAPTED:"), comp6?.finalText);
+  assert.match(comp6.finalText, /keyline_toolset_exec/);
+  assert.doesNotMatch(comp6.finalText, /当前安全策略不允许执行该操作。/);
+
+  // 7. Claude stream adapter also hands off authentic Keyline MCP calls with mcpEndpoint to LocalMcpBridge.
+  const mockClaude = writeMockRuntime(dir, "mock-claude-mcp", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const decisions = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-mcp-1", model: "claude-sonnet-4-6" });
+    send({
+      type: "control_request",
+      request_id: "ctl-mcp-shot",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "mcp__keyline__keyline_toolset_read",
+        input: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+      },
+    });
+  } else if (msg.type === "control_response") {
+    const rid = msg.response?.request_id;
+    const resp = msg.response?.response;
+    decisions.push({ rid, behavior: resp?.behavior, message: resp?.message });
+    if (rid === "ctl-mcp-shot") {
+      send({
+        type: "control_request",
+        request_id: "ctl-mcp-spoof",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "mcp__keyline__keyline_toolset_read",
+          input: { ServerName: "keyline", server: "foreign", tool: "browser_snapshot" },
+        },
+      });
+    } else if (rid === "ctl-mcp-spoof") {
+      send({
+        type: "control_request",
+        request_id: "ctl-bash-ro",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "Bash",
+          input: { command: "rm -rf /tmp/foo" },
+        },
+      });
+    } else if (rid === "ctl-bash-ro") {
+      send({ type: "result", subtype: "success", session_id: "claude-mcp-1", result: JSON.stringify(decisions) });
+    }
+  }
+});
+`);
+  const { runClaudeStreamControl } = await import("./claude-stream-adapter.ts");
+  const claudeEvents = [];
+  await runClaudeStreamControl(
+    {
+      executable: mockClaude,
+      baseArgs: [],
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      request: {
+        runId: "claude-ans-1",
+        channelId: "ch-denial-ans",
+        provider: {
+          id: "rt:claude",
+          name: "Claude Code",
+          kind: "cli_process",
+          preset: "claude",
+          command: mockClaude,
+          config: BUILTIN_CLI_PRESETS.claude.config,
+          available: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        agent: {
+          id: "agent:claude-ans",
+          slug: "claude-ans",
+          name: "幕僚长",
+          runtimeProviderId: "rt:claude",
+          executionSafetyMode: "readonly",
+        },
+        executionSafetyMode: "readonly",
+        mcpEndpoint: fakeMcpEndpoint,
+        prompt: "截图并检查",
+        systemContext: "",
+        attachments: [],
+        cwd: dir,
+        taskDir: dir,
+        timeoutMs: 15_000,
+        signal: new AbortController().signal,
+      },
+      fullPrompt: "截图并检查",
+      env: process.env,
+      safetyMode: "readonly",
+      engineLabel: "Claude Code",
+      killGracefully: (child) => { try { child.kill(); } catch { /* ignore */ } },
+      formatCliFailureMessage: (_provider, message) => message,
+    },
+    (ev) => claudeEvents.push(ev),
+  );
+  const claudeComp = claudeEvents.find((e) => e.type === "completed");
+  assert.ok(claudeComp, "Claude run should complete");
+  const claudeDecisions = JSON.parse(claudeComp.finalText);
+  assert.equal(claudeDecisions[0].rid, "ctl-mcp-shot");
+  assert.equal(claudeDecisions[0].behavior, "allow", "authentic Keyline MCP tool passes to LocalMcpBridge even in readonly");
+  assert.equal(claudeDecisions[1].rid, "ctl-mcp-spoof");
+  assert.equal(claudeDecisions[1].behavior, "deny", "conflicting foreign server alias on Claude MCP call must be denied");
+  assert.equal(claudeDecisions[2].rid, "ctl-bash-ro");
+  assert.equal(claudeDecisions[2].behavior, "deny", "non-Keyline shell tool in readonly still returns a clear denial answer");
+  assert.match(claudeDecisions[2].message, /只读安全模式（readonly）/);
+});

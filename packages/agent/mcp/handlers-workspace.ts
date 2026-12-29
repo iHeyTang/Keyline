@@ -146,6 +146,7 @@ import {
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
+  isGrantReadonly,
   isPathInside,
   parseTimeOfDay,
   requiresToolImportApproval,
@@ -216,7 +217,14 @@ export async function handleWorkspaceMcpTool(
         const id = String(args.artifactId ?? "").trim();
         if (!id) throw new Error("请提供要落盘的附件标识（artifactId）。");
         const { artifact, path: blobPath } = ctx.store.resolveArtifactBlobPath(id);
-        const scope = args.scope === "inputs" || args.scope === "shared" ? args.scope : "cwd";
+        const readonlyTurn = isGrantReadonly(grant);
+        const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
+        if (readonlyTurn && rawScope && rawScope !== "inputs") {
+          throw new Error("当前伙伴或任务处于只读安全模式（readonly），artifact_materialize 不能写入工作区（cwd/shared）；请传入 scope: \"inputs\" 落盘到只读检查目录。");
+        }
+        const scope = rawScope === "inputs" || rawScope === "shared"
+          ? rawScope
+          : (readonlyTurn ? "inputs" : "cwd");
         const orgWorkspaceDir = ctx.store.orgWorkspaceRoot(grant.agent.orgId);
         const targetRoot = scope === "inputs"
           ? (grant.inputsDir ?? join(grant.taskDir, "inputs"))
@@ -350,10 +358,16 @@ export async function handleWorkspaceMcpTool(
         if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
           throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
         }
+        if (isGrantReadonly(grant) && args.readOnly === false) {
+          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+        }
         if (!ctx.callbacks.onRunEngineSubagent) {
           throw new Error("当前运行环境暂不支持跨引擎子任务。");
         }
         const input = normalizeRunEngineSubagentInput(args);
+        if (isGrantReadonly(grant) && input.readOnly === false) {
+          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+        }
         return await ctx.callbacks.onRunEngineSubagent(grant, input, {
           requestSignal: ctx.requestSignal,
         });
@@ -398,10 +412,16 @@ export async function handleWorkspaceMcpTool(
         if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
           throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
         }
+        if (isGrantReadonly(grant) && args.readOnly === false) {
+          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+        }
         if (!ctx.callbacks.onRunPiSubagent) {
           throw new Error("当前运行环境暂不支持 Keyline AI 内部子任务。");
         }
         const input = normalizePiSubagentInput(args);
+        if (isGrantReadonly(grant) && input.readOnly === false) {
+          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+        }
         return await ctx.callbacks.onRunPiSubagent(grant, input);
       }
 
@@ -1284,7 +1304,7 @@ export async function handleWorkspaceMcpTool(
         if (grant.externalTrustScope && grant.externalTrustScope !== "owner") {
           throw new Error("仅主人会话可调整工作习惯。");
         }
-        if (grant.agent.executionSafetyMode === "readonly") {
+        if (isGrantReadonly(grant)) {
           throw new Error("只读模式下不能修改工作习惯。");
         }
         const action = typeof args.action === "string" ? args.action.trim() : "";
@@ -2009,7 +2029,7 @@ export async function handleWorkspaceMcpTool(
       case "workspace_cleanup_temp_file": {
         ctx.assertActiveGrant(grant);
         if (!grant.workspaceTemporaryFiles || (grant.externalTrustScope ?? "owner") !== "owner"
-          || grant.externalLink || grant.externalInboundMessageId || grant.agent.executionSafetyMode === "readonly") {
+          || grant.externalLink || grant.externalInboundMessageId || isGrantReadonly(grant)) {
           throw new Error("当前运行未获得工作区临时文件权限。");
         }
         const settings = normalizeOsSandboxSettings(ws.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY));
@@ -2034,7 +2054,7 @@ export async function handleWorkspaceMcpTool(
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("当前外部会话权限不允许启动宿主异步后台命令。");
         }
-        if (grant.agent.executionSafetyMode === "readonly") {
+        if (isGrantReadonly(grant)) {
           throw new Error("当前伙伴处于只读安全模式（readonly），禁止启动宿主后台命令。");
         }
         const manager = ctx.callbacks.asyncCommands;
@@ -2203,7 +2223,7 @@ export async function handleWorkspaceMcpTool(
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("当前外部会话权限不允许取消宿主异步后台命令。");
         }
-        if (grant.agent.executionSafetyMode === "readonly") {
+        if (isGrantReadonly(grant)) {
           throw new Error("当前伙伴处于只读安全模式（readonly），禁止取消宿主后台命令。");
         }
         const manager = ctx.callbacks.asyncCommands;
@@ -2270,7 +2290,7 @@ export async function handleWorkspaceMcpTool(
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
           : sideChatParentTask?.executionSafetyMode;
-        const safetyMode = grant.agent.executionSafetyMode === "readonly"
+        const safetyMode = isGrantReadonly(grant)
           ? "readonly"
           : (liveWatchSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve");
         const isReadOnlyAgent = safetyMode === "readonly";

@@ -102,6 +102,7 @@ import {
   formatToolImportApprovalReason,
   isPathInside,
   parseTimeOfDay,
+  isGrantReadonly,
   requiresToolImportApproval,
   resolveGrantPath,
   resolveToolPackageSource,
@@ -116,7 +117,7 @@ const lastPage = new WeakMap<McpRunGrant, { tabId: string; revision: number; lab
 
 function checkBrowserGrant(ctx: McpToolContext, grant: McpRunGrant, name: string, args: Record<string, unknown>) {
   ctx.assertActiveGrant(grant);
-  if (grant.agent.executionSafetyMode === "readonly" && browserToolAccess(name, args) !== "read") {
+  if (isGrantReadonly(grant) && browserToolAccess(name, args) !== "read") {
     throw new Error("当前伙伴处于只读安全模式（readonly），不能执行此浏览器操作。");
   }
 }
@@ -406,7 +407,7 @@ async function approveBrowserInput(
         ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
         : undefined))
     : undefined;
-  const mode = grant.agent.executionSafetyMode === "readonly"
+  const mode = isGrantReadonly(grant)
     ? "readonly"
     : (liveTaskSafety ?? grant.agent.executionSafetyMode);
   if (mode === "full_auto") return { tabId };
@@ -667,7 +668,7 @@ export async function handleBrowserMcpTool(
             rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
           },
         };
-        if (grant.agent.executionSafetyMode !== "full_auto") {
+        if ((grant.executionSafetyMode ?? grant.agent.executionSafetyMode) !== "full_auto") {
           const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
           const navigation = await browser.tryReadNavigation(checkedTarget);
           if (navigation) return navigation;
@@ -696,7 +697,7 @@ export async function handleBrowserMcpTool(
             rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
           },
         };
-        if (grant.agent.executionSafetyMode !== "full_auto") {
+        if ((grant.executionSafetyMode ?? grant.agent.executionSafetyMode) !== "full_auto") {
           const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
           if (args.submit === true) {
             const navigation = await browser.tryReadNavigation({ ...checkedTarget, query: { text, append: !clear } });
@@ -824,7 +825,7 @@ export async function handleBrowserMcpTool(
           },
         });
         checkBrowserGrant(ctx, grant, name, args);
-        const saveAsArtifact = grant.agent.executionSafetyMode !== "readonly" && args.saveAsArtifact !== false;
+        const saveAsArtifact = !isGrantReadonly(grant) && args.saveAsArtifact !== false;
         if (saveAsArtifact) {
           const rawName = typeof args.name === "string" && args.name.trim()
             ? args.name.trim()
