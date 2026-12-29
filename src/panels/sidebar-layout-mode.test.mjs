@@ -252,6 +252,10 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
   assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
   assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
+  const spaceTriggerRule = shellCss.match(/\.pp-unified-space-trigger\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.doesNotMatch(spaceTriggerRule, /padding-right/, "Space trigger must not transition padding-right, which slides trailing count/status horizontally on hover leave");
+  const spaceActionsRule = shellCss.match(/\.pp-unified-space-actions\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.doesNotMatch(spaceActionsRule, /transition:/, "Space hover actions must swap cleanly without ghost-overlapping restored trailing count/status on mouse leave");
   assert.match(shellCss, /\.pp-unified-space-trailing\s*\{/);
   assert.match(shellCss, /\.pp-unified-space-status\s*\{/);
   assert.match(shellCss, /\.pp-unified-space-head:hover\s+\.pp-unified-space-trailing,\s*\.pp-unified-space-head:focus-within\s+\.pp-unified-space-trailing\s*\{\s*display:\s*none;/s);
