@@ -299,6 +299,7 @@
 
 .pp-async-cmd-bar {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -564,15 +565,20 @@
 .pp-async-cmd-drawer {
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
   min-width: 0;
   gap: 10px;
   padding: 10px 12px 11px;
+  max-height: min(360px, 38vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-top: 1px solid color-mix(in srgb, var(--keyline-status-info, #3b82f6) 16%, transparent);
   background: var(--pp-paper-bg);
 }
 
 .pp-async-cmd-item {
   display: flex;
+  flex: none;
   flex-direction: column;
   min-width: 0;
   gap: 6px;
