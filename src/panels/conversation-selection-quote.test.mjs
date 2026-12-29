@@ -154,7 +154,7 @@ test("computeQuotePreviewPopoverPosition opens above composer chips, flips below
   });
   assert.equal(above.placement, "above");
   assert.equal(above.left, 260);
-  assert.equal(above.top, 700 - 160 - 8);
+  assert.equal(above.top, 700 - 160 - 6);
 
   // Chip near top of viewport (e.g. quick modal) -> flips below chip
   const below = computeQuotePreviewPopoverPosition({
@@ -165,7 +165,7 @@ test("computeQuotePreviewPopoverPosition opens above composer chips, flips below
     popoverHeight: 160,
   });
   assert.equal(below.placement, "below");
-  assert.equal(below.top, 90 + 8);
+  assert.equal(below.top, 90 + 6);
 
   // Chip near right edge (e.g. narrow 320px sidechat) -> clamps cleanly inside viewport
   const clampedRight = computeQuotePreviewPopoverPosition({

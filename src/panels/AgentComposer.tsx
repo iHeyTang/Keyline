@@ -124,7 +124,8 @@ function DraftQuotePreviewPopover({
       setPosition(null);
       return;
     }
-    const anchorRect = anchorEl.getBoundingClientRect();
+    const chipEl = anchorEl.closest(".agent-draft-quote") ?? anchorEl;
+    const anchorRect = chipEl.getBoundingClientRect();
     if (anchorRect.width <= 0 && anchorRect.height <= 0) {
       onClose();
       return;
@@ -199,11 +200,12 @@ function DraftQuotePreviewPopover({
     };
 
     const composerBox = anchorEl.closest(".agent-composer-box");
-    const resizeObserver = typeof ResizeObserver !== "undefined" && composerBox
+    const resizeObserver = typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(() => reposition())
       : null;
-    if (resizeObserver && composerBox) {
-      resizeObserver.observe(composerBox);
+    if (resizeObserver) {
+      if (composerBox) resizeObserver.observe(composerBox);
+      if (popoverRef.current) resizeObserver.observe(popoverRef.current);
     }
 
     document.addEventListener("mousedown", onPointerDown, true);

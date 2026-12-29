@@ -226,7 +226,7 @@ export function computeQuotePreviewPopoverPosition(
     viewportHeight,
     popoverWidth,
     popoverHeight,
-    gap = 8,
+    gap = 6,
     edgePadding = 12,
   } = input;
 
