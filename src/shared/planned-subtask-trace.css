@@ -13,7 +13,6 @@
   cursor: pointer;
 }
 .planned-subtask-trace > summary::-webkit-details-marker { display: none; }
-.planned-subtask-trace > summary:focus-visible { outline: 2px solid var(--keyline-accent, var(--m-accent)); }
 .planned-subtask-trace-icon {
   flex: none;
   color: var(--keyline-text-secondary, var(--m-text-2));
