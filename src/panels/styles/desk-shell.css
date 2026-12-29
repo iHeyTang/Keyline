@@ -10,7 +10,7 @@
 
 :root[data-window="agent-workspace"],
 :root[data-window="agent-workspace"]:is([data-material="liquid-glass"], [data-material="vibrancy"]) {
-  --pp-sidebar-width: 192px;
+  --pp-sidebar-width: clamp(184px, calc(192px * (1 + (var(--keyline-font-scale, 1) - 1) * 0.45)), 228px);
   --pp-chat-rail-width: 238px;
   --pp-topbar-height: 42px;
   --pp-inspector-width: 304px;

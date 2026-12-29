@@ -1972,8 +1972,8 @@
 }
 
 .pp-onboard-select.keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
-  min-block-size: 36px;
-  block-size: 36px;
+  min-block-size: calc(36px * var(--keyline-font-scale, 1));
+  block-size: calc(36px * var(--keyline-font-scale, 1));
   padding: 0 36px 0 12px;
   border-radius: 8px;
   color: var(--keyline-text-primary);

@@ -27,6 +27,12 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
+import {
+  DEFAULT_FONT_SCALE,
+  FONT_SCALE_PRESETS,
+  formatFontScaleLabel,
+  formatFontScalePercent,
+} from "../shared/theme-system";
 
 interface FulltextMessageHit {
   messageId: string;
@@ -435,8 +441,8 @@ export function CommandPaletteModal({
         group: quickCommandsGroup,
         title: tr("外观与主题设置", "Appearance & Theme Settings"),
         subtitle: tr(
-          "当前：{name} · {mode}",
-          "Current: {name} · {mode}",
+          "当前：{name} · {mode} · 字号 {fontScale}",
+          "Current: {name} · {mode} · Font {fontScale}",
           {
             name: themeState.activeTheme.name,
             mode: themeState.settings.appearanceMode === "system"
@@ -444,11 +450,56 @@ export function CommandPaletteModal({
               : themeState.settings.appearanceMode === "dark"
                 ? tr("深色", "Dark")
                 : tr("浅色", "Light"),
+            fontScale: formatFontScalePercent(themeState.fontScale),
           },
         ),
-        keywords: ["theme", "appearance", "color", "dark", "light", "zhuti", "waiguan", "主题", "外观", "配色", "自定义主题", "皮肤"],
+        keywords: ["theme", "appearance", "color", "dark", "light", "font", "size", "zhuti", "waiguan", "zihao", "主题", "外观", "配色", "自定义主题", "皮肤", "字号", "字体大小"],
         onSelect: () => onNavigate("settings", "appearance"),
       },
+      {
+        id: "cmd:font-size-increase",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("界面字号：放大", "Font Size: Increase"),
+        subtitle: tr("当前：{label}（步进 +5%）", "Current: {label} (+5% step)", {
+          label: formatFontScaleLabel(themeState.fontScale),
+        }),
+        shortcut: `${modKey}+`,
+        keywords: ["font", "size", "zoom", "larger", "bigger", "increase", "text", "zihao", "fangda", "字号", "字体", "放大", "调大"],
+        onSelect: () => { void themeState.adjustFontScale(1); },
+      },
+      {
+        id: "cmd:font-size-decrease",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("界面字号：缩小", "Font Size: Decrease"),
+        subtitle: tr("当前：{label}（步进 -5%）", "Current: {label} (-5% step)", {
+          label: formatFontScaleLabel(themeState.fontScale),
+        }),
+        shortcut: `${modKey}-`,
+        keywords: ["font", "size", "zoom", "smaller", "decrease", "text", "zihao", "suoxiao", "字号", "字体", "缩小", "调小"],
+        onSelect: () => { void themeState.adjustFontScale(-1); },
+      },
+      {
+        id: "cmd:font-size-reset",
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("界面字号：恢复标准 (100%)", "Font Size: Reset to Default (100%)"),
+        subtitle: tr("将全局界面与对话阅读字号恢复为默认值", "Reset global UI and conversation font size to default"),
+        badge: Math.abs(themeState.fontScale - DEFAULT_FONT_SCALE) < 0.001 ? tr("当前", "Active") : undefined,
+        shortcut: `${modKey}0`,
+        keywords: ["font", "size", "reset", "default", "normal", "100%", "zihao", "huifu", "字号", "字体", "恢复默认", "标准字号"],
+        onSelect: () => { void themeState.resetFontScale(); },
+      },
+      ...FONT_SCALE_PRESETS.map((preset): CommandPaletteActionItem => ({
+        id: `cmd:font-size:${preset.id}`,
+        group: tr("外观与主题", "Appearance & Themes"),
+        title: tr("界面字号：{label} ({pct})", "Font Size: {label} ({pct})", {
+          label: preset.label,
+          pct: formatFontScalePercent(preset.scale),
+        }),
+        subtitle: preset.description,
+        badge: Math.abs(themeState.fontScale - preset.scale) < 0.001 ? tr("当前", "Active") : undefined,
+        keywords: ["font", "size", "scale", "text", "zihao", "字号", "字体大小", preset.id, preset.label, formatFontScalePercent(preset.scale)],
+        onSelect: () => { void themeState.setFontScale(preset.scale); },
+      })),
       {
         id: "cmd:appearance-system",
         group: tr("外观与主题", "Appearance & Themes"),

@@ -1,7 +1,14 @@
 import type { CSSProperties } from "react";
 import { useI18n, type LocalePreference } from "../../shared/i18n.ts";
-import { setActiveThemeId, setAppearanceMode, useThemeSettings } from "../../shared/theme-runtime.ts";
-import type { AppearanceMode, ResolvedAppearance, ThemePalette } from "../../shared/theme-system.ts";
+import { setActiveThemeId, setAppearanceMode, setFontScale, useThemeSettings } from "../../shared/theme-runtime.ts";
+import {
+  FONT_SCALE_PRESETS,
+  formatFontScaleLabel,
+  formatFontScalePercent,
+  type AppearanceMode,
+  type ResolvedAppearance,
+  type ThemePalette,
+} from "../../shared/theme-system.ts";
 import { BackChevronIcon, CheckIcon, MobileNavBar } from "./MobilePrimitives.tsx";
 import "./mobile-preferences.css";
 
@@ -33,6 +40,7 @@ export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
   const themeSnap = useThemeSettings();
   const title = tr("外观与语言", "Appearance & Language");
   const appearanceLabel = tr("外观模式", "Appearance");
+  const fontSizeLabel = tr("界面字号", "Font Size");
   const themeLabel = tr("主题色", "Theme");
   const languageLabel = tr("界面语言", "Language");
 
@@ -82,6 +90,38 @@ export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
                   </button>
                 );
               })}
+            </div>
+          </section>
+
+          <section className="m-preference-section" aria-labelledby="m-appearance-font-size">
+            <div className="m-preference-heading-row">
+              <h2 id="m-appearance-font-size" className="m-preference-heading">{fontSizeLabel}</h2>
+              <span className="m-preference-heading-value">{formatFontScaleLabel(themeSnap.fontScale)}</span>
+            </div>
+            <div className="m-font-scale-card">
+              <div className="m-font-scale-presets" role="group" aria-label={fontSizeLabel}>
+                {FONT_SCALE_PRESETS.map((preset) => {
+                  const active = Math.abs(themeSnap.fontScale - preset.scale) < 0.001;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="m-font-scale-preset"
+                      aria-pressed={active}
+                      onClick={() => { void setFontScale(preset.scale); }}
+                    >
+                      <span className="m-font-scale-preset-label">{preset.shortLabel}</span>
+                      <span className="m-font-scale-preset-pct">{formatFontScalePercent(preset.scale)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="m-font-scale-preview">
+                {tr(
+                  "对话、任务列表与界面文字会同步按此字号显示。",
+                  "Messages, task lists, and UI text scale together at this size.",
+                )}
+              </p>
             </div>
           </section>
 

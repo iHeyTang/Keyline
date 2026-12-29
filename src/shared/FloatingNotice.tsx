@@ -1,5 +1,5 @@
 import {
-  createContext, useCallback, useContext, useId, useLayoutEffect, useReducer, useRef, useState,
+  createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useReducer, useRef, useState,
   type Dispatch, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -8,6 +8,16 @@ import {
   isTimedNotice, NOTICE_DURATION_MS, updateNotices,
   type Notice, type NoticeEvent, type NoticeOptions, type NoticeTone,
 } from "./notices";
+import {
+  FONT_SCALE_SHORTCUT_EVENT,
+  type FontScaleShortcutEventDetail,
+} from "./theme-runtime";
+import {
+  MAX_FONT_SCALE,
+  MIN_FONT_SCALE,
+  formatFontScaleLabel,
+  formatFontScalePercent,
+} from "./theme-system";
 import "./floating-notice.css";
 
 const NoticeContext = createContext<Dispatch<NoticeEvent>>(() => {});
@@ -43,7 +53,38 @@ export function useNotice(defaultTone: NoticeTone = "success") {
 }
 
 export function NoticeProvider({ children }: { children: ReactNode }) {
+  const { tr } = useI18n();
   const [notices, dispatch] = useReducer(updateNotices, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFontScaleShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<FontScaleShortcutEventDetail>).detail;
+      if (!detail || typeof detail.scale !== "number") return;
+      let text: string;
+      if (detail.action === "reset") {
+        text = tr("界面字号已恢复标准 · 100%", "Interface font size reset to Default · 100%");
+      } else if (!detail.changed && detail.scale >= MAX_FONT_SCALE) {
+        text = tr("已达最大字号 · {pct}", "Maximum font size · {pct}", { pct: formatFontScalePercent(detail.scale) });
+      } else if (!detail.changed && detail.scale <= MIN_FONT_SCALE) {
+        text = tr("已达最小字号 · {pct}", "Minimum font size · {pct}", { pct: formatFontScalePercent(detail.scale) });
+      } else {
+        text = tr("界面字号 · {label}", "Interface font size · {label}", { label: formatFontScaleLabel(detail.scale) });
+      }
+      dispatch({
+        type: "show",
+        notice: {
+          id: ++nextId,
+          owner: "keyline-font-scale-shortcut",
+          text,
+          tone: "info",
+        },
+      });
+    };
+    window.addEventListener(FONT_SCALE_SHORTCUT_EVENT, onFontScaleShortcut);
+    return () => window.removeEventListener(FONT_SCALE_SHORTCUT_EVENT, onFontScaleShortcut);
+  }, [tr]);
+
   return (
     <NoticeContext.Provider value={dispatch}>
       {children}

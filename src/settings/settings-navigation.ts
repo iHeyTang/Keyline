@@ -68,9 +68,9 @@ const groups = [
       "general",
       "通用与外观",
       "General & Appearance",
-      "设置界面语言、浅深色主题、开机启动、发送方式与版本更新。",
-      "Configure display language, light/dark themes, startup, sending, and updates.",
-      "通用 常规 偏好 外观与主题 preferences appearance themes",
+      "设置界面语言、浅深色主题、界面字号、开机启动、发送方式与版本更新。",
+      "Configure display language, light/dark themes, font size, startup, sending, and updates.",
+      "通用 常规 偏好 外观与主题 字号 字体大小 preferences appearance themes font size",
     ],
     [
       "account",
@@ -209,7 +209,13 @@ export function isAdvancedSettingsPage(page: SettingsPageId): boolean {
 
 export type GeneralSubTabId = "general" | "appearance";
 export function resolveGeneralTab(target?: string): GeneralSubTabId {
-  if (target === "appearance" || target === "appearance-mode" || target === "themes" || target === "custom-theme") {
+  if (
+    target === "appearance"
+    || target === "appearance-mode"
+    || target === "font-size"
+    || target === "themes"
+    || target === "custom-theme"
+  ) {
     return "appearance";
   }
   return "general";
@@ -288,6 +294,7 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["advanced", "开发者与高级选项", "Developer & Advanced Options", "自定义更新源 快捷指令 唤起链接 keyline:// deep links"],
     ["appearance", "外观与主题", "Appearance & Themes", "外观 主题 皮肤 theme"],
     ["appearance-mode", "外观模式", "Appearance Mode", "亮色 暗色 深色 浅色 跟随系统 dark light"],
+    ["font-size", "界面字号", "Interface Font Size", "字号 字体大小 调整字号 放大 缩小 缩放 阅读大小 font size text scale zoom"],
     ["themes", "内置配色主题", "Built-in Themes", "颜色 配色 colors"],
     ["custom-theme", "自定义主题", "Custom Themes", "导入主题 导出主题"],
   ],
