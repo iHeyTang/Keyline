@@ -28,7 +28,7 @@ export const WORKSPACE_METHODS = new Set([
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "subtask_add", "subtask_reassign", "subtask_skip", "all_tasks_list", "background_snapshot", "background_detail",
   "background_move", "background_stop", "background_retry", "background_request_lookup",
-  "async_command_status", "async_command_cancel", "wakeup_watch_list", "wakeup_watch_check_now",
+  "async_command_status", "async_command_cancel", "async_subagent_status", "async_subagent_cancel", "wakeup_watch_list", "wakeup_watch_check_now",
   "wakeup_watch_cancel", "wakeup_watch_trigger_now",
   "approval_get", "approvals_list", "approval_resolve", "cloud_approval_resolve",
   "workspace_fulltext_search", "workspace_files_list", "workspace_files_search", "workspace_file_read",

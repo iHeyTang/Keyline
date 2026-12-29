@@ -2610,6 +2610,30 @@ export interface ActiveAsyncCommandSummary {
   wakeNote?: string;
 }
 
+export interface ActiveAsyncSubagentSummary {
+  jobId: string;
+  engine: string;
+  providerId: string;
+  providerName: string;
+  providerPreset?: string;
+  model?: string;
+  title: string;
+  readOnly: boolean;
+  status: "running";
+  agentId: string;
+  channelId: string;
+  runId: string;
+  taskId?: string;
+  rootTaskId?: string;
+  startedAt: number;
+  timeoutSec: number;
+  stepCount: number;
+  activeLabel?: string;
+  detachedFromSync?: boolean;
+  wakeOnComplete: boolean;
+  wakeNote?: string;
+}
+
 export type WakeupWatchKind =
   | "command_poll"
   | "http_poll"
@@ -2773,6 +2797,7 @@ export interface Snapshot {
   latestTopicReply?: { runId: string; taskId: string };
   anchorTopicId?: string;
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  activeAsyncSubagents?: ActiveAsyncSubagentSummary[];
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
   activeSpacePeerCalls?: ActiveSpacePeerCall[];
 }
@@ -2986,6 +3011,8 @@ export interface MatterSummary {
   hasActiveTaskWork?: boolean;
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  /** Live runtime hint: currently running async or detached cross-engine subagents associated with this Matter. */
+  activeAsyncSubagents?: ActiveAsyncSubagentSummary[];
   /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
   /** Number of pending staged write-back/delivery actions attached to this Matter. */
@@ -3170,6 +3197,8 @@ export interface MatterXray {
   overviewCurating?: boolean;
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  /** Live runtime hint: currently running async or detached cross-engine subagents associated with this Matter. */
+  activeAsyncSubagents?: ActiveAsyncSubagentSummary[];
   /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
   /** Number of pending staged write-back/delivery actions attached to this Matter. */
@@ -4225,6 +4254,9 @@ export interface BrokerMcpGrantSnapshot {
   runId: string;
   channelId: string;
   agentId: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
+  executionSafetyMode?: ExecutionSafetyMode;
   taskId?: string;
   rootTaskId?: string;
   role: ChannelRole | "reviewer";
@@ -4336,7 +4368,7 @@ export interface StagedUpdateManifest {
 }
 
 export interface RuntimeWorkActiveItem {
-  kind: "foreground_chat" | "matter" | "async_command" | "browser";
+  kind: "foreground_chat" | "matter" | "async_command" | "async_subagent" | "browser";
   id: string;
   title: string;
   startedAt?: number;
@@ -4352,6 +4384,7 @@ export interface RuntimeWorkStatus {
   activeBackgroundRuns: number;
   activeZeroTokenTasks: number;
   runningAsyncCommands: number;
+  runningAsyncSubagents?: number;
   activeBrowserTabs: number;
   awaitingBrowserTakeovers: number;
   activeItems: RuntimeWorkActiveItem[];

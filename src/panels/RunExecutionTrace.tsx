@@ -800,6 +800,12 @@ function SubagentStepItem({
             )}
           </span>
           <span className="pp-trace-row-meta pp-subagent-step-meta">
+            {progress?.asyncMode === "detached" && (
+              <span className="pp-subagent-step-count">{tr("已转后台", "Detached")}</span>
+            )}
+            {progress?.asyncMode === "async" && (
+              <span className="pp-subagent-step-count">{tr("后台节点", "Async")}</span>
+            )}
             {!isRunning && steps.length > 0 && (
               <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
             )}

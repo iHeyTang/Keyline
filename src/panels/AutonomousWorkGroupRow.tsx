@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
 import type {
+  ActiveAsyncSubagentSummary,
   AgentProfile,
   ApprovalRequest,
   Artifact,
@@ -11,6 +12,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
+  formatElapsedDuration,
   formatRunElapsedDuration,
   summarizeExecutionTrace,
 } from "../../packages/agent/execution-trace.ts";
@@ -24,6 +26,7 @@ import {
   formatAutonomousRoundTime,
   type AutonomousRoundPlacement,
   type AutonomousRoundTrigger,
+  type AutonomousSubagentNodeMeta,
 } from "../shared/matter-autonomous-work";
 import type { MatterRunTraceSegment } from "../shared/matter-thread-order";
 import { mergeWikiUpdateReceipts, type WikiUpdateReceipt } from "../shared/matter-thread-receipts";
@@ -97,6 +100,276 @@ export interface AutonomousWorkStepRowProps {
   onWikiChanged?: () => void;
   onPreviewArtifact: (artifact: AgentArtifactFile) => void;
   onPreviewToolImage: (target: ToolImageTarget) => void;
+}
+
+function AutonomousSubagentTimelineNode({
+  subagent,
+  fallbackDetail,
+  hasNext,
+  nextInline,
+  nowMs,
+  copiedId,
+  onCopyText,
+}: {
+  subagent: AutonomousSubagentNodeMeta;
+  fallbackDetail?: string;
+  hasNext: boolean;
+  nextInline?: boolean;
+  nowMs: number;
+  copiedId: string | null;
+  onCopyText: (id: string, text: string) => void;
+}) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const [showOutput, setShowOutput] = useState(false);
+
+  const isWarn = subagent.status === "failed" || subagent.status === "timed_out";
+  const providerStub = useMemo<RuntimeProviderRecord>(() => ({
+    id: subagent.providerId,
+    name: subagent.providerName,
+    preset: (subagent.providerPreset as RuntimeProviderRecord["preset"]) ?? undefined,
+    kind: "cli_process",
+    command: "",
+    available: true,
+  } as RuntimeProviderRecord), [subagent.providerId, subagent.providerName, subagent.providerPreset]);
+
+  const timeRange = useMemo(() => {
+    const startTs = subagent.startedAt ?? subagent.finishedAt;
+    const endTs = subagent.finishedAt ?? subagent.startedAt;
+    if (!startTs && !endTs) return "";
+    return formatAutonomousRoundTime(
+      {
+        startedAt: startTs ?? endTs!,
+        at: endTs ?? startTs!,
+        status: isWarn ? "failed" : "completed",
+      },
+      { nowMs },
+    );
+  }, [subagent.startedAt, subagent.finishedAt, isWarn, nowMs]);
+
+  const durationLabel = subagent.durationMs >= 500
+    ? formatElapsedDuration(Math.max(1, Math.round(subagent.durationMs / 1_000)), tr)
+    : undefined;
+  const steps = subagent.payload?.steps ?? [];
+  const finalOutput = subagent.payload?.output?.trim() || fallbackDetail?.trim() || "";
+  const errorText = subagent.payload?.error;
+  const canExpand = steps.length > 0 || Boolean(finalOutput) || Boolean(errorText);
+  const copyKey = `autowork-subagent:${subagent.jobId ?? subagent.title}`;
+  const isCopied = copiedId === copyKey;
+  const compactModel = subagent.model ? formatCompactModelLabel(subagent.model) : "";
+
+  return (
+    <div
+      className="pp-autowork-tl-step pp-autowork-tl-subagent-step"
+      data-kind="subagent"
+      data-status={subagent.status}
+      data-has-next={hasNext || undefined}
+      data-next-inline={nextInline || undefined}
+      data-open={expanded || undefined}
+    >
+      <span
+        className="pp-autowork-tl-glyph"
+        data-state={isWarn ? "warn" : "done"}
+        aria-hidden="true"
+      >
+        {isWarn ? (
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="8" cy="8" r="5.8" />
+            <path d="M8 5.1v3.2" />
+            <circle cx="8" cy="11.1" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+        ) : (
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3.5 8.4 6.6 11.4 12.6 4.8" />
+          </svg>
+        )}
+      </span>
+
+      <div className="pp-autowork-tl-content">
+        {canExpand ? (
+          <button
+            type="button"
+            className="pp-autowork-subagent-row"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {timeRange && <time className="pp-autowork-step-time">{timeRange}</time>}
+            <span className="pp-autowork-subagent-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={providerStub} size={13} />
+            </span>
+            <span className="pp-autowork-subagent-title">
+              <span className="pp-autowork-subagent-engine">{subagent.providerName}</span>
+              <span className="pp-autowork-subagent-sep" aria-hidden="true">·</span>
+              <span className="pp-autowork-subagent-name">{subagent.title}</span>
+            </span>
+            <span className="pp-autowork-subagent-meta">
+              {compactModel && (
+                <span className="pp-autowork-subagent-tag">{compactModel}</span>
+              )}
+              {subagent.detached && (
+                <span className="pp-autowork-subagent-tag">{tr("自动转后台", "Auto-detached")}</span>
+              )}
+              {subagent.stepCount > 0 && (
+                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
+              )}
+              {subagent.status === "timed_out" && (
+                <span className="pp-trace-state" data-tone="failed">{tr("超时", "Timed out")}</span>
+              )}
+              {subagent.status === "failed" && (
+                <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>
+              )}
+              {durationLabel && <span className="pp-trace-dur">{durationLabel}</span>}
+              <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+            </span>
+          </button>
+        ) : (
+          <div className="pp-autowork-subagent-row">
+            {timeRange && <time className="pp-autowork-step-time">{timeRange}</time>}
+            <span className="pp-autowork-subagent-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={providerStub} size={13} />
+            </span>
+            <span className="pp-autowork-subagent-title">
+              <span className="pp-autowork-subagent-engine">{subagent.providerName}</span>
+              <span className="pp-autowork-subagent-sep" aria-hidden="true">·</span>
+              <span className="pp-autowork-subagent-name">{subagent.title}</span>
+            </span>
+            <span className="pp-autowork-subagent-meta">
+              {subagent.stepCount > 0 && (
+                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
+              )}
+              {durationLabel && <span className="pp-trace-dur">{durationLabel}</span>}
+            </span>
+          </div>
+        )}
+
+        {expanded && canExpand && (
+          <div className="pp-trace-item-sub pp-subagent-step-body pp-autowork-subagent-body">
+            {steps.length > 0 && (
+              <ul className="pp-subagent-step-list" role="list">
+                {steps.map((sub) => {
+                  const subMs = sub.finishedAt && sub.finishedAt >= sub.startedAt
+                    ? sub.finishedAt - sub.startedAt
+                    : undefined;
+                  const subDur = subMs && subMs >= 1_000
+                    ? formatElapsedDuration(Math.max(1, Math.round(subMs / 1_000)), tr)
+                    : undefined;
+                  return (
+                    <li key={sub.id} className="pp-subagent-subitem" data-status={sub.status} data-kind={sub.kind}>
+                      <span className="pp-subagent-subitem-mark" aria-hidden="true">
+                        {sub.status === "running" ? "●" : sub.status === "failed" ? "×" : "✓"}
+                      </span>
+                      <span className="pp-subagent-subitem-label">{sub.label}</span>
+                      {subDur && <span className="pp-subagent-subitem-dur">{subDur}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {errorText && <div className="pp-trace-err-text">{errorText}</div>}
+
+            {finalOutput && (
+              <div className="pp-subagent-output-wrap">
+                <div className="pp-subagent-output-bar">
+                  <button
+                    type="button"
+                    className="pp-trace-more-btn"
+                    onClick={() => setShowOutput((v) => !v)}
+                  >
+                    {showOutput ? tr("收起完整输出", "Hide full output") : tr("查看完整输出", "View full output")}
+                  </button>
+                  {showOutput && (
+                    <button
+                      type="button"
+                      className="pp-subagent-copy-btn"
+                      data-copied={isCopied || undefined}
+                      title={isCopied ? tr("已复制", "Copied") : tr("复制输出", "Copy output")}
+                      onClick={() => onCopyText(copyKey, finalOutput)}
+                    >
+                      <CopyActionIcon copied={isCopied} />
+                    </button>
+                  )}
+                </div>
+                {showOutput && <pre className="pp-subagent-output-pre">{finalOutput}</pre>}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AutonomousLiveSubagentTimelineNode({
+  subagent,
+  hasNext,
+  nextInline,
+  nowMs,
+}: {
+  subagent: ActiveAsyncSubagentSummary;
+  hasNext: boolean;
+  nextInline?: boolean;
+  nowMs: number;
+}) {
+  const { tr } = useI18n();
+  const providerStub = useMemo<RuntimeProviderRecord>(() => ({
+    id: subagent.providerId,
+    name: subagent.providerName,
+    preset: (subagent.providerPreset as RuntimeProviderRecord["preset"]) ?? undefined,
+    kind: "cli_process",
+    command: "",
+    available: true,
+  } as RuntimeProviderRecord), [subagent.providerId, subagent.providerName, subagent.providerPreset]);
+
+  const startStamp = useMemo(() => formatAutonomousRoundTime(
+    { startedAt: subagent.startedAt, at: subagent.startedAt, status: "running" },
+    { nowMs },
+  ), [subagent.startedAt, nowMs]);
+  const elapsedSec = Math.max(0, Math.floor((nowMs - subagent.startedAt) / 1_000));
+  const durationLabel = elapsedSec >= 1 ? formatElapsedDuration(elapsedSec, tr) : undefined;
+
+  return (
+    <div
+      className="pp-autowork-tl-step pp-autowork-tl-subagent-step"
+      data-kind="subagent"
+      data-live="true"
+      data-status="running"
+      data-has-next={hasNext || undefined}
+      data-next-inline={nextInline || undefined}
+    >
+      <span className="pp-autowork-tl-glyph" data-state="live" aria-hidden="true">
+        <span className="pp-trace-dot" />
+      </span>
+      <div className="pp-autowork-tl-content">
+        <div className="pp-autowork-subagent-row" data-live="true">
+          {startStamp && <time className="pp-autowork-step-time">{startStamp}</time>}
+          <span className="pp-autowork-subagent-icon" aria-hidden="true">
+            <RuntimeEngineIcon provider={providerStub} size={13} />
+          </span>
+          <span className="pp-autowork-subagent-title">
+            <span className="pp-autowork-subagent-engine">{subagent.providerName}</span>
+            <span className="pp-autowork-subagent-sep" aria-hidden="true">·</span>
+            <span className="pp-autowork-subagent-name">{subagent.title}</span>
+            {subagent.activeLabel && (
+              <span className="pp-subagent-step-live-action" title={subagent.activeLabel}>{subagent.activeLabel}</span>
+            )}
+          </span>
+          <span className="pp-autowork-subagent-meta">
+            {subagent.detachedFromSync && (
+              <span className="pp-autowork-subagent-tag">{tr("已自动转后台", "Auto-detached")}</span>
+            )}
+            {subagent.stepCount > 0 && (
+              <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
+            )}
+            <span className="pp-subagent-step-state" data-tone="running">
+              <span className="pp-subagent-step-dot" aria-hidden="true" />
+              <span>{durationLabel ?? tr("执行中", "Running")}</span>
+            </span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function StepOutcomeTriggerChip({
@@ -186,22 +459,24 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const [outcomeDetailOpen, setOutcomeDetailOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const showPartnerHeader = (!collapsed && role === "head") || (collapsed && role === "tail");
+  const isHeadRow = role === "head" || role === "single";
+  const isTailRow = role === "tail" || role === "single";
+  const showPartnerHeader = (!collapsed && isHeadRow) || (collapsed && isTailRow);
   const showTimelineStep = !collapsed;
-  const isTailRow = role === "tail";
 
   const isRunningPhase = group.phase === "running";
   const isWaitingPhase = group.phase === "waiting";
   const isInProgress = isRunningPhase || isWaitingPhase;
   const isDelivered = group.phase === "delivered";
   const isIncomplete = group.phase === "incomplete";
+  const hasLiveTailSubagents = isTailRow && isWaitingPhase && group.activeSubagents.length > 0;
 
   useEffect(() => {
-    if (!isRunningPhase || !showPartnerHeader) return;
+    if (!((isRunningPhase && showPartnerHeader) || hasLiveTailSubagents)) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [isRunningPhase, showPartnerHeader]);
+  }, [isRunningPhase, showPartnerHeader, hasLiveTailSubagents]);
 
   const tail = group.rounds[group.rounds.length - 1]!;
   const tailRun = tail.runSummary ? buildRunForRound(tail.runSummary, tail.entry.runSegment) : undefined;
@@ -356,17 +631,19 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   );
 
   // Per-step timeline rendering data
-  const isLiveStep = isTailRow && isInProgress;
+  const outcomeTrigger = round.outcomeTrigger;
+  const independentSubagentNode = outcomeTrigger?.kind === "async_subagent_completed"
+    ? outcomeTrigger.subagent
+    : undefined;
+  const isLiveStep = isTailRow && isInProgress && !(hasLiveTailSubagents && showTimelineStep);
   const isWarnStep = round.status === "failed"
-    || round.outcomeTrigger?.tone === "warn"
-    || round.outcomeTrigger?.tone === "error";
+    || (!independentSubagentNode && (outcomeTrigger?.tone === "warn" || outcomeTrigger?.tone === "error"));
   const roundRun = showTimelineStep && round.runSummary
     ? buildRunForRound(round.runSummary, round.entry.runSegment)
     : undefined;
   const roundLogs = showTimelineStep && round.runSummary ? logsByRun[round.runSummary.runId] : undefined;
   const roundApprovals = showTimelineStep ? entryApprovalsById.get(round.entry.id) : undefined;
   const roundTime = showTimelineStep ? formatAutonomousRoundTime(round, { nowMs }) : "";
-  const outcomeTrigger = round.outcomeTrigger;
   const stepProvider = group.hasEngineSwitch
     ? resolveTurnProvider(
         round.runtimeProviderId ?? round.runSummary?.runtimeProviderId ?? round.relay?.toProviderId,
@@ -383,16 +660,21 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
     displayAgent,
     ownerProvider ?? undefined,
   );
-  const waitingTag = isTailRow && isWaitingPhase
-    ? (group.activeCommands.length === 1
-        ? tr("后台运行中 · {label}", "Running · {label}", { label: group.activeCommands[0]!.label })
-        : group.activeCommands.length > 1
-          ? tr("后台运行中 ({n})", "Running ({n})", { n: group.activeCommands.length })
-          : group.activeWatches.length === 1
-            ? tr("监听中 · {label}", "Watching · {label}", { label: group.activeWatches[0]!.label })
-            : tr("监听等待中", "Watching"))
+  const waitingTag = isTailRow && isWaitingPhase && !(hasLiveTailSubagents && showTimelineStep)
+    ? (group.activeSubagents.length === 1
+        ? tr("子代理运行中 · {engine}", "Sub-agent · {engine}", { engine: group.activeSubagents[0]!.providerName })
+        : group.activeSubagents.length > 1
+          ? tr("子代理运行中 ({n})", "Sub-agents ({n})", { n: group.activeSubagents.length })
+          : group.activeCommands.length === 1
+            ? tr("后台运行中 · {label}", "Running · {label}", { label: group.activeCommands[0]!.label })
+            : group.activeCommands.length > 1
+              ? tr("后台运行中 ({n})", "Running ({n})", { n: group.activeCommands.length })
+              : group.activeWatches.length === 1
+                ? tr("监听中 · {label}", "Watching · {label}", { label: group.activeWatches[0]!.label })
+                : tr("监听等待中", "Watching"))
     : undefined;
   const suppressStepBody = isTailRow && showMainBody;
+  const stepHasNextOnRail = hasNext || Boolean(independentSubagentNode) || hasLiveTailSubagents;
 
   const stepHeaderLeading = (
     <>
@@ -403,7 +685,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           <span>{stepEngineLabel}</span>
         </span>
       )}
-      {outcomeTrigger && (
+      {outcomeTrigger && !independentSubagentNode && (
         <StepOutcomeTriggerChip
           trigger={outcomeTrigger}
           detailOpen={outcomeDetailOpen}
@@ -481,7 +763,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
       )}
 
       {/* Historical / completed expanded chain: show frozen stage plan overview at head before step 1 */}
-      {!collapsed && role === "head" && !isInProgress && group.executionPlan && group.executionPlan.steps.length > 0 && (
+      {!collapsed && isHeadRow && !isInProgress && group.executionPlan && group.executionPlan.steps.length > 0 && (
         <ThreadExecutionProgress
           plan={group.executionPlan}
           live={false}
@@ -490,11 +772,13 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
       )}
 
       {showTimelineStep && (
-        <div
-          className="pp-autowork-tl-step"
-          data-live={isLiveStep || undefined}
-          data-has-next={hasNext || undefined}
-        >
+        <>
+          <div
+            className="pp-autowork-tl-step"
+            data-live={isLiveStep || undefined}
+            data-has-next={stepHasNextOnRail || undefined}
+            data-next-inline={(independentSubagentNode || hasLiveTailSubagents) ? "true" : undefined}
+          >
           <span
             className="pp-autowork-tl-glyph"
             data-state={isLiveStep ? "live" : isWarnStep ? "warn" : "done"}
@@ -586,18 +870,43 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
               />
             )}
           </div>
-        </div>
+          </div>
+
+          {independentSubagentNode && (
+            <AutonomousSubagentTimelineNode
+              subagent={independentSubagentNode}
+              fallbackDetail={outcomeTrigger?.detail}
+              hasNext={hasNext || hasLiveTailSubagents}
+              nextInline={hasLiveTailSubagents}
+              nowMs={nowMs}
+              copiedId={copiedId}
+              onCopyText={onCopyText}
+            />
+          )}
+
+          {hasLiveTailSubagents && group.activeSubagents.map((sub, subIdx) => (
+            <AutonomousLiveSubagentTimelineNode
+              key={sub.jobId}
+              subagent={sub}
+              hasNext={subIdx < group.activeSubagents.length - 1 || hasNext}
+              nextInline={subIdx < group.activeSubagents.length - 1}
+              nowMs={nowMs}
+            />
+          ))}
+        </>
       )}
 
-      {/* Live in-progress chain: show unified ExecutionPlan + active commands/watches at tail (live edge) */}
+      {/* Live in-progress chain: show unified ExecutionPlan + active commands/watches/subagents at tail (live edge) */}
       {isTailRow && isInProgress && (
         Boolean(group.executionPlan?.steps?.length)
         || group.activeCommands.length > 0
+        || (collapsed && group.activeSubagents.length > 0)
         || group.activeWatches.length > 0
       ) && (
         <ThreadExecutionProgress
           plan={group.executionPlan}
           activeCommands={group.activeCommands}
+          activeSubagents={collapsed ? group.activeSubagents : []}
           activeWatches={group.activeWatches}
           live
           liveActionLabel={activeLiveStepText}

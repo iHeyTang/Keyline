@@ -105,9 +105,11 @@ import type {
 } from "../independent-verify.ts";
 import type {
   PiSubagentInput,
+  RunEngineSubagentCallResult,
   RunEngineSubagentInput,
   RunEngineSubagentResult,
 } from "../subagent-runner.ts";
+import type { AsyncSubagentJobSnapshot } from "../async-subagent-manager.ts";
 import type {
   KeylinePluginImportPreview,
   KeylinePluginRecord,
@@ -400,7 +402,16 @@ export interface McpBridgeCallbacks {
   onRunEngineSubagent?: (
     grant: McpRunGrant,
     input: RunEngineSubagentInput,
-  ) => Promise<RunEngineSubagentResult>;
+    opts?: { requestSignal?: AbortSignal },
+  ) => Promise<RunEngineSubagentCallResult>;
+  onEngineSubagentStatus?: (
+    grant: McpRunGrant,
+    args: { jobId?: string },
+  ) => { job: AsyncSubagentJobSnapshot | null } | { jobs: AsyncSubagentJobSnapshot[] };
+  onEngineSubagentCancel?: (
+    grant: McpRunGrant,
+    args: { jobId: string; reason?: string },
+  ) => { ok: boolean; job?: AsyncSubagentJobSnapshot };
   onRunPiSubagent?: (
     grant: McpRunGrant,
     input: PiSubagentInput,
@@ -972,6 +983,7 @@ export interface McpToolContext {
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
   unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
+  requestSignal?: AbortSignal;
 }
 
 /**

@@ -46,6 +46,7 @@ function buildModel({
   timeline = [],
   runsByTask = {},
   activeAsyncCommands = [],
+  activeAsyncSubagents = [],
   activeWakeupWatches = [],
   nowMs = 60_000,
 }) {
@@ -72,6 +73,7 @@ function buildModel({
     presentations,
     runsByTask,
     activeAsyncCommands,
+    activeAsyncSubagents,
     activeWakeupWatches,
     nowMs,
   });
@@ -1199,4 +1201,150 @@ test("autonomous step engine pill and trigger tag avoid descender clipping and k
   assert.match(stepTagBtnSpanBlock, /overflow:\s*hidden;/);
   assert.match(stepTagBtnSpanBlock, /text-overflow:\s*ellipsis;/);
   assert.match(stepTagBtnSpanBlock, /white-space:\s*nowrap;/);
+});
+
+test("chains async_subagent_completed into an independent subagent timeline node without marking main model switch", () => {
+  const matter = makeMatter();
+  const subPayload = JSON.stringify({
+    __keylineSubagent: 1,
+    executionPath: "external_adapter",
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    model: "gpt-6.2-sol",
+    title: "深度复核主模型固定与无框细轨",
+    readOnly: true,
+    status: "completed",
+    startedAt: 2_500,
+    finishedAt: 197_500,
+    durationMs: 195_000,
+    steps: [
+      { id: "st1", kind: "tool", name: "shell", label: "git show 986ab44f", status: "completed", startedAt: 2_600, finishedAt: 4_000 },
+    ],
+    output: "总体结论：通过，无 P0/P1 阻塞项。",
+    jobId: "sub_abc123",
+    asyncMode: "detached",
+  });
+  const timeline = [
+    {
+      id: "mail-subagent-done",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "Codex 子代理已完成（深度复核主模型固定与无框细轨，36 步 · 3m 15s）",
+      body: "【Keyline 跨引擎异步子代理完成通知】\n总体结论：通过",
+      at: 197_600,
+      metadata: {
+        triggerKind: "async_subagent_completed",
+        triggerLabel: "Codex 子代理已完成（深度复核主模型固定与无框细轨，36 步 · 3m 15s）",
+        asyncSubagentJobId: "sub_abc123",
+        asyncSubagentProviderId: "rt:codex",
+        asyncSubagentProviderName: "Codex",
+        asyncSubagentProviderPreset: "codex",
+        asyncSubagentModel: "gpt-6.2-sol",
+        asyncSubagentTitle: "深度复核主模型固定与无框细轨",
+        asyncSubagentStatus: "completed",
+        asyncSubagentStartedAt: 2_500,
+        asyncSubagentFinishedAt: 197_500,
+        asyncSubagentDurationMs: 195_000,
+        asyncSubagentStepCount: 36,
+        asyncSubagentDetached: true,
+        asyncSubagentReadOnly: true,
+        asyncSubagentPayload: subPayload,
+        followupTaskId: "fu-after-sub",
+        asyncSourceTaskId: "root-1",
+      },
+    },
+    {
+      id: "followup:fu-after-sub",
+      kind: "followup",
+      subKind: "completed",
+      taskId: "fu-after-sub",
+      fromAgentId: "agent-dev",
+      title: "子代理完成续跑",
+      body: "已吸收 Codex 复核结论并完成收口交付。",
+      at: 205_000,
+      metadata: { status: "completed" },
+    },
+  ];
+
+  const { autoModel } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "root-1": { runId: "r-root", status: "completed", runtimeProviderId: "rt:agy", runtimeModel: "gemini-neon", startedAt: 1_000, updatedAt: 122_000, finishedAt: 122_000, durationMs: 121_000, tools: [] },
+      "fu-after-sub": { runId: "r-fu", status: "completed", runtimeProviderId: "rt:agy", runtimeModel: "gemini-neon", startedAt: 198_000, updatedAt: 205_000, finishedAt: 205_000, durationMs: 7_000, tools: [] },
+    },
+  });
+
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.phase, "delivered");
+  assert.equal(group.hasEngineSwitch, false, "cross-engine subagent wakeup must NOT look like a main model switch");
+  assert.equal(group.rounds.length, 2);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-subagent-done"), true);
+
+  const trigger = group.rounds[0].outcomeTrigger;
+  assert.ok(trigger);
+  assert.equal(trigger.kind, "async_subagent_completed");
+  assert.ok(trigger.subagent);
+  assert.equal(trigger.subagent.providerName, "Codex");
+  assert.equal(trigger.subagent.detached, true);
+  assert.equal(trigger.subagent.stepCount, 36);
+  assert.equal(trigger.subagent.payload?.steps.length, 1);
+  assert.match(trigger.subagent.payload?.output ?? "", /无 P0\/P1 阻塞项/);
+});
+
+test("promotes a single completed round waiting on an active async subagent into a live waiting timeline group", () => {
+  const matter = makeMatter();
+  const { autoModel, threadModel, presentations } = buildModel({
+    matter,
+    timeline: [],
+    runsByTask: {
+      "root-1": { runId: "r-root", status: "completed", runtimeProviderId: "rt:agy", startedAt: 1_000, updatedAt: 121_000, finishedAt: 121_000, durationMs: 120_000, tools: [] },
+    },
+    activeAsyncSubagents: [
+      {
+        jobId: "sub_live_1",
+        engine: "codex",
+        providerId: "rt:codex",
+        providerName: "Codex",
+        providerPreset: "codex",
+        title: "复核认证边界",
+        readOnly: true,
+        status: "running",
+        agentId: "agent-dev",
+        channelId: "ch-1",
+        runId: "r-root",
+        taskId: "root-1",
+        rootTaskId: "root-1",
+        startedAt: 10_000,
+        timeoutSec: 600,
+        stepCount: 14,
+        activeLabel: "读取 subagent-runner.ts",
+        detachedFromSync: true,
+        wakeOnComplete: true,
+      },
+    ],
+  });
+
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.phase, "waiting");
+  assert.equal(group.activeSubagents.length, 1);
+  assert.equal(group.hasEngineSwitch, false);
+  const placement = autoModel.roundByEntryId.get(group.rounds[0].entry.id);
+  assert.equal(placement?.role, "single");
+
+  const items = threadModel.entries.map((entry) => ({ kind: "entry", entry }));
+  const expandedRows = matterThreadRows(items, presentations, matter.task.id, false, autoModel, new Set());
+  const collapsedRows = matterThreadRows(items, presentations, matter.task.id, false, autoModel, new Set([group.tailTaskId]));
+  assert.equal(expandedRows.filter((r) => r.autonomousStep).length, 1);
+  assert.equal(expandedRows[0].autonomousStep?.role, "single");
+  assert.equal(collapsedRows.filter((r) => r.autonomousStep).length, 1, "collapsing a single-round waiting group must never drop the row");
+  assert.equal(collapsedRows[0].autonomousStep?.role, "single");
+  assert.equal(collapsedRows[0].autonomousStep?.collapsed, true);
+
+  const headline = buildAutonomousWorkHeadline(group);
+  assert.match(headline.secondary ?? "", /等待 Codex 子代理：复核认证边界/);
 });

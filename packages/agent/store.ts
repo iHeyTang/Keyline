@@ -34,7 +34,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply, normalizeReasoningEffort,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveAsyncSubagentSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
   type MailboxMessage, type MatterAutomationOrigin, type MatterEngineSessionSummary, type MatterNavigation, type MatterDisposition, type MatterExecutionPlan, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSessionMode, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -469,10 +469,15 @@ export class AgentStore {
   }>();
   private readonly matterUsageCache = new Map<string, { sig: string; usage: ReturnType<typeof readMatterUsage> }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
+  private activeAsyncSubagentsResolver?: (rootTaskId: string) => ActiveAsyncSubagentSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
 
   setActiveAsyncCommandsResolver(resolver: (rootTaskId: string) => ActiveAsyncCommandSummary[]) {
     this.activeAsyncCommandsResolver = resolver;
+  }
+
+  setActiveAsyncSubagentsResolver(resolver: (rootTaskId: string) => ActiveAsyncSubagentSummary[]) {
+    this.activeAsyncSubagentsResolver = resolver;
   }
 
   setActiveWakeupWatchesResolver(resolver: (rootTaskId: string) => ActiveWakeupWatchSummary[]) {
@@ -2302,10 +2307,12 @@ export class AgentStore {
         || matter.matterPhase === "finalizing";
       if (!isRawActive) return matter;
       const activeAsync = this.activeAsyncCommandsResolver?.(matter.id) ?? [];
+      const activeSubagents = this.activeAsyncSubagentsResolver?.(matter.id) ?? [];
       const activeWakeups = this.activeWakeupWatchesResolver?.(matter.id) ?? [];
       if (
         this.background.hasActiveMatterWork(matter.id)
         || activeAsync.some((c) => c.wakeOnComplete)
+        || activeSubagents.some((s) => s.wakeOnComplete)
         || activeWakeups.some((w) => w.status === "active")
       ) return matter;
       const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
@@ -2527,7 +2534,7 @@ export class AgentStore {
       CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
       CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
         AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
-          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+          NOT IN ('async_command_completed', 'async_subagent_completed', 'async_wakeup_triggered', 'signal_flow_wake')
         THEN 1 ELSE 0 END AS isUserFollowup
       FROM agent_mailbox
       WHERE root_task_id IN (SELECT value FROM json_each(?))`).all(scope) as {
@@ -2612,12 +2619,14 @@ export class AgentStore {
     const completedSubtaskCount = Number(subRow?.done ?? 0);
     const activeAsyncCommands = this.activeAsyncCommandsResolver?.(task.id) ?? [];
     const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
+    const activeAsyncSubagents = this.activeAsyncSubagentsResolver?.(task.id) ?? [];
+    const hasWakeAsyncSubagents = activeAsyncSubagents.some((s) => s.wakeOnComplete);
     const activeWakeupWatches = this.activeWakeupWatchesResolver?.(task.id) ?? [];
     const hasActiveWakeupWatches = activeWakeupWatches.some((w) => w.status === "active");
     const hasDbLiveWork = batch
       ? batch.activeMatterIds.has(task.id)
       : this.background.hasActiveMatterWork(task.id);
-    const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasActiveWakeupWatches;
+    const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasWakeAsyncSubagents || hasActiveWakeupWatches;
     const rawPhase = enriched.matterPhase;
     const normalizedRawPhase: MatterPhase | undefined = rawPhase === "planning" || rawPhase === "triaged"
       ? "running"
@@ -2629,7 +2638,7 @@ export class AgentStore {
       pendingDecisionCount > 0 && normalizedRawPhase !== "cancelled"
     )
       ? "needs_boss"
-      : ((hasWakeAsyncCommands || hasActiveWakeupWatches) && normalizedRawPhase !== "cancelled")
+      : ((hasWakeAsyncCommands || hasWakeAsyncSubagents || hasActiveWakeupWatches) && normalizedRawPhase !== "cancelled")
         ? (isRawActivePhase ? normalizedRawPhase : "running")
         : (!hasLiveWork && (!normalizedRawPhase || isRawActivePhase))
           ? this.resolveIdleMatterPhase(enriched, pendingDecisionCount)
@@ -2694,6 +2703,12 @@ export class AgentStore {
       if (matterPhase === "interrupted") return enriched.error || "应用关闭或重启导致任务中断，已有进展已保留，可重启继续";
       if (matterPhase === "cancelled") return "已按你的指令终止该事项";
       if (matterPhase === "finalizing") return "所有子步骤已完成，负责人正在汇总交付";
+      if (!hasDbLiveWork && hasWakeAsyncSubagents) {
+        const wakeSubagents = activeAsyncSubagents.filter((s) => s.wakeOnComplete);
+        return wakeSubagents.length === 1
+          ? `正在后台执行 ${wakeSubagents[0]!.providerName} 子代理：${wakeSubagents[0]!.title}（完成后自动续跑）`
+          : `正在后台执行 ${wakeSubagents.length} 个跨引擎子代理（完成后自动续跑）`;
+      }
       if (!hasDbLiveWork && hasWakeAsyncCommands) {
         const wakeJobs = activeAsyncCommands.filter((c) => c.wakeOnComplete);
         return wakeJobs.length === 1
@@ -2751,7 +2766,7 @@ export class AgentStore {
           CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
           CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
             AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
-              NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+              NOT IN ('async_command_completed', 'async_subagent_completed', 'async_wakeup_triggered', 'signal_flow_wake')
             THEN 1 ELSE 0 END AS isUserFollowup
           FROM agent_mailbox
           WHERE root_task_id = ?`).all(task.id) as {
@@ -2900,6 +2915,7 @@ export class AgentStore {
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
       hasActiveTaskWork: hasDbLiveWork,
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
+      ...(activeAsyncSubagents.length > 0 ? { activeAsyncSubagents } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
       ...(pendingStagedActionCount > 0 ? { pendingStagedActionCount } : {}),
       ...(userIntervened ? { userIntervened: true } : {}),
@@ -3110,7 +3126,11 @@ export class AgentStore {
       item.metadata = meta;
       // These system turns carry host wake-up prompts instead of user text.
       // The trigger and task IDs alone preserve their place in the thread.
-      if (meta.triggerKind === "async_command_completed" || meta.triggerKind === "async_wakeup_triggered") {
+      if (
+        meta.triggerKind === "async_command_completed"
+        || meta.triggerKind === "async_subagent_completed"
+        || meta.triggerKind === "async_wakeup_triggered"
+      ) {
         item.body = "";
       }
     }
@@ -3990,6 +4010,7 @@ export class AgentStore {
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       } } : {}),
       ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
+      ...(matter.activeAsyncSubagents?.length ? { activeAsyncSubagents: matter.activeAsyncSubagents } : {}),
       ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
     };
   }
@@ -6065,10 +6086,17 @@ export class AgentStore {
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, output)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, id) DO UPDATE SET
-          label = excluded.label,
-          status = CASE WHEN tool_executions.status IN ('completed', 'failed') AND excluded.status = 'running' THEN tool_executions.status ELSE excluded.status END,
-          error = COALESCE(excluded.error, tool_executions.error),
-          output = excluded.output`)
+          label = CASE WHEN tool_executions.status = 'failed' AND excluded.status != 'failed' THEN tool_executions.label ELSE excluded.label END,
+          status = CASE
+            WHEN tool_executions.status = 'failed' THEN 'failed'
+            WHEN tool_executions.status = 'completed' AND excluded.status = 'running' THEN 'completed'
+            ELSE excluded.status
+          END,
+          error = CASE
+            WHEN tool_executions.status = 'failed' AND excluded.status != 'failed' THEN tool_executions.error
+            ELSE COALESCE(excluded.error, tool_executions.error)
+          END,
+          output = CASE WHEN tool_executions.status = 'failed' AND excluded.status != 'failed' THEN tool_executions.output ELSE excluded.output END`)
         .run(runId, id, name, label, nextStatus, opts?.error ?? null, payloadJson);
       if (!existing) {
         this.event(runId, "tool_started", { id, name, label });

@@ -223,6 +223,29 @@ function buildSyntheticQueuedPresentation(
     ...(rawText && rawText !== displaySummary ? { expandedDetail: rawText } : {}),
   });
 
+  if (triggerKind === "async_subagent_completed" || rawText.startsWith("【Keyline 跨引擎异步子代理完成通知】")) {
+    const rawStatus = asTrimmedString(meta?.asyncSubagentStatus);
+    const subStatus = rawStatus
+      || (/超时终止/.test(rawText) ? "timed_out" : /执行失败/.test(rawText) ? "failed" : "completed");
+    const sourceBadge: { label: string; tone: MatterQueuedBadgeTone } = subStatus === "failed"
+      ? { label: tr("子代理失败", "Sub-agent failed"), tone: "warn" }
+      : subStatus === "timed_out"
+        ? { label: tr("子代理超时", "Sub-agent timed out"), tone: "warn" }
+        : { label: tr("子代理完成", "Sub-agent done"), tone: "accent" };
+    const providerName = asTrimmedString(meta?.asyncSubagentProviderName);
+    const subTitle = asTrimmedString(meta?.asyncSubagentTitle);
+    const cleanedTrigger = triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : undefined;
+    const displaySummary = subTitle
+      ? (providerName ? `${providerName} · ${subTitle}` : subTitle)
+      : (cleanedTrigger || tr("跨引擎异步子代理已结束", "Async sub-agent finished"));
+    const metaParts: string[] = [];
+    if (meta?.asyncSubagentDetached === true) metaParts.push(tr("自动转后台", "Auto-detached"));
+    if (typeof meta?.asyncSubagentStepCount === "number" && meta.asyncSubagentStepCount > 0) {
+      metaParts.push(tr("{n} 步", "{n} steps", { n: meta.asyncSubagentStepCount }));
+    }
+    return withDetail(displaySummary, sourceBadge, metaParts.length > 0 ? metaParts.join(" · ") : undefined);
+  }
+
   if (triggerKind === "async_command_completed" || rawText.startsWith("【Keyline 异步后台命令完成通知】")) {
     const rawStatus = asTrimmedString(meta?.asyncCommandStatus);
     const cmdStatus = rawStatus

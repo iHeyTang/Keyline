@@ -1068,10 +1068,13 @@ export function classifyKeylineNativeMcpPermission(
     // once (single policy enforcement point) so external adapters never double-prompt.
     return { decision: safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
   }
-  if (!extractShellCommandFromInput(rawInput) && (named === "run_engine_subagent" || named === "subagent")) {
+  if (!extractShellCommandFromInput(rawInput) && (named === "run_engine_subagent" || named === "subagent" || named === "engine_subagent_status" || named === "engine_subagent_cancel")) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
     if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (named === "engine_subagent_status" || named === "engine_subagent_cancel") {
+      return { decision: "allow", actionKind: "extension_write" };
+    }
     const args = server ? mcpArguments(envelope.Arguments ?? envelope.arguments ?? envelope) : envelope;
     const requestsWrite = args.readOnly === false;
     return {

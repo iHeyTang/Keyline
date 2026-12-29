@@ -2,7 +2,7 @@ import type { ConversationMessage } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
 
 export interface ChatSystemNotice {
-  kind: "async_command_completed" | "async_wakeup_triggered" | "system";
+  kind: "async_command_completed" | "async_subagent_completed" | "async_wakeup_triggered" | "system";
   icon: "clock" | "alert" | "info";
   tone: "accent" | "warn" | "neutral";
   label: string;
@@ -10,6 +10,7 @@ export interface ChatSystemNotice {
 }
 
 const ASYNC_CMD_PREFIX_RE = /^【Keyline 异步后台命令完成通知】/;
+const ASYNC_SUBAGENT_PREFIX_RE = /^【Keyline 跨引擎异步子代理完成通知】/;
 const ASYNC_WAKEUP_PREFIX_RE = /^【Keyline 长周期异步唤醒通知】/;
 
 function clipNoticeText(text: string, maxChars = 72): string {
@@ -35,6 +36,34 @@ export function parseChatSystemNotice(
 ): ChatSystemNotice | null {
   const raw = (msg.text ?? "").trim();
   if (!raw) return null;
+
+  if (ASYNC_SUBAGENT_PREFIX_RE.test(raw)) {
+    const rawEngine = extractBulletField(raw, "执行引擎");
+    const rawTitle = extractBulletField(raw, "任务标题")
+      ?.replace(/[（(]jobId:[^）)]+[）)]/gi, "")
+      .trim();
+    const rawResult = extractBulletField(raw, "执行结果");
+    const isAbnormal = Boolean(rawResult && /执行失败|超时终止/.test(rawResult))
+      || (!rawResult && /执行失败|超时终止/.test(raw));
+    const isTimedOut = Boolean(rawResult && /超时终止/.test(rawResult));
+    const enginePart = rawEngine ? clipNoticeText(rawEngine.replace(/[（(].*$/, "").trim(), 24) : tr("子代理", "Sub-agent");
+    const titlePart = rawTitle ? clipNoticeText(rawTitle, 44) : "";
+    const statusText = isTimedOut
+      ? tr("{engine} 子代理超时", "{engine} sub-agent timed out", { engine: enginePart })
+      : isAbnormal
+        ? tr("{engine} 子代理失败", "{engine} sub-agent failed", { engine: enginePart })
+        : tr("{engine} 子代理已完成", "{engine} sub-agent completed", { engine: enginePart });
+    const label = titlePart
+      ? tr("{status}（{title}），已自动续跑", "{status} ({title}); auto-resumed", { status: statusText, title: titlePart })
+      : tr("{status}，已自动续跑", "{status}; auto-resumed", { status: statusText });
+    return {
+      kind: "async_subagent_completed",
+      icon: isAbnormal ? "alert" : "clock",
+      tone: isAbnormal ? "warn" : "accent",
+      label,
+      detail: raw,
+    };
+  }
 
   if (ASYNC_CMD_PREFIX_RE.test(raw)) {
     const rawLabel = extractBulletField(raw, "任务标签")

@@ -31,6 +31,8 @@ export interface SubagentProgressPayload {
   output?: string;
   error?: string;
   usage?: RunUsage;
+  jobId?: string;
+  asyncMode?: "sync" | "async" | "detached";
 }
 
 const SUBAGENT_TOOL_NAME_RE = /^(?:(?:mcp__keyline(?:-[0-9a-f]{8})?__|mcp_keyline_))?(run_engine_subagent|subagent)$/i;
@@ -93,6 +95,10 @@ export function parseSubagentProgressPayload(raw: string | undefined | null): Su
       ...(typeof parsed.output === "string" ? { output: parsed.output } : {}),
       ...(typeof parsed.error === "string" && parsed.error.trim() ? { error: parsed.error.trim() } : {}),
       ...(parsed.usage && typeof parsed.usage === "object" && !Array.isArray(parsed.usage) ? { usage: parsed.usage as RunUsage } : {}),
+      ...(typeof parsed.jobId === "string" && parsed.jobId.trim() ? { jobId: parsed.jobId.trim() } : {}),
+      ...(parsed.asyncMode === "sync" || parsed.asyncMode === "async" || parsed.asyncMode === "detached"
+        ? { asyncMode: parsed.asyncMode }
+        : {}),
     };
   } catch {
     return null;
@@ -149,6 +155,8 @@ export function compactSubagentProgressPayload(
     ...(compactOutput !== undefined ? { output: compactOutput } : {}),
     ...(payload.error ? { error: payload.error } : {}),
     ...(payload.usage ? { usage: payload.usage } : {}),
+    ...(payload.jobId ? { jobId: payload.jobId } : {}),
+    ...(payload.asyncMode ? { asyncMode: payload.asyncMode } : {}),
   };
   return {
     compactJson: JSON.stringify(compact),

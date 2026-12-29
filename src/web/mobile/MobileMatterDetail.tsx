@@ -1,5 +1,6 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
+  ActiveAsyncSubagentSummary,
   AgentProfile,
   ApprovalRequest,
   Artifact,
@@ -40,10 +41,11 @@ import {
   formatAutonomousDurationLabel,
   formatAutonomousRoundTime,
   isEngineRelayTriggerKind,
+  type AutonomousSubagentNodeMeta,
   type MatterAutonomousWorkGroup,
 } from "../../shared/matter-autonomous-work.ts";
 import { findRuntimeCatalogEntry } from "../../../packages/agent/runtime-catalog.ts";
-import { formatCompactTokens } from "../../../packages/agent/execution-trace.ts";
+import { formatCompactTokens, formatElapsedDuration } from "../../../packages/agent/execution-trace.ts";
 import {
   canMarkMatterComplete,
   canShelveMatter,
@@ -540,6 +542,12 @@ function MobileAutonomousWorkRow({
     const fromTail = mobileCardSummary(tail.body ?? "");
     if (fromTail) return fromTail;
     if (isWaitingPhase) {
+      if (group.activeSubagents.length > 0) {
+        const sub = group.activeSubagents[0]!;
+        return group.activeSubagents.length === 1
+          ? tr("{engine} 子代理运行中：{title}…", "{engine} sub-agent running: {title}…", { engine: sub.providerName, title: sub.title })
+          : tr("{n} 个跨引擎子代理运行中，完成后自动续跑…", "{n} sub-agents running; will resume automatically…", { n: group.activeSubagents.length });
+      }
       return group.activeCommands.length > 0
         ? tr("后台命令运行中，完成后自动续跑…", "Background command running; will resume automatically…")
         : tr("异步监听等待中，触发后自动续跑…", "Waiting for trigger to resume automatically…");
@@ -553,7 +561,7 @@ function MobileAutonomousWorkRow({
     return tail.status === "queued"
       ? tr("排队等待开始推进…", "Queued to continue…")
       : tr("正在自主推进中…", "Working autonomously…");
-  }, [isInProgress, showMainBody, tail, isWaitingPhase, group.activeCommands.length, resolveStepEngineLabel, tr]);
+  }, [isInProgress, showMainBody, tail, isWaitingPhase, group.activeCommands.length, group.activeSubagents, resolveStepEngineLabel, tr]);
 
   const chainWikiReceipts = useMemo(() => {
     if (!inlineWikiReceiptsByEntryId) return [];
@@ -569,7 +577,18 @@ function MobileAutonomousWorkRow({
   const tailProvId = tail.runtimeProviderId ?? tail.runSummary?.runtimeProviderId ?? tail.relay?.toProviderId ?? sender?.runtimeProviderId;
   const tailProvider = tailProvId ? providers.find((p) => p.id === tailProvId) : undefined;
   const tailRuntimeBadge = resolveStepEngineLabel(tail);
-  const hasLivePlan = isInProgress && !showMainBody && Boolean(group.executionPlan?.steps?.length);
+  const hasLivePlan = isInProgress && !showMainBody && (Boolean(group.executionPlan?.steps?.length) || group.activeSubagents.length > 0);
+  const [expandedSubagentNodes, setExpandedSubagentNodes] = useState<Record<string, boolean>>({});
+  const toggleSubagentNode = useCallback((key: string) => {
+    setExpandedSubagentNodes((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+  const [sheetNowMs, setSheetNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!sheetOpen || group.activeSubagents.length === 0) return;
+    setSheetNowMs(Date.now());
+    const timer = window.setInterval(() => setSheetNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [sheetOpen, group.activeSubagents.length]);
 
   return (
     <div
@@ -602,6 +621,7 @@ function MobileAutonomousWorkRow({
           <MobileExecutionPlanRail
             plan={group.executionPlan}
             activeCommands={group.activeCommands}
+            activeSubagents={group.activeSubagents}
             activeWatches={group.activeWatches}
             live
             liveActionLabel={liveRoundSummary || undefined}
@@ -699,15 +719,18 @@ function MobileAutonomousWorkRow({
           <ol className="m-autowork-timeline is-sheet" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
             {group.rounds.map((round) => {
               const isTailRound = round === tail;
-              const isLive = isTailRound && isInProgress;
+              const subNode: AutonomousSubagentNodeMeta | undefined = round.outcomeTrigger?.kind === "async_subagent_completed"
+                ? round.outcomeTrigger.subagent
+                : undefined;
+              const hasLiveTailSubagents = isTailRound && isWaitingPhase && group.activeSubagents.length > 0;
+              const isLive = isTailRound && isInProgress && !hasLiveTailSubagents;
               const isWarn = round.status === "failed"
-                || round.outcomeTrigger?.tone === "warn"
-                || round.outcomeTrigger?.tone === "error";
+                || (!subNode && (round.outcomeTrigger?.tone === "warn" || round.outcomeTrigger?.tone === "error"));
               const roundTime = formatAutonomousRoundTime(round);
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
               const stepEngine = group.hasEngineSwitch ? resolveStepEngineLabel(round) : "";
-              const metaTag = isTailRound && isWaitingPhase
+              const metaTag = isTailRound && isWaitingPhase && !hasLiveTailSubagents
                 ? (group.activeCommands.length === 1
                     ? tr("后台 · {label}", "Bg · {label}", { label: group.activeCommands[0]!.label })
                     : group.activeCommands.length > 0
@@ -717,62 +740,166 @@ function MobileAutonomousWorkRow({
                         : tr("监听等待中", "Watching"))
                 : isTailRound && isRunningPhase
                   ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
-                  : round.outcomeTrigger?.shortLabel;
+                  : (!subNode ? round.outcomeTrigger?.shortLabel : undefined);
               const suppressBody = isTailRound && showMainBody;
+              const subNodeKey = subNode ? `${round.entry.id}:sub:${subNode.jobId ?? subNode.title}` : "";
+              const subNodeOpen = subNodeKey ? Boolean(expandedSubagentNodes[subNodeKey]) : false;
+              const subNodeWarn = subNode ? (subNode.status === "failed" || subNode.status === "timed_out") : false;
+              const subNodeDur = subNode && subNode.durationMs >= 500
+                ? formatElapsedDuration(Math.max(1, Math.round(subNode.durationMs / 1_000)), tr)
+                : undefined;
+              const subNodeSteps = subNode?.payload?.steps ?? [];
+              const subNodeOutput = subNode?.payload?.output?.trim() || round.outcomeTrigger?.detail?.trim() || "";
+              const subNodeError = subNode?.payload?.error;
+              const subNodeExpandable = Boolean(subNodeSteps.length > 0 || subNodeOutput || subNodeError);
               return (
-                <li key={round.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
-                  <span
-                    className="m-autowork-glyph"
-                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
-                    aria-hidden="true"
-                  >
-                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
-                  </span>
-                  <div className="m-autowork-step-content">
-                    {round.runSummary ? (
-                      <MobileExecutionTrace
-                        key={round.runSummary.runId}
-                        presentation="inline"
-                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
+                <Fragment key={round.entry.id}>
+                  <li className="m-autowork-tl-step" data-live={isLive || undefined}>
+                    <span
+                      className="m-autowork-glyph"
+                      data-state={isLive ? "live" : isWarn ? "warn" : "done"}
+                      aria-hidden="true"
+                    >
+                      {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
+                    </span>
+                    <div className="m-autowork-step-content">
+                      {round.runSummary ? (
+                        <MobileExecutionTrace
+                          key={round.runSummary.runId}
+                          presentation="inline"
+                          {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
+                        >
+                          {({ trigger, detail }) => (
+                            <>
+                              <div className="m-autowork-step-head">
+                                {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                                {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
+                                {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                                {trigger}
+                                {(roundDur || roundTok) && !trigger && (
+                                  <span className="m-autowork-round-stats">
+                                    {roundDur ?? ""}
+                                    {roundDur && roundTok ? " · " : ""}
+                                    {roundTok ?? ""}
+                                  </span>
+                                )}
+                              </div>
+                              {detail}
+                            </>
+                          )}
+                        </MobileExecutionTrace>
+                      ) : (
+                        <div className="m-autowork-step-head">
+                          {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                          {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
+                          {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                        </div>
+                      )}
+                      {round.body && !suppressBody && (
+                        <div className="m-autowork-step-body">
+                          <MobileMarkdown
+                            text={round.body}
+                            streaming={round.status === "running"}
+                            superseded={!isTailRound || hasSubsequent}
+                            onOpenLink={onOpenLink}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </li>
+
+                  {subNode && (
+                    <li
+                      className="m-autowork-tl-step is-subagent"
+                      data-status={subNode.status}
+                      data-open={subNodeOpen || undefined}
+                    >
+                      <span
+                        className="m-autowork-glyph"
+                        data-state={subNodeWarn ? "warn" : "done"}
+                        aria-hidden="true"
                       >
-                        {({ trigger, detail }) => (
-                          <>
-                            <div className="m-autowork-step-head">
-                              {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                              {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
-                              {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                              {trigger}
-                              {(roundDur || roundTok) && !trigger && (
-                                <span className="m-autowork-round-stats">
-                                  {roundDur ?? ""}
-                                  {roundDur && roundTok ? " · " : ""}
-                                  {roundTok ?? ""}
-                                </span>
-                              )}
-                            </div>
-                            {detail}
-                          </>
+                        {subNodeWarn ? "!" : "✓"}
+                      </span>
+                      <div className="m-autowork-step-content">
+                        {subNodeExpandable ? (
+                          <button
+                            type="button"
+                            className="m-autowork-subagent-btn"
+                            aria-expanded={subNodeOpen}
+                            onClick={() => toggleSubagentNode(subNodeKey)}
+                          >
+                            <span className="m-autowork-subagent-engine">{subNode.providerName}</span>
+                            <span className="m-autowork-subagent-title">{subNode.title}</span>
+                            {subNode.detached && (
+                              <span className="m-autowork-meta-tag">{tr("自动转后台", "Auto-detached")}</span>
+                            )}
+                            {subNode.stepCount > 0 && (
+                              <span className="m-autowork-meta-tag">{tr("{n} 步", "{n} steps", { n: subNode.stepCount })}</span>
+                            )}
+                            {subNodeDur && <span className="m-autowork-meta-tag">{subNodeDur}</span>}
+                            <span className="m-sys-notice-chev" data-open={subNodeOpen || undefined} aria-hidden="true">›</span>
+                          </button>
+                        ) : (
+                          <div className="m-autowork-step-head">
+                            <span className="m-autowork-subagent-engine">{subNode.providerName}</span>
+                            <span className="m-autowork-subagent-title">{subNode.title}</span>
+                            {subNodeDur && <span className="m-autowork-meta-tag">{subNodeDur}</span>}
+                          </div>
                         )}
-                      </MobileExecutionTrace>
-                    ) : (
-                      <div className="m-autowork-step-head">
-                        {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                        {stepEngine && <span className="m-autowork-meta-tag">{stepEngine}</span>}
-                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                        {subNodeOpen && subNodeExpandable && (
+                          <div className="m-trace-step-sub m-subagent-body">
+                            {subNodeSteps.length > 0 && (
+                              <ul className="m-subagent-steps">
+                                {subNodeSteps.map((s) => (
+                                  <li key={s.id} className="m-subagent-subitem" data-status={s.status}>
+                                    <span className="m-subagent-submark" aria-hidden="true">
+                                      {s.status === "running" ? "●" : s.status === "failed" ? "×" : "✓"}
+                                    </span>
+                                    <span>{s.label}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {subNodeError && <div className="m-trace-err">{subNodeError}</div>}
+                            {subNodeOutput && <pre className="m-subagent-output">{subNodeOutput}</pre>}
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {round.body && !suppressBody && (
-                      <div className="m-autowork-step-body">
-                        <MobileMarkdown
-                          text={round.body}
-                          streaming={round.status === "running"}
-                          superseded={!isTailRound || hasSubsequent}
-                          onOpenLink={onOpenLink}
-                        />
+                    </li>
+                  )}
+
+                  {hasLiveTailSubagents && group.activeSubagents.map((liveSub: ActiveAsyncSubagentSummary) => {
+                    const liveSec = Math.max(0, Math.floor((sheetNowMs - liveSub.startedAt) / 1_000));
+                    const liveDur = liveSec >= 1 ? formatElapsedDuration(liveSec, tr) : undefined;
+                    return (
+                    <li key={liveSub.jobId} className="m-autowork-tl-step is-subagent" data-live="true">
+                      <span className="m-autowork-glyph" data-state="live" aria-hidden="true">
+                        <span className="m-autowork-dot" />
+                      </span>
+                      <div className="m-autowork-step-content">
+                        <div className="m-autowork-step-head">
+                          <span className="m-autowork-subagent-engine">{liveSub.providerName}</span>
+                          <span className="m-autowork-subagent-title">{liveSub.title}</span>
+                          {liveSub.detachedFromSync && (
+                            <span className="m-autowork-meta-tag">{tr("已转后台", "Detached")}</span>
+                          )}
+                          {liveSub.stepCount > 0 && (
+                            <span className="m-autowork-meta-tag">{tr("{n} 步", "{n} steps", { n: liveSub.stepCount })}</span>
+                          )}
+                          {liveDur && (
+                            <span className="m-autowork-meta-tag">{liveDur}</span>
+                          )}
+                          <span className="m-pill is-busy">{tr("执行中", "Running")}</span>
+                        </div>
+                        {liveSub.activeLabel && (
+                          <div className="m-autowork-subagent-live">{liveSub.activeLabel}</div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </li>
+                    </li>
+                    );
+                  })}
+                </Fragment>
               );
             })}
           </ol>
@@ -1024,6 +1151,7 @@ export function MobileMatterThread({
           runsByTask: xray?.runsByTask ?? {},
           rootRunSummary: rootRun,
           activeAsyncCommands: xray?.activeAsyncCommands ?? matter.activeAsyncCommands ?? [],
+          activeAsyncSubagents: xray?.activeAsyncSubagents ?? matter.activeAsyncSubagents ?? [],
           activeWakeupWatches: (xray?.activeWakeupWatches ?? matter.activeWakeupWatches ?? []).filter((w) => w.status === "active"),
         })
       : {
@@ -1041,6 +1169,8 @@ export function MobileMatterThread({
     rootRun,
     xray?.activeAsyncCommands,
     matter?.activeAsyncCommands,
+    xray?.activeAsyncSubagents,
+    matter?.activeAsyncSubagents,
     xray?.activeWakeupWatches,
     matter?.activeWakeupWatches,
   ]);
@@ -1233,12 +1363,16 @@ export function MobileMatterThread({
             ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
                 .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id))
             : [];
+          const rootReportSubagents = !hasSubsequentRootReport
+            ? (xray?.activeAsyncSubagents ?? matter?.activeAsyncSubagents ?? [])
+                .filter((sub) => sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter.task.id))
+            : [];
           const rootReportWatches = !hasSubsequentRootReport
             ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
                 .filter((w) => w.status === "active" && (!w.taskId || w.taskId === matter.task.id))
             : [];
           const rootReportPlan = !hasSubsequentRootReport
-            && (isRootActive || rootReportCmds.length > 0 || rootReportWatches.length > 0)
+            && (isRootActive || rootReportCmds.length > 0 || rootReportSubagents.length > 0 || rootReportWatches.length > 0)
             && matter.executionPlan?.steps?.length
             && (
               isRootActive
@@ -1246,6 +1380,7 @@ export function MobileMatterThread({
               || matter.executionPlan.chainStartTaskId === matter.task.id
               || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
               || rootReportCmds.length > 0
+              || rootReportSubagents.length > 0
               || rootReportWatches.length > 0
             )
             ? matter.executionPlan
@@ -1271,10 +1406,11 @@ export function MobileMatterThread({
                 superseded={hasSubsequentRootReport}
                 onOpenLink={onOpenLink}
               />
-              {rootReportPlan && (
+              {(rootReportPlan || rootReportSubagents.length > 0) && (
                 <MobileExecutionPlanRail
                   plan={rootReportPlan}
                   activeCommands={rootReportCmds}
+                  activeSubagents={rootReportSubagents}
                   activeWatches={rootReportWatches}
                   live
                   liveActionLabel={rootRun?.traceDigest?.activeLabel}
@@ -1342,6 +1478,8 @@ export function MobileMatterThread({
             : undefined;
           const rootActiveCmds = (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
             .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter?.task.id));
+          const rootActiveSubagents = (xray?.activeAsyncSubagents ?? matter?.activeAsyncSubagents ?? [])
+            .filter((sub) => sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter?.task.id));
           const rootActiveWatches = (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
             .filter((w) => w.status === "active" && (!w.taskId || w.taskId === matter?.task.id));
           return (
@@ -1352,12 +1490,13 @@ export function MobileMatterThread({
               time={isRootActive || isRunning ? "" : sidebarStatusLabel}
               trace={executionTrace(rootRun, entry.runSegment, entry.id)}
             >
-              {rootPlan && (
+              {(rootPlan || rootActiveSubagents.length > 0) && (
                 <MobileExecutionPlanRail
                   plan={rootPlan}
                   activeCommands={rootActiveCmds}
+                  activeSubagents={rootActiveSubagents}
                   activeWatches={rootActiveWatches}
-                  live={isRootActive || isRunning || rootActiveCmds.length > 0 || rootActiveWatches.length > 0}
+                  live={isRootActive || isRunning || rootActiveCmds.length > 0 || rootActiveSubagents.length > 0 || rootActiveWatches.length > 0}
                   liveActionLabel={rootRun?.traceDigest?.activeLabel}
                 />
               )}
@@ -1578,11 +1717,15 @@ export function MobileMatterThread({
               ? (xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [])
                   .filter((cmd) => cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === item.taskId))
               : [];
+            const followupSubagents = !hasSubsequent && item.taskId
+              ? (xray?.activeAsyncSubagents ?? matter?.activeAsyncSubagents ?? [])
+                  .filter((sub) => sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === item.taskId))
+              : [];
             const followupWatches = !hasSubsequent && item.taskId
               ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
                   .filter((w) => w.status === "active" && (!w.taskId || w.taskId === item.taskId))
               : [];
-            const isFollowupWaiting = followupCmds.length > 0 || followupWatches.length > 0;
+            const isFollowupWaiting = followupCmds.length > 0 || followupSubagents.length > 0 || followupWatches.length > 0;
             const followupPlan = (isFollowupActive || isFollowupWaiting) && !hasSubsequent && matter?.executionPlan?.steps?.length
               && (
                 matter.executionPlan.updatedByTaskId === item.taskId
@@ -1606,10 +1749,11 @@ export function MobileMatterThread({
                 time={isFollowupActive ? "" : formatMobileTime(followupDisplayAt)}
                 trace={executionTrace(followupRun, entry.runSegment, entry.id)}
               >
-                {followupPlan && (
+                {(followupPlan || followupSubagents.length > 0) && (
                   <MobileExecutionPlanRail
                     plan={followupPlan}
                     activeCommands={followupCmds}
+                    activeSubagents={followupSubagents}
                     activeWatches={followupWatches}
                     live
                     liveActionLabel={followupRun?.traceDigest?.activeLabel}

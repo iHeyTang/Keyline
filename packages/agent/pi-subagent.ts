@@ -28,13 +28,14 @@ import {
   workspaceReadFile,
 } from "./pi-code-tools.ts";
 import { mergeUsage } from "./execution-trace.ts";
-import { resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
+import type { McpRunGrant } from "./mcp/types.ts";
 import {
   PI_SUBAGENT_DEFAULT_TIMEOUT_SEC,
   SubagentProgressTracker,
   buildSubagentSystemPrompt,
   buildSubagentUserPrompt,
   inspectSubagentPaths,
+  resolveSubagentPath,
   resolveSubagentWorkingDirectory,
   type PiSubagentInput,
   type RunEngineSubagentResult,
@@ -371,7 +372,7 @@ export async function runInProcessPiSubagent(
   }
 
   const resolvedCwd = resolveSubagentWorkingDirectory(grant, input.cwd);
-  const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveGrantPath(grant, raw));
+  const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveSubagentPath(grant, resolvedCwd, raw));
 
   const execute = async (): Promise<RunEngineSubagentResult> => {
     if (parentSignal?.aborted) {

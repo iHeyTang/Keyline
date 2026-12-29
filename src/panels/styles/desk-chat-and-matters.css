@@ -4300,6 +4300,118 @@
   min-width: 0;
 }
 
+.pp-autowork-tl-step + .pp-autowork-tl-subagent-step {
+  margin-top: 10px;
+}
+
+/* When a subagent timeline node sits inside the same virtual row right after its parent step,
+   keep the vertical rail tight across the 6px flex gap + 10px margin-top (16px total). */
+.pp-autowork-tl-step[data-next-inline="true"][data-has-next="true"]::before,
+.pp-autowork-tl-step:has(+ .pp-autowork-tl-subagent-step)[data-has-next="true"]::before,
+.pp-autowork-tl-subagent-step[data-next-inline="true"][data-has-next="true"]::before,
+.pp-autowork-tl-subagent-step:has(+ .pp-autowork-tl-subagent-step)[data-has-next="true"]::before {
+  bottom: -16px;
+}
+
+.pp-autowork-subagent-row {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  column-gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-height: 19px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  min-width: 0;
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  transition: color 110ms ease;
+}
+
+button.pp-autowork-subagent-row {
+  cursor: pointer;
+}
+
+button.pp-autowork-subagent-row:hover,
+.pp-autowork-tl-subagent-step[data-open="true"] .pp-autowork-subagent-row,
+.pp-autowork-tl-subagent-step[data-live="true"] .pp-autowork-subagent-row {
+  color: var(--keyline-text-primary);
+}
+
+.pp-autowork-subagent-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+.pp-autowork-subagent-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 120px;
+  flex: 1 1 160px;
+  overflow: hidden;
+}
+
+.pp-autowork-subagent-engine {
+  flex: none;
+  font-weight: 500;
+  color: var(--keyline-text-primary);
+}
+
+.pp-autowork-subagent-sep {
+  flex: none;
+  opacity: 0.45;
+}
+
+.pp-autowork-subagent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-autowork-subagent-meta {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.pp-autowork-subagent-tag {
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pp-trace-item-sub.pp-subagent-step-body.pp-autowork-subagent-body {
+  margin-inline-start: 6px;
+  padding-inline-start: 14px;
+}
+
+.pp-exec-live-engine {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
 /* Vertical line running straight from this step's status node across the row gap to the next step's node */
 .pp-autowork-tl-step[data-has-next="true"]::before {
   content: "";

@@ -354,7 +354,38 @@ export async function handleWorkspaceMcpTool(
           throw new Error("当前运行环境暂不支持跨引擎子任务。");
         }
         const input = normalizeRunEngineSubagentInput(args);
-        return await ctx.callbacks.onRunEngineSubagent(grant, input);
+        return await ctx.callbacks.onRunEngineSubagent(grant, input, {
+          requestSignal: ctx.requestSignal,
+        });
+      }
+
+      case "engine_subagent_status": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许查询跨引擎子任务状态。");
+        }
+        if (!ctx.callbacks.onEngineSubagentStatus) {
+          throw new Error("当前运行环境暂不支持查询跨引擎子任务状态。");
+        }
+        const jobId = typeof args.jobId === "string" && args.jobId.trim() ? args.jobId.trim() : undefined;
+        return ctx.callbacks.onEngineSubagentStatus(grant, { ...(jobId ? { jobId } : {}) });
+      }
+
+      case "engine_subagent_cancel": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许取消跨引擎子任务。");
+        }
+        if (!ctx.callbacks.onEngineSubagentCancel) {
+          throw new Error("当前运行环境暂不支持取消跨引擎子任务。");
+        }
+        const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+        if (!jobId) {
+          throw new Error("请提供要取消的异步子代理 jobId。");
+        }
+        const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : undefined;
+        return ctx.callbacks.onEngineSubagentCancel(grant, {
+          jobId,
+          ...(reason ? { reason } : {}),
+        });
       }
 
       case "subagent": {

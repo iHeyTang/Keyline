@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import type {
   ActiveAsyncCommandSummary,
+  ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   MatterExecutionPlan,
 } from "../../../packages/agent/protocol.ts";
@@ -10,6 +11,7 @@ import { useI18n } from "../../shared/i18n.ts";
 export interface MobileExecutionPlanRailProps {
   plan?: MatterExecutionPlan;
   activeCommands?: readonly ActiveAsyncCommandSummary[];
+  activeSubagents?: readonly ActiveAsyncSubagentSummary[];
   activeWatches?: readonly ActiveWakeupWatchSummary[];
   live?: boolean;
   incomplete?: boolean;
@@ -31,6 +33,7 @@ function compactSingleLine(raw: string, maxChars = 72): string {
 export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
   plan,
   activeCommands = [],
+  activeSubagents = [],
   activeWatches = [],
   live = false,
   incomplete = false,
@@ -40,13 +43,13 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const hasLiveCommands = activeCommands.length > 0;
+  const hasLiveTicking = activeCommands.length > 0 || activeSubagents.length > 0;
   useEffect(() => {
-    if (!hasLiveCommands) return;
+    if (!hasLiveTicking) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [hasLiveCommands]);
+  }, [hasLiveTicking]);
 
   const steps = plan?.steps ?? [];
   const stats = useMemo(() => {
@@ -85,6 +88,20 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
 
   const liveTargetLine = useMemo(() => {
     if (!live) return "";
+    if (activeSubagents.length > 0) {
+      const sub = activeSubagents[0]!;
+      const elapsedSec = Math.max(0, Math.floor((nowMs - sub.startedAt) / 1_000));
+      const dur = elapsedSec >= 1 ? formatElapsedDuration(elapsedSec, tr) : "";
+      const head = activeSubagents.length > 1
+        ? tr("{engine} 等 {n} 个子代理", "{engine} & {n} sub-agents", {
+            engine: sub.providerName,
+            n: activeSubagents.length,
+          })
+        : `${sub.providerName} · ${compactSingleLine(sub.title, 40)}`;
+      const actionPart = sub.activeLabel ? compactSingleLine(sub.activeLabel, 32) : "";
+      const stepPart = sub.stepCount > 0 ? tr("{n} 步", "{n} steps", { n: sub.stepCount }) : "";
+      return [head, actionPart, stepPart, dur].filter(Boolean).join(" · ");
+    }
     if (activeCommands.length > 0) {
       const cmd = activeCommands[0]!;
       const elapsedSec = Math.max(0, Math.floor((nowMs - cmd.startedAt) / 1_000));
@@ -99,9 +116,24 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
       return compactSingleLine(w.label || w.configSummary || tr("监听等待中", "Watching"), 60);
     }
     return liveActionLabel ? compactSingleLine(liveActionLabel, 60) : "";
-  }, [live, activeCommands, activeWatches, nowMs, liveActionLabel, tr]);
+  }, [live, activeSubagents, activeCommands, activeWatches, nowMs, liveActionLabel, tr]);
 
-  if (steps.length === 0) return null;
+  if (steps.length === 0) {
+    if (!live || !liveTargetLine) return null;
+    return (
+      <div
+        className="m-exec-plan-rail"
+        data-live="true"
+        role="region"
+        aria-label={tr("任务执行进度", "Execution progress")}
+      >
+        <div className="m-exec-plan-head">
+          <span className="m-autowork-dot" aria-hidden="true" />
+          <span className="m-exec-plan-live-sub">{liveTargetLine}</span>
+        </div>
+      </div>
+    );
+  }
 
   const activeStepId = stats.focusIndex >= 0 ? steps[stats.focusIndex]?.id : undefined;
 
