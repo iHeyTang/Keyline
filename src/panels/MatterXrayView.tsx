@@ -7119,6 +7119,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 onWidthChange={(next) => taskSidebar.persistWidth(next, taskPaneLayout.maxRight)}
                 onResizingChange={taskSidebar.setResizing}
                 onResetWidth={() => taskSidebar.resetWidth(taskPaneLayout.maxRight)}
+                onCollapse={() => taskSidebar.setOpen(false)}
                 fullscreen={taskSidebar.fullscreen}
                 onToggleFullscreen={taskSidebar.toggleFullscreen}
               />

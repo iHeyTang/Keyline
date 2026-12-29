@@ -75,6 +75,59 @@
   background: color-mix(in srgb, var(--keyline-accent) 65%, transparent);
 }
 
+.pp-ws-resize-handle[data-collapse-pending="true"]::after {
+  width: 2.5px;
+  background: var(--keyline-accent);
+}
+
+.pp-ws-sidebar[data-collapse-pending="true"] > :not(.pp-ws-resize-handle):not(.pp-ws-collapse-hint) {
+  opacity: 0.36;
+  transition: opacity 140ms ease;
+  pointer-events: none;
+}
+
+.pp-ws-collapse-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  pointer-events: none;
+}
+
+.pp-ws-collapse-hint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--keyline-surface-border);
+  background: color-mix(in srgb, var(--keyline-surface-control) 88%, var(--pp-paper-bg));
+  color: var(--keyline-text-primary);
+  font-family: var(--keyline-font-sans);
+  font-size: 12.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: pp-ws-collapse-hint-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pp-ws-collapse-hint-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
 /* Single-row inline header used only when WorkspaceSidebar is embedded (Task Detail rail) */
 .pp-ws-inline-bar {
   flex: none;

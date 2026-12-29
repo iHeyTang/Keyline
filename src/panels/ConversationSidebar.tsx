@@ -15,7 +15,10 @@ import { createPortal } from "react-dom";
 import { Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import { useI18n } from "../shared/i18n";
-import { CONVERSATION_STREAM_MIN_WIDTH } from "./pane-layout";
+import {
+  CONVERSATION_STREAM_MIN_WIDTH,
+  evaluateSidebarDragCollapse,
+} from "./pane-layout";
 import {
   BLANK_SIDEBAR_EXTENSION_ID,
   getActiveSidebarTab,
@@ -115,6 +118,10 @@ export interface ConversationSidebarProps {
   onWidthChange?: (nextWidth: number) => void;
   onResizingChange?: (resizing: boolean) => void;
   onResetWidth?: () => void;
+  /** Called when the user drags the sidebar narrow enough past minWidth to collapse it. */
+  onCollapse?: () => void;
+  /** Optional raw drag width (px) below which releasing collapses the sidebar. */
+  collapseThreshold?: number;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -589,6 +596,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   onWidthChange,
   onResizingChange,
   onResetWidth,
+  onCollapse,
+  collapseThreshold,
   fullscreen = false,
   onToggleFullscreen,
 }: ConversationSidebarProps) {
@@ -690,10 +699,12 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     startX: number;
     startWidth: number;
     currentWidth: number;
+    collapsePending: boolean;
     drawerEl: HTMLElement | null;
     rafId: number;
   } | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
+  const [collapsePending, setCollapsePending] = useState(false);
 
   const triggerNewTab = useCallback(() => {
     if (!onNewTab) return;
@@ -780,9 +791,11 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       startX: e.clientX,
       startWidth: currentWidth,
       currentWidth,
+      collapsePending: false,
       drawerEl,
       rafId: 0,
     };
+    setCollapsePending(false);
     setDraggingResize(true);
     onResizingChange?.(true);
     document.body.style.cursor = "col-resize";
@@ -793,11 +806,24 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId || !onWidthChange) return;
     const delta = drag.startX - e.clientX;
+    const rawWidth = drag.startWidth + delta;
     const fallbackMax = Math.max(minWidth, Math.round(window.innerWidth - CONVERSATION_STREAM_MIN_WIDTH));
     const ceiling = typeof maxWidth === "number" && Number.isFinite(maxWidth)
       ? Math.max(minWidth, Math.round(maxWidth))
       : fallbackMax;
-    const next = Math.round(Math.max(minWidth, Math.min(ceiling, drag.startWidth + delta)));
+    const next = Math.round(Math.max(minWidth, Math.min(ceiling, rawWidth)));
+    if (onCollapse) {
+      const nextPending = evaluateSidebarDragCollapse({
+        rawWidth,
+        minWidth,
+        currentlyPending: drag.collapsePending,
+        collapseThreshold,
+      });
+      if (nextPending !== drag.collapsePending) {
+        drag.collapsePending = nextPending;
+        setCollapsePending(nextPending);
+      }
+    }
     if (next === drag.currentWidth) return;
     drag.currentWidth = next;
     if (drag.drawerEl) {
@@ -812,24 +838,31 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     } else {
       onWidthChange(next);
     }
-  }, [maxWidth, minWidth, onWidthChange]);
+  }, [collapseThreshold, maxWidth, minWidth, onCollapse, onWidthChange]);
 
   const finishResizeDrag = useCallback((e?: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
     if (!drag || (e && drag.pointerId !== e.pointerId)) return;
-    if (e?.type === "pointerup") handleResizePointerMove(e);
+    const isCommit = e?.type === "pointerup";
+    if (isCommit) handleResizePointerMove(e);
     if (drag.rafId !== 0) cancelAnimationFrame(drag.rafId);
+    const shouldCollapse = Boolean(isCommit && drag.collapsePending && onCollapse);
     dragStateRef.current = null;
     document.body.style.cursor = drag.oldCursor;
     document.body.style.userSelect = drag.oldUserSelect;
     drag.drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
-    onWidthChange?.(drag.currentWidth);
+    setCollapsePending(false);
     setDraggingResize(false);
     onResizingChange?.(false);
+    if (shouldCollapse) {
+      onCollapse?.();
+    } else if (!drag.collapsePending) {
+      onWidthChange?.(drag.currentWidth);
+    }
     if (e?.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-  }, [handleResizePointerMove, onResizingChange, onWidthChange]);
+  }, [handleResizePointerMove, onCollapse, onResizingChange, onWidthChange]);
 
   // Width limits and callbacks may change mid-drag. Only finish on a real
   // interruption, never because a parent supplied an updated callback.
@@ -1109,6 +1142,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       data-fullscreen={fullscreen || undefined}
       data-split={isSplitView || undefined}
       data-tabbed={tabbedMode || undefined}
+      data-collapse-pending={collapsePending || undefined}
       aria-label={tr("{contextLabel} 侧栏", "{contextLabel} sidebar", { contextLabel })}
     >
       {usesExternalHeader && headerSlot && createPortal(barControls, headerSlot)}
@@ -1119,8 +1153,11 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           role="separator"
           aria-orientation="vertical"
           aria-label={tr("拖拽调节侧栏宽度", "Drag to resize sidebar width")}
-          title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize, double-click to reset")}
+          title={onCollapse
+            ? tr("拖拽调节宽度，继续向右拖可收起，双击恢复默认", "Drag to resize, keep dragging right to collapse, double-click to reset")
+            : tr("拖拽调节宽度，双击恢复默认", "Drag to resize, double-click to reset")}
           data-dragging={draggingResize || undefined}
+          data-collapse-pending={collapsePending || undefined}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
           onPointerUp={finishResizeDrag}
@@ -1128,6 +1165,18 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           onLostPointerCapture={finishResizeDrag}
           onDoubleClick={() => onResetWidth?.()}
         />
+      )}
+
+      {collapsePending && (
+        <div className="pp-ws-collapse-hint" role="status" aria-live="polite">
+          <span className="pp-ws-collapse-hint-pill">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5.5 3.5 10 8l-4.5 4.5" />
+              <path d="M11.5 3.5v9" />
+            </svg>
+            <span>{tr("松开收起", "Release to collapse")}</span>
+          </span>
+        </div>
       )}
 
       {!usesExternalHeader && (

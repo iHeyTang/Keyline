@@ -11,6 +11,50 @@ export function windowsWorkspaceLayout(width: number) {
  */
 export const CONVERSATION_STREAM_MIN_WIDTH = 320;
 
+/** Extra outward pull (px) required to cancel a pending drag-to-collapse gesture. */
+export const SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX = 16;
+
+/**
+ * Computes the raw drag width threshold below which dragging a resizable
+ * sidebar enters the collapse-pending state.
+ */
+export function resolveSidebarCollapseThreshold(
+  minWidth: number,
+  explicitThreshold?: number,
+): number {
+  if (!Number.isFinite(minWidth)) return 0;
+  const safeMin = Math.max(0, Math.round(minWidth));
+  if (safeMin <= 0) return 0;
+  if (typeof explicitThreshold === "number" && Number.isFinite(explicitThreshold)) {
+    return Math.max(0, Math.min(safeMin - 1, Math.round(explicitThreshold)));
+  }
+  if (safeMin <= 80) return Math.max(0, Math.min(safeMin - 1, Math.round(safeMin * 0.5)));
+  const auto = Math.min(safeMin - 80, Math.round(safeMin * 0.65));
+  return Math.max(0, Math.min(safeMin - 1, Math.max(Math.min(120, safeMin - 24), auto)));
+}
+
+/**
+ * Evaluates whether a resize drag targeting `rawWidth` should be in the
+ * collapse-pending state, applying hysteresis when pulling back wider so
+ * the boundary never flickers.
+ */
+export function evaluateSidebarDragCollapse(input: {
+  rawWidth: number;
+  minWidth: number;
+  currentlyPending: boolean;
+  collapseThreshold?: number;
+}): boolean {
+  if (!Number.isFinite(input.rawWidth) || !Number.isFinite(input.minWidth)) return false;
+  const safeMin = Math.max(0, Math.round(input.minWidth));
+  if (safeMin <= 0) return false;
+  const threshold = resolveSidebarCollapseThreshold(safeMin, input.collapseThreshold);
+  if (input.currentlyPending) {
+    const exitThreshold = Math.min(safeMin - 1, threshold + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX);
+    return input.rawWidth <= exitThreshold;
+  }
+  return input.rawWidth <= threshold;
+}
+
 export interface SplitPaneSpec {
   open: boolean;
   desired: number;

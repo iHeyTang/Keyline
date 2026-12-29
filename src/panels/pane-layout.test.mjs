@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CONVERSATION_STREAM_MIN_WIDTH,
+  SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX,
+  evaluateSidebarDragCollapse,
   resolveObservedBorderBoxWidth,
+  resolveSidebarCollapseThreshold,
   solveSplitPaneWidths,
   windowsWorkspaceLayout,
 } from "./pane-layout.ts";
@@ -216,4 +219,55 @@ test("useContainerWidth measures border-box width and compact header CSS does no
     /\bpadding(?:-(?:right|inline(?:-end)?))?\s*:/,
     ".pp-shell-main-head[data-compact=\"true\"] must not override horizontal padding",
   );
+});
+
+test("drag-to-collapse threshold and hysteresis behave predictably across sidebar min widths", () => {
+  assert.equal(resolveSidebarCollapseThreshold(280), 182);
+  assert.equal(resolveSidebarCollapseThreshold(285), 185);
+  assert.equal(resolveSidebarCollapseThreshold(200), 120);
+  assert.equal(resolveSidebarCollapseThreshold(100), 76);
+  assert.equal(resolveSidebarCollapseThreshold(80), 40);
+  assert.equal(resolveSidebarCollapseThreshold(1), 0);
+  assert.equal(resolveSidebarCollapseThreshold(Number.NaN), 0);
+  assert.equal(resolveSidebarCollapseThreshold(280, 150), 150);
+  // Explicit threshold is always clamped strictly below minWidth.
+  assert.equal(resolveSidebarCollapseThreshold(280, 320), 279);
+  // Hysteresis exit threshold never exceeds minWidth - 1 even with an aggressive explicit threshold.
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 280, minWidth: 280, currentlyPending: true, collapseThreshold: 275 }),
+    false,
+  );
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 279, minWidth: 280, currentlyPending: true, collapseThreshold: 275 }),
+    true,
+  );
+
+  // Entering collapse-pending requires pulling down to or below threshold (182px for minWidth 280).
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 280, minWidth: 280, currentlyPending: false }), false);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 183, minWidth: 280, currentlyPending: false }), false);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 182, minWidth: 280, currentlyPending: false }), true);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 90, minWidth: 280, currentlyPending: false }), true);
+
+  // Pulling back wider applies hysteresis so tiny hand jitter never flickers.
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX, minWidth: 280, currentlyPending: true }),
+    true,
+  );
+  assert.equal(
+    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX + 1, minWidth: 280, currentlyPending: true }),
+    false,
+  );
+});
+
+test("all ConversationSidebar hosts wire onCollapse for drag-to-collapse", () => {
+  const sidebarSrc = readFileSync(new URL("./ConversationSidebar.tsx", import.meta.url), "utf8");
+  const matterSrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const toolsSrc = readFileSync(new URL("./ToolsWorkspaceView.tsx", import.meta.url), "utf8");
+  const browserSrc = readFileSync(new URL("./BrowserWorkspaceView.tsx", import.meta.url), "utf8");
+
+  assert.match(sidebarSrc, /evaluateSidebarDragCollapse/);
+  assert.match(sidebarSrc, /data-collapse-pending=\{collapsePending \|\| undefined\}/);
+  assert.match(matterSrc, /onCollapse=\{\(\) => taskSidebar\.setOpen\(false\)\}/);
+  assert.match(toolsSrc, /onCollapse=\{\(\) => sidebar\.setOpen\(false\)\}/);
+  assert.match(browserSrc, /onCollapse=\{\(\) => sidebar\.setOpen\(false\)\}/);
 });
