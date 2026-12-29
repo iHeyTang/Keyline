@@ -36,10 +36,10 @@ export function getVisibleDocStatusMeta(
 }
 
 const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
-  plan: "Plan",
-  review: "Review",
-  spec: "Spec",
-  doc: "Doc",
+  get plan() { return globalTr("方案", "Proposal"); },
+  get review() { return globalTr("评审", "Review"); },
+  get spec() { return globalTr("规格", "Spec"); },
+  get doc() { return globalTr("文档", "Doc"); },
 };
 
 const shortClockFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -126,7 +126,7 @@ export function InlinePlanSidebarButton({
   );
 }
 
-/** Unified resource-category inline DOC / PLAN attachment card built on StreamCard */
+/** Unified resource-category inline DOC / Proposal attachment card built on StreamCard */
 export function InlineDocAttachmentCard({
   doc,
   active,
@@ -138,7 +138,8 @@ export function InlineDocAttachmentCard({
 }) {
   const { tr } = useI18n();
   const statusMeta = getVisibleDocStatusMeta(doc);
-  const badge = doc.kind === "plan" ? "PLAN" : "DOC";
+  const isProposal = doc.kind === "plan";
+  const badge = isProposal ? tr("方案", "PROP") : "DOC";
   const pillTone = statusMeta?.tone === "ok"
     ? "ready"
     : statusMeta?.tone === "warn"
@@ -146,11 +147,17 @@ export function InlineDocAttachmentCard({
       : statusMeta?.tone === "muted"
         ? "muted"
         : "accent";
+  const subtitle = isProposal
+    ? tr("方案文档 · v{rev} · {time}", "Proposal · v{rev} · {time}", {
+        rev: doc.currentRevision,
+        time: formatRelativeDay(doc.updatedAt),
+      })
+    : `${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`;
   return (
     <StreamCard
       as="button"
       category="resource"
-      tone={doc.kind === "plan" ? "info" : "neutral"}
+      tone={isProposal ? "info" : "neutral"}
       size="compact"
       interactive
       active={active}
@@ -159,14 +166,14 @@ export function InlineDocAttachmentCard({
     >
       <StreamCardHeader
         leading={(
-          <StreamCardIcon tone={doc.kind === "plan" ? "plan" : "doc"}>
+          <StreamCardIcon tone={isProposal ? "plan" : "doc"}>
             <span>{badge}</span>
           </StreamCardIcon>
         )}
         title={doc.title}
         titleAttr={doc.title}
         badge={statusMeta ? <StreamCardPill tone={pillTone}>{statusMeta.label}</StreamCardPill> : undefined}
-        subtitle={`${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`}
+        subtitle={subtitle}
         trailing={<span className="kl-sc-nav-hint" aria-hidden="true">{tr("打开 →", "Open →")}</span>}
       />
     </StreamCard>

@@ -7,6 +7,7 @@ import {
 } from "./protocol.ts";
 
 const MAX_PLAN_STEPS = 24;
+const MAX_PLAN_TITLE_BYTES = 120;
 const MAX_STEP_TITLE_BYTES = 180;
 const MAX_STEP_NOTE_BYTES = 200;
 const MAX_EXPLANATION_BYTES = 280;
@@ -19,7 +20,12 @@ export interface ParsedExecutionPlanItem {
 
 export interface ParsedExecutionPlanPayload {
   items: ParsedExecutionPlanItem[];
+  title?: string;
   explanation?: string;
+  linkedDocId?: string;
+  linkedDocKey?: string;
+  linkedDocTitle?: string;
+  linkedDocRevision?: number;
 }
 
 export interface ExecutionPlanProgressSummary {
@@ -50,6 +56,12 @@ function tryParseJson(raw?: string): unknown {
   }
 }
 
+export function isKeylineMcpPlanToolName(name?: string | null): boolean {
+  if (!name) return false;
+  const lower = name.trim().toLowerCase();
+  return lower === "matter_plan_update" || lower.endsWith("__matter_plan_update");
+}
+
 export function isExecutionPlanToolName(name?: string | null): boolean {
   if (!name) return false;
   const lower = name.trim().toLowerCase();
@@ -58,7 +70,9 @@ export function isExecutionPlanToolName(name?: string | null): boolean {
     || lower === "todo_write"
     || lower === "plan"
     || lower === "update_plan"
+    || lower === "matter_plan_update"
     || lower.endsWith("__update_plan")
+    || lower.endsWith("__matter_plan_update")
     || lower.endsWith("__todowrite")
     || lower.endsWith("__todo_write");
 }
@@ -151,6 +165,29 @@ export function parseExecutionPlanItems(raw: unknown): ParsedExecutionPlanItem[]
   return out;
 }
 
+function unwrapStructuredRecord(record?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!record) return undefined;
+  if (Array.isArray(record.content)) {
+    for (const part of record.content) {
+      const partRec = asRecord(part);
+      if (partRec?.type === "text" && typeof partRec.text === "string") {
+        const nested = asRecord(tryParseJson(partRec.text));
+        if (nested) return nested;
+      }
+    }
+  }
+  return record;
+}
+
+function readTrimmedString(record: Record<string, unknown> | undefined, keys: readonly string[]): string {
+  if (!record) return "";
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return "";
+}
+
 export function extractExecutionPlanFromTool(
   name: string,
   input?: string,
@@ -159,20 +196,75 @@ export function extractExecutionPlanFromTool(
   if (!isExecutionPlanToolName(name)) return null;
   const parsedOutput = asRecord(tryParseJson(output));
   const parsedInput = asRecord(tryParseJson(input));
+  const unwrappedOutput = unwrapStructuredRecord(parsedOutput);
   const rawList = extractRawPlanArray(parsedOutput) ?? extractRawPlanArray(parsedInput);
   if (!rawList) return null;
   const items = parseExecutionPlanItems(rawList);
   if (items.length === 0) return null;
-  const rawExplanation = typeof parsedInput?.explanation === "string" ? parsedInput.explanation
-    : typeof parsedOutput?.explanation === "string" ? parsedOutput.explanation
-      : "";
-  const explanation = rawExplanation.trim()
+  const rawTitle = readTrimmedString(parsedInput, ["title", "planTitle"])
+    || readTrimmedString(unwrappedOutput, ["title", "planTitle"]);
+  const title = rawTitle
+    ? boundText(rawTitle.replace(/\s+/g, " ").trim(), MAX_PLAN_TITLE_BYTES)
+    : undefined;
+  const rawExplanation = readTrimmedString(parsedInput, ["explanation"])
+    || readTrimmedString(unwrappedOutput, ["explanation"]);
+  const explanation = rawExplanation
     ? boundText(rawExplanation.replace(/\s+/g, " ").trim(), MAX_EXPLANATION_BYTES)
+    : undefined;
+  const linkedDocObj = asRecord(unwrappedOutput?.linkedDoc) ?? asRecord(parsedInput?.linkedDoc);
+  const linkedDocId = readTrimmedString(unwrappedOutput, ["linkedDocId"])
+    || readTrimmedString(linkedDocObj, ["id", "documentId"])
+    || readTrimmedString(parsedInput, ["linkedDocId"])
+    || undefined;
+  const linkedDocKey = readTrimmedString(unwrappedOutput, ["linkedDocKey"])
+    || readTrimmedString(linkedDocObj, ["docKey", "key"])
+    || readTrimmedString(parsedInput, ["linkedDocKey"])
+    || undefined;
+  const linkedDocTitle = readTrimmedString(unwrappedOutput, ["linkedDocTitle"])
+    || readTrimmedString(linkedDocObj, ["title"])
+    || readTrimmedString(parsedInput, ["linkedDocTitle"])
+    || undefined;
+  const rawRev = unwrappedOutput?.linkedDocRevision ?? linkedDocObj?.revision ?? linkedDocObj?.currentRevision;
+  const linkedDocRevision = typeof rawRev === "number" && Number.isFinite(rawRev) && rawRev > 0
+    ? Math.floor(rawRev)
     : undefined;
   return {
     items,
+    ...(title ? { title } : {}),
     ...(explanation ? { explanation } : {}),
+    ...(linkedDocId ? { linkedDocId } : {}),
+    ...(linkedDocKey ? { linkedDocKey } : {}),
+    ...(linkedDocTitle ? { linkedDocTitle } : {}),
+    ...(linkedDocRevision ? { linkedDocRevision } : {}),
   };
+}
+
+export function isExecutionPlanSemanticallyEqual(
+  a: MatterExecutionPlan | undefined,
+  b: MatterExecutionPlan | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if ((a.title ?? "") !== (b.title ?? "")) return false;
+  if ((a.explanation ?? "") !== (b.explanation ?? "")) return false;
+  if ((a.linkedDocId ?? "") !== (b.linkedDocId ?? "")) return false;
+  if ((a.linkedDocKey ?? "") !== (b.linkedDocKey ?? "")) return false;
+  if ((a.linkedDocTitle ?? "") !== (b.linkedDocTitle ?? "")) return false;
+  if ((a.linkedDocRevision ?? 0) !== (b.linkedDocRevision ?? 0)) return false;
+  if ((a.chainStartTaskId ?? "") !== (b.chainStartTaskId ?? "")) return false;
+  if ((a.updatedByTaskId ?? "") !== (b.updatedByTaskId ?? "")) return false;
+  const prevTaskIds = new Set(a.taskIds ?? []);
+  for (const tid of b.taskIds ?? []) {
+    if (!prevTaskIds.has(tid)) return false;
+  }
+  if (a.steps.length !== b.steps.length) return false;
+  for (let i = 0; i < a.steps.length; i += 1) {
+    const sa = a.steps[i]!;
+    const sb = b.steps[i]!;
+    if (sa.title !== sb.title || sa.status !== sb.status || (sa.note ?? "") !== (sb.note ?? "")) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function mergeMatterExecutionPlan(
@@ -182,6 +274,12 @@ export function mergeMatterExecutionPlan(
     taskId?: string;
     agentId?: string;
     chainStartTaskId?: string;
+    linkedDoc?: {
+      id: string;
+      docKey: string;
+      title: string;
+      revision?: number;
+    };
     now?: number;
   },
 ): MatterExecutionPlan {
@@ -245,11 +343,38 @@ export function mergeMatterExecutionPlan(
   if (ctx.chainStartTaskId) taskIds.add(ctx.chainStartTaskId);
   if (ctx.taskId) taskIds.add(ctx.taskId);
 
+  const title = update.title ?? (sameChain ? prev?.title : undefined);
   const explanation = update.explanation ?? (sameChain ? prev?.explanation : undefined);
+  // Treat proposal-doc linkage as an atomic unit validated by the caller/store:
+  // never mix a partial raw linkedDocId/linkedDocKey with stale metadata from a previous doc.
+  const resolvedLink = ctx.linkedDoc
+    ? {
+        id: ctx.linkedDoc.id,
+        docKey: ctx.linkedDoc.docKey,
+        title: ctx.linkedDoc.title,
+        revision: ctx.linkedDoc.revision,
+      }
+    : (sameChain && prev?.linkedDocId
+        ? {
+            id: prev.linkedDocId,
+            docKey: prev.linkedDocKey,
+            title: prev.linkedDocTitle,
+            revision: prev.linkedDocRevision,
+          }
+        : undefined);
+  const linkedDocId = resolvedLink?.id;
+  const linkedDocKey = resolvedLink?.docKey;
+  const linkedDocTitle = resolvedLink?.title;
+  const linkedDocRevision = resolvedLink?.revision;
 
   return {
     revision: (prev?.revision ?? 0) + 1,
+    ...(title ? { title } : {}),
     ...(explanation ? { explanation } : {}),
+    ...(linkedDocId ? { linkedDocId } : {}),
+    ...(linkedDocKey ? { linkedDocKey } : {}),
+    ...(linkedDocTitle ? { linkedDocTitle } : {}),
+    ...(linkedDocRevision ? { linkedDocRevision } : {}),
     steps: nextSteps,
     ...(ctx.taskId ? { updatedByTaskId: ctx.taskId } : prev?.updatedByTaskId && sameChain ? { updatedByTaskId: prev.updatedByTaskId } : {}),
     ...(ctx.agentId ? { updatedByAgentId: ctx.agentId } : prev?.updatedByAgentId && sameChain ? { updatedByAgentId: prev.updatedByAgentId } : {}),
@@ -323,9 +448,15 @@ export function formatExecutionPlanPromptBlock(plan?: MatterExecutionPlan | null
     return undefined;
   }
 
-  const lines: string[] = [
-    `【当前执行进度（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`,
-  ];
+  const header = plan.title?.trim()
+    ? `【当前执行计划「${plan.title.trim()}」（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`
+    : `【当前执行进度（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`;
+  const lines: string[] = [header];
+  if (plan.linkedDocKey || plan.linkedDocTitle) {
+    const label = plan.linkedDocTitle ? `「${plan.linkedDocTitle}」` : "";
+    const keyPart = plan.linkedDocKey ? `（docKey: ${plan.linkedDocKey}）` : "";
+    lines.push(`关联方案文档：${label}${keyPart}，需核对细节时可调用 matter_doc_read 读取。`);
+  }
   for (const step of plan.steps.slice(0, 14)) {
     const suffix = step.note ? `（${step.note}）` : "";
     lines.push(`- [${STATUS_LABEL_ZH[step.status]}] ${step.title}${suffix}`);
@@ -333,6 +464,6 @@ export function formatExecutionPlanPromptBlock(plan?: MatterExecutionPlan | null
   if (plan.steps.length > 14) {
     lines.push(`- …其余 ${plan.steps.length - 14} 步略`);
   }
-  lines.push("推进或切换阶段时请用计划工具（update_plan / TodoWrite）同步更新状态，避免重复已完成步骤。");
+  lines.push("推进、切换阶段或响应用户调整步骤时，请先用计划工具（matter_plan_update / update_plan / TodoWrite）同步更新状态，避免重复已完成步骤。");
   return lines.join("\n");
 }

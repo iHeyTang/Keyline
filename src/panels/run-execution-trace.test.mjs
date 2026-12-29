@@ -1045,7 +1045,7 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
   const headTitle = pCollected.find((n) => n.props?.className === "pp-exec-plan-title");
   assert.equal(headTitle?.props?.children, "执行进度 · 4/7 已完成");
   const remSpan = pCollected.find((n) => n.props?.className === "pp-exec-plan-rem");
-  assert.equal(remSpan?.props?.children, "还差 2 步");
+  assert.equal(remSpan, undefined, "live header omits redundant remaining-step text");
   const moreBtn = pCollected.find((n) => n.props?.className === "pp-exec-plan-more");
   assert.equal(moreBtn?.props?.children, "展开已完成的前 3 步 ›");
   const cmdLabels = pCollected.filter((n) => n.props?.className === "pp-exec-live-label").map((n) => n.props?.children);
@@ -1094,4 +1094,150 @@ test("RunExecutionTrace renders dispatched async subagents in Matters as static 
   assert.match(source, /const dispatchedToTimeline = Boolean\(inMatterTimeline && isAsyncMode\);/);
   assert.match(source, /data-dispatched="true"/);
   assert.match(source, /inMatterTimeline=\{Boolean\(matterTaskId\)\}/);
+});
+
+test("ThreadExecutionProgress renders Live Plan Card with title, count pill, nested live target, proposal link, and completed collapse without horizontal progress bar", () => {
+  const progressSrc = readFileSync(new URL("./ThreadExecutionProgress.tsx", import.meta.url), "utf8");
+  const { code: progressCode } = transformSync(progressSrc, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const renderProgress = (props) => {
+    const collected = [];
+    const el = (type, p) => {
+      const node = { type, props: p };
+      collected.push(node);
+      if (typeof type === "function") type(p);
+      return node;
+    };
+    let cursor = 0;
+    const slots = [];
+    const stubs = {
+      react: {
+        memo: (fn) => fn,
+        useMemo: (fn) => fn(),
+        useState(v) {
+          const i = cursor++;
+          if (!(i in slots)) slots[i] = typeof v === "function" ? v() : v;
+          return [slots[i], (n) => { slots[i] = typeof n === "function" ? n(slots[i]) : n; }];
+        },
+        useEffect() {},
+      },
+      "react/jsx-runtime": { jsx: el, jsxs: el, Fragment: "fragment" },
+      "../../packages/agent/execution-trace.ts": execution,
+      "./RuntimeEngineIcon": { RuntimeEngineIcon: () => null },
+      "../shared/i18n": {
+        getIntlLocale: () => "zh-CN",
+        useI18n: () => ({
+          tr: (zh, _en, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : zh),
+        }),
+      },
+    };
+    const mod = {};
+    runInNewContext(progressCode, { module: mod, require: (name) => stubs[name] ?? {} });
+    mod.exports.ThreadExecutionProgress(props);
+    return { collected, exports: mod.exports };
+  };
+
+  const proposalDoc = {
+    id: "doc-fde-1",
+    docKey: "fde-release.md",
+    title: "FDE 服务端正式发布方案",
+    kind: "plan",
+    status: "draft",
+    currentRevision: 2,
+    updatedAt: 10_000,
+    createdAt: 5_000,
+    channelId: "ch-1",
+  };
+  let openedDoc = null;
+  const livePlan = {
+    revision: 3,
+    title: "FDE 服务端正式发布",
+    linkedDocId: proposalDoc.id,
+    linkedDocKey: proposalDoc.docKey,
+    linkedDocTitle: proposalDoc.title,
+    linkedDocRevision: 2,
+    updatedAt: 20_000,
+    steps: [
+      { id: "s1", title: "发布 glow 生产环境", status: "completed", note: "4/4 Pod 就绪", startedAt: 1_000, finishedAt: 4_000 },
+      { id: "s2", title: "发布 agents 生产环境", status: "in_progress", startedAt: 4_000 },
+      { id: "s3", title: "发布 center 生产环境", status: "pending" },
+    ],
+  };
+
+  const liveRes = renderProgress({
+    live: true,
+    plan: livePlan,
+    documents: [proposalDoc],
+    onOpenDocument: (d) => { openedDoc = d; },
+    activeCommands: [{
+      jobId: "cmd-agents",
+      label: "部署 agents",
+      command: "uxa deploy agents --prod",
+      cwd: "/tmp",
+      agentId: "a1",
+      channelId: "ch-1",
+      startedAt: Date.now() - 8_000,
+      timeoutSec: 600,
+      logPath: "/tmp/cmd.log",
+      outputBytes: 64,
+      wakeOnComplete: true,
+    }],
+  });
+
+  const liveRail = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-rail");
+  assert.equal(liveRail?.props?.["data-collapsed"], undefined);
+  assert.equal(liveRail?.props?.["data-tone"], "live");
+  const titleNode = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-title");
+  assert.equal(titleNode?.props?.children, "FDE 服务端正式发布");
+  const countNode = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-count");
+  assert.equal(Array.from(countNode?.props?.children ?? []).join(""), "1/3");
+  const barTrack = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-bar-track");
+  assert.equal(barTrack, undefined, "Live Plan Card omits redundant horizontal progress bar");
+  const barFill = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-bar-fill");
+  assert.equal(barFill, undefined, "Live Plan Card omits redundant horizontal progress bar fill");
+  const remNode = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-rem");
+  assert.equal(remNode, undefined, "live titled header omits redundant remaining-step copy");
+  const docLink = liveRes.collected.find((n) => n.props?.className === "pp-exec-plan-doc-link");
+  assert.equal(docLink?.props?.children, "查看方案 v2 →");
+  docLink.props.onClick();
+  assert.equal(openedDoc?.id, proposalDoc.id);
+  const nestedLive = liveRes.collected.find((n) => n.props?.className === "pp-exec-step-live-nest");
+  assert.ok(nestedLive, "active background command should nest inside the active step");
+
+  // Deduplication helper hides the linked proposal doc when adjacent to the Live Plan Card
+  const deduped = liveRes.exports.excludeLinkedPlanDocument([proposalDoc, { ...proposalDoc, id: "doc-other", docKey: "notes.md", kind: "doc" }], livePlan, [proposalDoc]);
+  assert.equal(deduped?.length, 1);
+  assert.equal(deduped?.[0]?.id, "doc-other");
+
+  // Completed plan collapses cleanly into a single-row summary strip by default
+  const doneRes = renderProgress({
+    live: false,
+    plan: {
+      ...livePlan,
+      steps: livePlan.steps.map((s) => ({ ...s, status: "completed", finishedAt: 9_000 })),
+    },
+    documents: [proposalDoc],
+    onOpenDocument: () => {},
+  });
+  const doneRail = doneRes.collected.find((n) => n.props?.className === "pp-exec-plan-rail");
+  assert.equal(doneRail?.props?.["data-collapsed"], true);
+  assert.equal(doneRail?.props?.["data-tone"], "done");
+  const doneStepsList = doneRes.collected.find((n) => n.props?.className === "pp-exec-plan-list");
+  assert.equal(doneStepsList, undefined, "completed plan defaults to collapsed summary strip");
+
+  // Blocked / incomplete plan stays expanded with warn tone
+  const blockedRes = renderProgress({
+    live: false,
+    incomplete: true,
+    plan: {
+      ...livePlan,
+      steps: [
+        { id: "s1", title: "发布 glow", status: "completed" },
+        { id: "s2", title: "发布 agents", status: "blocked", note: "健康检查超时" },
+      ],
+    },
+  });
+  const blockedRail = blockedRes.collected.find((n) => n.props?.className === "pp-exec-plan-rail");
+  assert.equal(blockedRail?.props?.["data-collapsed"], undefined);
+  assert.equal(blockedRail?.props?.["data-tone"], "warn");
+  assert.ok(blockedRes.collected.find((n) => n.props?.className === "pp-exec-plan-list"));
 });

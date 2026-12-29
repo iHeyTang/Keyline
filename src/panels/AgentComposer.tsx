@@ -2078,11 +2078,11 @@ export const AgentComposer = memo(function AgentComposer({
                                 <span className="agent-cmd-name">{item.doc.title}</span>
                               </span>
                               <span className="agent-cmd-sub">
-                                {item.doc.summary || (item.doc.kind === "plan" ? tr("计划文档", "Plan document") : tr("工作区文档", "Workspace document"))}
+                                {item.doc.summary || (item.doc.kind === "plan" ? tr("方案文档", "Proposal document") : tr("工作区文档", "Workspace document"))}
                               </span>
                             </span>
                             <span className="agent-cmd-tag">
-                              {item.doc.kind === "plan" ? tr("计划", "Plan") : tr("文档", "Doc")}
+                              {item.doc.kind === "plan" ? tr("方案", "Proposal") : tr("文档", "Doc")}
                             </span>
                           </>
                         )}

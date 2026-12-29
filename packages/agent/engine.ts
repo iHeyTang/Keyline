@@ -239,7 +239,11 @@ import {
 } from "./mofli-appearance.ts";
 import { resolveOrgPromptVariables } from "./org-prompt.ts";
 import { formatWorkingLedgerPromptBlock, normalizeMatterLedgerPatch, summarizeMatterWorkingLedger } from "./matter-ledger.ts";
-import { formatExecutionPlanPromptBlock, isExecutionPlanToolName } from "./execution-plan.ts";
+import {
+  formatExecutionPlanPromptBlock,
+  isExecutionPlanToolName,
+  isKeylineMcpPlanToolName,
+} from "./execution-plan.ts";
 import {
   curateMatterOverviewWithCompleter,
   detectExplicitOverviewCurationInstruction,
@@ -21530,32 +21534,6 @@ export class AgentEngine {
               }
               toolNamesById.set(event.id, event.name);
               this.store.toolStart(runId, event.id, event.name, event.label, event.input);
-              if (rootTaskId && isExecutionPlanToolName(event.name)) {
-                const triggerMailForPlan = task?.taskKind === "followup"
-                  ? followupMails.find((m) => m.kind === "boss_instruction" && m.metadata?.followupTaskId === task.id)
-                  : undefined;
-                const triggerKindForPlan = typeof triggerMailForPlan?.metadata?.triggerKind === "string"
-                  ? triggerMailForPlan.metadata.triggerKind.trim()
-                  : "";
-                const isAutoContinuationTurn = Boolean(
-                  triggerKindForPlan === "async_command_completed"
-                  || triggerKindForPlan === "async_subagent_completed"
-                  || triggerKindForPlan === "async_wakeup_triggered"
-                  || triggerKindForPlan === "auto_resume_dependency"
-                  || triggerKindForPlan === "auto_resume_schedule"
-                  || triggerKindForPlan === "signal_flow_wake"
-                  || triggerKindForPlan === "silent_continuity_advance"
-                  || triggerKindForPlan === "retry_with_runtime"
-                  || triggerMailForPlan?.metadata?.silentContinuity === true,
-                );
-                this.store.recordMatterExecutionPlanFromTool(rootTaskId, {
-                  toolName: event.name,
-                  input: event.input,
-                  taskId: backgroundTaskId ?? rootTaskId,
-                  agentId: currentAgent.id,
-                  ...(!isAutoContinuationTurn ? { chainStartTaskId: backgroundTaskId ?? rootTaskId } : {}),
-                });
-              }
               publishStep();
               break;
             }
@@ -21567,31 +21545,23 @@ export class AgentEngine {
                 label: event.label,
                 input: event.input,
               });
-              if (rootTaskId && isExecutionPlanToolName(toolName)) {
-                const triggerMailForPlan = task?.taskKind === "followup"
-                  ? followupMails.find((m) => m.kind === "boss_instruction" && m.metadata?.followupTaskId === task.id)
-                  : undefined;
-                const triggerKindForPlan = typeof triggerMailForPlan?.metadata?.triggerKind === "string"
-                  ? triggerMailForPlan.metadata.triggerKind.trim()
-                  : "";
-                const isAutoContinuationTurn = Boolean(
-                  triggerKindForPlan === "async_command_completed"
-                  || triggerKindForPlan === "async_subagent_completed"
-                  || triggerKindForPlan === "async_wakeup_triggered"
-                  || triggerKindForPlan === "auto_resume_dependency"
-                  || triggerKindForPlan === "auto_resume_schedule"
-                  || triggerKindForPlan === "signal_flow_wake"
-                  || triggerKindForPlan === "silent_continuity_advance"
-                  || triggerKindForPlan === "retry_with_runtime"
-                  || triggerMailForPlan?.metadata?.silentContinuity === true,
-                );
+              // Commit native engine plan updates only after successful tool completion;
+              // `matter_plan_update` is exclusively committed by its authorized MCP handler.
+              if (
+                rootTaskId
+                && event.status !== "failed"
+                && !event.error
+                && isExecutionPlanToolName(toolName)
+                && !isKeylineMcpPlanToolName(toolName)
+              ) {
                 this.store.recordMatterExecutionPlanFromTool(rootTaskId, {
                   toolName,
                   input: event.input,
                   output: event.output,
                   taskId: backgroundTaskId ?? rootTaskId,
                   agentId: currentAgent.id,
-                  ...(!isAutoContinuationTurn ? { chainStartTaskId: backgroundTaskId ?? rootTaskId } : {}),
+                  channelId: channel.id,
+                  orgId: currentAgent.orgId,
                 });
               }
               publishStep();
@@ -25818,14 +25788,6 @@ export class AgentEngine {
                 }
                 toolNamesById.set(event.id, event.name);
                 this.store.toolStart(runId, event.id, event.name, event.label, event.input);
-                if (active.rootTaskId && isExecutionPlanToolName(event.name)) {
-                  this.store.recordMatterExecutionPlanFromTool(active.rootTaskId, {
-                    toolName: event.name,
-                    input: event.input,
-                    taskId: active.backgroundTaskId ?? active.rootTaskId,
-                    agentId: active.agentId,
-                  });
-                }
                 publishStep();
                 break;
               }
@@ -25837,13 +25799,20 @@ export class AgentEngine {
                   label: event.label,
                   input: event.input,
                 });
-                if (active.rootTaskId && isExecutionPlanToolName(toolName)) {
+                if (
+                  active.rootTaskId
+                  && event.status !== "failed"
+                  && !event.error
+                  && isExecutionPlanToolName(toolName)
+                  && !isKeylineMcpPlanToolName(toolName)
+                ) {
                   this.store.recordMatterExecutionPlanFromTool(active.rootTaskId, {
                     toolName,
                     input: event.input,
                     output: event.output,
                     taskId: active.backgroundTaskId ?? active.rootTaskId,
                     agentId: active.agentId,
+                    channelId: active.channelId,
                   });
                 }
                 publishStep();

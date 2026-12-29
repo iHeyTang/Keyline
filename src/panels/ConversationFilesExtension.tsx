@@ -176,11 +176,11 @@ function readStoredExplorerWidth(): number {
 function getDocKindLabel(kind: MatterDocumentKind): string {
   switch (kind) {
     case "plan":
-      return globalTr("计划", "Plan");
+      return globalTr("方案", "Proposal");
     case "review":
-      return globalTr("审校", "Review");
+      return globalTr("评审", "Review");
     case "spec":
-      return globalTr("方案", "Spec");
+      return globalTr("规格", "Spec");
     case "doc":
       return globalTr("文档", "Doc");
   }

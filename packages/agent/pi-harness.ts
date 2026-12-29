@@ -538,6 +538,7 @@ const KNOWN_TRACE_LABELS: Readonly<Record<string, string>> = {
   subagent: "子任务协助",
   run_engine_subagent: "协同引擎处理",
   update_plan: "更新执行计划",
+  matter_plan_update: "更新执行计划",
   shell: "运行命令",
   async_command_start: "启动后台命令",
   async_command_status: "查看后台命令",
@@ -787,18 +788,45 @@ function safeToolTraceMeta(
       : (engine ? `${engine} · ${baseLabel}` : baseLabel);
     return { label, ...(Object.keys(meta).length ? { input: JSON.stringify(meta) } : {}) };
   }
-  if (toolName === "update_plan") {
-    const rawItems = Array.isArray(args?.items) ? args.items : [];
+  if (toolName === "update_plan" || toolName === "matter_plan_update") {
+    const rawItems = Array.isArray(args?.items)
+      ? args.items
+      : (Array.isArray(args?.steps) ? args.steps : []);
     const items = rawItems
-      .filter((it): it is { step: string; status: string } =>
-        Boolean(it && typeof it === "object" && typeof (it as Record<string, unknown>).step === "string" && typeof (it as Record<string, unknown>).status === "string"))
+      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object" && !Array.isArray(it)))
       .slice(0, 30)
-      .map((it) => ({ step: boundText(it.step, 160), status: it.status }));
+      .map((it) => {
+        const step = typeof it.step === "string" && it.step.trim()
+          ? it.step.trim()
+          : (typeof it.title === "string" ? it.title.trim() : "");
+        const status = typeof it.status === "string" ? it.status.trim() : "";
+        const note = typeof it.note === "string" && it.note.trim() ? boundText(it.note.trim(), 180) : undefined;
+        return step && status ? { step: boundText(step, 160), status, ...(note ? { note } : {}) } : null;
+      })
+      .filter((it): it is { step: string; status: string; note?: string } => Boolean(it));
+    const title = typeof args?.title === "string" && args.title.trim()
+      ? boundText(args.title.trim(), 120)
+      : undefined;
     const explanation = typeof args?.explanation === "string" && args.explanation.trim()
       ? boundText(args.explanation.trim(), 240)
       : undefined;
-    const payload = items.length ? { ...(explanation ? { explanation } : {}), items } : undefined;
-    return { label: baseLabel, ...(payload ? { input: JSON.stringify(payload) } : {}) };
+    const linkedDocKey = typeof args?.linkedDocKey === "string" && args.linkedDocKey.trim()
+      ? args.linkedDocKey.trim()
+      : undefined;
+    const linkedDocId = typeof args?.linkedDocId === "string" && args.linkedDocId.trim()
+      ? args.linkedDocId.trim()
+      : undefined;
+    const payload = items.length
+      ? {
+          ...(title ? { title } : {}),
+          ...(explanation ? { explanation } : {}),
+          ...(linkedDocKey ? { linkedDocKey } : {}),
+          ...(linkedDocId ? { linkedDocId } : {}),
+          items,
+        }
+      : undefined;
+    const label = title ? `${baseLabel} · ${boundText(title, 44)}` : baseLabel;
+    return { label, ...(payload ? { input: JSON.stringify(payload) } : {}) };
   }
   return { label: baseLabel };
 }

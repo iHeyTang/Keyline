@@ -617,10 +617,10 @@ export function CommandPaletteModal({
     for (const { doc } of matchedDocs) {
       out.push({
         id: `doc:${doc.id}`,
-        group: tr("文档与计划", "Docs & Plans"),
+        group: tr("方案与文档", "Proposals & Docs"),
         title: doc.title,
-        subtitle: doc.kind === "plan" ? tr("实施计划", "Implementation Plan") : tr("交付文档", "Deliverable"),
-        badge: doc.kind === "plan" ? tr("计划", "Plan") : tr("文档", "Doc"),
+        subtitle: doc.kind === "plan" ? tr("方案文档", "Proposal Document") : tr("交付文档", "Deliverable"),
+        badge: doc.kind === "plan" ? tr("方案", "Proposal") : tr("文档", "Doc"),
         onSelect: () => onSelectDocument(doc),
       });
     }

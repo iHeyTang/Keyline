@@ -803,8 +803,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   // 6. Async Commands (owner)
+  let hasHostedUpdatePlan = false;
   if (grant.piHostMode) {
-    for (const tool of piHostDescriptors(ctx, grant)) register(tool, { expose: true });
+    for (const tool of piHostDescriptors(ctx, grant)) {
+      if (tool.name === "update_plan") hasHostedUpdatePlan = true;
+      register(tool, { expose: true });
+    }
   }
   if (isOwner && grant.piHostMode !== "external" && ctx.callbacks.asyncCommands) {
     register(
@@ -1518,7 +1522,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "matter_doc_write",
-        description: "Create or update a versioned Matter document (e.g. `plan.md`, `review.md`, `spec.md`, or general notes). Documents use `draft` or `archived` status.",
+        description: "Create or update a versioned Matter document for user review or reference (e.g. `plan` for long-form design/release proposals to present to the user, `review`, `spec`, or `doc`). Do NOT use this as a live step progress tracker; use `matter_plan_update` / `update_plan` for in-thread execution progress.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1541,6 +1545,42 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   if (inMatter) {
+    if (isOwner && !hasHostedUpdatePlan) {
+      register(
+        {
+          name: "matter_plan_update",
+          description: "Update the live in-thread Execution Plan card shown directly in the conversation stream (updates task progress state only; no filesystem or external side effects). Call before starting multi-step work (>=3 steps or long-running work) and at each stage transition so the user can see what you plan to do and where you are now. Pass `linkedDocKey` or `linkedDocId` when executing an approved proposal document (`matter_doc_write` with kind `plan`).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              title: { type: "string", maxLength: 120, description: "Concise plan title shown on the live card (e.g. 'FDE 服务端正式发布')." },
+              explanation: { type: "string", maxLength: 280, description: "Optional brief note on this plan update or replanning reason." },
+              linkedDocKey: { type: "string", maxLength: 160, description: "Optional docKey of the proposal document this execution plan implements." },
+              linkedDocId: { type: "string", maxLength: 120, description: "Optional documentId of the proposal document this execution plan implements." },
+              steps: {
+                type: "array",
+                minItems: 1,
+                maxItems: 24,
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string", minLength: 1, maxLength: 180 },
+                    status: { type: "string", enum: ["pending", "in_progress", "completed", "blocked", "skipped"] },
+                    note: { type: "string", maxLength: 200, description: "Optional brief outcome or blocker note." },
+                  },
+                  required: ["title", "status"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["steps"],
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
+
     register(
       {
         name: "matter_overview_curate",
