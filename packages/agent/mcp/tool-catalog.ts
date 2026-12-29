@@ -139,6 +139,7 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "mcp_server_upsert",
   "mcp_server_delete",
   "team_upsert_agent",
+  "runtime_failover_update",
   "connector_test",
   "connector_upsert",
   "connector_update_binding",
@@ -2808,6 +2809,53 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: exposePartnerAdmin, toolset: "partner_admin" },
     );
+  }
+
+  if (isOwner && policy.partnerAdmin) {
+    const engineKeySchema = { type: "string", description: "Use engineKey from runtime_list_providers." };
+    if (ctx.callbacks.getRuntimeFailover) register({
+      name: "runtime_failover_get",
+      description: "Read the saved backup rules and numeric quota availability for an engine. Read before editing and after saving. Set verify: true to simulate routing for a new unpinned run using cached health, without invoking a model. Rules with no sourceModels cover models without a specific rule.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          engineKey: engineKeySchema,
+          model: { type: "string", description: "Optional primary model ID. Omit to use the engine default." },
+          verify: { type: "boolean", description: "Evaluate the saved rule and selected target without running the model." },
+        },
+        required: ["engineKey"],
+        additionalProperties: false,
+      },
+    }, { expose: exposePartnerAdmin, toolset: "partner_admin" });
+    const interactiveOwner = !isReadonlyMode && !grant.automated && !grant.piSubagentDepth
+      && (!grant.externalLink || grant.externalLink.sourceKind === "owner_dm");
+    if (interactiveOwner && ctx.callbacks.configureRuntimeFailover) register({
+      name: "runtime_failover_update",
+      description: "Patch one engine backup rule using the same settings as the desktop. Omit ruleId for the default rule; use an exact existing ID or a new ID with sourceModels for a model-specific rule. Change only fields requested by the owner. Inspect runtime_list_providers for valid target engine and model IDs; omit the target model for the default model of a different engine. Return the saved rule and whether a quota percentage is available. Potentially metered targets require native approval.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          engineKey: engineKeySchema,
+          ruleId: { type: "string" },
+          sourceModels: { type: "array", items: { type: "string" } },
+          backups: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { engineKey: engineKeySchema, model: { type: "string" } },
+              required: ["engineKey"],
+              additionalProperties: false,
+            },
+          },
+          reservePercent: { type: "integer", minimum: 0, maximum: 99, description: "Remaining percentage at which to prefer backup. Set 0 to switch only on failure or rate limits." },
+          preferredBackupIndex: { type: "integer", minimum: -1, description: "Zero-based index in the new backup order. Use -1 to restore automatic switching." },
+          remove: { type: "boolean", description: "Remove only this rule." },
+          preview: { type: "boolean", description: "Return the proposed rules and potential metered targets without saving." },
+        },
+        required: ["engineKey"],
+        additionalProperties: false,
+      },
+    }, { expose: exposePartnerAdmin, toolset: "partner_admin" });
   }
 
   if (policy.team || policy.extensions || policy.partnerAdmin) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,8 @@ import {
   isProviderWideFailoverError,
   resolveProviderChain,
 } from "./runtime-failover.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { detectMcpHotContext } from "./mcp/toolset-registry.ts";
 import { RuntimePoolScheduler } from "./runtime-pool.ts";
 import { runtimeEngineKey } from "./runtime-catalog.ts";
 import { RuntimeQuotaService } from "./runtime-quota.ts";
@@ -23,7 +26,149 @@ function makeMockCli(dir, name, scriptBody) {
   return scriptPath;
 }
 
+async function openFailoverMcp(store, engine, agent, dir, overrides = {}) {
+  const { id: runId } = store.begin({
+    requestId: randomUUID(),
+    text: "配置备用模型",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "test", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
+  }, "配置备用模型");
+  const { token, url } = await engine.mcp.issueToken({
+    runId,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    agent,
+    role: "owner",
+    taskDir: dir,
+    cwd: dir,
+    hotContext: detectMcpHotContext({ promptText: "查看备用模型并配置额度不足时的切换" }),
+    ...overrides,
+  });
+  const call = async (method, params) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    assert.equal(response.status, 200);
+    const { result, error } = await response.json();
+    if (error) throw new Error(error.message);
+    return result;
+  };
+  const toolResult = (name, args) => call("tools/call", { name, arguments: args });
+  return {
+    list: async () => (await call("tools/list")).tools.map((tool) => tool.name),
+    toolResult,
+    tool: async (name, args) => {
+      const result = await toolResult(name, args);
+      if (result.isError) throw new Error(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    },
+    revoke: () => engine.mcp.revokeToken(token),
+  };
+}
+
 describe("runtime failover & retry-with-runtime", () => {
+  it("restricts configuration writes, preserves sibling rules, and protects metered backup edits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-chat-failover-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const addProvider = (id, authMode) => store.workspace.upsertProvider({
+        id: "rt:" + id, name: id, kind: "cli_process", preset: "custom", available: true,
+        command: process.execPath, config: { authMode },
+      });
+      const main = addProvider("main-test", "default");
+      const backup = addProvider("backup-test", "default");
+      const metered = addProvider("api-test", "api_key");
+      const engineKey = runtimeEngineKey(main);
+      const backupSpec = { engineKey: runtimeEngineKey(backup) };
+      const meteredSpec = { engineKey: runtimeEngineKey(metered) };
+      const agent = store.workspace.upsertAgent({ name: "设置测试", runtimeProviderId: main.id, mcpPolicy: { partnerAdmin: true } });
+      const owner = await openFailoverMcp(store, engine, agent, dir);
+      const read = () => owner.tool("keyline_toolset_read", { tool: "runtime_failover_get", input: { engineKey } });
+      const edit = (input) => owner.tool("runtime_failover_update", { engineKey, ...input });
+      const waitForApproval = async () => {
+        let pending;
+        for (let i = 0; i < 50 && !pending; i += 1) {
+          [pending] = store.workspace.listApprovals({ status: "pending" });
+          if (!pending) await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        assert.equal(pending?.actionKind, "budget_override");
+        return pending;
+      };
+      const settle = async (status) => {
+        const pending = await waitForApproval();
+        await engine.handle("approval_resolve", { approvalId: pending.id, status });
+      };
+      assert.equal((await read()).quotaReadable, false);
+      const deniedGrants = [
+        { executionSafetyMode: "readonly" },
+        { externalTrustScope: "trusted_external" },
+        { automated: true },
+        { agent: { ...agent, mcpPolicy: { ...agent.mcpPolicy, partnerAdmin: false } } },
+      ];
+      for (const grant of deniedGrants) {
+        const restricted = await openFailoverMcp(store, engine, agent, dir, grant);
+        assert.ok(!(await restricted.list()).includes("runtime_failover_update"));
+        const denial = await restricted.toolResult("runtime_failover_update", { engineKey, backups: [backupSpec] });
+        assert.equal(denial.isError, true);
+        assert.equal(JSON.parse(denial.content[0].text).code, "policy_denied");
+        if (grant.executionSafetyMode === "readonly") {
+          const verified = await restricted.tool("runtime_failover_get", { engineKey, verify: true });
+          assert.equal(verified.verification.mode, "cached_health_simulation");
+        }
+      }
+      const saved = await edit({ ruleId: "pro", sourceModels: ["pro"], backups: [backupSpec], reservePercent: 15 });
+      assert.equal(saved.status, "saved");
+      const groupRule = saved.rules[0];
+      await edit({ backups: [backupSpec], reservePercent: 5, preferredBackupIndex: 0 });
+      await edit({ reservePercent: 9, preferredBackupIndex: -1 });
+      const beforeMetering = (await read()).rules;
+      assert.deepEqual(beforeMetering[0], groupRule);
+      assert.equal(beforeMetering[1].preferredBackup, undefined);
+      assert.equal(beforeMetering[1].reservePercent, 9);
+      await assert.rejects(edit({ ruleId: "overlap", sourceModels: ["PRO"], backups: [backupSpec] }), /重复/);
+      await assert.rejects(edit({ reservePercent: 100 }), /0 至 99/);
+      assert.deepEqual((await edit({ backups: [meteredSpec], preview: true })).meteredTargets, [metered.name]);
+      assert.deepEqual((await read()).rules, beforeMetering);
+
+      const rejected = owner.toolResult("runtime_failover_update", { engineKey, backups: [meteredSpec] });
+      await settle("rejected");
+      const rejectedResult = await rejected;
+      assert.equal(rejectedResult.isError, true);
+      assert.equal(JSON.parse(rejectedResult.content[0].text).code, "user_denied");
+      assert.deepEqual((await read()).rules, beforeMetering);
+
+      const approved = edit({ backups: [meteredSpec] });
+      await settle("approved");
+      assert.equal((await approved).status, "saved");
+      assert.deepEqual((await read()).rules[1].backups, [meteredSpec]);
+
+      const stale = assert.rejects(edit({ reservePercent: 17 }), /已变化/);
+      await waitForApproval();
+      await edit({ remove: true });
+      await settle("approved");
+      await stale;
+      assert.deepEqual((await read()).rules, [groupRule]);
+
+      const revocable = await openFailoverMcp(store, engine, agent, dir);
+      const revoked = assert.rejects(
+        revocable.tool("runtime_failover_update", { engineKey, backups: [meteredSpec] }), /已撤销/,
+      );
+      await waitForApproval();
+      revocable.revoke();
+      await settle("approved");
+      await revoked;
+      assert.deepEqual((await read()).rules, [groupRule]);
+    } finally {
+      await engine.close();
+      try { store.close(); } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("starts Codex on credits and only switches for a spending cap, exhausted credits or a 429", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-codex-credits-"));
     const store = new AgentStore(dir);
@@ -66,15 +211,24 @@ describe("runtime failover & retry-with-runtime", () => {
       const backup = store.workspace.upsertProvider({
         id: "rt:backup", name: "Backup", kind: "cli_process", preset: "custom", available: true,
         command: makeMockCli(dir, "backup.mjs", 'console.log("BACKUP");'),
-        config: {},
+        config: { authMode: "default" },
       });
       const agent = store.workspace.upsertAgent({
         name: "Codex 额度回归", runtimeProviderId: codex.id, workspacePolicy: "isolated_dir",
+        mcpPolicy: { partnerAdmin: true },
       });
-      await engine.handle("runtime_pool_settings_update", {
-        engineKey: runtimeEngineKey(codex),
-        failoverPolicy: { backupEngineKeys: [runtimeEngineKey(backup)], reservePercent: 10 },
+      const mcp = await openFailoverMcp(store, engine, agent, dir);
+      const engineKey = runtimeEngineKey(codex);
+      assert.ok((await mcp.list()).includes("runtime_failover_update"));
+      assert.equal((await mcp.tool("runtime_list_providers", { providerId: codex.id, includeModels: false })).providers[0].engineKey, engineKey);
+      const saved = await mcp.tool("keyline_toolset_exec", {
+        tool: "runtime_failover_update",
+        input: { engineKey, backups: [{ engineKey: runtimeEngineKey(backup) }], reservePercent: 10 },
       });
+      assert.equal(saved.status, "saved");
+      const settings = await engine.handle("runtime_pool_settings_get", {});
+      assert.deepEqual(settings.settings.failoverByEngine[engineKey].rules, saved.rules);
+      assert.deepEqual((await mcp.tool("runtime_failover_get", { engineKey })).rules, saved.rules);
 
       const run = async (title, expectedProviders) => {
         const matter = await engine.handle("matter_create", { title, text: "请继续任务", ownerAgentId: agent.id });
@@ -103,6 +257,16 @@ describe("runtime failover & retry-with-runtime", () => {
         const [snapshot] = await engine.handle("runtime_quota_status", { providerId: codex.id, force: true });
         return snapshot;
       };
+
+      const verify = () => mcp.tool("runtime_failover_get", { engineKey, verify: true });
+      await readQuota({ balance: "0", usedPercent: 89 });
+      assert.equal((await verify()).verification.next.providerId, codex.id);
+      await run("剩余 11%，仍然使用主引擎", [codex.id]);
+      await readQuota({ balance: "0", usedPercent: 90 });
+      const atThreshold = await verify();
+      assert.equal(atThreshold.verification.next.providerId, backup.id);
+      assert.match(atThreshold.verification.reason, /10%/);
+      await run("剩余 10%，提前切换备用", [backup.id]);
 
       const credits = await readQuota();
       await run("正积分，7 天窗口耗尽", [codex.id]);

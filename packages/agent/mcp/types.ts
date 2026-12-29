@@ -422,6 +422,11 @@ export interface McpBridgeCallbacks {
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
   listRuntimeModels?: (providerId: string, refresh?: boolean) => Promise<RuntimeModelCatalog>;
   getRuntimeQuickHealth?: (provider: RuntimeProviderRecord) => RuntimeQuickHealth;
+  getRuntimeFailover?: (input: Record<string, unknown>) => unknown;
+  configureRuntimeFailover?: (
+    input: Record<string, unknown>,
+    confirmMeteredChange: (change: { engineName: string; targets: string[]; reservePercent: number }) => Promise<void>,
+  ) => Promise<unknown>;
   onExecuteGroupRelay?: (params: {
     fromAgentId: string;
     fromChannelId: string;
@@ -733,6 +738,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "keyline_toolset_read",
   "team_list_agents",
   "runtime_list_providers",
+  "runtime_failover_get",
   "team_get_task",
   "team_read_mail",
   "artifact_list",
