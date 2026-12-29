@@ -318,7 +318,11 @@ import {
   resolveExternalChannelPreviewText,
   type ExternalPlatformFilter,
 } from "./external-messages-model";
-import { ExternalMessagesReaderBar, type ExternalReaderInputMode } from "./ExternalMessagesReaderBar";
+import {
+  ExternalMessagesReaderBar,
+  type ExternalLocalComposerOverrides,
+  type ExternalReaderInputMode,
+} from "./ExternalMessagesReaderBar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
@@ -10191,8 +10195,11 @@ export function AgentWorkspaceWindow({
             </>
           );
 
-          const renderChatComposer = () => (
+          const renderChatComposer = (extOverrides?: ExternalLocalComposerOverrides) => (
             <IsolatedAgentComposer
+              className={extOverrides?.className}
+              statusBanner={extOverrides?.statusBanner}
+              onEscape={extOverrides?.onEscape}
               composer={composerRef}
               draftStore={chatDraftStore}
               workbenchContext={chatContext.menu}
