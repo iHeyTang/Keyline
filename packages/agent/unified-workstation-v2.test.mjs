@@ -1692,6 +1692,48 @@ test("distinct Matters in the same Space run concurrently without directory inte
     const nav = engine.handle("matter_navigation", { taskId: matterB.task.id });
     const navEv = nav.timeline.find((ev) => ev.kind === "followup" && ev.taskId === bFollowup.id);
     assert.equal(navEv?.metadata?.switching, undefined, "matter_navigation must also not show switching=true when no local turn is running");
+
+    // 3. An orphan running same-owner subtask in SQLite must report hasActiveLeadTurn=true,
+    //    and matter_prioritize_followup must clear that orphan subtask so the queued followup unblocks.
+    const orphanSub = store.createBackgroundTask({
+      requestId: "relay:collaborate:orphan-sub",
+      title: "接力子步骤",
+      text: "执行子步骤",
+      channelId: matterA.task.channelId,
+      assigneeAgentId: partner.id,
+      parentTaskId: matterA.task.id,
+      rootTaskId: matterA.task.id,
+      taskKind: "subtask",
+      workspaceMode: "shared",
+    });
+    const orphanRun = store.begin({
+      requestId: "run-orphan-sub",
+      text: "执行子步骤",
+      channelId: matterA.task.channelId,
+      agentId: partner.id,
+    }, "执行子步骤", orphanSub.id);
+    assert.ok(orphanRun.id);
+    assert.equal(
+      engine.handle("matter_xray", { taskId: matterA.task.id }).hasActiveLeadTurn,
+      true,
+      "orphan running same-owner subtask must report hasActiveLeadTurn=true",
+    );
+    assert.equal(
+      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === aFollowup.id),
+      false,
+      "followup must be blocked while same-owner subtask is running",
+    );
+    engine.handle("matter_prioritize_followup", { taskId: aFollowup.id });
+    assert.equal(
+      store.background.findTask(orphanSub.id)?.status,
+      "stopped",
+      "matter_prioritize_followup must stop orphan running same-owner subtask",
+    );
+    assert.equal(
+      engine.orchestrator.selectRunnableTasks().some((r) => r.task.id === aFollowup.id),
+      true,
+      "followup must become runnable once blocking orphan subtask is stopped",
+    );
   } finally {
     rmSync(sharedParentDir, { recursive: true, force: true });
     rmSync(gitRepoDir, { recursive: true, force: true });

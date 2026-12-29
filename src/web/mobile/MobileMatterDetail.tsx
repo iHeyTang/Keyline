@@ -57,6 +57,7 @@ import {
   extractMatterQueueDockState,
   isSwitchingFollowupTimelineItem,
   resolveFollowupTimelineStatus,
+  resolveHasActiveMatterLeadTurn,
   type MatterQueuedFollowupItem,
 } from "../../shared/matter-queue-dock.ts";
 import {
@@ -2135,24 +2136,39 @@ export function MobileMatterDetail({
     return mergePendingApprovals(fromXray, fromStore).filter(ap => !resolvedHere.includes(ap.id));
   }, [xray?.decisions, store.pendingApprovals, taskId, resolvedHere]);
 
+  const hasActiveLeadTurn = useMemo(
+    () => (
+      matter
+        ? resolveHasActiveMatterLeadTurn({
+            xrayHasActiveLeadTurn: xray?.hasActiveLeadTurn,
+            rootTaskStatus: matter.task.status,
+            ownerAgentId: matter.ownerAgentId || matter.task.assigneeAgentId,
+            timeline: xray?.timeline,
+            runsByTask: xray?.runsByTask,
+          })
+        : Boolean(xray?.hasActiveLeadTurn)
+    ),
+    [matter, xray?.hasActiveLeadTurn, xray?.timeline, xray?.runsByTask],
+  );
+
   const sidebarStatus = useMemo(() => {
     if (!matter) return null;
     const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
     return resolveMatterSidebarStatus(matter, phaseFallback, {
       pendingApprovalCount: pendingDecisions.length,
-      hasActiveLeadTurn: xray?.hasActiveLeadTurn,
+      hasActiveLeadTurn,
     });
-  }, [matter, pendingDecisions.length, xray?.hasActiveLeadTurn, tr]);
+  }, [matter, pendingDecisions.length, hasActiveLeadTurn, tr]);
 
   const interactionState = useMemo(
     () =>
       matter
         ? resolveMatterInteractionState(matter, {
             pendingApprovalCount: pendingDecisions.length,
-            hasActiveLeadTurn: xray?.hasActiveLeadTurn,
+            hasActiveLeadTurn,
           })
         : "in_progress",
-    [matter, pendingDecisions.length, xray?.hasActiveLeadTurn],
+    [matter, pendingDecisions.length, hasActiveLeadTurn],
   );
 
   const queued = matter?.task.cloudQueued === true;

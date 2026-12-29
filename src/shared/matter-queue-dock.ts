@@ -83,6 +83,40 @@ export function isSwitchingFollowupTimelineItem(ev: MatterTimelineItem): boolean
   return ev.metadata?.deliveryMode === "interrupt" || ev.metadata?.switching === true;
 }
 
+/**
+ * Resolves whether the Matter's lead partner currently has an active turn blocking
+ * new default follow-ups (root turn, follow-up, or a running subtask/review assigned
+ * to the owner partner itself — while keeping peer-only subtasks non-blocking).
+ */
+export function resolveHasActiveMatterLeadTurn(params: {
+  xrayHasActiveLeadTurn?: boolean;
+  rootTaskStatus?: BackgroundTask["status"];
+  ownerAgentId?: string | null;
+  timeline?: readonly MatterTimelineItem[];
+  runsByTask?: Record<string, MatterRunSummary>;
+}): boolean {
+  if (params.xrayHasActiveLeadTurn || params.rootTaskStatus === "running") {
+    return true;
+  }
+  const timeline = params.timeline ?? [];
+  const ownerAgentId = params.ownerAgentId?.trim() || undefined;
+  for (const ev of timeline) {
+    if (ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running")) {
+      return true;
+    }
+    if (ev.kind === "subtask_event" && ownerAgentId) {
+      const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
+      const isRunning = status === "running" || ev.subKind === "running" || ev.subKind === "review_running";
+      if (!isRunning) continue;
+      const runAgentId = ev.taskId ? params.runsByTask?.[ev.taskId]?.agentId : undefined;
+      if ((ev.fromAgentId ?? runAgentId) === ownerAgentId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isFollowupTriggerMail(ev: MatterTimelineItem): boolean {
   return ev.kind === "mail"
     && ev.subKind === "boss_instruction"

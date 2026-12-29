@@ -1417,6 +1417,262 @@ rl.on("line", (line) => {
   });
 });
 
+test("same-partner running subtask or review exposes hasActiveLeadTurn, unblocks matter_prioritize_followup, and isolates peer subtasks", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-subtask-lock-");
+  const mockCodex = writeMockRuntime(dir, "codex-subtask", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let threadSeq = 0;
+let threadId = "thr-sub-1";
+let turnId = "turn-sub-1";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex-subtask/1.0" } });
+  } else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    threadSeq += 1;
+    threadId = msg.params?.threadId || ("thr-sub-" + threadSeq);
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    const textInput = (msg.params?.input || []).map((i) => i.text || "").join("\\n");
+    turnId = "turn-sub-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress", items: [] } } });
+    if (!textInput.includes("HOLD_OPEN")) {
+      send({
+        jsonrpc: "2.0",
+        method: "item/agentMessage/delta",
+        params: { threadId, turnId, itemId: "msg-" + turnId, delta: "OK:" + textInput.slice(0, 40) },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } },
+      });
+    }
+  } else if (msg.method === "turn/interrupt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId, turnId, turn: { id: turnId, status: "interrupted", items: [], error: null } },
+    });
+  }
+});
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const primaryProvider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-primary",
+    name: "Codex Primary",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const relayProvider = engine.handle("runtime_provider_upsert", {
+    id: "rt:codex-relay",
+    name: "Codex Relay",
+    kind: "cli_process",
+    preset: "codex",
+    command: mockCodex,
+    config: BUILTIN_CLI_PRESETS.codex.config,
+    available: true,
+  });
+  const owner = engine.handle("agent_upsert", {
+    id: "agent:owner-sublock",
+    slug: "owner-sublock",
+    name: "幕僚长",
+    runtimeProviderId: primaryProvider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const peer = engine.handle("agent_upsert", {
+    id: "agent:peer-sublock",
+    slug: "peer-sublock",
+    name: "协作研发",
+    runtimeProviderId: primaryProvider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "workspace_write",
+  });
+  const channel = engine.handle("channel_create", {
+    kind: "direct",
+    title: "同伙伴子任务排队回归",
+    primaryAgentId: owner.id,
+  });
+
+  const rootTask = store.createBackgroundTask({
+    requestId: "matter-sublock-1",
+    title: "精雕重拓扑验证",
+    text: "先完成首轮",
+    channelId: channel.id,
+    assigneeAgentId: owner.id,
+    ownerAgentId: owner.id,
+    taskKind: "matter",
+    matterPhase: "running",
+    workspaceMode: "shared",
+  });
+  engine.tickBackground();
+  await waitUntil(() => (store.backgroundDetail(rootTask.id, false).task.status === "completed" ? true : null));
+
+  // 1. Same-partner cross-engine relay subtask (taskKind: "subtask", same assigneeAgentId)
+  const relay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: rootTask.id,
+    fromAgentId: owner.id,
+    toAgentId: owner.id,
+    fromProviderId: primaryProvider.id,
+    toProviderId: relayProvider.id,
+    subject: "精雕重拓扑",
+    summary: "HOLD_OPEN 正在调用 browser_snapshot",
+    intent: "collaborate",
+  });
+  assert.ok(relay.wokenTaskId);
+  const relayTask = store.background.findTask(relay.wokenTaskId);
+  assert.equal(relayTask?.taskKind, "subtask");
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const sub = store.background.findTask(relay.wokenTaskId);
+    return sub?.status === "running" && engine.backgroundRuns.size > 0 ? sub : null;
+  });
+
+  const xrayWhileRelayRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(
+    xrayWhileRelayRunning.hasActiveLeadTurn,
+    true,
+    "same-owner running relay subtask must report hasActiveLeadTurn=true",
+  );
+  assert.equal(
+    xrayWhileRelayRunning.canSteerActiveTurn,
+    false,
+    "delegated relay subtask must not advertise live steer",
+  );
+
+  // Queue a followup behind the running relay subtask
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "这个建模是对的吗？",
+    deliveryMode: "queue",
+  });
+  const queuedFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(queuedFollowup);
+  assert.equal(queuedFollowup.status, "queued");
+
+  // Prioritize ("直接发送") must interrupt the running relay subtask and run the followup!
+  const prioritizedXray = engine.handle("matter_prioritize_followup", { taskId: queuedFollowup.id });
+  const prioritizedEv = prioritizedXray.timeline.find((ev) => ev.kind === "followup" && ev.taskId === queuedFollowup.id);
+  assert.ok(
+    prioritizedEv?.subKind === "followup_running" || prioritizedEv?.metadata?.switching === true,
+    "prioritizing queued followup blocked by same-owner subtask must switch instead of snapping back to queued",
+  );
+  // Repeating prioritize while the live relay run is still winding down must NOT prematurely
+  // orphan-kill the live run or launch a concurrent second run in the same worktree/session.
+  engine.handle("matter_prioritize_followup", { taskId: queuedFollowup.id });
+  assert.ok(engine.backgroundRuns.size <= 1, "repeated prioritize must never launch a concurrent run");
+
+  await waitUntil(() => {
+    const f = store.backgroundDetail(queuedFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(relay.wokenTaskId)?.status, "stopped");
+
+  // 2. Same-partner review turn (taskKind: "review") must expose hasActiveLeadTurn=true,
+  //    refuse in-turn steering (canSteerActiveTurn=false), and interrupt cleanly on auto/insert!
+  const reviewRelay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: queuedFollowup.id,
+    fromAgentId: owner.id,
+    toAgentId: owner.id,
+    fromProviderId: primaryProvider.id,
+    toProviderId: relayProvider.id,
+    subject: "独立复核",
+    summary: "HOLD_OPEN 复核中",
+    intent: "review",
+  });
+  assert.ok(reviewRelay.wokenTaskId);
+  assert.equal(store.background.findTask(reviewRelay.wokenTaskId)?.taskKind, "review");
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const rev = store.background.findTask(reviewRelay.wokenTaskId);
+    return rev?.status === "running" && engine.backgroundRuns.size > 0 ? rev : null;
+  });
+
+  const xrayWhileReviewRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(xrayWhileReviewRunning.hasActiveLeadTurn, true, "same-owner running review must report hasActiveLeadTurn=true");
+  assert.equal(xrayWhileReviewRunning.canSteerActiveTurn, false, "review turn must not advertise live steer");
+
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "直接按最新结论推进",
+    deliveryMode: "auto",
+  });
+  const afterReviewFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(afterReviewFollowup);
+  await waitUntil(() => {
+    const f = store.backgroundDetail(afterReviewFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(reviewRelay.wokenTaskId)?.status, "stopped");
+
+  // 3. Peer-partner running subtask (peer.id !== owner.id):
+  //    - must NOT mark owner's hasActiveLeadTurn=true
+  //    - prioritizing a queued followup explicitly targeting peer MUST interrupt peer's subtask
+  const peerRelay = engine.orchestrator.dispatchMatterHandoff({
+    channelId: channel.id,
+    rootTaskId: rootTask.id,
+    sourceTaskId: afterReviewFollowup.id,
+    fromAgentId: owner.id,
+    toAgentId: peer.id,
+    subject: "协作子任务",
+    summary: "HOLD_OPEN 协作伙伴执行中",
+    intent: "collaborate",
+  });
+  assert.ok(peerRelay.wokenTaskId);
+  engine.tickBackground();
+
+  await waitUntil(() => {
+    const sub = store.background.findTask(peerRelay.wokenTaskId);
+    return sub?.status === "running" && engine.backgroundRuns.size > 0 ? sub : null;
+  });
+
+  const xrayWhilePeerRunning = engine.handle("matter_xray", { taskId: rootTask.id });
+  assert.equal(
+    xrayWhilePeerRunning.hasActiveLeadTurn,
+    false,
+    "peer-only running subtask must keep owner's hasActiveLeadTurn=false",
+  );
+
+  // Queue a followup targeting the busy peer, then prioritize it
+  await engine.handle("matter_instruct", {
+    taskId: rootTask.id,
+    instruction: "切到新排查点",
+    assigneeAgentId: peer.id,
+    deliveryMode: "queue",
+  });
+  const peerQueuedFollowup = store.background.listFollowupsForMatter(rootTask.id).at(-1);
+  assert.ok(peerQueuedFollowup);
+  assert.equal(peerQueuedFollowup.status, "queued");
+  assert.equal(peerQueuedFollowup.assigneeAgentId, peer.id);
+
+  engine.handle("matter_prioritize_followup", { taskId: peerQueuedFollowup.id });
+  await waitUntil(() => {
+    const f = store.backgroundDetail(peerQueuedFollowup.id, false).task;
+    return f.status === "completed" ? f : null;
+  });
+  assert.equal(store.background.findTask(peerRelay.wokenTaskId)?.status, "stopped");
+});
+
 test("AgentEngine persists Codex MCP elicitation always-grants across channels, cascades parallel pending approvals, and supports revoke", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
