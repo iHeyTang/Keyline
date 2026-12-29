@@ -979,6 +979,7 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
     },
     "react/jsx-runtime": { jsx: pEl, jsxs: pEl, Fragment: "fragment" },
     "../../packages/agent/execution-trace.ts": execution,
+    "./RuntimeEngineIcon": { RuntimeEngineIcon: () => null },
     "../shared/i18n": {
       getIntlLocale: () => "zh-CN",
       useI18n: () => ({
@@ -1003,6 +1004,27 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
         { id: "s7", title: "回传安装链接", status: "pending" },
       ],
     },
+    activeSubagents: [
+      {
+        jobId: "sub_live_9",
+        engine: "codex",
+        providerId: "rt:codex",
+        providerName: "Codex",
+        providerPreset: "codex",
+        title: "跨引擎深度复核",
+        readOnly: true,
+        status: "running",
+        agentId: "a1",
+        channelId: "c1",
+        runId: "r1",
+        startedAt: Date.now() - 25_000,
+        timeoutSec: 600,
+        stepCount: 8,
+        activeLabel: "核查 subagent-runner.ts",
+        detachedFromSync: true,
+        wakeOnComplete: true,
+      },
+    ],
     activeCommands: [
       {
         jobId: "acmd_1",
@@ -1026,8 +1048,11 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
   assert.equal(remSpan?.props?.children, "还差 2 步");
   const moreBtn = pCollected.find((n) => n.props?.className === "pp-exec-plan-more");
   assert.equal(moreBtn?.props?.children, "展开已完成的前 3 步 ›");
-  const cmdLabel = pCollected.find((n) => n.props?.className === "pp-exec-live-label");
-  assert.equal(cmdLabel?.props?.children, "上传 Build 10 IPA");
+  const cmdLabels = pCollected.filter((n) => n.props?.className === "pp-exec-live-label").map((n) => n.props?.children);
+  assert.ok(cmdLabels.includes("上传 Build 10 IPA"));
+  assert.ok(cmdLabels.includes("跨引擎深度复核"));
+  const subItem = pCollected.find((n) => n.props?.className === "pp-exec-live-item" && n.props?.["data-kind"] === "subagent");
+  assert.ok(subItem, "ThreadExecutionProgress must render activeSubagents line");
   const cmdToggle = pCollected.find((n) => n.props?.className === "pp-exec-live-toggle");
   assert.equal(cmdToggle?.props?.children, "完整命令");
 });

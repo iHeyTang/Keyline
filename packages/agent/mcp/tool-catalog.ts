@@ -56,7 +56,7 @@ const DEFER_ON_GREETING = new Set([
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "run_engine_subagent", "skill_read",
+  "team_list_agents", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "skill_read",
   "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
@@ -1187,7 +1187,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "run_engine_subagent",
-        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Defaults to \`readOnly: true\`; returns the subagent's full output directly in this turn.${readyEngineSummary}`,
+        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
@@ -1223,7 +1223,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             paths: {
               type: "array",
               items: { type: "string" },
-              description: "Optional file or directory paths to highlight for the subagent.",
+              description: "Optional file or directory paths to highlight for the subagent (resolved relative to cwd when cwd is set).",
             },
             documentIds: {
               type: "array",
@@ -1234,10 +1234,66 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               type: "integer",
               minimum: 15,
               maximum: 900,
-              description: "Optional timeout in seconds (default 600, max 900).",
+              description: "Optional total timeout in seconds (default 600, max 900).",
+            },
+            async: {
+              type: "boolean",
+              description: "Set true to launch immediately as an independent background timeline node and auto-wake this main model/session upon completion (recommended for deep multi-file audits or parallel subagents).",
+            },
+            syncWaitSec: {
+              type: "integer",
+              minimum: 1,
+              maximum: 900,
+              description: "Optional synchronous wait budget in seconds before losslessly detaching to background async mode with auto-wakeup (defaults to 120s on Antigravity to stay safely under its 3-minute MCP ceiling).",
+            },
+            wakeNote: {
+              type: "string",
+              description: "Optional note echoed back when an async or detached subagent finishes and wakes this turn.",
             },
           },
           required: ["engine", "prompt"],
+          additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "engine_subagent_status",
+        description: "Inspect one async/detached cross-engine subagent job by `jobId` or list jobs in this task/channel (do not poll in a loop).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            jobId: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "engine_subagent_cancel",
+        description: "Cancel a running async/detached cross-engine subagent job by `jobId`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            jobId: { type: "string" },
+            reason: { type: "string" },
+          },
+          required: ["jobId"],
           additionalProperties: false,
         },
         annotations: {

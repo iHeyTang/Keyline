@@ -8,7 +8,7 @@ type ThreadItem = InterleavedThreadItem<MatterThreadEntry> | { kind: "gap" } | {
 
 export interface AutonomousThreadRowMeta {
   groupId: string;
-  role: "head" | "middle" | "tail";
+  role: "head" | "middle" | "tail" | "single";
   collapsed: boolean;
   hasNext: boolean;
 }
@@ -84,7 +84,8 @@ export function matterThreadRows(
         }
         awaitingAssistantAfterUserBubble = false;
         const collapsed = Boolean(collapsedChains?.has(group.tailTaskId));
-        if (collapsed && role !== "tail") {
+        const isTail = role === "tail" || role === "single";
+        if (collapsed && !isTail) {
           activeAutonomousGroupId = group.tailTaskId;
           continue;
         }
@@ -99,11 +100,13 @@ export function matterThreadRows(
         }
         const estimate = collapsed
           ? 228
-          : role === "head"
-            ? 148
-            : role === "tail"
-              ? 210
-              : 108;
+          : role === "single"
+            ? 228
+            : role === "head"
+              ? 148
+              : role === "tail"
+                ? 210
+                : 108;
         rows.push({
           key: entry.id,
           promptId,
@@ -121,7 +124,7 @@ export function matterThreadRows(
             hasNext: false,
           },
         });
-        if (role === "tail") {
+        if (isTail) {
           activeAutonomousGroupId = undefined;
           flushAfterCurrentRow = true;
         } else {

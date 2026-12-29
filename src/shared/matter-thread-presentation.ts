@@ -72,6 +72,7 @@ const PLAN_REVIEW_LEGACY_RE = /^老板(已批准|退回修改)文档「(.+?)」\
 const RETRY_RUNTIME_LEGACY_RE = /^换用「(.+?)」(?:基于同一上下文重新推进|重做：([\s\S]+))/;
 const DECISION_ECHO_LEGACY_RE = /^针对决策卡「(.+?)」，老板选择了「(.+?)」(?:\(([^)]+)\))?/;
 const ASYNC_COMMAND_LEGACY_RE = /^【Keyline 异步后台命令完成通知】/;
+const ASYNC_SUBAGENT_LEGACY_RE = /^【Keyline 跨引擎异步子代理完成通知】/;
 const ASYNC_WAKEUP_LEGACY_RE = /^【Keyline 长周期异步唤醒通知】/;
 const SYSTEM_REVIEW_PROMPT_LEGACY_RE = /^(?:请审校任务「|你正在以独立审校身份执行「)/;
 
@@ -160,6 +161,7 @@ export function isSyntheticBossInstructionItem(ev: MatterTimelineItem): boolean 
     || RETRY_RUNTIME_LEGACY_RE.test(body)
     || DECISION_ECHO_LEGACY_RE.test(body)
     || ASYNC_COMMAND_LEGACY_RE.test(body)
+    || ASYNC_SUBAGENT_LEGACY_RE.test(body)
     || ASYNC_WAKEUP_LEGACY_RE.test(body)
   );
 }
@@ -454,6 +456,26 @@ function classifyBossInstruction(
         isWarn
           ? tr("异步监听异常或超时，已自动唤醒处理", "Async watch failed or timed out; auto-resumed to handle")
           : tr("异步监听命中，已自动唤醒续跑", "Async watch triggered; auto-resumed")
+      ),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
+  if (triggerKind === "async_subagent_completed" || ASYNC_SUBAGENT_LEGACY_RE.test(body)) {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    const subStatus = asTrimmedString(meta?.asyncSubagentStatus);
+    const providerName = asTrimmedString(meta?.asyncSubagentProviderName) || tr("跨引擎子代理", "Sub-agent");
+    const isAbnormal = subStatus === "failed" || subStatus === "timed_out"
+      || (!subStatus && /执行失败|执行超时|超时终止/.test(body));
+    return {
+      kind: "system_notice",
+      icon: isAbnormal ? "alert" : "clock",
+      tone: isAbnormal ? "warn" : "accent",
+      label: triggerLabel || (
+        isAbnormal
+          ? tr("{engine} 子代理执行异常，已自动唤醒处理", "{engine} sub-agent failed; auto-resumed", { engine: providerName })
+          : tr("{engine} 子代理已完成，已自动续跑", "{engine} sub-agent completed; auto-resumed", { engine: providerName })
       ),
       ...(body ? { detail: body } : {}),
       displayAt,

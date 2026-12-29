@@ -6977,6 +6977,55 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   pointer-events: none;
 }
 
+.m-autowork-subagent-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--m-text-2);
+  cursor: pointer;
+}
+
+.m-autowork-tl-step.is-subagent[data-open="true"] .m-autowork-subagent-btn,
+.m-autowork-tl-step.is-subagent[data-live="true"] .m-autowork-subagent-title {
+  color: var(--m-text);
+}
+
+.m-autowork-subagent-engine {
+  font-weight: 500;
+  color: var(--m-text);
+  font-size: 12.5px;
+}
+
+.m-autowork-subagent-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--m-text-2);
+}
+
+.m-autowork-subagent-live {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--m-text-3, var(--m-text-2));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .m-autowork-glyph {
   position: relative;
   z-index: 1;

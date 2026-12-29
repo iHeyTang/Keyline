@@ -1,18 +1,23 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import type {
   ActiveAsyncCommandSummary,
+  ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   ExecutionPlanStep,
   MatterExecutionPlan,
+  RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import { formatElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 
 export interface ThreadExecutionProgressProps {
   /** Persisted or recovered step plan for the current turn / autonomous chain. */
   plan?: MatterExecutionPlan;
   /** Currently running host background commands attached to this turn/chain. */
   activeCommands?: readonly ActiveAsyncCommandSummary[];
+  /** Currently running async or detached cross-engine subagents attached to this turn/chain. */
+  activeSubagents?: readonly ActiveAsyncSubagentSummary[];
   /** Currently active durable async wakeup watches attached to this turn/chain. */
   activeWatches?: readonly ActiveWakeupWatchSummary[];
   /** True while the turn or autonomous chain is actively running or waiting. */
@@ -89,6 +94,51 @@ function ActiveCommandLine({
   );
 }
 
+function ActiveSubagentLine({
+  subagent,
+  nowMs,
+}: {
+  subagent: ActiveAsyncSubagentSummary;
+  nowMs: number;
+}) {
+  const { tr } = useI18n();
+  const elapsedSec = Math.max(0, Math.floor((nowMs - subagent.startedAt) / 1_000));
+  const elapsedLabel = elapsedSec >= 1 ? formatElapsedDuration(elapsedSec, tr) : undefined;
+  const providerStub = useMemo<RuntimeProviderRecord>(() => ({
+    id: subagent.providerId,
+    name: subagent.providerName,
+    preset: (subagent.providerPreset as RuntimeProviderRecord["preset"]) ?? undefined,
+    kind: "cli_process",
+    command: "",
+    available: true,
+  } as RuntimeProviderRecord), [subagent.providerId, subagent.providerName, subagent.providerPreset]);
+
+  return (
+    <div className="pp-exec-live-item" data-kind="subagent">
+      <div className="pp-exec-live-head">
+        <span className="pp-trace-dot pp-exec-live-dot" aria-hidden="true" />
+        <span className="pp-exec-live-engine" aria-hidden="true">
+          <RuntimeEngineIcon provider={providerStub} size={12} />
+        </span>
+        <span className="pp-exec-live-badge">{subagent.providerName}</span>
+        <span className="pp-exec-live-label" title={subagent.title}>{subagent.title}</span>
+        {subagent.detachedFromSync && (
+          <span className="pp-exec-live-meta">{tr("已转后台", "Detached")}</span>
+        )}
+        {subagent.stepCount > 0 && (
+          <span className="pp-exec-live-meta">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
+        )}
+        {elapsedLabel && <span className="pp-exec-live-meta">{elapsedLabel}</span>}
+      </div>
+      {subagent.activeLabel && (
+        <div className="pp-exec-live-cmd" title={subagent.activeLabel}>
+          <span>{subagent.activeLabel}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ActiveWatchLine({
   watch,
 }: {
@@ -124,6 +174,7 @@ function ActiveWatchLine({
 export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   plan,
   activeCommands = [],
+  activeSubagents = [],
   activeWatches = [],
   live = false,
   incomplete = false,
@@ -133,17 +184,17 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   const [showAllEarlier, setShowAllEarlier] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const hasLiveCommands = activeCommands.length > 0;
+  const hasLiveTicking = activeCommands.length > 0 || activeSubagents.length > 0;
   useEffect(() => {
-    if (!hasLiveCommands) return;
+    if (!hasLiveTicking) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [hasLiveCommands]);
+  }, [hasLiveTicking]);
 
   const steps = plan?.steps ?? [];
   const hasPlan = steps.length > 0;
-  const hasLiveTargets = activeCommands.length > 0 || activeWatches.length > 0;
+  const hasLiveTargets = activeCommands.length > 0 || activeSubagents.length > 0 || activeWatches.length > 0;
 
   const stats = useMemo(() => {
     let done = 0;
@@ -264,6 +315,9 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
 
       {hasLiveTargets && (
         <div className="pp-exec-live-targets">
+          {activeSubagents.map((sub) => (
+            <ActiveSubagentLine key={sub.jobId} subagent={sub} nowMs={nowMs} />
+          ))}
           {activeCommands.map((cmd) => (
             <ActiveCommandLine key={cmd.jobId} cmd={cmd} nowMs={nowMs} />
           ))}

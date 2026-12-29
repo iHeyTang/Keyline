@@ -121,13 +121,20 @@ import {
   type IndependentVerifyResult,
 } from "./independent-verify.ts";
 import {
+  defaultSyncWaitSecForCaller,
   isSameLogicalEngine,
   resolveSubagentTargetProvider,
-  runIsolatedEngineSubagent,
   type PiSubagentInput,
+  type RunEngineSubagentCallResult,
   type RunEngineSubagentInput,
   type RunEngineSubagentResult,
 } from "./subagent-runner.ts";
+import {
+  AsyncSubagentManager,
+  buildAsyncSubagentTriggerLabel,
+  buildAsyncSubagentWakeupPrompt,
+  type AsyncSubagentJobSnapshot,
+} from "./async-subagent-manager.ts";
 import {
   PiSubagentConcurrencyGate,
   runInProcessPiSubagent,
@@ -824,6 +831,7 @@ export class AgentEngine {
    */
   private readonly deferredMatterAsyncWakeups = new Map<string, Array<
     | { kind: "async_command"; job: AsyncCommandJobSnapshot; rootId: string }
+    | { kind: "async_subagent"; job: AsyncSubagentJobSnapshot; rootId: string }
     | { kind: "wakeup_watch"; event: AsyncWakeupEvent; rootId: string }
   >>();
   private readonly runtimeModelCache = new Map<string, {
@@ -889,6 +897,7 @@ export class AgentEngine {
   private readonly workbenchReferences = new WorkbenchReferences();
   private readonly browser: ControlledBrowserManager;
   readonly asyncCommands: AsyncCommandManager;
+  readonly asyncSubagents: AsyncSubagentManager;
   readonly triggerRuntime: SharedTriggerRuntime;
   readonly asyncWakeups: AsyncWakeupManager;
   private readonly mcp: LocalMcpBridge;
@@ -1215,6 +1224,18 @@ export class AgentEngine {
     this.store.setActiveAsyncCommandsResolver((rootTaskId) =>
       this.asyncCommands.listActiveSummaries({ rootTaskId }),
     );
+    this.asyncSubagents = new AsyncSubagentManager({
+      logDir: join(store.dataDir, "async-subagents"),
+      onJobFinished: (job) => {
+        this.handleAsyncSubagentFinished(job);
+      },
+      onJobStateChanged: (job) => {
+        this.publish(this.snapshot(undefined, job.channelId));
+      },
+    });
+    this.store.setActiveAsyncSubagentsResolver((rootTaskId) =>
+      this.asyncSubagents.listActiveSummaries({ rootTaskId }),
+    );
     this.triggerRuntime = new SharedTriggerRuntime();
     this.asyncWakeups = new AsyncWakeupManager({
       store: store.asyncWakeups,
@@ -1274,6 +1295,7 @@ export class AgentEngine {
       isRunActive: (runId) => Boolean(this.activeByRunId(runId)),
       stopActiveRecoveries: (rootTaskId, reason, opts) => this.stopActiveRecoveries(rootTaskId, reason, opts),
       getActiveAsyncCommandsForMatter: (rootTaskId) => this.asyncCommands.listActiveForMatter(rootTaskId),
+      getActiveAsyncSubagentsForMatter: (rootTaskId) => this.asyncSubagents.listActiveForMatter(rootTaskId),
       getActiveWakeupWatchesForMatter: (rootTaskId) => this.asyncWakeups.listActiveForMatter(rootTaskId),
       onMatterCompletedForWatchers: (completedMatterId) => {
         this.asyncWakeups.handleMatterCompleted(completedMatterId);
@@ -2125,7 +2147,53 @@ export class AgentEngine {
         return xray.matter.workingLedger;
       },
       onIndependentVerify: (grant, input) => this.executeIndependentVerify(grant, input),
-      onRunEngineSubagent: (grant, input) => this.executeRunEngineSubagent(grant, input),
+      onRunEngineSubagent: (grant, input, opts) => this.executeRunEngineSubagent(grant, input, opts),
+      onEngineSubagentStatus: (grant, args) => {
+        if (args.jobId) {
+          const job = this.asyncSubagents.getStatus(args.jobId);
+          if (job) {
+            const belongs = job.channelId === grant.channelId
+              || (grant.rootTaskId && (job.rootTaskId === grant.rootTaskId || job.taskId === grant.rootTaskId));
+            if (!belongs) {
+              throw new Error(`无权查看子代理任务状态：${args.jobId}`);
+            }
+            if (job.status !== "running") {
+              this.asyncSubagents.acknowledgeWake(job.jobId);
+            }
+            return { job };
+          }
+          return { job: null };
+        }
+        const jobs = this.asyncSubagents.listForScope(
+          grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : { channelId: grant.channelId },
+        );
+        return { jobs };
+      },
+      onEngineSubagentCancel: (grant, args) => {
+        const existing = this.asyncSubagents.getStatus(args.jobId);
+        if (existing) {
+          const belongs = existing.channelId === grant.channelId
+            || (grant.rootTaskId && (existing.rootTaskId === grant.rootTaskId || existing.taskId === grant.rootTaskId));
+          if (!belongs) {
+            throw new Error(`无权取消子代理任务：${args.jobId}`);
+          }
+        }
+        const res = this.asyncSubagents.cancel(args.jobId, {
+          reason: args.reason || "主代理手动取消",
+          suppressWakeup: true,
+        });
+        if (res.ok && res.job) {
+          const rootId = res.job.rootTaskId ?? res.job.taskId;
+          if (rootId) {
+            this.reconcileMatterAfterWakeupWatchRemoved(
+              rootId,
+              `已取消 ${res.job.providerName} 子代理：${res.job.title}`,
+            );
+          }
+          this.publish(this.snapshot(undefined, res.job.channelId));
+        }
+        return res;
+      },
       onRunPiSubagent: (grant, input) => this.executeRunPiSubagent(grant, input),
       onSubtaskSkipped: (taskId, channelId, reason) => {
         this.orchestrator.onTaskRunFinished(taskId, "completed", `（已跳过：${reason}）`);
@@ -3352,6 +3420,12 @@ export class AgentEngine {
       asyncOnlyCount += 1;
       byAgent[job.agentId] = (byAgent[job.agentId] ?? 0) + 1;
     }
+    for (const job of this.asyncSubagents.listActiveRunRefs()) {
+      if (!job.wakeOnComplete) continue;
+      if (seenRunIds.has(job.runId)) continue;
+      asyncOnlyCount += 1;
+      byAgent[job.agentId] = (byAgent[job.agentId] ?? 0) + 1;
+    }
     return { total: seenRunIds.size + asyncOnlyCount, byAgent };
   }
 
@@ -3383,6 +3457,7 @@ export class AgentEngine {
     const topicRun = snapshot.activeTopicRun;
     if (topicRun && active?.id === topicRun.id) topicRun.phase = active.phase;
     snapshot.activeAsyncCommands = this.asyncCommands.listActiveSummaries({ channelId });
+    snapshot.activeAsyncSubagents = this.asyncSubagents.listActiveSummaries({ channelId });
     snapshot.activeWakeupWatches = this.asyncWakeups.listActiveSummaries({ channelId });
     const activePeerCalls = this.spacePeerExecutor.listActiveCalls();
     if (activePeerCalls.length > 0) {
@@ -5435,10 +5510,17 @@ export class AgentEngine {
         const hasActiveChannel = channels.some((c) => c.id === activeChannel);
         const secretary = this.store.workspace.findSecretaryAgent(orgScope);
         const activeAsyncCommands = this.asyncCommands.listActiveSummaries();
-        const activeCommandMatterIds = activeAsyncCommands.flatMap(({ rootTaskId, taskId, wakeOnComplete }) => {
-          const id = rootTaskId ?? taskId;
-          return id && wakeOnComplete ? [id] : [];
-        });
+        const activeAsyncSubagents = this.asyncSubagents.listActiveSummaries();
+        const activeCommandMatterIds = [
+          ...activeAsyncCommands.flatMap(({ rootTaskId, taskId, wakeOnComplete }) => {
+            const id = rootTaskId ?? taskId;
+            return id && wakeOnComplete ? [id] : [];
+          }),
+          ...activeAsyncSubagents.flatMap(({ rootTaskId, taskId, wakeOnComplete }) => {
+            const id = rootTaskId ?? taskId;
+            return id && wakeOnComplete ? [id] : [];
+          }),
+        ];
         const baseMatters = this.store.listMatters({
           orgId: orgScope, limit: 80, scheduleList: "visible", activeCommandMatterIds,
         });
@@ -6701,12 +6783,14 @@ export class AgentEngine {
           if (rootId) {
             const matter = this.store.background.findTask(rootId);
             const remainingWake = this.asyncCommands.listActiveForMatter(rootId);
+            const remainingSubagents = this.asyncSubagents.listActiveForMatter(rootId);
             const remainingWatches = this.asyncWakeups.listActiveForMatter(rootId);
             if (
               matter
               && matter.taskKind === "matter"
               && !this.store.hasActiveMatterWork(rootId)
               && remainingWake.length === 0
+              && remainingSubagents.length === 0
               && remainingWatches.length === 0
             ) {
               const now = Date.now();
@@ -6722,6 +6806,28 @@ export class AgentEngine {
             }
           }
           this.publish(this.snapshot(undefined, job.channelId));
+        }
+        return result;
+      }
+      case "async_subagent_status": {
+        const jobId = validation(args.jobId, "异步子代理标识", 64);
+        return this.asyncSubagents.getStatus(jobId) ?? null;
+      }
+      case "async_subagent_cancel": {
+        const jobId = validation(args.jobId, "异步子代理标识", 64);
+        const reason = typeof args.reason === "string" && args.reason.trim()
+          ? boundText(args.reason.trim(), 200)
+          : "用户手动取消";
+        const result = this.asyncSubagents.cancel(jobId, { reason, suppressWakeup: true });
+        if (result.ok && result.job) {
+          const rootId = result.job.rootTaskId ?? result.job.taskId;
+          if (rootId) {
+            this.reconcileMatterAfterWakeupWatchRemoved(
+              rootId,
+              `已取消 ${result.job.providerName} 子代理：${result.job.title}`,
+            );
+          }
+          this.publish(this.snapshot(undefined, result.job.channelId));
         }
         return result;
       }
@@ -7205,8 +7311,10 @@ export class AgentEngine {
             : "";
           const linkedBody = linkedMail?.body?.trim() ?? "";
           const isAsyncWakeup = triggerKind === "async_command_completed"
+            || triggerKind === "async_subagent_completed"
             || triggerKind === "async_wakeup_triggered"
             || linkedBody.startsWith("【Keyline 异步后台命令完成通知】")
+            || linkedBody.startsWith("【Keyline 跨引擎异步子代理完成通知】")
             || linkedBody.startsWith("【Keyline 长周期异步唤醒通知】");
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
@@ -7292,6 +7400,9 @@ export class AgentEngine {
           const remainingWakeAsync = this.asyncCommands
             .listActiveForMatter(rootId)
             .filter((c) => !c.runId || !stoppedRunIdSet.has(c.runId));
+          const remainingWakeSubagents = this.asyncSubagents
+            .listActiveForMatter(rootId)
+            .filter((s) => !s.runId || !stoppedRunIdSet.has(s.runId));
           const remainingWakeupWatches = this.asyncWakeups.listActiveForMatter(rootId);
           const hasOtherActiveWork = this.store.hasActiveMatterWork(rootId, [...stoppedTaskIds]);
 
@@ -7300,7 +7411,7 @@ export class AgentEngine {
               matterPhase: "needs_boss",
               disposition: "needs_action",
             });
-          } else if (hasOtherActiveWork || remainingWakeAsync.length > 0 || remainingWakeupWatches.length > 0) {
+          } else if (hasOtherActiveWork || remainingWakeAsync.length > 0 || remainingWakeSubagents.length > 0 || remainingWakeupWatches.length > 0) {
             const hasQueuedFollowup = this.store.listFollowupsForMatter(rootId, true)
               .some((f) => !stoppedTaskIds.has(f.id) && (f.status === "queued" || f.status === "running"));
             this.store.updateMatterMeta(rootId, {
@@ -7348,6 +7459,7 @@ export class AgentEngine {
         }
         for (const idToDelete of subtreeIds) {
           this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
+          this.asyncSubagents.cancelForMatter(idToDelete, "所属任务已删除");
           this.asyncWakeups.cancelForMatter(idToDelete, "所属任务已删除");
           void this.host("ephemeral.secret_purge", { taskId: idToDelete, rootTaskId: idToDelete }).catch(() => {});
           this.scopeEphemeralSecretFiles.delete(`matter:${idToDelete}`);
@@ -7470,6 +7582,7 @@ export class AgentEngine {
         }
         if (disposition === "closed") {
           this.asyncWakeups.cancelForMatter(rootId, "所属任务已标记完成");
+          this.asyncSubagents.cancelForMatter(rootId, "所属任务已标记完成");
           void this.host("ephemeral.secret_purge", { rootTaskId: rootId }).catch(() => {});
           this.scopeEphemeralSecretFiles.delete(`matter:${rootId}`);
           this.orchestrator.wakeDependentMatters(rootId);
@@ -7797,6 +7910,9 @@ export class AgentEngine {
           if (this.asyncCommands.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
+          if (this.asyncSubagents.cancelForMatter(id, "用户已停止该事项") > 0) {
+            changed = true;
+          }
           if (this.asyncWakeups.cancelForMatter(id, "用户已停止该事项") > 0) {
             changed = true;
           }
@@ -7818,6 +7934,7 @@ export class AgentEngine {
           const parent = this.store.background.findTask(task.rootTaskId);
           const pending = this.store.workspace.listApprovals({ rootTaskId: task.rootTaskId, status: "pending", limit: 1 });
           const activeWakeAsync = this.asyncCommands.listActiveForMatter(task.rootTaskId).length > 0
+            || this.asyncSubagents.listActiveForMatter(task.rootTaskId).length > 0
             || this.asyncWakeups.listActiveForMatter(task.rootTaskId).length > 0;
           if (
             parent
@@ -12651,7 +12768,8 @@ export class AgentEngine {
   private async executeRunEngineSubagent(
     grant: McpRunGrant,
     input: RunEngineSubagentInput,
-  ): Promise<RunEngineSubagentResult> {
+    opts?: { requestSignal?: AbortSignal },
+  ): Promise<RunEngineSubagentCallResult> {
     if (this.closed) {
       throw new Error("引擎已关闭，无法执行子任务。");
     }
@@ -12671,8 +12789,10 @@ export class AgentEngine {
       throw new Error(`目标执行引擎「${targetProvider.name}」当前不可用。${hint ? `本机可用引擎：${hint}` : ""}`);
     }
 
+    const active = this.activeByRunId(grant.runId);
     const callerTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
     const callerProviderId = grant.runtimeProviderId
+      || active?.runtimeProviderId
       || callerTask?.runtimeProviderId
       || grant.agent.runtimeProviderId;
     const callerProvider = callerProviderId ? this.store.workspace.findProvider(callerProviderId) : undefined;
@@ -12700,7 +12820,6 @@ export class AgentEngine {
       );
     }
 
-    const active = this.activeByRunId(grant.runId);
     const parentSignal = active?.externalAbort?.signal;
     const documents = this.loadAuthorizedSubagentDocuments(grant, input.documentIds);
     const effectiveSafetyMode: ExecutionSafetyMode = grant.executionSafetyMode
@@ -12721,6 +12840,13 @@ export class AgentEngine {
     const resolvedReasoningEffort = input.reasoningEffort
       ?? parseOptionalReasoningEffort(attempt.agent.runtimeOverride?.reasoningEffort);
 
+    const callerDefaultSyncWaitSec = defaultSyncWaitSecForCaller(callerProvider);
+    const effectiveSyncWaitSec = input.async
+      ? undefined
+      : (callerDefaultSyncWaitSec !== undefined
+        ? (input.syncWaitSec !== undefined ? Math.min(input.syncWaitSec, 150) : callerDefaultSyncWaitSec)
+        : input.syncWaitSec);
+
     let claimedIds = active?.claimedSubagentToolCallIds;
     if (active && !claimedIds) {
       claimedIds = new Set<string>();
@@ -12737,8 +12863,26 @@ export class AgentEngine {
     const syntheticToolRow = !matchedCall;
     claimedIds?.add(boundToolCallId);
 
+    const recordAudit = (detail: Record<string, unknown>, readOnly: boolean) => {
+      try {
+        this.store.audit.record({
+          category: "subagent",
+          action: "run_engine_subagent",
+          actorType: "agent",
+          actorId: grant.agentId,
+          actorName: grant.agent.name,
+          target: grant.rootTaskId ?? grant.channelId,
+          riskLevel: readOnly ? "low" : "medium",
+          outcome: "allowed",
+          detail,
+        });
+      } catch {
+        // Non-fatal audit record
+      }
+    };
+
     try {
-      const result = await runIsolatedEngineSubagent({
+      return await this.asyncSubagents.startOrWait({
         dataDir: this.store.dataDir,
         grant,
         input,
@@ -12750,11 +12894,14 @@ export class AgentEngine {
         adapter: this.adapterFor(targetProvider),
         documents,
         parentSignal,
+        requestSignal: opts?.requestSignal,
+        effectiveSyncWaitSec,
         onPermissionRequest: active?.requestPermission
           ? (perm) => active.requestPermission!(perm, effectiveSafetyMode)
           : undefined,
         touchRunTimeout: () => this.touchRunTimeout(grant.runId),
         onProgress: (payload, headlineLabel) => {
+          if (this.closed) return;
           this.store.updateSubagentProgress(
             grant.runId,
             boundToolCallId,
@@ -12767,7 +12914,9 @@ export class AgentEngine {
               createIfMissing: syntheticToolRow,
             },
           );
-          active?.publishStep?.();
+          if (payload.asyncMode !== "async" && payload.asyncMode !== "detached") {
+            active?.publishStep?.();
+          }
         },
         onRecordUsage: ({ providerId, model, usage, durationMs }) => {
           try {
@@ -12784,28 +12933,31 @@ export class AgentEngine {
             // Non-fatal usage ledger accounting
           }
         },
-      });
-
-      this.store.audit.record({
-        category: "subagent",
-        action: "run_engine_subagent",
-        actorType: "agent",
-        actorId: grant.agentId,
-        actorName: grant.agent.name,
-        target: grant.rootTaskId ?? grant.channelId,
-        riskLevel: result.readOnly ? "low" : "medium",
-        outcome: "allowed",
-        detail: {
-          executionPath: result.executionPath,
-          providerId: result.providerId,
-          providerName: result.providerName,
-          ...(result.model ? { model: result.model } : {}),
-          readOnly: result.readOnly,
-          durationMs: result.durationMs,
+        onSyncCompleted: (result) => {
+          recordAudit({
+            mode: "sync",
+            executionPath: result.executionPath,
+            providerId: result.providerId,
+            providerName: result.providerName,
+            ...(result.model ? { model: result.model } : {}),
+            readOnly: result.readOnly,
+            durationMs: result.durationMs,
+          }, result.readOnly);
+        },
+        onAsyncCompleted: (snapshot) => {
+          recordAudit({
+            mode: snapshot.detached ? "detached_async" : "async",
+            jobId: snapshot.jobId,
+            status: snapshot.status,
+            providerId: snapshot.providerId,
+            providerName: snapshot.providerName,
+            ...(snapshot.model ? { model: snapshot.model } : {}),
+            readOnly: snapshot.readOnly,
+            durationMs: snapshot.durationMs,
+            stepCount: snapshot.stepCount,
+          }, snapshot.readOnly);
         },
       });
-
-      return result;
     } finally {
       claimedIds?.delete(boundToolCallId);
     }
@@ -12878,6 +13030,7 @@ export class AgentEngine {
         runHarness: (params) => this.keylineAI.runInProcessSubagent(params),
         touchRunTimeout: () => this.touchRunTimeout(grant.runId),
         onProgress: (payload, headlineLabel) => {
+          if (this.closed) return;
           this.store.updateSubagentProgress(
             grant.runId,
             boundToolCallId,
@@ -12890,7 +13043,9 @@ export class AgentEngine {
               createIfMissing: syntheticToolRow,
             },
           );
-          active?.publishStep?.();
+          if (payload.asyncMode !== "async" && payload.asyncMode !== "detached") {
+            active?.publishStep?.();
+          }
         },
         onRecordUsage: ({ providerId, model, usage, durationMs }) => {
           try {
@@ -15659,6 +15814,7 @@ export class AgentEngine {
       triggerMeta.triggerKind === "silent_continuity_advance"
       || triggerMeta.triggerKind === "async_wakeup_triggered"
       || triggerMeta.triggerKind === "async_command_completed"
+      || triggerMeta.triggerKind === "async_subagent_completed"
       || triggerMeta.triggerKind === "auto_resume_dependency"
       || triggerMeta.triggerKind === "auto_resume_schedule"
       || triggerMeta.triggerKind === "retry_with_runtime"
@@ -20814,6 +20970,9 @@ export class AgentEngine {
                         runId,
                         channelId: channel.id,
                         agentId: currentAgent.id,
+                        runtimeProviderId: currentProvider.id,
+                        ...(attemptConfiguredModel ? { runtimeModel: attemptConfiguredModel } : {}),
+                        ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
                         ...(backgroundTaskId ? { taskId: backgroundTaskId } : {}),
                         ...(rootTaskId ? { rootTaskId } : {}),
                         role,
@@ -20999,6 +21158,7 @@ export class AgentEngine {
                   : "";
                 const isAutoContinuationTurn = Boolean(
                   triggerKindForPlan === "async_command_completed"
+                  || triggerKindForPlan === "async_subagent_completed"
                   || triggerKindForPlan === "async_wakeup_triggered"
                   || triggerKindForPlan === "auto_resume_dependency"
                   || triggerKindForPlan === "auto_resume_schedule"
@@ -21035,6 +21195,7 @@ export class AgentEngine {
                   : "";
                 const isAutoContinuationTurn = Boolean(
                   triggerKindForPlan === "async_command_completed"
+                  || triggerKindForPlan === "async_subagent_completed"
                   || triggerKindForPlan === "async_wakeup_triggered"
                   || triggerKindForPlan === "auto_resume_dependency"
                   || triggerKindForPlan === "auto_resume_schedule"
@@ -21414,12 +21575,15 @@ export class AgentEngine {
       let flushedDeferredWakeups = false;
       if (status === "stopped") {
         this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+        this.asyncSubagents.cancelForRun(runId, "发起轮次已被手动停止");
         this.flushDeferredMatterAsyncWakeups(runId, { discard: true });
       } else {
         flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
       }
       const hasActiveAsyncForRun = this.asyncCommands.listActiveRunRefs().some((job) => job.runId === runId)
-        || (resolvedRootTaskId ? this.asyncCommands.listActiveForMatter(resolvedRootTaskId).length > 0 : false);
+        || this.asyncSubagents.listActiveRunRefs().some((job) => job.runId === runId)
+        || (resolvedRootTaskId ? this.asyncCommands.listActiveForMatter(resolvedRootTaskId).length > 0 : false)
+        || (resolvedRootTaskId ? this.asyncSubagents.listActiveForMatter(resolvedRootTaskId).length > 0 : false);
       if (!hasActiveAsyncForRun) {
         void this.host("ephemeral.secret_purge", { runId }).catch(() => {});
         const detachedHandles = this.runEphemeralSecretHandles.get(runId);
@@ -21680,7 +21844,7 @@ export class AgentEngine {
             ? `【任务群聊介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，负责人：${rootOwnerName}）群聊中介入协助的伙伴，你的实时工作过程与完整回复都会直接呈现在任务对话流中。`
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           "1. 用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
-          "2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`，结果会直接返回到你当前轮次中继续处理或收口。",
+          "2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`（短任务当轮同步返回；大范围耗时审核或需并行多个跨引擎子代理时可传 `async: true` 走独立时间轴节点并在完成后自动唤醒当前主模型续跑；在短超时客户端下长同步任务也会自动无损转后台）。",
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
           "4. 正式计划、核查报告和长明细用 matter_doc_write 保存，不重复导出同名附件。二进制或 ZIP 用 artifact_materialize 落盘读取。",
@@ -23995,12 +24159,123 @@ export class AgentEngine {
     for (const entry of queued) {
       const enqueued = entry.kind === "async_command"
         ? this.enqueueMatterAsyncCommandWakeup(entry.job, entry.rootId, { deferTick: opts?.deferTick })
-        : this.enqueueMatterWakeupWatch(entry.event, entry.rootId, { deferTick: opts?.deferTick });
+        : entry.kind === "async_subagent"
+          ? this.enqueueMatterAsyncSubagentWakeup(entry.job, entry.rootId, { deferTick: opts?.deferTick })
+          : this.enqueueMatterWakeupWatch(entry.event, entry.rootId, { deferTick: opts?.deferTick });
       if (enqueued) {
         enqueuedAny = true;
       }
     }
     return enqueuedAny;
+  }
+
+  private enqueueMatterAsyncSubagentWakeup(
+    job: AsyncSubagentJobSnapshot,
+    rootId: string,
+    opts?: { deferTick?: boolean },
+  ): boolean {
+    if (
+      this.closed
+      || !job.wakeOnComplete
+      || job.status === "cancelled"
+      || this.asyncSubagents.isWakeAcknowledged(job.jobId)
+    ) {
+      return false;
+    }
+    const matter = this.store.background.findTask(rootId);
+    if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+      return false;
+    }
+    this.asyncSubagents.markWakeTriggered(job.jobId);
+    const wakeupPrompt = buildAsyncSubagentWakeupPrompt(job);
+    const triggerLabel = buildAsyncSubagentTriggerLabel(job);
+    try {
+      this.orchestrator.enqueueMatterInstruction(rootId, wakeupPrompt, [], {
+        assigneeAgentId: job.agentId,
+        asyncSourceTaskId: job.taskId,
+        requestId: `async-subagent:${job.jobId}`,
+        titlePrefix: job.status === "completed" ? "子代理完成续跑" : "子代理异常唤醒",
+        promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的跨引擎异步子代理已结束，Keyline 已自动唤醒你继续推进（主对话模型保持不变）：`,
+        bossSummary: triggerLabel,
+        ...(opts?.deferTick ? { deferTick: true } : {}),
+        triggerMeta: {
+          triggerKind: "async_subagent_completed",
+          triggerLabel,
+          asyncSubagentJobId: job.jobId,
+          asyncSubagentProviderId: job.providerId,
+          asyncSubagentProviderName: job.providerName,
+          ...(job.providerPreset ? { asyncSubagentProviderPreset: job.providerPreset } : {}),
+          ...(job.model ? { asyncSubagentModel: job.model } : {}),
+          asyncSubagentTitle: job.title,
+          asyncSubagentStatus: job.status,
+          asyncSubagentStartedAt: job.startedAt,
+          ...(job.finishedAt ? { asyncSubagentFinishedAt: job.finishedAt } : {}),
+          asyncSubagentDurationMs: job.durationMs,
+          asyncSubagentStepCount: job.stepCount,
+          asyncSubagentDetached: job.detached,
+          asyncSubagentReadOnly: job.readOnly,
+          ...(job.outputPath ? { asyncSubagentOutputPath: job.outputPath } : {}),
+          ...(job.compactPayloadJson ? { asyncSubagentPayload: job.compactPayloadJson } : {}),
+        },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private handleAsyncSubagentFinished(job: AsyncSubagentJobSnapshot) {
+    if (
+      this.closed
+      || !job.wakeOnComplete
+      || job.status === "cancelled"
+      || this.asyncSubagents.isWakeAcknowledged(job.jobId)
+    ) {
+      return;
+    }
+
+    const rootId = job.rootTaskId ?? job.taskId;
+    if (rootId) {
+      const activeRun = this.findActiveMatterRunForWakeupTarget(job, rootId);
+      if (activeRun) {
+        const list = this.deferredMatterAsyncWakeups.get(activeRun.id) ?? [];
+        if (!list.some((item) => item.kind === "async_subagent" && item.job.jobId === job.jobId)) {
+          list.push({ kind: "async_subagent", job, rootId });
+          this.deferredMatterAsyncWakeups.set(activeRun.id, list);
+        }
+        return;
+      }
+      this.enqueueMatterAsyncSubagentWakeup(job, rootId);
+      return;
+    }
+
+    const wakeupPrompt = buildAsyncSubagentWakeupPrompt(job);
+    void (async () => {
+      if (this.foregroundRuns.has(job.channelId)) {
+        const idle = await this.waitForForegroundIdle(job.channelId, 300_000);
+        if (!idle || this.closed) return;
+      }
+      if (this.closed || this.asyncSubagents.isWakeAcknowledged(job.jobId)) return;
+      this.asyncSubagents.markWakeTriggered(job.jobId);
+      try {
+        this.send({
+          requestId: `async-subagent-wake:${job.jobId}`,
+          channelId: job.channelId,
+          agentId: job.agentId,
+          text: wakeupPrompt,
+          senderType: "system",
+          connection: {
+            provider: "compatible",
+            model: "external-runtime",
+            baseUrl: "",
+            apiKey: null,
+            primaryLanguage: "zh-CN",
+          },
+        });
+      } catch {
+        // Non-fatal if channel/agent became unavailable
+      }
+    })();
   }
 
   private handleAsyncCommandFinished(job: AsyncCommandJobSnapshot) {
@@ -24068,12 +24343,14 @@ export class AgentEngine {
   private reconcileMatterAfterWakeupWatchRemoved(rootId: string, bossSummary: string) {
     const matter = this.store.background.findTask(rootId);
     const remainingWake = this.asyncCommands.listActiveForMatter(rootId);
+    const remainingSubagents = this.asyncSubagents.listActiveForMatter(rootId);
     const remainingWatches = this.asyncWakeups.listActiveForMatter(rootId);
     if (
       matter
       && matter.taskKind === "matter"
       && !this.store.hasActiveMatterWork(rootId)
       && remainingWake.length === 0
+      && remainingSubagents.length === 0
       && remainingWatches.length === 0
     ) {
       const now = Date.now();
@@ -24280,6 +24557,17 @@ export class AgentEngine {
       });
     }
 
+    const asyncSubagentSummaries = this.asyncSubagents.listActiveSummaries();
+    for (const job of asyncSubagentSummaries) {
+      activeItems.push({
+        kind: "async_subagent",
+        id: job.jobId,
+        title: `后台子代理：${boundText(`${job.providerName} · ${job.title}`, 64)}`,
+        ...(job.startedAt ? { startedAt: job.startedAt } : {}),
+        brokerProtected: false,
+      });
+    }
+
     const browserStatus = this.browser.getStatus();
     const activeBrowserTabs = browserStatus.activeAgentTabCount ?? 0;
     const awaitingBrowserTakeovers = browserStatus.awaitingTakeoverCount ?? 0;
@@ -24297,11 +24585,13 @@ export class AgentEngine {
     const activeBackgroundRuns = this.backgroundRuns.size;
     const activeZeroTokenTasks = this.runningZeroTokenTaskIds.size;
     const runningAsyncCommands = asyncSummaries.length;
+    const runningAsyncSubagents = asyncSubagentSummaries.length;
     const uiCoupledBusy = activeBrowserTabs > 0 || awaitingBrowserTakeovers > 0;
     const busy = activeForegroundRuns > 0
       || activeBackgroundRuns > 0
       || activeZeroTokenTasks > 0
       || runningAsyncCommands > 0
+      || runningAsyncSubagents > 0
       || uiCoupledBusy;
 
     return {
@@ -24311,6 +24601,7 @@ export class AgentEngine {
       activeBackgroundRuns,
       activeZeroTokenTasks,
       runningAsyncCommands,
+      runningAsyncSubagents,
       activeBrowserTabs,
       awaitingBrowserTakeovers,
       activeItems,
@@ -24349,6 +24640,7 @@ export class AgentEngine {
       bg: snap.workStatus.activeBackgroundRuns,
       zt: snap.workStatus.activeZeroTokenTasks,
       acmd: snap.workStatus.runningAsyncCommands,
+      asub: snap.workStatus.runningAsyncSubagents ?? 0,
       br: snap.workStatus.activeBrowserTabs,
       bt: snap.workStatus.awaitingBrowserTakeovers,
       bp: snap.workStatus.brokerProtectedRuns ?? 0,
@@ -24818,6 +25110,11 @@ export class AgentEngine {
         const restoredTrustScope = grant.externalTrustScope ?? "owner";
         await this.mcp.restoreRunGrant({
           ...grant,
+          runtimeProviderId: grant.runtimeProviderId ?? record.providerId,
+          ...((grant.runtimeModel ?? record.adapterState.model)
+            ? { runtimeModel: grant.runtimeModel ?? record.adapterState.model }
+            : {}),
+          executionSafetyMode: grant.executionSafetyMode ?? agent.executionSafetyMode,
           agent,
           externalTrustScope: restoredTrustScope,
           ...(restoredTrustScope === "owner" && grant.explicitSkillIds?.length
@@ -24995,7 +25292,15 @@ export class AgentEngine {
                       ...record,
                       pluginToolDigest: this.capabilities.mounts.snapshotToolDigest(runId),
                       ...(mcpToken && record.mcpGrant ? {
-                        mcpGrant: { ...record.mcpGrant, unlockedToolsets: [...this.mcp.snapshotUnlockedToolsets(mcpToken)] },
+                        mcpGrant: {
+                          ...record.mcpGrant,
+                          runtimeProviderId: record.mcpGrant.runtimeProviderId ?? record.providerId,
+                          ...((record.mcpGrant.runtimeModel ?? record.adapterState.model)
+                            ? { runtimeModel: record.mcpGrant.runtimeModel ?? record.adapterState.model }
+                            : {}),
+                          executionSafetyMode: record.mcpGrant.executionSafetyMode ?? agent.executionSafetyMode,
+                          unlockedToolsets: [...this.mcp.snapshotUnlockedToolsets(mcpToken)],
+                        },
                       } : {}),
                       phase: active.phase,
                       thinkingOrdinal,
@@ -25269,6 +25574,7 @@ export class AgentEngine {
       let flushedDeferredWakeups = false;
       if (status === "stopped") {
         this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+        this.asyncSubagents.cancelForRun(runId, "发起轮次已被手动停止");
         this.flushDeferredMatterAsyncWakeups(runId, { discard: true });
       } else {
         flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
@@ -25750,6 +26056,7 @@ export class AgentEngine {
     this.asyncCommands.close({
       preserveRunning: opts?.preserveAsyncCommands === true || this.plannedRestartPrepared,
     });
+    this.asyncSubagents.close();
     for (const controller of this.quickRunControllers.values()) {
       controller.abort();
     }

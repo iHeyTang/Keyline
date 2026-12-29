@@ -112,6 +112,7 @@ export interface OrchestratorCallbacks {
     opts?: { failedTaskId?: string; excludeTaskId?: string },
   ) => number;
   getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string; taskId?: string }>;
+  getActiveAsyncSubagentsForMatter?: (rootTaskId: string) => Array<{ jobId: string; providerName: string; title: string; taskId?: string }>;
   getActiveWakeupWatchesForMatter?: (rootTaskId: string) => Array<{
     watchId: string;
     label: string;
@@ -1211,6 +1212,7 @@ export class TeamOrchestrator {
     const isSystemAutoTrigger = triggerKind === "silent_continuity_advance"
       || triggerKind === "async_wakeup_triggered"
       || triggerKind === "async_command_completed"
+      || triggerKind === "async_subagent_completed"
       || triggerKind === "auto_resume_dependency"
       || triggerKind === "auto_resume_schedule"
       || triggerKind === "retry_with_runtime";
@@ -2456,6 +2458,7 @@ export class TeamOrchestrator {
       .some((f) => f.status === "queued" || f.status === "running");
     const hasActiveReviews = this.store.hasActiveReviews(rootTaskId);
     const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootTaskId) ?? [];
+    const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootTaskId) ?? [];
     const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootTaskId) ?? [];
     const rootRunning = updated.status === "running";
 
@@ -2465,6 +2468,7 @@ export class TeamOrchestrator {
       && !hasActiveFollowups
       && !hasActiveReviews
       && activeAsyncCommands.length === 0
+      && activeAsyncSubagents.length === 0
       && activeWakeupWatches.length === 0
       && !rootRunning
     ) {
@@ -3007,8 +3011,9 @@ export class TeamOrchestrator {
           if (matter && matter.matterPhase !== "cancelled") {
             const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
             const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+            const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
             const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
-            if (hasLiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+            if (hasLiveWork || activeAsyncCommands.length > 0 || activeAsyncSubagents.length > 0 || activeWakeupWatches.length > 0) {
               this.store.updateMatterMeta(rootId, {
                 matterPhase: "running",
                 disposition: "in_progress",
@@ -3026,12 +3031,14 @@ export class TeamOrchestrator {
         const matter = this.store.background.findTask(rootId);
         const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
         const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
         if (
           matter
           && pendingDecisions.length === 0
           && !this.store.hasActiveMatterWork(rootId, task.id)
           && activeAsyncCommands.length === 0
+          && activeAsyncSubagents.length === 0
           && activeWakeupWatches.length === 0
         ) {
           if (matter.matterPhase && matter.matterPhase !== "completed" && matter.matterPhase !== "cancelled") {
@@ -3047,8 +3054,9 @@ export class TeamOrchestrator {
         const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
         const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
-        if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0 && !hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length === 0) {
+        if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0 && !hasLiveWork && activeAsyncCommands.length === 0 && activeAsyncSubagents.length === 0 && activeWakeupWatches.length === 0) {
           const reviewerName = task.assigneeAgentId
             ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
             : "复核伙伴";
@@ -3078,6 +3086,7 @@ export class TeamOrchestrator {
           const otherActive = this.store.hasActiveMatterWork(rootId, task.id);
           const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
           const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+          const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
           const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
           if (status === "stopped") {
             if (pendingDecisions.length > 0) {
@@ -3093,7 +3102,7 @@ export class TeamOrchestrator {
                 disposition: "in_progress",
                 ...(hasQueuedFollowup ? { bossSummary: "已切入你的最新补充要求，正在执行…" } : {}),
               });
-            } else if (activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+            } else if (activeAsyncCommands.length > 0 || activeAsyncSubagents.length > 0 || activeWakeupWatches.length > 0) {
               this.store.updateMatterMeta(rootId, {
                 matterPhase: "running",
                 disposition: "in_progress",
@@ -3132,10 +3141,11 @@ export class TeamOrchestrator {
         const matter = this.store.background.findTask(rootId);
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
         const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
         const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
         if (matter && status === "stopped") {
-          if (!hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length === 0 && pendingDecisions.length === 0 && matter.matterPhase === "recovering") {
+          if (!hasLiveWork && activeAsyncCommands.length === 0 && activeAsyncSubagents.length === 0 && activeWakeupWatches.length === 0 && pendingDecisions.length === 0 && matter.matterPhase === "recovering") {
             this.markMatterTurnStopped(rootId, "已停止内部排查");
           }
           this.callbacks.onStateChange(channelId);
@@ -3182,6 +3192,7 @@ export class TeamOrchestrator {
             .some((f) => f.status === "queued" || f.status === "running");
           const hasOtherActiveWork = this.store.hasActiveMatterWork(task.id, task.id);
           const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(task.id) ?? [];
+          const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(task.id) ?? [];
           const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(task.id) ?? [];
           if (pendingDecisions.length > 0) {
             this.store.updateMatterMeta(task.id, {
@@ -3197,7 +3208,7 @@ export class TeamOrchestrator {
             this.callbacks.onStateChange(channelId);
             this.callbacks.scheduleTick();
             return;
-          } else if (hasOtherActiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+          } else if (hasOtherActiveWork || activeAsyncCommands.length > 0 || activeAsyncSubagents.length > 0 || activeWakeupWatches.length > 0) {
             this.store.updateMatterMeta(task.id, {
               matterPhase: "running",
               disposition: "in_progress",
@@ -3309,6 +3320,7 @@ export class TeamOrchestrator {
       const hasLiveWork = this.store.hasActiveMatterWork(task.id, task.id);
       const hasActiveRecovery = this.store.hasActiveRecovery(task.id, task.id);
       const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(task.id) ?? [];
+      const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(task.id) ?? [];
       const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(task.id) ?? [];
       this.store.recomputeMatterProgress(task.id);
       if (pendingDecisions.length > 0) {
@@ -3333,6 +3345,14 @@ export class TeamOrchestrator {
             : existingMatter?.bossSummary
               ? {}
               : { bossSummary: "正在由协同伙伴继续推进" }),
+        });
+      } else if (activeAsyncSubagents.length > 0) {
+        this.store.updateMatterMeta(task.id, {
+          matterPhase: "running",
+          disposition: "in_progress",
+          bossSummary: activeAsyncSubagents.length === 1
+            ? `正在后台执行 ${activeAsyncSubagents[0]!.providerName} 子代理：${activeAsyncSubagents[0]!.title}（完成后自动续跑）`
+            : `正在后台执行 ${activeAsyncSubagents.length} 个跨引擎子代理（完成后自动续跑）`,
         });
       } else if (activeAsyncCommands.length > 0) {
         this.store.updateMatterMeta(task.id, {
@@ -3436,9 +3456,10 @@ export class TeamOrchestrator {
       if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0) {
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
         const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
         const summaryLine = extractReadableSummary(resultText, 140) || "已完成跟进并更新交付";
-        if (!hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length === 0) {
+        if (!hasLiveWork && activeAsyncCommands.length === 0 && activeAsyncSubagents.length === 0 && activeWakeupWatches.length === 0) {
           // Guard against the race where subtasks spawned during this followup already finished
           // before this followup turn exited: trigger the next convergence round instead of closing early.
           const allSubtasks = this.store.listSubtasksForMatter(rootId, false).filter((s) => s.taskKind === "subtask");
@@ -3476,13 +3497,17 @@ export class TeamOrchestrator {
             disposition: "in_progress",
             ...(!keepRelaySummary
               ? {
-                bossSummary: !hasLiveWork && activeAsyncCommands.length > 0
-                  ? (activeAsyncCommands.length === 1
-                    ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
-                    : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
-                  : (!hasLiveWork && activeWakeupWatches.length > 0
-                    ? formatActiveWakeupBossSummary(activeWakeupWatches)
-                    : summaryLine),
+                bossSummary: !hasLiveWork && activeAsyncSubagents.length > 0
+                  ? (activeAsyncSubagents.length === 1
+                    ? `正在后台执行 ${activeAsyncSubagents[0]!.providerName} 子代理：${activeAsyncSubagents[0]!.title}（完成后自动续跑）`
+                    : `正在后台执行 ${activeAsyncSubagents.length} 个跨引擎子代理（完成后自动续跑）`)
+                  : (!hasLiveWork && activeAsyncCommands.length > 0
+                    ? (activeAsyncCommands.length === 1
+                      ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
+                      : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
+                    : (!hasLiveWork && activeWakeupWatches.length > 0
+                      ? formatActiveWakeupBossSummary(activeWakeupWatches)
+                      : summaryLine)),
               }
               : {}),
           });
@@ -3503,19 +3528,24 @@ export class TeamOrchestrator {
         });
         const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
         const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+        const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
         const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
         const summaryLine = extractReadableSummary(resultText, 140) || "负责人已完成排查并恢复推进";
-        if (hasLiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+        if (hasLiveWork || activeAsyncCommands.length > 0 || activeAsyncSubagents.length > 0 || activeWakeupWatches.length > 0) {
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
             disposition: "in_progress",
-            bossSummary: !hasLiveWork && activeAsyncCommands.length > 0
-              ? (activeAsyncCommands.length === 1
-                ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
-                : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
-              : (!hasLiveWork && activeWakeupWatches.length > 0
-                ? formatActiveWakeupBossSummary(activeWakeupWatches)
-                : summaryLine),
+            bossSummary: !hasLiveWork && activeAsyncSubagents.length > 0
+              ? (activeAsyncSubagents.length === 1
+                ? `正在后台执行 ${activeAsyncSubagents[0]!.providerName} 子代理：${activeAsyncSubagents[0]!.title}（完成后自动续跑）`
+                : `正在后台执行 ${activeAsyncSubagents.length} 个跨引擎子代理（完成后自动续跑）`)
+              : (!hasLiveWork && activeAsyncCommands.length > 0
+                ? (activeAsyncCommands.length === 1
+                  ? `正在后台执行命令：${activeAsyncCommands[0]!.label}（完成后自动续跑）`
+                  : `正在后台执行 ${activeAsyncCommands.length} 项命令（完成后自动续跑）`)
+                : (!hasLiveWork && activeWakeupWatches.length > 0
+                  ? formatActiveWakeupBossSummary(activeWakeupWatches)
+                  : summaryLine)),
           });
         } else {
           const blocked = this.store.hasBlockedQueuedSubtask(rootId);
@@ -3703,6 +3733,7 @@ export class TeamOrchestrator {
 
     const hasLiveWork = this.store.hasActiveMatterWork(rootId, task.id);
     const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootId) ?? [];
+    const activeAsyncSubagents = this.callbacks.getActiveAsyncSubagentsForMatter?.(rootId) ?? [];
     const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootId) ?? [];
     const actorName = task.assigneeAgentId
       ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
@@ -3731,7 +3762,7 @@ export class TeamOrchestrator {
       pendingReturn
       && (hasCrossEngineReturn || hasCrossAgentReturn)
       && !waitingForTurn
-      && ![...activeAsyncCommands, ...activeWakeupWatches].some(work => !work.taskId || pendingReturn.includesTask(work.taskId))
+      && ![...activeAsyncCommands, ...activeAsyncSubagents, ...activeWakeupWatches].some(work => !work.taskId || pendingReturn.includesTask(work.taskId))
     ) {
       const returnTargetId = pendingReturn!.returnToAgentId ?? task.assigneeAgentId ?? matter.assigneeAgentId;
       const returnTarget = returnTargetId ? this.store.workspace.findAgent(returnTargetId) : undefined;
@@ -3781,11 +3812,17 @@ export class TeamOrchestrator {
       }
     }
 
-    if (hasLiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+    if (hasLiveWork || activeAsyncCommands.length > 0 || activeAsyncSubagents.length > 0 || activeWakeupWatches.length > 0) {
       this.store.updateMatterMeta(rootId, {
         matterPhase: "running",
         disposition: "in_progress",
-        ...(!hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length > 0
+        ...(!hasLiveWork && activeAsyncSubagents.length > 0
+          ? {
+            bossSummary: activeAsyncSubagents.length === 1
+              ? `正在后台执行 ${activeAsyncSubagents[0]!.providerName} 子代理：${activeAsyncSubagents[0]!.title}（完成后自动续跑）`
+              : `正在后台执行 ${activeAsyncSubagents.length} 个跨引擎子代理（完成后自动续跑）`,
+          }
+          : !hasLiveWork && activeAsyncCommands.length === 0 && activeWakeupWatches.length > 0
           ? {
             bossSummary: formatActiveWakeupBossSummary(activeWakeupWatches),
           }

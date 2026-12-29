@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   DEFAULT_EXECUTION_SAFETY_MODE,
   boundText,
@@ -36,6 +36,8 @@ export {
 
 export const RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC = 600;
 export const RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC = 900;
+export const ANTIGRAVITY_DEFAULT_SYNC_WAIT_SEC = 120;
+export const SUBAGENT_MIN_SYNC_WAIT_SEC = 1;
 export const PI_SUBAGENT_DEFAULT_TIMEOUT_SEC = 300;
 export const PI_SUBAGENT_MAX_TIMEOUT_SEC = 600;
 export const SUBAGENT_MIN_TIMEOUT_SEC = 15;
@@ -56,6 +58,9 @@ export interface RunEngineSubagentInput {
   paths?: string[];
   documentIds?: string[];
   timeoutSec?: number;
+  async?: boolean;
+  syncWaitSec?: number;
+  wakeNote?: string;
 }
 
 export interface RunEngineSubagentResult {
@@ -68,6 +73,40 @@ export interface RunEngineSubagentResult {
   durationMs: number;
   output: string;
   usage?: RunUsage;
+}
+
+export interface RunEngineSubagentAsyncResult {
+  ok: true;
+  mode: "async" | "detached_async";
+  status: "running";
+  detached?: boolean;
+  jobId: string;
+  executionPath: "external_adapter" | "in_process_pi";
+  providerId: string;
+  providerName: string;
+  providerPreset?: string;
+  model?: string;
+  title?: string;
+  readOnly: boolean;
+  wakeOnComplete: boolean;
+  elapsedMs?: number;
+  stepCount?: number;
+  activeLabel?: string;
+  message: string;
+}
+
+export type RunEngineSubagentCallResult = RunEngineSubagentResult | RunEngineSubagentAsyncResult;
+
+export function defaultSyncWaitSecForCaller(
+  callerProvider?: Pick<RuntimeProviderRecord, "id" | "name" | "preset" | "kind" | "command">,
+): number | undefined {
+  if (!callerProvider) return undefined;
+  const preset = (callerProvider.preset ?? "").toLowerCase();
+  const key = runtimeEngineKey(callerProvider as RuntimeProviderRecord).toLowerCase();
+  if (preset === "agy" || key === "antigravity" || key === "agy") {
+    return ANTIGRAVITY_DEFAULT_SYNC_WAIT_SEC;
+  }
+  return undefined;
 }
 
 export interface PiSubagentInput {
@@ -169,6 +208,13 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
   const paths = cleanStringArray(args.paths, 24, 512);
   const documentIds = cleanStringArray(args.documentIds, SUBAGENT_MAX_DOCUMENTS, 120);
   const timeoutSec = parseTimeoutSec(args.timeoutSec, RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC, RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC);
+  const async = args.async === true;
+  const rawSyncWait = typeof args.syncWaitSec === "number" && Number.isFinite(args.syncWaitSec)
+    ? Math.max(SUBAGENT_MIN_SYNC_WAIT_SEC, Math.min(RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC, Math.floor(args.syncWaitSec)))
+    : undefined;
+  const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim()
+    ? boundText(args.wakeNote.trim(), 500)
+    : undefined;
   return {
     engine,
     prompt,
@@ -180,6 +226,9 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     ...(paths ? { paths } : {}),
     ...(documentIds ? { documentIds } : {}),
     timeoutSec,
+    ...(async ? { async: true } : {}),
+    ...(rawSyncWait !== undefined ? { syncWaitSec: rawSyncWait } : {}),
+    ...(wakeNote ? { wakeNote } : {}),
   };
 }
 
@@ -235,6 +284,73 @@ export function inspectSubagentPaths(
     out.push({ raw: clean, resolved, exists, kind });
   }
   return out;
+}
+
+function isInsideSubagentSandbox(baseCwd: string, candidate: string): boolean {
+  if (!baseCwd) return true;
+  const rel = relative(resolve(baseCwd), resolve(candidate));
+  if (rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
+    return false;
+  }
+  let probe = resolve(candidate);
+  while (probe) {
+    if (existsSync(probe)) {
+      return isPathInside(baseCwd, probe);
+    }
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  return false;
+}
+
+export function resolveSubagentPath(
+  grant: McpRunGrant,
+  resolvedCwd: string,
+  raw: string,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const baseCwd = grant.cwd && existsSync(grant.cwd) ? grant.cwd : "";
+  const assertWithinSandbox = (candidate: string): string => {
+    if (baseCwd && !isInsideSubagentSandbox(baseCwd, candidate)) {
+      throw new Error(`路径「${trimmed}」超出当前任务授权工作区范围。`);
+    }
+    return candidate;
+  };
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\") || isAbsolute(trimmed)) {
+    return assertWithinSandbox(resolveGrantPath(grant, trimmed));
+  }
+  if (resolvedCwd && resolvedCwd !== baseCwd) {
+    const relativeToSubCwd = resolve(resolvedCwd, trimmed);
+    const subAllowed = !baseCwd || isInsideSubagentSandbox(baseCwd, relativeToSubCwd);
+    const existsInSubCwd = subAllowed && (() => {
+      try {
+        lstatSync(relativeToSubCwd);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    if (existsInSubCwd) {
+      return relativeToSubCwd;
+    }
+    const relativeToGrant = resolveGrantPath(grant, trimmed);
+    const grantAllowed = !baseCwd || isInsideSubagentSandbox(baseCwd, relativeToGrant);
+    const existsInGrant = grantAllowed && (() => {
+      try {
+        lstatSync(relativeToGrant);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    if (existsInGrant) {
+      return relativeToGrant;
+    }
+    return assertWithinSandbox(relativeToSubCwd);
+  }
+  return assertWithinSandbox(resolveGrantPath(grant, trimmed));
 }
 
 export function resolveSubagentWorkingDirectory(grant: McpRunGrant, requestedCwd?: string): string {
@@ -338,6 +454,8 @@ export class SubagentProgressTracker {
   private finishedAt: number | undefined;
   private output: string | undefined;
   private error: string | undefined;
+  private jobId: string | undefined;
+  private asyncMode: "sync" | "async" | "detached" | undefined;
 
   constructor(params: {
     executionPath: "external_adapter" | "in_process_pi";
@@ -348,6 +466,8 @@ export class SubagentProgressTracker {
     title?: string;
     readOnly: boolean;
     startedAt?: number;
+    jobId?: string;
+    asyncMode?: "sync" | "async" | "detached";
     onPublish: (payload: SubagentProgressPayload, headlineLabel: string, force: boolean) => void;
   }) {
     this.executionPath = params.executionPath;
@@ -358,6 +478,8 @@ export class SubagentProgressTracker {
     this.title = params.title;
     this.readOnly = params.readOnly;
     this.startedAt = params.startedAt ?? Date.now();
+    this.jobId = params.jobId;
+    this.asyncMode = params.asyncMode;
     this.onPublish = params.onPublish;
   }
 
@@ -423,6 +545,8 @@ export class SubagentProgressTracker {
       ...(this.output !== undefined ? { output: boundText(this.output, SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES) } : {}),
       ...(this.error ? { error: boundText(this.error, 800) } : {}),
       ...(this.usage ? { usage: this.usage } : {}),
+      ...(this.jobId ? { jobId: this.jobId } : {}),
+      ...(this.asyncMode ? { asyncMode: this.asyncMode } : {}),
     };
   }
 
@@ -474,6 +598,14 @@ export class SubagentProgressTracker {
   setModel(model?: string) {
     const clean = model?.trim();
     if (clean) this.model = clean;
+  }
+
+  setAsyncMeta(meta: { jobId?: string; asyncMode?: "sync" | "async" | "detached" }, publish = true) {
+    if (meta.jobId) this.jobId = meta.jobId;
+    if (meta.asyncMode) this.asyncMode = meta.asyncMode;
+    if (publish) {
+      this.schedulePublish(true);
+    }
   }
 
   onEvent(event: RuntimeEvent) {
@@ -613,6 +745,13 @@ export interface RunIsolatedSubagentDeps {
   adapter: AgentRuntimeAdapter;
   documents: MatterDocument[];
   parentSignal?: AbortSignal;
+  requestSignal?: AbortSignal;
+  shouldIgnoreRequestAbort?: () => boolean;
+  shouldIgnoreParentAbort?: () => boolean;
+  externalController?: AbortController;
+  jobId?: string;
+  asyncMode?: "sync" | "async" | "detached";
+  onTrackerReady?: (tracker: SubagentProgressTracker) => void;
   onPermissionRequest?: RuntimeLaunchRequest["onPermissionRequest"];
   touchRunTimeout: () => void;
   onProgress: (payload: SubagentProgressPayload, headlineLabel: string, force: boolean) => void;
@@ -639,6 +778,13 @@ export async function runIsolatedEngineSubagent(
     adapter,
     documents,
     parentSignal,
+    requestSignal,
+    shouldIgnoreRequestAbort,
+    shouldIgnoreParentAbort,
+    externalController,
+    jobId,
+    asyncMode,
+    onTrackerReady,
     onPermissionRequest,
     touchRunTimeout,
     onProgress,
@@ -649,12 +795,18 @@ export async function runIsolatedEngineSubagent(
   if (!readOnly && effectiveSafetyMode === "readonly") {
     throw new Error("当前运行处于只读安全模式，禁止以可写模式拉起子代理（readOnly: false）。");
   }
-  if (parentSignal?.aborted) {
+  if (parentSignal?.aborted && !shouldIgnoreParentAbort?.()) {
     throw new Error("当前任务或对话已停止，子任务已取消。");
+  }
+  if (requestSignal?.aborted && !shouldIgnoreRequestAbort?.()) {
+    throw new Error("调用方连接已中断，子任务已取消。");
+  }
+  if (externalController?.signal.aborted) {
+    throw new Error("子任务已取消。");
   }
 
   const resolvedCwd = resolveSubagentWorkingDirectory(grant, input.cwd);
-  const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveGrantPath(grant, raw));
+  const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveSubagentPath(grant, resolvedCwd, raw));
 
   const systemPrompt = buildSubagentSystemPrompt({
     readOnly,
@@ -694,9 +846,26 @@ export async function runIsolatedEngineSubagent(
   const timeoutSec = input.timeoutSec ?? RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC;
   const timeoutMs = timeoutSec * 1000;
   const controller = new AbortController();
-  const onParentAbort = () => controller.abort();
+  let abortReason: "timeout" | "parent_aborted" | "request_disconnected" | "cancelled" | null = null;
+  const abortWith = (reason: "timeout" | "parent_aborted" | "request_disconnected" | "cancelled") => {
+    if (!abortReason) abortReason = reason;
+    if (!controller.signal.aborted) controller.abort();
+  };
+  const onParentAbort = () => {
+    if (shouldIgnoreParentAbort?.()) return;
+    abortWith("parent_aborted");
+  };
+  const onRequestAbort = () => {
+    if (shouldIgnoreRequestAbort?.()) return;
+    abortWith("request_disconnected");
+  };
+  const onExternalAbort = () => {
+    abortWith("cancelled");
+  };
   parentSignal?.addEventListener("abort", onParentAbort, { once: true });
-  const timeout = new PauseableTimeout(timeoutMs, () => controller.abort());
+  requestSignal?.addEventListener("abort", onRequestAbort, { once: true });
+  externalController?.signal.addEventListener("abort", onExternalAbort, { once: true });
+  const timeout = new PauseableTimeout(timeoutMs, () => abortWith("timeout"));
   const wrappedPermissionRequest: RuntimeLaunchRequest["onPermissionRequest"] = !readOnly && onPermissionRequest
     ? async (perm) => {
         timeout.pause();
@@ -722,8 +891,11 @@ export async function runIsolatedEngineSubagent(
     title: input.title,
     readOnly,
     startedAt,
+    ...(jobId ? { jobId } : {}),
+    ...(asyncMode ? { asyncMode } : {}),
     onPublish: onProgress,
   });
+  onTrackerReady?.(tracker);
   tracker.emitInitial();
 
   let streamed = "";
@@ -768,9 +940,13 @@ export async function runIsolatedEngineSubagent(
     );
 
     if (controller.signal.aborted) {
-      const msg = parentSignal?.aborted
-        ? "当前任务或对话已停止，子任务已取消。"
-        : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
+      const msg = abortReason === "cancelled"
+        ? "子任务已取消。"
+        : abortReason === "request_disconnected"
+          ? "调用方连接已中断，子任务已中止。"
+          : abortReason === "parent_aborted" || (parentSignal?.aborted && !shouldIgnoreParentAbort?.())
+            ? "当前任务或对话已停止，子任务已取消。"
+            : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
       tracker.finish({ error: msg, usage });
       throw new Error(msg);
     }
@@ -824,6 +1000,8 @@ export async function runIsolatedEngineSubagent(
     }
     timeout.dispose();
     parentSignal?.removeEventListener("abort", onParentAbort);
+    requestSignal?.removeEventListener("abort", onRequestAbort);
+    externalController?.signal.removeEventListener("abort", onExternalAbort);
     tracker.dispose();
     try { rmSync(subagentDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }

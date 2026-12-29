@@ -440,6 +440,12 @@ function MobileTraceStepRow({
           {activeAction && <span className="m-subagent-live-action">{activeAction}</span>}
         </span>
         <span className="m-trace-row-right">
+          {progress?.asyncMode === "detached" && (
+            <span className="m-trace-dur">{tr("已转后台", "Detached")}</span>
+          )}
+          {progress?.asyncMode === "async" && (
+            <span className="m-trace-dur">{tr("后台节点", "Async")}</span>
+          )}
           {isSubRunning && <span className="m-pill is-busy">{subDur ?? tr("执行中", "Running")}</span>}
           {isSubFailed && <span className="m-pill is-danger">{tr("失败", "Failed")}</span>}
           {!isSubRunning && !isSubFailed && subDur && <span className="m-trace-dur">{subDur}</span>}

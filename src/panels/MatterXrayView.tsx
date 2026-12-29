@@ -1949,7 +1949,9 @@ export const MatterXrayView = memo(function MatterXrayView({
     rootTaskId: matterId ?? undefined,
     projectId: matter?.task.projectId ?? undefined,
     channelId: matter?.task.channelId,
-    refreshSeq: workspaceRefreshSeq + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0),
+    refreshSeq: workspaceRefreshSeq
+      + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0)
+      + (((xray?.activeAsyncSubagents ?? matter?.activeAsyncSubagents)?.length ?? 0) > 0 ? 1000 : 0),
     onOpenSidebarPanel: handleOpenPluginSidebarPanel,
     onToggleSidebarPanel: handleTogglePluginSidebarPanel,
   });
@@ -2252,6 +2254,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const liveActiveAsyncCommands = xray?.activeAsyncCommands ?? matter?.activeAsyncCommands;
+  const liveActiveAsyncSubagents = xray?.activeAsyncSubagents ?? matter?.activeAsyncSubagents;
   const liveActiveWakeupWatches = xray?.activeWakeupWatches ?? matter?.activeWakeupWatches;
   const [collapsedAutonomousChains, setCollapsedAutonomousChains] = useState<Record<string, boolean>>({});
   useEffect(() => {
@@ -2277,6 +2280,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           runsByTask,
           rootRunSummary,
           activeAsyncCommands: liveActiveAsyncCommands ?? [],
+          activeAsyncSubagents: liveActiveAsyncSubagents ?? [],
           activeWakeupWatches: (liveActiveWakeupWatches ?? []).filter((w) => w.status === "active"),
         })
       : {
@@ -2294,6 +2298,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       runsByTask,
       rootRunSummary,
       liveActiveAsyncCommands,
+      liveActiveAsyncSubagents,
       liveActiveWakeupWatches,
       locale,
     ],
@@ -2545,7 +2550,9 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (autonomousPlacement) {
       const { group, role } = autonomousPlacement;
       const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
-      if (isCollapsed && role !== "tail") return null;
+      const isHeadRow = role === "head" || role === "single";
+      const isTailRow = role === "tail" || role === "single";
+      if (isCollapsed && !isTailRow) return null;
       // Treat an entire autonomous work chain as ONE selectable partner reply unit
       // anchored to its final deliverable message, showing a single checkmark next to the PartnerAvatar
       // and preserving unbroken vertical timeline rails across head/middle/tail rows.
@@ -2568,12 +2575,12 @@ export const MatterXrayView = memo(function MatterXrayView({
         msgId = `msg:${deliverableRound.entry.item.id}`;
       }
       if (!msgId) return null;
-      const showPartnerHeader = (!isCollapsed && role === "head") || (isCollapsed && role === "tail");
+      const showPartnerHeader = (!isCollapsed && isHeadRow) || (isCollapsed && isTailRow);
       return {
         msgId,
         isUser: false,
         hideCheck: !showPartnerHeader,
-        groupPart: isCollapsed ? undefined : role,
+        groupPart: isCollapsed || role === "single" ? undefined : role,
       };
     }
     if (entry.kind === "root_report") {
@@ -3377,9 +3384,11 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const activeAsyncCommands = xray?.activeAsyncCommands ?? matter.activeAsyncCommands ?? [];
   const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
+  const activeAsyncSubagents = xray?.activeAsyncSubagents ?? matter.activeAsyncSubagents ?? [];
+  const hasWakeAsyncSubagents = activeAsyncSubagents.some((s) => s.wakeOnComplete);
   const activeWakeupWatches = (xray?.activeWakeupWatches ?? matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
   const hasActiveWakeupWatches = activeWakeupWatches.length > 0;
-  const isActiveMatter = isActiveMatterPhase(matter.matterPhase) || hasWakeAsyncCommands || hasActiveWakeupWatches;
+  const isActiveMatter = isActiveMatterPhase(matter.matterPhase) || hasWakeAsyncCommands || hasWakeAsyncSubagents || hasActiveWakeupWatches;
   const rootTaskStatus = matter.task.status;
   const isRootActive = rootTaskStatus === "queued" || rootTaskStatus === "running";
   const isRootCompleted = rootTaskStatus === "completed";
@@ -4336,6 +4345,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                     const singleCommands = (liveActiveAsyncCommands ?? []).filter((cmd) => (
                       cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
                     ));
+                    const singleSubagents = (liveActiveAsyncSubagents ?? []).filter((sub) => (
+                      sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter.task.id)
+                    ));
                     const singleWatches = (liveActiveWakeupWatches ?? []).filter((w) => (
                       w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
                     ));
@@ -4348,13 +4360,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )
                       ? matter.executionPlan
                       : undefined;
-                    if (!matchedPlan && singleCommands.length === 0 && singleWatches.length === 0) return null;
+                    if (!matchedPlan && singleCommands.length === 0 && singleSubagents.length === 0 && singleWatches.length === 0) return null;
                     return (
                       <ThreadExecutionProgress
                         plan={matchedPlan}
                         activeCommands={singleCommands}
+                        activeSubagents={singleSubagents}
                         activeWatches={singleWatches}
-                        live={isRootActive || singleCommands.length > 0 || singleWatches.length > 0}
+                        live={isRootActive || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0}
                         liveActionLabel={rootRunSummary?.traceDigest?.activeLabel}
                       />
                     );
@@ -4553,6 +4566,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                           cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
                         ))
                       : [];
+                    const singleSubagents = !hasSubsequent
+                      ? (liveActiveAsyncSubagents ?? []).filter((sub) => (
+                          sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter.task.id)
+                        ))
+                      : [];
                     const singleWatches = !hasSubsequent
                       ? (liveActiveWakeupWatches ?? []).filter((w) => (
                           w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
@@ -4566,12 +4584,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )
                       ? matter.executionPlan
                       : undefined;
-                    const isWaitingAsync = singleCommands.length > 0 || singleWatches.length > 0;
+                    const isWaitingAsync = singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0;
                     if (!matchedPlan && !isWaitingAsync) return null;
                     return (
                       <ThreadExecutionProgress
                         plan={matchedPlan}
                         activeCommands={singleCommands}
+                        activeSubagents={singleSubagents}
                         activeWatches={singleWatches}
                         live={isWaitingAsync}
                         incomplete={isRootIncompleteTerminal}
@@ -4954,6 +4973,12 @@ export const MatterXrayView = memo(function MatterXrayView({
                           && ((ev.taskId && cmd.taskId === ev.taskId) || (!cmd.taskId && cmd.agentId === (followupAgent?.id ?? owner?.id)))
                         ))
                       : [];
+                    const singleSubagents = !hasSubsequentConversation
+                      ? (liveActiveAsyncSubagents ?? []).filter((sub) => (
+                          sub.wakeOnComplete !== false
+                          && ((ev.taskId && sub.taskId === ev.taskId) || (!sub.taskId && sub.agentId === (followupAgent?.id ?? owner?.id)))
+                        ))
+                      : [];
                     const singleWatches = !hasSubsequentConversation
                       ? (liveActiveWakeupWatches ?? []).filter((w) => (
                           w.status === "active"
@@ -4969,13 +4994,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )
                       ? matter.executionPlan
                       : undefined;
-                    const isLiveOrWaiting = isFollowupActive || singleCommands.length > 0 || singleWatches.length > 0;
+                    const isLiveOrWaiting = isFollowupActive || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0;
                     return (
                       <>
-                        {(matchedPlan || singleCommands.length > 0 || singleWatches.length > 0) && (
+                        {(matchedPlan || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0) && (
                           <ThreadExecutionProgress
                             plan={matchedPlan}
                             activeCommands={singleCommands}
+                            activeSubagents={singleSubagents}
                             activeWatches={singleWatches}
                             live={isLiveOrWaiting}
                             incomplete={isFollowupIncompleteTerminal}
@@ -5787,13 +5813,23 @@ export const MatterXrayView = memo(function MatterXrayView({
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
           const ownerLabel = owner?.name ?? tr("我的伙伴", "My Partner");
-          const idlePlaceholder = activePeerNames
+          const activeSubagentEngines = (matter.activeAsyncSubagents ?? [])
+            .slice(0, 2)
+            .map((s) => s.providerName)
+            .join(isEn ? ", " : "、");
+          const idlePlaceholder = activeSubagentEngines
             ? tr(
-                "{names} 工作中 · 可随时补充说明或提出新要求…",
-                "{names} working · Add instructions or follow up anytime…",
-                { names: activePeerNames },
+                "等待 {engines} 子代理返回 · 可随时补充说明或提出新要求…",
+                "Waiting for {engines} sub-agent · Add instructions or follow up anytime…",
+                { engines: activeSubagentEngines },
               )
-            : tr(
+            : activePeerNames
+              ? tr(
+                  "{names} 工作中 · 可随时补充说明或提出新要求…",
+                  "{names} working · Add instructions or follow up anytime…",
+                  { names: activePeerNames },
+                )
+              : tr(
                 "发消息或补充要求，@ 可引用文件、空间或技能…",
                 "Send a message or follow up, type @ to reference files, spaces, or skills…",
               );

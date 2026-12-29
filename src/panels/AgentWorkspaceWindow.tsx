@@ -1756,10 +1756,13 @@ export function AgentWorkspaceWindow({
       const asyncSig = (snapshot.activeAsyncCommands ?? [])
         .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
         .join(",");
+      const asyncSubagentSig = (snapshot.activeAsyncSubagents ?? [])
+        .map((s) => `${s.jobId}:${s.stepCount}:${s.activeLabel ?? ""}:${s.detachedFromSync ? 1 : 0}`)
+        .join(",");
       const watchSig = (snapshot.activeWakeupWatches ?? [])
         .map((w) => `${w.watchId}:${w.status}:${w.checkCount}:${w.updatedAt}`)
         .join(",");
-      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}|aw:${watchSig}`;
+      return `${snapshot.channelId ?? ""}|m:${snapshot.messages?.length ?? 0}|mem:${snapshot.memory?.length ?? 0}|r:${runsSig}|t:${topicSig}|bg:${tasksSig}|ac:${asyncSig}|as:${asyncSubagentSig}|aw:${watchSig}`;
     };
     const scheduleEventBundleSync = (minIntervalMs = 320) => {
       const now = Date.now();
@@ -3843,7 +3846,7 @@ export function AgentWorkspaceWindow({
         .join(",")
     : "";
   const activeTasksMatterSig = activeTasksMatterId
-    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${(activeTasksMatter?.activeWakeupWatches ?? []).map((w) => `${w.watchId}:${w.checkCount}:${w.updatedAt}`).join(",")}|${activeMatterRunsSig}`
+    ? `${activeTasksMatterId}|${activeTasksMatter?.task.title ?? ""}|${activeTasksMatter?.matterPhase ?? ""}|${activeTasksMatter?.disposition ?? ""}|${activeTasksMatter?.task.status ?? ""}|${activeTasksMatter?.task.updatedAt ?? 0}|${activeTasksMatter?.lastDeliveredAt ?? 0}|${activeTasksMatter?.progressDone ?? 0}/${activeTasksMatter?.progressTotal ?? 0}|${activeTasksMatter?.subtaskCount ?? 0}|${activeTasksMatter?.artifactCount ?? 0}|${activeTasksMatter?.pendingDecisionCount ?? 0}|${activeTasksMatter?.bossSummary?.length ?? 0}|${activeTasksMatter?.workingLedger?.version ?? 0}|${activeTasksMatter?.workingLedger?.updatedAt ?? 0}|${activeTasksMatter?.overviewCurating ? 1 : 0}|${(activeTasksMatter?.collaboratorIds ?? []).join(",")}|${(activeTasksMatter?.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}:${s.assigneeAgentId ?? ""}`).join(",")}|${(activeTasksMatter?.activeAsyncCommands ?? []).map((c) => c.jobId).join(",")}|${(activeTasksMatter?.activeAsyncSubagents ?? []).map((s) => `${s.jobId}:${s.stepCount}:${s.activeLabel ?? ""}`).join(",")}|${(activeTasksMatter?.activeWakeupWatches ?? []).map((w) => `${w.watchId}:${w.checkCount}:${w.updatedAt}`).join(",")}|${activeMatterRunsSig}`
     : "";
 
   useEffect(() => {
@@ -3886,6 +3889,7 @@ export function AgentWorkspaceWindow({
       || viewedLiveMatter.task.status === "running"
       || viewedLiveMatterXray?.hasActiveLeadTurn
       || (viewedLiveMatter.activeAsyncCommands?.length ?? 0) > 0
+      || (viewedLiveMatter.activeAsyncSubagents?.length ?? 0) > 0
       || (viewedLiveMatter.subtasksPreview ?? []).some((s) => s.status === "queued" || s.status === "running")
       || (bundle?.liveRuns ?? []).some((r) => (
         r.backgroundTaskId === viewedLiveMatterId

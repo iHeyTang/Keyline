@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { buildMcpCatalogForGrant } from "./mcp/tool-catalog.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { BUILTIN_SLASH_COMMANDS, parseMatterReviewInstruction } from "./composer-commands.ts";
 import { AgentStore } from "./store.ts";
+import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { classifyToolExecution } from "./execution-trace.ts";
 import {
   compactSubagentProgressPayload,
@@ -15,11 +16,21 @@ import {
   parseSubagentProgressPayload,
 } from "./subagent-protocol.ts";
 import {
+  ANTIGRAVITY_DEFAULT_SYNC_WAIT_SEC,
+  defaultSyncWaitSecForCaller,
+  inspectSubagentPaths,
   normalizePiSubagentInput,
   normalizeRunEngineSubagentInput,
+  resolveSubagentPath,
   resolveSubagentTargetProvider,
+  resolveSubagentWorkingDirectory,
   runIsolatedEngineSubagent,
 } from "./subagent-runner.ts";
+import {
+  AsyncSubagentManager,
+  buildAsyncSubagentTriggerLabel,
+  buildAsyncSubagentWakeupPrompt,
+} from "./async-subagent-manager.ts";
 import {
   PI_SUBAGENT_MAX_CONCURRENCY,
   PiSubagentConcurrencyGate,
@@ -832,6 +843,484 @@ test("Subagent usage_ledger records accumulated usage even on child failure, and
     assert.ok(digest.highlights.some((h) => h.includes("核查安全边界")));
   } finally {
     rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("resolveSubagentPath resolves relative paths against resolvedCwd first while preserving root fallback and sandbox boundary", () => {
+  const rootDir = mkdtempSync(join(tmpdir(), "keyline-sub-path-root-"));
+  try {
+    const subDir = join(rootDir, ".worktrees", "dev", "Keyline");
+    mkdirSync(join(subDir, "src"), { recursive: true });
+    writeFileSync(join(subDir, "src", "trace.tsx"), "export {};\n", "utf8");
+    writeFileSync(join(rootDir, "root-only.md"), "# root\n", "utf8");
+
+    const grant = makeMockGrant({ cwd: rootDir, taskDir: rootDir, runtimeProviderId: "rt:agy", piHostMode: false });
+    const resolvedCwd = resolveSubagentWorkingDirectory(grant, ".worktrees/dev/Keyline");
+    assert.equal(resolvedCwd, subDir);
+
+    const checked = inspectSubagentPaths(
+      ["src/trace.tsx", ".worktrees/dev/Keyline/src/trace.tsx", "root-only.md", "src/missing.tsx"],
+      (raw) => resolveSubagentPath(grant, resolvedCwd, raw),
+    );
+    const traceEntry = checked.find((p) => p.raw === "src/trace.tsx");
+    assert.ok(traceEntry);
+    assert.equal(traceEntry.exists, true);
+    assert.equal(traceEntry.resolved, join(subDir, "src", "trace.tsx"));
+
+    const rootOnly = checked.find((p) => p.raw === "root-only.md");
+    assert.ok(rootOnly);
+    assert.equal(rootOnly.exists, true);
+    assert.equal(rootOnly.resolved, join(rootDir, "root-only.md"));
+
+    const missing = checked.find((p) => p.raw === "src/missing.tsx");
+    assert.ok(missing);
+    assert.equal(missing.exists, false);
+    assert.equal(missing.resolved, join(subDir, "src", "missing.tsx"));
+
+    // Sandbox escapes must be rejected across absolute, relative traversal, and symlink targets.
+    const outsideDir = mkdtempSync(join(tmpdir(), "keyline-sub-path-outside-"));
+    try {
+      const outsideFile = join(outsideDir, "secret.txt");
+      writeFileSync(outsideFile, "secret\n", "utf8");
+      const escapeLink = join(subDir, "src", "escape-link.txt");
+      symlinkSync(outsideFile, escapeLink);
+
+      assert.throws(() => resolveSubagentPath(grant, subDir, outsideFile), /超出当前任务授权工作区范围/);
+      assert.throws(() => resolveSubagentPath(grant, subDir, "../../../../etc/passwd"), /超出当前任务授权工作区范围/);
+      assert.throws(() => resolveSubagentPath(grant, rootDir, "../outside.txt"), /超出当前任务授权工作区范围/);
+      assert.throws(() => resolveSubagentPath(grant, subDir, "src/escape-link.txt"), /超出当前任务授权工作区范围/);
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("Store updateSubagentProgress never overwrites terminal failed status with late orphan completion", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-failed-guard-"));
+  const store = new AgentStore(dataDir);
+  try {
+    const channels = store.workspace.listChannels();
+    const channelId = channels[0]?.id ?? DEFAULT_CHANNEL_ID;
+    const agent = store.workspace.listAgents()[0];
+    const run = store.begin({
+      requestId: "req-fail-guard",
+      channelId,
+      agentId: agent.id,
+      text: "check subagent",
+    }, "check subagent");
+    store.toolStart(run.id, "tc-orphan-1", "run_engine_subagent", "Codex 审核", "{}");
+    store.toolEnd(run.id, "tc-orphan-1", "run_engine_subagent", "MCP tool call timed out after 3m0s", "", { status: "failed" });
+
+    const latePayload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "Codex 审核",
+      readOnly: true,
+      status: "completed",
+      startedAt: 1_000,
+      finishedAt: 196_000,
+      durationMs: 195_000,
+      steps: [],
+      output: "late orphan completion",
+    });
+    store.updateSubagentProgress(run.id, "tc-orphan-1", "run_engine_subagent", "Codex · 审核", latePayload, {
+      status: "completed",
+    });
+
+    const row = store.db
+      .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+      .get(run.id, "tc-orphan-1");
+    assert.equal(row.status, "failed", "late completed progress must NOT overwrite terminal failed status");
+    assert.match(String(row.error ?? ""), /timed out after 3m0s/);
+    assert.equal(row.output, "");
+  } finally {
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Caller disconnect aborts sync subagent and mcp-stdio-bridge aborts in-flight HTTP on notifications/cancelled", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-sub-abort-work-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-abort-data-"));
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+
+  try {
+    const grant = makeMockGrant({ cwd: workDir, taskDir: workDir, runtimeProviderId: "rt:agy", piHostMode: false });
+    const targetProvider = {
+      id: "rt:codex",
+      name: "Codex CLI",
+      preset: "codex",
+      kind: "cli_process",
+      command: "codex",
+      available: true,
+    };
+    const reqAbort = new AbortController();
+    let childSawAbort = false;
+    const slowAdapter = {
+      async run(req) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 5_000);
+          req.signal.addEventListener("abort", () => {
+            childSawAbort = true;
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      },
+    };
+    setTimeout(() => reqAbort.abort(), 35);
+    await assert.rejects(
+      () => runIsolatedEngineSubagent({
+        dataDir,
+        grant,
+        input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "long check" }),
+        targetProvider,
+        resolvedAgent: grant.agent,
+        effectiveSafetyMode: "workspace_write",
+        adapter: slowAdapter,
+        documents: [],
+        requestSignal: reqAbort.signal,
+        touchRunTimeout: () => {},
+        onProgress: () => {},
+      }),
+      /连接已中断/,
+    );
+    assert.equal(childSawAbort, true, "child adapter signal must abort immediately on caller disconnect");
+
+    let serverSawClose = false;
+    let closeResolve;
+    const closedPromise = new Promise((r) => { closeResolve = r; });
+    let serverSawCallResolve;
+    const serverSawCall = new Promise((r) => { serverSawCallResolve = r; });
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (parsed.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { ok: true } }));
+        return;
+      }
+      if (parsed.method === "notifications/cancelled") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          serverSawClose = true;
+          closeResolve?.();
+        }
+      });
+      serverSawCallResolve?.();
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    const bridgePath = fileURLToPath(new URL("../../runtime/mcp-stdio-bridge.mjs", import.meta.url));
+    const child = spawn(process.execPath, [bridgePath], {
+      env: {
+        ...process.env,
+        KEYLINE_MCP_URL: `http://127.0.0.1:${port}/mcp`,
+        KEYLINE_MCP_TOKEN: "test-token",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    try {
+      const initDonePromise = new Promise((r) => {
+        child.stdout.once("data", () => r());
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+      await initDonePromise;
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "run_engine_subagent" } }) + "\n");
+      await serverSawCall;
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2, reason: "timeout" } }) + "\n");
+      await Promise.race([
+        closedPromise,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("expected server to see closed socket")), 2_000)),
+      ]);
+      assert.equal(serverSawClose, true);
+    } finally {
+      child.kill();
+      server.close();
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("AsyncSubagentManager supports fast sync, lossless timeout auto-detach, explicit async, and cancel", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-sub-dual-work-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-dual-data-"));
+  const logDir = join(dataDir, "async-subagents");
+
+  assert.equal(
+    defaultSyncWaitSecForCaller({ id: "rt:agy", name: "Antigravity CLI", preset: "agy", kind: "acp_local", command: "agy" }),
+    ANTIGRAVITY_DEFAULT_SYNC_WAIT_SEC,
+  );
+  assert.equal(
+    defaultSyncWaitSecForCaller({ id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process", command: "codex" }),
+    undefined,
+  );
+
+  const finished = [];
+  const stateChanges = [];
+  const manager = new AsyncSubagentManager({
+    logDir,
+    onJobFinished: (snap) => finished.push(snap),
+    onJobStateChanged: (snap) => stateChanges.push(snap),
+  });
+
+  const grant = makeMockGrant({
+    cwd: workDir,
+    taskDir: workDir,
+    runtimeProviderId: "rt:agy",
+    piHostMode: false,
+    taskId: "task-1",
+    rootTaskId: "matter-1",
+  });
+  const targetProvider = {
+    id: "rt:codex",
+    name: "Codex CLI",
+    preset: "codex",
+    kind: "cli_process",
+    command: "codex",
+    available: true,
+  };
+
+  try {
+    const fastAdapter = {
+      async run(_req, onEvent) {
+        onEvent({ type: "tool_start", id: "t1", name: "read", label: "读取 trace.tsx" });
+        onEvent({ type: "tool_end", id: "t1", name: "read", status: "completed" });
+        onEvent({ type: "completed", finalText: "快速复核通过" });
+      },
+    };
+    const fastRes = await manager.startOrWait({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({ engine: "codex", title: "快速复核", prompt: "quick check" }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "workspace_write",
+      adapter: fastAdapter,
+      documents: [],
+      effectiveSyncWaitSec: 5,
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+    });
+    assert.equal("output" in fastRes ? fastRes.output : "", "快速复核通过");
+    assert.equal(manager.listActiveSummaries().length, 0);
+    assert.equal(finished.length, 0);
+
+    let releaseSlow;
+    const slowGate = new Promise((r) => { releaseSlow = r; });
+    const reqAbort = new AbortController();
+    const slowAdapter = {
+      async run(req, onEvent) {
+        onEvent({ type: "tool_start", id: "s1", name: "shell", label: "git show 986ab44f" });
+        await slowGate;
+        if (req.signal.aborted) {
+          onEvent({ type: "failed", error: "unexpected abort after detach" });
+          return;
+        }
+        onEvent({ type: "tool_end", id: "s1", name: "shell", status: "completed" });
+        onEvent({ type: "completed", finalText: "深度审核完成：无 P0/P1 阻塞" });
+      },
+    };
+    const detachRes = await manager.startOrWait({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({
+        engine: "codex",
+        title: "深度三提交审核",
+        prompt: "audit 49 files",
+        syncWaitSec: 1,
+        wakeNote: "回来后继续收口",
+      }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "workspace_write",
+      adapter: slowAdapter,
+      documents: [],
+      requestSignal: reqAbort.signal,
+      effectiveSyncWaitSec: 1,
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+    });
+    assert.equal(detachRes.mode, "detached_async");
+    assert.equal(detachRes.detached, true);
+    assert.equal(detachRes.status, "running");
+    assert.equal(manager.listActiveForMatter("matter-1").length, 1);
+    assert.equal(manager.listActiveForMatter("matter-1")[0].detachedFromSync, true);
+
+    reqAbort.abort();
+    releaseSlow();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].jobId, detachRes.jobId);
+    assert.equal(finished[0].status, "completed");
+    assert.equal(finished[0].detached, true);
+    assert.equal(finished[0].output, "深度审核完成：无 P0/P1 阻塞");
+    assert.ok(finished[0].outputPath && existsSync(finished[0].outputPath));
+    assert.ok(finished[0].compactPayloadJson);
+    assert.match(buildAsyncSubagentTriggerLabel(finished[0]), /Codex 子代理已完成/);
+    assert.match(buildAsyncSubagentWakeupPrompt(finished[0]), /同步超时后自动无损转后台/);
+    assert.match(buildAsyncSubagentWakeupPrompt(finished[0]), /回来后继续收口/);
+
+    let cancelAdapterAborted = false;
+    const blockingAdapter = {
+      async run(req) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 10_000);
+          req.signal.addEventListener("abort", () => {
+            cancelAdapterAborted = true;
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      },
+    };
+    const asyncRes = await manager.startOrWait({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({
+        engine: "codex",
+        title: "并行异步审核",
+        prompt: "parallel audit",
+        async: true,
+      }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "workspace_write",
+      adapter: blockingAdapter,
+      documents: [],
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+    });
+    assert.equal(asyncRes.mode, "async");
+    assert.equal(manager.listActiveForMatter("matter-1").length, 1);
+
+    const cancelRes = manager.cancel(asyncRes.jobId, { reason: "不再需要", suppressWakeup: true });
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.job?.status, "cancelled");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(cancelAdapterAborted, true);
+    assert.equal(manager.listActiveForMatter("matter-1").length, 0);
+    assert.equal(finished.length, 1, "cancelled async subagent must not fire wakeup");
+    assert.ok(stateChanges.length >= 2);
+
+    // 4. Explicit async must still reject when parentSignal is already aborted on entry.
+    const abortedParent = new AbortController();
+    abortedParent.abort();
+    let startedAfterParentAbort = false;
+    await assert.rejects(
+      () => manager.startOrWait({
+        dataDir,
+        grant,
+        input: normalizeRunEngineSubagentInput({
+          engine: "codex",
+          title: "已停止父轮不应拉起",
+          prompt: "should not launch",
+          async: true,
+        }),
+        targetProvider,
+        resolvedAgent: grant.agent,
+        effectiveSafetyMode: "workspace_write",
+        adapter: {
+          ...blockingAdapter,
+          async run() {
+            startedAfterParentAbort = true;
+          },
+        },
+        documents: [],
+        parentSignal: abortedParent.signal,
+        touchRunTimeout: () => {},
+        onProgress: () => {},
+      }),
+      /当前任务或对话已停止/,
+    );
+    assert.equal(startedAfterParentAbort, false);
+  } finally {
+    manager.close();
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalMcpBridge.restoreRunGrant preserves runtimeProviderId, runtimeModel, and executionSafetyMode after broker restart", async () => {
+  const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-broker-restore-"));
+  const store = new AgentStore(dataDir);
+  let seenGrant = null;
+  const bridge = new LocalMcpBridge(store, {
+    onRunEngineSubagent: async (grant) => {
+      seenGrant = grant;
+      return {
+        mode: "async",
+        jobId: "sub_restore_check",
+        status: "running",
+        detached: false,
+        engine: "codex",
+        providerId: "rt:codex",
+        providerName: "Codex CLI",
+        title: "恢复测试",
+        readOnly: true,
+        startedAt: Date.now(),
+        wakeOnComplete: true,
+        message: "ok",
+      };
+    },
+  });
+  try {
+    const agent = store.workspace.listAgents()[0];
+    const token = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    const url = await bridge.restoreRunGrant({
+      token,
+      runId: "run-broker-restore-1",
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: agent.id,
+      runtimeProviderId: "rt:agy",
+      runtimeModel: "gemini-3-pro",
+      executionSafetyMode: "auto_approve",
+      role: "leader",
+      agent,
+      taskDir: dataDir,
+      cwd: dataDir,
+      externalTrustScope: "owner",
+    });
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "run_engine_subagent",
+          arguments: { engine: "codex", prompt: "audit", async: true },
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(!body.error, body.error?.message);
+    assert.ok(seenGrant);
+    assert.equal(seenGrant.runtimeProviderId, "rt:agy");
+    assert.equal(seenGrant.runtimeModel, "gemini-3-pro");
+    assert.equal(seenGrant.executionSafetyMode, "auto_approve");
+  } finally {
+    await bridge.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
