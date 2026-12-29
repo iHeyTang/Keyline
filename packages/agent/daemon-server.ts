@@ -30,6 +30,12 @@ export interface AgentDaemonServerOptions {
     hostInfo?: Record<string, unknown>;
   }) => void;
   onHostDisconnected?: () => void;
+  /**
+   * Runs while the daemon is draining (accepting no new RPCs/connections) with the
+   * active UI host socket and `callHost()` still alive — used to flush pending
+   * Keychain persistence before sending the `daemon_shutdown` ACK.
+   */
+  onBeforeShutdown?: (opts: { preserveAsyncCommands: boolean; reason: string }) => Promise<void> | void;
   onShutdownRequested?: (opts: { preserveAsyncCommands: boolean; reason: string }) => Promise<void> | void;
 }
 
@@ -113,7 +119,10 @@ export class AgentDaemonServer {
   private server: net.Server | null = null;
   private startedAt = 0;
   private closed = false;
+  private draining = false;
   private shuttingDown = false;
+  private beforeShutdownPromise: Promise<void> | null = null;
+  private shutdownPromise: Promise<void> | null = null;
   private activeHost: ConnectedClient | null = null;
   private hostInfo: Record<string, unknown> | null = null;
   private hostConnectCount = 0;
@@ -320,7 +329,7 @@ export class AgentDaemonServer {
   }
 
   private handleConnection(socket: net.Socket): void {
-    if (this.closed) {
+    if (this.closed || this.draining) {
       socket.destroy();
       return;
     }
@@ -492,15 +501,27 @@ export class AgentDaemonServer {
       return;
     }
 
+    if (this.draining) {
+      this.writePacket(client.socket, {
+        id,
+        ok: false,
+        error: "Agent 守护进程正在关闭。",
+      });
+      return;
+    }
+
     if (method === "daemon_shutdown") {
       const preserveAsyncCommands = args.preserveAsyncCommands === true;
       const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim() : "rpc_shutdown";
-      this.writePacket(client.socket, {
-        id,
-        ok: true,
-        result: { ok: true, shuttingDown: true, pid: process.pid },
+      this.draining = true;
+      void this.runBeforeShutdown({ preserveAsyncCommands, reason }).finally(() => {
+        this.writePacket(client.socket, {
+          id,
+          ok: true,
+          result: { ok: true, shuttingDown: true, pid: process.pid },
+        });
+        void this.shutdown({ preserveAsyncCommands, reason });
       });
-      void this.shutdown({ preserveAsyncCommands, reason });
       return;
     }
 
@@ -581,45 +602,73 @@ export class AgentDaemonServer {
     }
   }
 
-  async shutdown(opts?: { preserveAsyncCommands?: boolean; reason?: string }): Promise<void> {
-    if (this.shuttingDown) return;
-    this.shuttingDown = true;
-    this.closed = true;
-
-    for (const pending of this.pendingHostCalls.values()) {
-      if (pending.graceTimer) clearTimeout(pending.graceTimer);
-      pending.reject(new Error("Agent 守护进程正在关闭。"));
+  private runBeforeShutdown(opts: { preserveAsyncCommands: boolean; reason: string }): Promise<void> {
+    if (this.beforeShutdownPromise) return this.beforeShutdownPromise;
+    const hook = this.options.onBeforeShutdown;
+    if (!hook) {
+      this.beforeShutdownPromise = Promise.resolve();
+      return this.beforeShutdownPromise;
     }
-    this.pendingHostCalls.clear();
-
-    try {
-      await this.options.onShutdownRequested?.({
-        preserveAsyncCommands: opts?.preserveAsyncCommands === true,
-        reason: opts?.reason ?? "shutdown",
-      });
-    } catch { /* best-effort */ }
-
-    for (const client of [...this.clients]) {
-      try { client.socket.end(); } catch { /* ignore */ }
-      try { client.socket.destroy(); } catch { /* ignore */ }
-    }
-    this.clients.clear();
-    this.activeHost = null;
-
-    const srv = this.server;
-    this.server = null;
-    if (srv) {
-      await new Promise<void>((resolve) => {
-        const guard = setTimeout(resolve, 500);
+    this.beforeShutdownPromise = Promise.race([
+      Promise.resolve()
+        .then(() => hook(opts))
+        .catch(() => { /* best-effort */ }),
+      new Promise<void>((resolve) => {
+        const guard = setTimeout(resolve, 2_000);
         guard.unref?.();
-        srv.close(() => {
-          clearTimeout(guard);
-          resolve();
-        });
-      });
-    }
+      }),
+    ]);
+    return this.beforeShutdownPromise;
+  }
 
-    this.cleanupOwnedFiles();
+  async shutdown(opts?: { preserveAsyncCommands?: boolean; reason?: string }): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    this.shuttingDown = true;
+    this.draining = true;
+    const resolvedOpts = {
+      preserveAsyncCommands: opts?.preserveAsyncCommands === true,
+      reason: opts?.reason ?? "shutdown",
+    };
+
+    this.shutdownPromise = (async () => {
+      // Allow pending Keychain / host calls to complete while the host IPC channel is still open.
+      await this.runBeforeShutdown(resolvedOpts);
+
+      this.closed = true;
+
+      for (const pending of this.pendingHostCalls.values()) {
+        if (pending.graceTimer) clearTimeout(pending.graceTimer);
+        pending.reject(new Error("Agent 守护进程正在关闭。"));
+      }
+      this.pendingHostCalls.clear();
+
+      try {
+        await this.options.onShutdownRequested?.(resolvedOpts);
+      } catch { /* best-effort */ }
+
+      for (const client of [...this.clients]) {
+        try { client.socket.end(); } catch { /* ignore */ }
+        try { client.socket.destroy(); } catch { /* ignore */ }
+      }
+      this.clients.clear();
+      this.activeHost = null;
+
+      const srv = this.server;
+      this.server = null;
+      if (srv) {
+        await new Promise<void>((resolve) => {
+          const guard = setTimeout(resolve, 500);
+          guard.unref?.();
+          srv.close(() => {
+            clearTimeout(guard);
+            resolve();
+          });
+        });
+      }
+
+      this.cleanupOwnedFiles();
+    })();
+    return this.shutdownPromise;
   }
 
   private cleanupOwnedFiles(): void {

@@ -2790,6 +2790,16 @@ export class AgentEngine {
         onRpcRequest: (req) => this.handleInboundCloudRpc(req),
         onRemoteWorkspaceEvent: event => this.emitCustomEvent?.("cloud-remote-event", event),
         onPluginWebhookEvent: (event) => this.connectors.handleLiveWebhookEvent(event),
+        onDeviceKicked: (reason) => {
+          this.keylineAI.reset();
+          this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
+          this.saveAiAvailability(false);
+          void host("connector.notify", {
+            kind: "connector_alert",
+            title: "Keyline 账号已退出登录",
+            body: reason,
+          }).catch(() => {});
+        },
       },
     });
     this.spacePeerExecutor = new SpacePeerExecutor({
@@ -26236,11 +26246,16 @@ export class AgentEngine {
 
   onHostReconnected(): void {
     if (process.platform === "darwin") void this.browser.reconcileHostTabs();
+    void this.cloudService.handleHostReconnected().then(() => this.syncAiAccount()).catch(() => {});
     this.emitUpdateStateIfChanged(true);
     if (this.pendingPlannedResumeSummary) {
       this.emitCustomEvent?.("agent-update-resumed", this.pendingPlannedResumeSummary);
       this.pendingPlannedResumeSummary = null;
     }
+  }
+
+  async flushPendingCloudSessionPersistence(timeoutMs = 1_500): Promise<void> {
+    await this.cloudService.flushPendingTokenPersistence(timeoutMs).catch(() => {});
   }
 
   private async runTeardownForWorkspacePath(

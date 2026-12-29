@@ -1282,6 +1282,46 @@
   color: var(--settings-muted);
 }
 
+.account-session-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--settings-control-radius);
+  background: rgba(220, 38, 38, 0.08);
+  border: 1px solid rgba(220, 38, 38, 0.24);
+}
+
+.account-session-alert-title {
+  font-size: 12px;
+  font-weight: 620;
+  color: #b91c1c;
+}
+
+.account-session-alert-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--settings-ink);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .account-session-alert {
+    background: rgba(248, 113, 113, 0.14);
+    border-color: rgba(248, 113, 113, 0.30);
+  }
+  :root:not([data-keyline-appearance="light"]) .account-session-alert-title {
+    color: var(--keyline-dark-status-error, #f87171);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .account-session-alert {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.30);
+}
+:root[data-keyline-appearance="dark"] .account-session-alert-title {
+  color: var(--keyline-dark-status-error, #f87171);
+}
+
 .account-benefit-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

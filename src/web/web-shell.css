@@ -365,12 +365,33 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 
 .kl-web-feedback.is-error {
   background: rgb(220 38 38 / 11%);
-  color: #dc2626;
+  color: #b91c1c;
 }
 
 .kl-web-feedback.is-ok {
   background: rgb(22 163 74 / 11%);
-  color: #16a34a;
+  color: #15803d;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-web-shell="true"]:not([data-keyline-appearance="light"]) .kl-web-feedback.is-error {
+    background: rgb(248 113 113 / 16%);
+    color: var(--keyline-dark-status-error, #f87171);
+  }
+  html[data-web-shell="true"]:not([data-keyline-appearance="light"]) .kl-web-feedback.is-ok {
+    background: rgb(74 222 128 / 16%);
+    color: #4ade80;
+  }
+}
+
+html[data-web-shell="true"][data-keyline-appearance="dark"] .kl-web-feedback.is-error {
+  background: rgb(248 113 113 / 16%);
+  color: var(--keyline-dark-status-error, #f87171);
+}
+
+html[data-web-shell="true"][data-keyline-appearance="dark"] .kl-web-feedback.is-ok {
+  background: rgb(74 222 128 / 16%);
+  color: #4ade80;
 }
 
 .kl-web-auth-foot {
