@@ -3706,6 +3706,21 @@
   border-top: 1px solid var(--pp-hairline);
 }
 
+.pp-tasks-split-layout[data-unified-sidebar="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* On narrow dual-sidebar viewports (macOS & Windows), opening the right extension
+   drawer temporarily yields the task list rail while preserving saved widths. */
+.pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) > .pp-list-rail-drawer,
+.pp-desk:has(.pp-tasks-split-layout[data-alternate-rails] .pp-ws-drawer[data-open]) .pp-list-rail-toggle {
+  display: none;
+}
+
 .pp-task-header-project-badge {
   display: inline-flex;
   align-items: center;

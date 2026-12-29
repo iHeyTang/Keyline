@@ -213,6 +213,7 @@ export function resolveGeneralTab(target?: string): GeneralSubTabId {
     target === "appearance"
     || target === "appearance-mode"
     || target === "font-size"
+    || target === "sidebar-layout"
     || target === "themes"
     || target === "custom-theme"
   ) {
@@ -295,6 +296,7 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["appearance", "外观与主题", "Appearance & Themes", "外观 主题 皮肤 theme"],
     ["appearance-mode", "外观模式", "Appearance Mode", "亮色 暗色 深色 浅色 跟随系统 dark light"],
     ["font-size", "界面字号", "Interface Font Size", "字号 字体大小 调整字号 放大 缩小 缩放 阅读大小 font size text scale zoom"],
+    ["sidebar-layout", "任务侧边栏布局", "Task Sidebar Layout", "单侧栏 双侧栏 侧边栏布局 小屏 合并空间 sidebar layout single dual"],
     ["themes", "内置配色主题", "Built-in Themes", "颜色 配色 colors"],
     ["custom-theme", "自定义主题", "Custom Themes", "导入主题 导出主题"],
   ],

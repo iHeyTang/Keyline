@@ -25,6 +25,7 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
+import type { SidebarLayoutMode } from "./sidebar-layout-mode";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
 import {
@@ -123,6 +124,8 @@ export function CommandPaletteModal({
   onNewMicroTool,
   onNavigate,
   onTogglePet,
+  sidebarLayoutMode,
+  onToggleSidebarLayoutMode,
   onOpenCheatsheet,
   onOpenQuickStart,
 }: {
@@ -158,6 +161,8 @@ export function CommandPaletteModal({
   onNewMicroTool?: () => void;
   onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
+  sidebarLayoutMode?: SidebarLayoutMode;
+  onToggleSidebarLayoutMode?: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
 }) {
@@ -295,6 +300,20 @@ export function CommandPaletteModal({
         keywords: ["tasks", "matters", "renwu", "workspace", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
+      ...(onToggleSidebarLayoutMode
+        ? [{
+            id: "cmd:toggle-sidebar-layout",
+            group: quickCommandsGroup,
+            title: sidebarLayoutMode === "single"
+              ? tr("切换侧边栏模式：双侧栏", "Switch Sidebar Layout: Dual Sidebars")
+              : tr("切换侧边栏模式：单侧栏", "Switch Sidebar Layout: Single Sidebar"),
+            subtitle: sidebarLayoutMode === "single"
+              ? tr("将导航与任务列表拆分为经典双侧栏", "Split navigation and task list into classic dual sidebars")
+              : tr("将空间与任务树合并为单侧栏，为小屏释放更多空间", "Unify Spaces and Tasks into one sidebar for wider content area"),
+            keywords: ["sidebar", "layout", "single", "dual", "侧边栏", "单侧栏", "双侧栏", "布局", "小屏", "模式"],
+            onSelect: onToggleSidebarLayoutMode,
+          }]
+        : []),
       {
         id: "cmd:my-partner",
         group: quickCommandsGroup,

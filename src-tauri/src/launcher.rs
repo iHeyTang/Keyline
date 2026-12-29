@@ -3101,7 +3101,7 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
     #[cfg(windows)]
     let builder = builder.inner_size(1220.0, 820.0).min_inner_size(480.0, 420.0);
     #[cfg(not(windows))]
-    let builder = builder.inner_size(1220.0, 820.0).min_inner_size(960.0, 720.0).center();
+    let builder = builder.inner_size(1220.0, 820.0).min_inner_size(720.0, 560.0).center();
     #[cfg(target_os = "macos")]
     {
         let window = builder
