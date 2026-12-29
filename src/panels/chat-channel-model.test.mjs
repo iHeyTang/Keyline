@@ -302,7 +302,8 @@ test("external messages reader flattens channels without partner trees and uses 
 
   const deskCss = readDeskCss(join(import.meta.dirname, "paperclip-desk.css"));
   assert.match(deskCss, /\.pp-ext-rail-item\s*\{/);
-  assert.match(deskCss, /\.pp-ext-reader-bar\s*\{/);
+  assert.match(deskCss, /\.pp-ext-reader-bar\s*\{[^}]*width:\s*fit-content;[^}]*border:\s*0;[^}]*border-radius:\s*999px;/s);
+  assert.match(deskCss, /\.pp-ext-reader-bar\[data-state="running"\]\s*\{/);
   assert.match(deskCss, /\.pp-ext-reply-box\s*\{/);
   assert.doesNotMatch(deskCss, /\.pp-partner-ext-toggle\s*\{|\.pp-ext-switcher\s*\{|\.pp-ext-channel-banner\s*\{/);
 });
@@ -355,6 +356,7 @@ test("ExternalMessagesReaderBar supports collapsed reader mode, inline external 
   };
 
   const collapsedHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, { ...baseProps, mode: "collapsed" }));
+  assert.match(collapsedHtml, /data-state="actions"/);
   assert.match(collapsedHtml, /回复到飞书/);
   assert.match(collapsedHtml, /本地追问/);
   assert.doesNotMatch(collapsedHtml, /COMPOSER/);
@@ -364,10 +366,12 @@ test("ExternalMessagesReaderBar supports collapsed reader mode, inline external 
     mode: "collapsed",
     canReplyExternally: false,
   }));
+  assert.match(readOnlyHtml, /data-state="readonly"/);
   assert.doesNotMatch(readOnlyHtml, /回复到飞书/);
   assert.match(readOnlyHtml, /本地追问/);
 
   const replyHtml = renderToStaticMarkup(React.createElement(ExternalMessagesReaderBar, { ...baseProps, mode: "external_reply" }));
+  assert.match(replyHtml, /data-mode="reply"/);
   assert.match(replyHtml, /以机器人「研发机器人」身份回复到「产品研发群」/);
   assert.match(replyHtml, /发送到飞书/);
 
@@ -380,6 +384,9 @@ test("ExternalMessagesReaderBar supports collapsed reader mode, inline external 
     mode: "collapsed",
     isRunning: true,
   }));
+  assert.match(runningHtml, /data-state="running"/);
+  assert.match(runningHtml, /pp-ext-reader-running-text/);
+  assert.match(runningHtml, /pp-ext-reader-stop/);
   assert.match(runningHtml, /AI 正在本地分析这段记录/);
   assert.match(runningHtml, /停止/);
 });

@@ -93,7 +93,7 @@ export function ExternalMessagesReaderBar({
 
   if (mode === "external_reply" && canReplyExternally) {
     return (
-      <div className="pp-ext-reader-bar-wrap">
+      <div className="pp-ext-reader-bar-wrap" data-mode="reply">
         <div
           className="pp-ext-reply-box"
           role="region"
@@ -193,18 +193,28 @@ export function ExternalMessagesReaderBar({
     );
   }
 
+  const collapsedState = isRunning
+    ? "running"
+    : (canReplyExternally ? "actions" : "readonly");
+
   return (
-    <div className="pp-ext-reader-bar-wrap">
-      <div className="pp-ext-reader-bar" role="toolbar" aria-label={tr("外部消息快捷操作", "External message actions")}>
+    <div className="pp-ext-reader-bar-wrap" data-mode="collapsed">
+      <div
+        className="pp-ext-reader-bar"
+        data-state={collapsedState}
+        role="toolbar"
+        aria-label={tr("外部消息快捷操作", "External message actions")}
+      >
         {isRunning ? (
           <>
             <span className="pp-ext-reader-running">
               <span className="pp-conv-live-dot" aria-hidden="true" />
-              <span>{tr("AI 正在本地分析这段记录…", "AI is analyzing this thread locally…")}</span>
+              <span className="pp-ext-reader-running-text">{tr("AI 正在本地分析这段记录…", "AI is analyzing this thread locally…")}</span>
             </span>
             <Button
               variant="glass"
               size="small"
+              className="pp-ext-reader-stop"
               disabled={stopping}
               onClick={onStopRun}
             >
