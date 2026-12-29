@@ -1894,7 +1894,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
         name: "browser_screenshot",
         description: isReadonlyMode
           ? "Capture a PNG screenshot of a tab or page mention (bref_ tabId) without publishing an artifact."
-          : "Capture a PNG screenshot of the tab and optionally publish it as an artifact (default true). A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+          : "Capture a PNG screenshot of the tab. Direct calls and keyline_toolset_exec publish an artifact by default. Use keyline_toolset_read with saveAsArtifact: false for an inline image. A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
         ...(isReadonlyMode ? {
           annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         } : {}),

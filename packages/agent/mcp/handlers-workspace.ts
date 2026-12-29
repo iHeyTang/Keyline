@@ -147,6 +147,7 @@ import {
   buildToolCardSnippet,
   formatToolImportApprovalReason,
   isGrantReadonly,
+  McpToolDenial,
   isPathInside,
   parseTimeOfDay,
   requiresToolImportApproval,
@@ -220,7 +221,7 @@ export async function handleWorkspaceMcpTool(
         const readonlyTurn = isGrantReadonly(grant);
         const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
         if (readonlyTurn && rawScope && rawScope !== "inputs") {
-          throw new Error("当前伙伴或任务处于只读安全模式（readonly），artifact_materialize 不能写入工作区（cwd/shared）；请传入 scope: \"inputs\" 落盘到只读检查目录。");
+          throw new McpToolDenial("policy_denied", "当前伙伴或任务处于只读安全模式（readonly），artifact_materialize 不能写入工作区（cwd/shared）；请传入 scope: \"inputs\" 落盘到只读检查目录。");
         }
         const scope = rawScope === "inputs" || rawScope === "shared"
           ? rawScope
@@ -358,15 +359,12 @@ export async function handleWorkspaceMcpTool(
         if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
           throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
         }
-        if (isGrantReadonly(grant) && args.readOnly === false) {
-          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
-        }
         if (!ctx.callbacks.onRunEngineSubagent) {
           throw new Error("当前运行环境暂不支持跨引擎子任务。");
         }
         const input = normalizeRunEngineSubagentInput(args);
         if (isGrantReadonly(grant) && input.readOnly === false) {
-          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+          throw new McpToolDenial("policy_denied", "当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
         }
         return await ctx.callbacks.onRunEngineSubagent(grant, input, {
           requestSignal: ctx.requestSignal,
@@ -412,15 +410,12 @@ export async function handleWorkspaceMcpTool(
         if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
           throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
         }
-        if (isGrantReadonly(grant) && args.readOnly === false) {
-          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
-        }
         if (!ctx.callbacks.onRunPiSubagent) {
           throw new Error("当前运行环境暂不支持 Keyline AI 内部子任务。");
         }
         const input = normalizePiSubagentInput(args);
         if (isGrantReadonly(grant) && input.readOnly === false) {
-          throw new Error("当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
+          throw new McpToolDenial("policy_denied", "当前伙伴或任务处于只读安全模式（readonly），子任务不能启用写权限（readOnly: false）；请改用只读子任务（readOnly: true）。");
         }
         return await ctx.callbacks.onRunPiSubagent(grant, input);
       }
@@ -2055,7 +2050,7 @@ export async function handleWorkspaceMcpTool(
           throw new Error("当前外部会话权限不允许启动宿主异步后台命令。");
         }
         if (isGrantReadonly(grant)) {
-          throw new Error("当前伙伴处于只读安全模式（readonly），禁止启动宿主后台命令。");
+          throw new McpToolDenial("policy_denied", "当前伙伴处于只读安全模式（readonly），禁止启动宿主后台命令。");
         }
         const manager = ctx.callbacks.asyncCommands;
         if (!manager) {
@@ -2143,7 +2138,7 @@ export async function handleWorkspaceMcpTool(
             },
           });
           if (verdict !== "approved") {
-            throw new Error("用户拒绝了该后台命令的执行请求。");
+            throw new McpToolDenial("user_denied", "用户拒绝了该后台命令的执行请求。");
           }
         }
 
@@ -2224,7 +2219,7 @@ export async function handleWorkspaceMcpTool(
           throw new Error("当前外部会话权限不允许取消宿主异步后台命令。");
         }
         if (isGrantReadonly(grant)) {
-          throw new Error("当前伙伴处于只读安全模式（readonly），禁止取消宿主后台命令。");
+          throw new McpToolDenial("policy_denied", "当前伙伴处于只读安全模式（readonly），禁止取消宿主后台命令。");
         }
         const manager = ctx.callbacks.asyncCommands;
         if (!manager) {
@@ -2364,7 +2359,7 @@ export async function handleWorkspaceMcpTool(
                 },
               });
               if (verdict !== "approved") {
-                throw new Error("用户拒绝了该定时探测命令的挂载请求。");
+                throw new McpToolDenial("user_denied", "用户拒绝了该定时探测命令的挂载请求。");
               }
             }
           } else if (rawKind === "http_poll") {

@@ -106,7 +106,10 @@ async function call(endpoint, tool, input, gateway) {
   const params = gateway
     ? { name: "keyline_toolset_" + gateway, arguments: { tool, input } }
     : { name: tool, arguments: input };
-  return JSON.parse((await rpc(endpoint, "tools/call", params)).content[0].text);
+  const result = await rpc(endpoint, "tools/call", params);
+  const payload = JSON.parse(result.content[0].text);
+  if (result.isError) throw new Error(payload.error);
+  return payload;
 }
 
 test("form input stays a draft until one approval describes and releases the complete submission", async t => {
@@ -157,7 +160,12 @@ test("declining a form submission leaves the website untouched", async t => {
   const endpoint = await grant("auto_approve");
   const { tabId } = await call(endpoint, "browser_open", { url });
   await call(endpoint, "browser_type", { tabId, selector: "#subject", text: "draft value" });
-  await assert.rejects(call(endpoint, "browser_click", { tabId, selector: "#save-form" }), /拒绝|取消/);
+  const rejected = await rpc(endpoint, "tools/call", {
+    name: "browser_click",
+    arguments: { tabId, selector: "#save-form" },
+  });
+  assert.equal(rejected.isError, true);
+  assert.equal(JSON.parse(rejected.content[0].text).code, "user_denied");
   assert.equal(approvals.length, 1);
   assert.deepEqual(calls, ["open"]);
 });
@@ -514,10 +522,7 @@ test("browser_upload_file enforces explicit approval (even in full_auto), re-pro
   // 1. readonly mode rejects before touching disk or driver
   const ro = await grant("readonly");
   await assert.rejects(
-    rpc(ro, "tools/call", {
-      name: "browser_upload_file",
-      arguments: { selector: 'input[type="file"]', paths: [fileA] },
-    }),
+    call(ro, "browser_upload_file", { selector: 'input[type="file"]', paths: [fileA] }),
     /无权调用|只读安全模式|readonly/,
   );
   assert.equal(calls.length, 0);
@@ -1025,10 +1030,14 @@ test("browser_screenshot toolset help matches non-readonly default artifact writ
 
   // Calling browser_screenshot(saveAsArtifact:true) via keyline_toolset_read returns an actionable
   // tool-level error telling the agent to use keyline_toolset_exec (not an opaque outer hard-reject).
-  await assert.rejects(
-    call(writable, "browser_screenshot", { saveAsArtifact: true }, "read"),
-    /keyline_toolset_exec/,
-  );
+  const blockedWrite = await rpc(writable, "tools/call", {
+    name: "keyline_toolset_read",
+    arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+  });
+  assert.equal(blockedWrite.isError, true);
+  const policyDenial = JSON.parse(blockedWrite.content[0].text);
+  assert.equal(policyDenial.code, "policy_denied");
+  assert.match(policyDenial.error, /keyline_toolset_exec/);
   // Explicit read-only screenshot AND omitted saveAsArtifact via keyline_toolset_read
   // must stay strictly read-only (returning base64 without publishing an artifact).
   const { tabId } = await call(writable, "browser_open", { url });
@@ -1060,7 +1069,15 @@ test("browser_screenshot toolset help matches non-readonly default artifact writ
   const helpTurnRo = await call(turnReadonly, "keyline_toolset_help", { toolset: "browser" });
   assert.equal(helpTurnRo.readonlyMode, true);
   assert.equal(helpTurnRo.tools.find(tool => tool.name === "browser_screenshot")?.mode, "read");
-  await assert.rejects(call(turnReadonly, "browser_screenshot", { saveAsArtifact: true }, "read"), /只读|写\/执行|enum|saveAsArtifact/);
+  const blockedReadonlyShot = await rpc(turnReadonly, "tools/call", {
+    name: "keyline_toolset_read",
+    arguments: { tool: "browser_screenshot", input: { tabId, saveAsArtifact: true } },
+  });
+  assert.equal(blockedReadonlyShot.isError, true);
+  const readonlyDenial = JSON.parse(blockedReadonlyShot.content[0].text);
+  assert.equal(readonlyDenial.code, "policy_denied");
+  assert.match(readonlyDenial.error, /只读/);
+  assert.doesNotMatch(readonlyDenial.error, /keyline_toolset_exec/);
   await assert.rejects(call(turnReadonly, "browser_open", { url }, "exec"), /只读/);
   await assert.rejects(call(turnReadonly, "async_command_start", { command: "echo hi" }), /无权|只读/);
   await assert.rejects(

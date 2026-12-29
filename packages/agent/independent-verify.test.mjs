@@ -26,6 +26,7 @@ async function callMcp(url, token, method, params = {}) {
   });
   const json = await res.json();
   if (json.error) throw new Error(json.error.message || JSON.stringify(json.error));
+  if (json.result?.isError) throw new Error(JSON.parse(json.result.content[0].text).error);
   return json.result;
 }
 

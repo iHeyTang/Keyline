@@ -2887,17 +2887,20 @@ let step = 0;
 const receivedFeedbacks = [];
 const permissionOutcomes = {};
 let batchPending = 0;
+let promptCount = 0;
 
-rl.on("line", (line) => {
+rl.on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
   } else if (msg.method === "session/new") {
     sessCounter += 1;
+    promptCount = 0;
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-ans-" + sessCounter } });
   } else if (msg.method === "session/prompt") {
     promptId = msg.id;
+    promptCount += 1;
     const text = String(msg.params?.prompt?.[0]?.text ?? "");
     if (text.includes("[Keyline 工具执行反馈]")) {
       receivedFeedbacks.push(text);
@@ -3137,7 +3140,25 @@ rl.on("line", (line) => {
     }
   } else if (msg.id && promptId !== null) {
     permissionOutcomes[msg.id] = msg.result?.outcome;
-    if (msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro" || msg.id === "perm-mcp-spoof" || msg.id === "perm-mcp-conflict" || msg.id === "perm-mcp-meta-mismatch" || msg.id === "perm-mcp-env-mismatch") {
+    if ((msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro") && msg.result?.outcome?.optionId === "allow_1") {
+      const screenshot = msg.id === "perm-mcp-screenshot";
+      const response = await fetch(process.env.KEYLINE_MCP_URL, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + process.env.KEYLINE_MCP_TOKEN, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: screenshot ? {
+            name: "keyline_toolset_read",
+            arguments: { tool: "browser_screenshot", input: { saveAsArtifact: true } },
+          } : { name: "async_command_start", arguments: { command: "git status" } },
+        }),
+      });
+      const { result, error } = await response.json();
+      const toolAnswer = result?.isError && JSON.parse(result.content[0].text);
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn", text: JSON.stringify({
+        promptCount, code: toolAnswer?.code, reply: toolAnswer?.error, rpcError: error?.message,
+      }) } });
+    } else if (msg.id === "perm-mcp-screenshot" || msg.id === "perm-mcp-ro" || msg.id === "perm-mcp-spoof" || msg.id === "perm-mcp-conflict" || msg.id === "perm-mcp-meta-mismatch" || msg.id === "perm-mcp-env-mismatch") {
       send({
         jsonrpc: "2.0", method: "session/update",
         params: {
@@ -3202,19 +3223,29 @@ rl.on("line", (line) => {
     ...extra,
   });
 
-  // 1a. Exact screenshot bug: authentic Keyline MCP keyline_toolset_read(browser_screenshot, saveAsArtifact:true)
-  //     with mcpEndpoint active MUST pass through as allow_once so LocalMcpBridge answers directly.
-  const ev1a = [];
-  await adapter.run(makeReq("ans-1a", "SCENARIO_KEYLINE_MCP_PASSTHROUGH", { mcpEndpoint: fakeMcpEndpoint }), (ev) => ev1a.push(ev));
-  assert.equal(ev1a.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"allow_1"}');
-
-  // 1b. Authentic Keyline MCP in readonly mode with mcpEndpoint active also hands off to LocalMcpBridge (single-point enforcement).
-  const ev1b = [];
-  await adapter.run(
-    makeReq("ans-1b", "SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH", { mcpEndpoint: fakeMcpEndpoint, executionSafetyMode: "readonly" }),
-    (ev) => ev1b.push(ev),
-  );
-  assert.equal(ev1b.find((e) => e.type === "completed")?.finalText, 'OUTCOME:{"outcome":"selected","optionId":"allow_1"}');
+  const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+  const { ControlledBrowserManager } = await import("./browser/browser-manager.ts");
+  const store = new AgentStore(dir);
+  const bridge = new LocalMcpBridge(store, { browser: new ControlledBrowserManager({}) });
+  onCleanup(() => store.close());
+  onCleanup(() => bridge.close());
+  const hostAgent = store.workspace.listAgents()[0];
+  for (const { scenario, executionSafetyMode, expectedReason } of [
+    { scenario: "SCENARIO_KEYLINE_MCP_PASSTHROUGH", executionSafetyMode: "auto_approve", expectedReason: /keyline_toolset_exec/ },
+    { scenario: "SCENARIO_KEYLINE_MCP_READONLY_PASSTHROUGH", executionSafetyMode: "readonly", expectedReason: /无权|只读/ },
+  ]) {
+    const mcpEndpoint = await bridge.issueToken({
+      channelId: "ch-denial-ans", runId: scenario, taskDir: dir, cwd: dir, role: "worker",
+      agent: hostAgent, agentId: hostAgent.id, executionSafetyMode, hotContext: { browser: true },
+    });
+    const events = [];
+    await adapter.run(makeReq(scenario, scenario, { mcpEndpoint, executionSafetyMode }), ev => events.push(ev));
+    const final = JSON.parse(events.find(e => e.type === "completed")?.finalText ?? "{}");
+    assert.equal(final.promptCount, 1, "MCP tool feedback must reach the same ACP prompt");
+    assert.equal(final.rpcError, undefined);
+    assert.equal(final.code, "policy_denied");
+    assert.match(final.reply, expectedReason);
+  }
 
   // 1c. Spoofed ServerName:"foreign" and conflicting `{ ServerName:"keyline", server:"foreign" }`
   //     must NEVER bypass outer rejection even when mcpEndpoint is set.

@@ -105,7 +105,12 @@ test("live MCP returns a compact greeting, dispatches via the existing gateway, 
     };
     return {
       names: async () => (await rpc("tools/list")).tools.map(t => t.name),
-      call: async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text),
+      call: async (name, args) => {
+        const result = await rpc("tools/call", { name, arguments: args });
+        const payload = JSON.parse(result.content[0].text);
+        if (result.isError) throw new Error(payload.error);
+        return payload;
+      },
     };
   };
   const cold = await session(direct, "你好");

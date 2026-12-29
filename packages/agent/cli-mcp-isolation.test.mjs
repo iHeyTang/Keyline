@@ -712,7 +712,7 @@ console.log(JSON.stringify({
   assert.equal(summary.memoryCallOk, true);
   assert.equal(summary.hasWiki, true);
   assert.equal(summary.hasTeam, true);
-  assert.equal(summary.hasMedia, true);
+  assert.equal(summary.hasMedia, false, "readonly run must not expose media generation");
   assert.deepEqual(summary.extraServerIds, ["docs"]);
   assert.ok(summary.argv.includes("--session-dir"));
   assert.ok(summary.argv.includes("--exclude-tools"));

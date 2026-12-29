@@ -1003,3 +1003,11 @@ export class McpStructuredToolError extends Error {
     this.payload = { ok: false, error: message, ...payload };
   }
 }
+
+/** A refused operation still has a tools/call result for the caller. */
+export class McpToolDenial extends McpStructuredToolError {
+  constructor(code: "policy_denied" | "user_denied", message: string) {
+    super(message, { code, status: "rejected" });
+    this.name = "McpToolDenial";
+  }
+}
