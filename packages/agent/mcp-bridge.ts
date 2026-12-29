@@ -947,7 +947,7 @@ export class LocalMcpBridge {
         return {
           protocolVersion: "2025-03-26",
           capabilities: { tools: {} },
-          serverInfo: { name: "keyline-local-mcp", version: "0.5.0" },
+          serverInfo: { name: "keyline-local-mcp", version: "0.5.1" },
         };
       case "ping":
         return {};
