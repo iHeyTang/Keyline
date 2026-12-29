@@ -559,7 +559,7 @@ function isCollaboratorFoldCandidate(
   // Never absorb learning receipts or review turns (independent verify / QA verdicts stay prominent!)
   if (extractLearningReceiptFromTimelineItem(item)) return null;
   if (item.kind === "subtask_event") {
-    if (presentation.kind === "agent_message" && presentation.turnKind === "subtask") {
+    if (presentation.kind === "agent_message" && presentation.turnKind === "subtask" && !presentation.plannedSubtask) {
       return "subtask";
     }
     return null;
