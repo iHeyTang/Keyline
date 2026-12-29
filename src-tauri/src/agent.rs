@@ -5577,6 +5577,7 @@ pub(crate) async fn agent_draft_attachment_open(
     window: WebviewWindow,
     context_id: String,
     id: String,
+    app_path: Option<String>,
 ) -> Result<(), String> {
     let app = check_draft_preview_window(&window)?;
     if !valid_id(&context_id) || !valid_id(&id) {
@@ -5586,17 +5587,12 @@ pub(crate) async fn agent_draft_attachment_open(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
-        let raw_name = match &attachment {
-            NativeAttachment::Image(img) => img.name.as_str(),
-            NativeAttachment::File(file) => file.name.as_str(),
+        let (raw_name, mime_hint) = match &attachment {
+            NativeAttachment::Image(img) => (img.name.as_str(), img.mime.to_owned()),
+            NativeAttachment::File(file) => (file.name.as_str(), file.mime.clone()),
         };
         let name = files::sanitize_name(raw_name);
-        let ext = std::path::Path::new(&name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+        if !is_safe_open_extension(&name) {
             return Err(crate::i18n::tr(
                 "出于安全考虑，此类型文件暂不支持直接用系统应用打开。",
                 "For security reasons, this file type cannot be opened directly with a system app.",
@@ -5613,29 +5609,25 @@ pub(crate) async fn agent_draft_attachment_open(
             )
         })?;
         let target = dir.join(&name);
-        if target.exists() {
-            let _ = std::fs::remove_file(&target);
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        let stage_res = match attachment {
+            NativeAttachment::Image(img) => write_staged_bytes(&tmp, &img.bytes),
+            NativeAttachment::File(file) => file.copy_to(&tmp).map(|_| ()),
+        };
+        if let Err(err) = stage_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
         }
-        match attachment {
-            NativeAttachment::Image(img) => write_staged_bytes(&target, &img.bytes)?,
-            NativeAttachment::File(file) => {
-                file.copy_to(&target)?;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        let opened = Command::new("/usr/bin/open")
-            .arg(&target)
-            .status()
-            .is_ok_and(|status| status.success());
-        #[cfg(target_os = "windows")]
-        let opened = crate::platform::open_app(&target).is_ok();
-        opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法使用系统应用打开该文件。",
-                "Unable to open this file with a system app.",
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法写入临时预览文件。",
+                "Unable to write temporary preview file.",
             )
-            .into()
-        })
+            .into());
+        }
+        let mime_opt = (!mime_hint.trim().is_empty()).then_some(mime_hint.as_str());
+        open_file_in_system_or_app(&target, mime_opt, app_path.as_deref())
     })
     .await
     .map_err(|_| worker_error().to_owned())?
@@ -5741,17 +5733,116 @@ struct ResolvedArtifact {
 
 const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "webm", "ogv", "mkv", "avi", "wmv", "flv", "3gp",
-    "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
-    "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
-    "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
+    "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "weba",
+    "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "apng", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
+    "pdf", "txt", "md", "markdown", "mdx", "html", "htm", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
+    "css", "scss", "less", "sql",
     "doc", "docx", "dotx", "odt", "rtf",
-    "xls", "xlsx", "xlsm", "ods",
-    "ppt", "pptx", "ppsx", "odp",
+    "xls", "xlsx", "xlsm", "xltx", "xlsb", "ods",
+    "ppt", "pptx", "ppsx", "potx", "odp",
     "pages", "numbers", "key",
+    "psd", "psb", "ai", "eps", "sketch", "fig", "xd", "drawio", "xmind",
     "epub", "eml", "ics", "vcf",
     "zip", "tar", "tgz", "gz",
     "ttf", "otf", "woff", "woff2",
 ];
+
+fn is_safe_open_extension(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str())
+}
+
+fn open_file_in_system_or_app(
+    target: &std::path::Path,
+    mime_type: Option<&str>,
+    app_path: Option<&str>,
+) -> Result<(), String> {
+    if let Some(requested_app) = app_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return crate::platform::open_file_with_app(target, mime_type, requested_app);
+    }
+    #[cfg(target_os = "macos")]
+    let opened = Command::new("/usr/bin/open")
+        .arg(target)
+        .status()
+        .is_ok_and(|status| status.success());
+    #[cfg(target_os = "windows")]
+    let opened = crate::platform::open_app(target).is_ok();
+    opened.then_some(()).ok_or_else(|| {
+        crate::i18n::tr(
+            "无法使用系统应用打开该文件。",
+            "Unable to open this file with a system app.",
+        )
+        .into()
+    })
+}
+
+fn stage_artifact_preview_file(app: &AppHandle, id: &str) -> Result<(Artifact, String, PathBuf), String> {
+    let (artifact, blob_path) = resolve_artifact_target_blocking(app, id)?;
+    let name = files::sanitize_name(&artifact.name);
+    let dir = std::env::temp_dir().join("keyline-artifact-preview").join(id);
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建临时预览目录。",
+            "Unable to create temporary preview directory.",
+        )
+    })?;
+    let target = dir.join(&name);
+    let reuse = (|| -> bool {
+        let Ok(src_meta) = std::fs::metadata(&blob_path) else {
+            return false;
+        };
+        let Ok(dst_meta) = std::fs::symlink_metadata(&target) else {
+            return false;
+        };
+        if !dst_meta.is_file() || dst_meta.file_type().is_symlink() {
+            return false;
+        }
+        if dst_meta.len() != src_meta.len() {
+            return false;
+        }
+        match (dst_meta.modified(), src_meta.modified()) {
+            (Ok(dst_t), Ok(src_t)) => dst_t >= src_t,
+            _ => false,
+        }
+    })();
+    if !reuse {
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        let copy_ok = (|| -> std::io::Result<()> {
+            let mut src = std::fs::File::open(&blob_path)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut dst = opts.open(&tmp)?;
+            std::io::copy(&mut src, &mut dst)?;
+            Ok(())
+        })();
+        if copy_ok.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法写入临时预览文件。",
+                "Unable to write temporary preview file.",
+            )
+            .into());
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法写入临时预览文件。",
+                "Unable to write temporary preview file.",
+            )
+            .into());
+        }
+    }
+    Ok((artifact, name, target))
+}
 
 const LEGACY_HTML_PREVIEW_MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 #[cfg(target_os = "macos")]
@@ -5896,54 +5987,97 @@ pub(crate) async fn agent_artifact_save(
 }
 
 #[tauri::command]
-pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Result<(), String> {
+pub(crate) async fn agent_file_list_open_apps(
+    app: AppHandle,
+    window: WebviewWindow,
+    file_name: String,
+    mime_type: Option<String>,
+    scope: Option<String>,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    root_path: Option<String>,
+    relative_path: Option<String>,
+) -> Result<crate::platform::FileOpenAppsResponse, String> {
+    check_draft_preview_window(&window)?;
+    let allow_workspace_resolve = launcher_only(&window).is_ok();
+    let clean_name = files::sanitize_name(&file_name);
+    tauri::async_runtime::spawn_blocking(move || {
+        if !is_safe_open_extension(&clean_name) {
+            return crate::platform::FileOpenAppsResponse {
+                apps: Vec::new(),
+                file_manager_icon: crate::platform::file_manager_icon(),
+            };
+        }
+        let resolved_path = if allow_workspace_resolve {
+            match (scope.as_deref(), relative_path.as_deref()) {
+                (Some(sc), Some(rel)) if !sc.trim().is_empty() && !rel.trim().is_empty() => {
+                    resolve_workspace_target_blocking(
+                        &app,
+                        sc,
+                        agent_id.as_deref(),
+                        task_id.as_deref(),
+                        org_id.as_deref(),
+                        project_id.as_deref(),
+                        root_key.as_deref(),
+                        root_path.as_deref(),
+                        Some(rel),
+                    )
+                    .ok()
+                    .and_then(|(meta, path)| (!meta.is_dir && path.is_file()).then_some(path))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        crate::platform::list_open_apps_for_file(
+            resolved_path.as_deref(),
+            &clean_name,
+            mime_type.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn agent_artifact_open(
+    window: WebviewWindow,
+    id: String,
+    app_path: Option<String>,
+) -> Result<(), String> {
     let app = launcher_only(&window)?;
     if !valid_id(&id) {
         return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
-        let name = files::sanitize_name(&artifact.name);
-        let ext = std::path::Path::new(&name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+        let (artifact, name, target) = stage_artifact_preview_file(&app, &id)?;
+        if !is_safe_open_extension(&name) {
             return Err(crate::i18n::tr(
                 "出于安全考虑，此类型文件请先保存后再手动处理。",
                 "For security reasons, please save this file first before handling it manually.",
             )
             .into());
         }
-        let dir = std::env::temp_dir().join("keyline-artifact-preview").join(&id);
-        std::fs::create_dir_all(&dir).map_err(|_| {
-            crate::i18n::tr(
-                "无法创建临时预览目录。",
-                "Unable to create temporary preview directory.",
-            )
-        })?;
-        let target = dir.join(&name);
-        std::fs::copy(&blob_path, &target).map_err(|_| {
-            crate::i18n::tr(
-                "无法写入临时预览文件。",
-                "Unable to write temporary preview file.",
-            )
-        })?;
-        #[cfg(target_os = "macos")]
-        let opened = Command::new("/usr/bin/open")
-            .arg(&target)
-            .status()
-            .is_ok_and(|status| status.success());
-        #[cfg(target_os = "windows")]
-        let opened = crate::platform::open_app(&target).is_ok();
-        opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法使用系统应用打开该文件。",
-                "Unable to open this file with a system app.",
-            )
-            .into()
-        })
+        let mime_opt = (!artifact.mime_type.trim().is_empty()).then_some(artifact.mime_type.as_str());
+        open_file_in_system_or_app(&target, mime_opt, app_path.as_deref())
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_artifact_reveal(window: WebviewWindow, id: String) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_artifact, _name, target) = stage_artifact_preview_file(&app, &id)?;
+        crate::platform::reveal_path(&target)
     })
     .await
     .map_err(|_| worker_error())?
@@ -6623,6 +6757,7 @@ pub(crate) async fn agent_workspace_open_file(
     root_key: Option<String>,
     root_path: Option<String>,
     relative_path: String,
+    app_path: Option<String>,
 ) -> Result<(), String> {
     launcher_only(&window)?;
     if relative_path.trim().is_empty() {
@@ -6649,12 +6784,11 @@ pub(crate) async fn agent_workspace_open_file(
             );
         }
         let name = files::sanitize_name(&resolved.name);
-        let ext = std::path::Path::new(&name)
-            .extension()
+        let canonical_leaf = target
+            .file_name()
             .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
+        if !is_safe_open_extension(&name) || !is_safe_open_extension(canonical_leaf) {
             return Err(if cfg!(target_os = "macos") {
                 crate::i18n::tr(
                     "出于安全考虑，此类型文件请在访达中查看后手动处理。",
@@ -6668,20 +6802,8 @@ pub(crate) async fn agent_workspace_open_file(
             }
             .into());
         }
-        #[cfg(target_os = "macos")]
-        let opened = Command::new("/usr/bin/open")
-            .arg(&target)
-            .status()
-            .is_ok_and(|status| status.success());
-        #[cfg(target_os = "windows")]
-        let opened = crate::platform::open_app(&target).is_ok();
-        opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法使用系统应用打开该文件。",
-                "Unable to open this file with a system app.",
-            )
-            .into()
-        })
+        let mime_opt = (!resolved.mime_type.trim().is_empty()).then_some(resolved.mime_type.as_str());
+        open_file_in_system_or_app(&target, mime_opt, app_path.as_deref())
     })
     .await
     .map_err(|_| worker_error().to_owned())?

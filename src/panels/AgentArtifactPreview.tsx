@@ -97,6 +97,11 @@ import {
   findArtifactToolHandoff,
   openArtifactInTool,
 } from "../shared/tool-launcher";
+import {
+  FileOpenMenuTrigger,
+  FileOpenSplitButton,
+  type FileOpenApp,
+} from "./FileOpenMenu";
 import { tr, useI18n } from "../shared/i18n";
 import {
   StreamCard,
@@ -636,11 +641,62 @@ function SaveArtifact({ file, compact = false, tooltipPlacement = "up", onError 
   </>;
 }
 
-function OpenExternalArtifact({ file, compact = false }: { file: AgentArtifactFile; compact?: boolean }) {
+function OpenExternalArtifact({
+  file,
+  compact = false,
+  includeFileActions = true,
+}: {
+  file: AgentArtifactFile;
+  compact?: boolean;
+  includeFileActions?: boolean;
+}) {
   const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
-  if (!canOpenArtifactExternally(file.name)) return null;
+  const desktop = isTauri();
+  const canOpen = canOpenArtifactExternally(file.name);
+
+  if (desktop) {
+    if (!canOpen && !compact) {
+      return <>
+        {includeFileActions && (
+          <Button
+            variant="glass"
+            size="small"
+            aria-label={showInFileManagerLabel()}
+            onClick={() => {
+              setError("");
+              setOpening(true);
+              void invoke("agent_artifact_reveal", { id: file.id })
+                .catch((failure) => {
+                  setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
+                })
+                .finally(() => setOpening(false));
+            }}
+            disabled={opening}
+          >
+            <FolderGlyph />{opening ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
+          </Button>
+        )}
+        {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+      </>;
+    }
+    return (
+      <FileOpenSplitButton
+        fileName={file.name}
+        mimeType={file.mimeType}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        onOpenDefault={canOpen ? () => invoke<void>("agent_artifact_open", { id: file.id }) : undefined}
+        onOpenWithApp={canOpen ? (app: FileOpenApp) => invoke<void>("agent_artifact_open", { id: file.id, appPath: app.id }) : undefined}
+        onRevealInFileManager={includeFileActions ? () => invoke<void>("agent_artifact_reveal", { id: file.id }) : undefined}
+        onSaveCopy={includeFileActions && compact ? async () => { await invoke("agent_artifact_save", { id: file.id }); } : undefined}
+        saveCopyLabel={tr("下载副本", "Download Copy")}
+      />
+    );
+  }
+
+  if (!canOpen) return null;
   async function openExternal() {
     setError("");
     setOpening(true);
@@ -703,13 +759,24 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
   const { tr } = useI18n();
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
+  const desktop = isTauri();
   const canOpen = canOpenArtifactExternally(target.name);
+  const workspaceHint = useMemo(() => workspaceCommandPayload(target), [
+    target.scope,
+    target.agentId,
+    target.taskId,
+    target.orgId,
+    target.projectId,
+    target.rootKey,
+    target.rootPath,
+    target.relativePath,
+  ]);
 
   async function revealInFinder() {
     setError("");
     setBusy("reveal");
     try {
-      await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
+      await invoke("agent_workspace_reveal", workspaceHint);
     } catch (failure) {
       setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
     } finally {
@@ -717,11 +784,14 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
     }
   }
 
-  async function openExternal() {
+  async function openExternal(app?: FileOpenApp) {
     setError("");
     setBusy("open");
     try {
-      await invoke("agent_workspace_open_file", workspaceCommandPayload(target));
+      await invoke("agent_workspace_open_file", {
+        ...workspaceHint,
+        ...(app ? { appPath: app.id } : {}),
+      });
     } catch (failure) {
       setError(errorText(failure, tr("无法用系统应用打开该文件。", "Unable to open this file with a system app.")));
     } finally {
@@ -733,12 +803,47 @@ export function WorkspaceFileActions({ target, compact = false }: { target: Work
     setError("");
     setBusy("save");
     try {
-      await invoke("agent_workspace_save_file", workspaceCommandPayload(target));
+      await invoke("agent_workspace_save_file", workspaceHint);
     } catch (failure) {
       setError(errorText(failure, tr("另存文件失败。", "Failed to save file as.")));
     } finally {
       setBusy(null);
     }
+  }
+
+  if (desktop) {
+    if (!canOpen && !compact) {
+      return <>
+        <Button variant="glass" size="small" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
+          <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
+        </Button>
+        <Button variant="filled" size="small" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
+          <SaveGlyph />{busy === "save" ? tr("保存中…", "Saving…") : tr("另存为", "Save As")}
+        </Button>
+        {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+      </>;
+    }
+    return <>
+      <FileOpenSplitButton
+        fileName={target.name}
+        mimeType={target.mimeType}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        workspaceHint={workspaceHint}
+        onOpenDefault={canOpen ? () => invoke<void>("agent_workspace_open_file", workspaceHint) : undefined}
+        onOpenWithApp={canOpen ? (app) => invoke<void>("agent_workspace_open_file", { ...workspaceHint, appPath: app.id }) : undefined}
+        onRevealInFileManager={() => invoke<void>("agent_workspace_reveal", workspaceHint)}
+        onSaveCopy={compact ? async () => { await invoke("agent_workspace_save_file", workspaceHint); } : undefined}
+        saveCopyLabel={tr("下载副本", "Download Copy")}
+        onError={setError}
+      />
+      {!compact && (
+        <Button variant="filled" size="small" aria-label={tr("另存为", "Save As")} onClick={() => void saveAs()} disabled={busy !== null}>
+          <SaveGlyph />{busy === "save" ? tr("保存中…", "Saving…") : tr("另存为", "Save As")}
+        </Button>
+      )}
+      {error && <p className="agent-file-save-error keyline-error-text" role="alert">{error}</p>}
+    </>;
   }
 
   if (compact) {
@@ -1742,6 +1847,14 @@ function InlineMediaArtifactCard({
               </span>
             </button>
             <div className={visualActionsClass}>
+              <FileOpenMenuTrigger
+                fileName={artifact.name}
+                mimeType={artifact.mimeType}
+                onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+                onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+                onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+                onError={setSaveError}
+              />
               <CopyArtifactFile file={artifact} compact />
               <SaveArtifact file={artifact} compact onError={setSaveError} />
             </div>
@@ -1770,8 +1883,16 @@ function InlineMediaArtifactCard({
                 <ExpandGlyph />
               </Button>
             )} />
+            <FileOpenMenuTrigger
+              fileName={artifact.name}
+              mimeType={artifact.mimeType}
+              onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+              onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+              onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+              onError={setSaveError}
+            />
             <CopyArtifactFile file={artifact} compact />
-            <SaveArtifact file={artifact} compact />
+            <SaveArtifact file={artifact} compact onError={setSaveError} />
           </div>
         </div>
         <div className="agent-audio-inline-wrap">
@@ -1783,6 +1904,7 @@ function InlineMediaArtifactCard({
             <div className="agent-media-loading-compact" role="status">{tr("正在加载音频…", "Loading audio…")}</div>
           )}
         </div>
+        {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
       </Card>
     );
   }
@@ -1851,6 +1973,14 @@ function InlineMediaArtifactCard({
           </button>
           <div className={visualActionsClass}>
             <ArtifactExtensionButton artifact={artifact} />
+            <FileOpenMenuTrigger
+              fileName={artifact.name}
+              mimeType={artifact.mimeType}
+              onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id })}
+              onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+              onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+              onError={setSaveError}
+            />
             <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact onError={setSaveError} />
           </div>
@@ -2114,6 +2244,8 @@ export function AgentArtifactCard({
   const { tr } = useI18n();
   const [saveError, setSaveError] = useState("");
   const kind = detectArtifactPreviewKind(artifact);
+  const desktop = isTauri();
+  const canOpenExternally = canOpenArtifactExternally(artifact.name);
   if (inlineMedia && (kind === "video" || kind === "audio" || kind === "image")) {
     return <InlineMediaArtifactCard artifact={artifact} kind={kind} active={active} onOpenPreview={onOpenPreview} />;
   }
@@ -2134,7 +2266,21 @@ export function AgentArtifactCard({
           trailing={(
             <>
               <ArtifactExtensionButton artifact={artifact} />
-              <SaveArtifact file={artifact} compact onError={setSaveError} />
+              {desktop ? (
+                <FileOpenSplitButton
+                  fileName={artifact.name}
+                  mimeType={artifact.mimeType}
+                  onOpenDefault={canOpenExternally ? () => invoke<void>("agent_artifact_open", { id: artifact.id }) : undefined}
+                  onOpenWithApp={canOpenExternally ? (app) => invoke<void>("agent_artifact_open", { id: artifact.id, appPath: app.id }) : undefined}
+                  onPreviewFallback={() => onOpenPreview(artifact)}
+                  onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: artifact.id })}
+                  onSaveCopy={async () => { await invoke("agent_artifact_save", { id: artifact.id }); }}
+                  saveCopyLabel={tr("下载副本", "Download Copy")}
+                  onError={setSaveError}
+                />
+              ) : (
+                <SaveArtifact file={artifact} compact onError={setSaveError} />
+              )}
             </>
           )}
         />
@@ -2207,7 +2353,7 @@ export function AgentArtifactPreview({
         : undefined}
       headerActions={<>
         <OpenExternalArtifact file={artifact} compact={compact} />
-        <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />
+        {(!compact || !isTauri()) && <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />}
       </>}
       onOpenLink={onOpenLink}
     />
@@ -2358,7 +2504,21 @@ function OpenExternalDraftAttachment({
   const { tr } = useI18n();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
-  if (!canOpenArtifactExternally(name)) return null;
+  const desktop = isTauri();
+  const canOpen = canOpenArtifactExternally(name);
+
+  if (!canOpen) return null;
+  if (desktop) {
+    return (
+      <FileOpenSplitButton
+        fileName={name}
+        size={compact ? "compact" : "default"}
+        preferUp={false}
+        onOpenDefault={() => invoke<void>("agent_draft_attachment_open", { contextId, id })}
+        onOpenWithApp={(app) => invoke<void>("agent_draft_attachment_open", { contextId, id, appPath: app.id })}
+      />
+    );
+  }
   async function openExternal() {
     setError("");
     setOpening(true);

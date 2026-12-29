@@ -188,14 +188,16 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 const SAFE_SYSTEM_OPEN_EXTS = new Set([
-  "mp4", "m4v", "mov", "webm", "ogv", "mkv",
-  "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
-  "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
-  "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
+  "mp4", "m4v", "mov", "webm", "ogv", "mkv", "avi", "wmv", "flv", "3gp",
+  "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "weba",
+  "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "apng", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
+  "pdf", "txt", "md", "markdown", "mdx", "html", "htm", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
+  "css", "scss", "less", "sql",
   "doc", "docx", "dotx", "odt", "rtf",
-  "xls", "xlsx", "xlsm", "ods",
-  "ppt", "pptx", "ppsx", "odp",
+  "xls", "xlsx", "xlsm", "xltx", "xlsb", "ods",
+  "ppt", "pptx", "ppsx", "potx", "odp",
   "pages", "numbers", "key",
+  "psd", "psb", "ai", "eps", "sketch", "fig", "xd", "drawio", "xmind",
   "epub", "eml", "ics", "vcf",
   "zip", "tar", "tgz", "gz",
   "ttf", "otf", "woff", "woff2",

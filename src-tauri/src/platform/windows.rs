@@ -301,6 +301,493 @@ pub fn open_app(target: &Path) -> Result<(), String> {
     }
 }
 
+struct ComApartmentGuard {
+    should_uninit: bool,
+}
+
+impl ComApartmentGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+fn take_com_pwstr(ptr: windows::core::PWSTR) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let text = unsafe { ptr.to_string() }.ok();
+    unsafe {
+        windows::Win32::System::Com::CoTaskMemFree(Some(ptr.0.cast()));
+    }
+    text.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn query_default_assoc_string(dot_ext: &str, assoc_str: windows::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
+    use windows::{
+        core::{HSTRING, PCWSTR, PWSTR},
+        Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE},
+    };
+    let ext_w = HSTRING::from(dot_ext);
+    let mut len: u32 = 0;
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            assoc_str,
+            &ext_w,
+            PCWSTR::null(),
+            None,
+            &mut len,
+        )
+    };
+    if hr.is_err() || len <= 1 || len > 4096 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            assoc_str,
+            &ext_w,
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn hicon_to_png_data_url(hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<String> {
+    use base64::Engine as _;
+    use windows_sys::Win32::{
+        Graphics::Gdi::{
+            CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        },
+        UI::WindowsAndMessaging::{GetIconInfo, ICONINFO},
+    };
+
+    if hicon.is_null() {
+        return None;
+    }
+    let mut info: ICONINFO = unsafe { std::mem::zeroed() };
+    if unsafe { GetIconInfo(hicon, &mut info) } == 0 {
+        return None;
+    }
+    let result = (|| -> Option<String> {
+        if info.hbmColor.is_null() {
+            return None;
+        }
+        let mut bmp: BITMAP = unsafe { std::mem::zeroed() };
+        if unsafe {
+            GetObjectW(
+                info.hbmColor,
+                std::mem::size_of::<BITMAP>() as i32,
+                (&mut bmp as *mut BITMAP).cast(),
+            )
+        } == 0
+        {
+            return None;
+        }
+        let width = bmp.bmWidth;
+        let height = bmp.bmHeight.abs();
+        if width <= 0 || height <= 0 || width > 256 || height > 256 {
+            return None;
+        }
+        let hdc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+        if hdc.is_null() {
+            return None;
+        }
+        let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let pixel_count = (width as usize) * (height as usize);
+        let mut bgra = vec![0u8; pixel_count * 4];
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                info.hbmColor,
+                0,
+                height as u32,
+                bgra.as_mut_ptr().cast(),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        let mut mask_bgra = Vec::new();
+        let has_alpha = lines > 0 && bgra.chunks_exact(4).any(|px| px[3] != 0);
+        if lines > 0 && !has_alpha && !info.hbmMask.is_null() {
+            mask_bgra.resize(pixel_count * 4, 0u8);
+            let mut mask_bmi = bmi;
+            let _ = unsafe {
+                GetDIBits(
+                    hdc,
+                    info.hbmMask,
+                    0,
+                    height as u32,
+                    mask_bgra.as_mut_ptr().cast(),
+                    &mut mask_bmi,
+                    DIB_RGB_COLORS,
+                )
+            };
+        }
+        unsafe {
+            DeleteDC(hdc);
+        }
+        if lines <= 0 {
+            return None;
+        }
+        let mut rgba = vec![0u8; pixel_count * 4];
+        for i in 0..pixel_count {
+            let base = i * 4;
+            rgba[base] = bgra[base + 2];
+            rgba[base + 1] = bgra[base + 1];
+            rgba[base + 2] = bgra[base];
+            rgba[base + 3] = if has_alpha {
+                bgra[base + 3]
+            } else if !mask_bgra.is_empty() {
+                if mask_bgra[base] == 0 { 255 } else { 0 }
+            } else {
+                255
+            };
+        }
+        let img = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
+        let mut png_bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
+        image::ImageEncoder::write_image(
+            encoder,
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        Some(format!("data:image/png;base64,{encoded}"))
+    })();
+    unsafe {
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+    }
+    result
+}
+
+fn cached_windows_icon(icon_path: &str, icon_index: i32) -> Option<String> {
+    use std::collections::HashMap;
+    use windows_sys::Win32::UI::{
+        Shell::SHDefExtractIconW,
+        WindowsAndMessaging::{DestroyIcon, HICON},
+    };
+
+    let trimmed = icon_path.trim();
+    if trimmed.is_empty() || trimmed.starts_with('@') {
+        return None;
+    }
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let key = format!("{}#{icon_index}", trimmed.to_ascii_lowercase());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(&key) {
+            return found.clone();
+        }
+    }
+    let wide: Vec<u16> = std::ffi::OsStr::new(trimmed)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut hicon: HICON = std::ptr::null_mut();
+    let hr = unsafe {
+        SHDefExtractIconW(
+            wide.as_ptr(),
+            icon_index,
+            0,
+            &mut hicon,
+            std::ptr::null_mut(),
+            32,
+        )
+    };
+    let icon = if hr >= 0 && !hicon.is_null() {
+        let data = hicon_to_png_data_url(hicon);
+        unsafe {
+            DestroyIcon(hicon);
+        }
+        data
+    } else {
+        None
+    };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(key, icon.clone());
+    }
+    icon
+}
+
+pub fn file_manager_icon() -> Option<String> {
+    static EXPLORER_ICON: OnceLock<Option<String>> = OnceLock::new();
+    EXPLORER_ICON
+        .get_or_init(|| {
+            let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let explorer = PathBuf::from(system_root).join("explorer.exe");
+            cached_windows_icon(&explorer.to_string_lossy(), 0)
+        })
+        .clone()
+}
+
+fn dot_extension_from(file_path: Option<&Path>, file_name: &str) -> Option<String> {
+    let ext = Path::new(file_name)
+        .extension()
+        .or_else(|| file_path.and_then(|p| p.extension()))
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())?;
+    Some(format!(".{ext}"))
+}
+
+pub fn list_open_apps_for_file(
+    file_path: Option<&Path>,
+    file_name: &str,
+    _mime_type: Option<&str>,
+) -> super::FileOpenAppsResponse {
+    use windows::{
+        core::{HSTRING, PWSTR},
+        Win32::{
+            Foundation::S_OK,
+            UI::Shell::{
+                SHAssocEnumHandlers, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME,
+                ASSOC_FILTER_RECOMMENDED,
+            },
+        },
+    };
+
+    let fm_icon = file_manager_icon();
+    let Some(dot_ext) = dot_extension_from(file_path, file_name) else {
+        return super::FileOpenAppsResponse {
+            apps: Vec::new(),
+            file_manager_icon: fm_icon,
+        };
+    };
+
+    let _com = ComApartmentGuard::enter();
+    let default_exe = query_default_assoc_string(&dot_ext, ASSOCSTR_EXECUTABLE)
+        .map(|s| s.to_ascii_lowercase());
+    let default_friendly = query_default_assoc_string(&dot_ext, ASSOCSTR_FRIENDLYAPPNAME)
+        .map(|s| s.to_ascii_lowercase());
+
+    let Ok(enumerator) = (unsafe { SHAssocEnumHandlers(&HSTRING::from(&dot_ext), ASSOC_FILTER_RECOMMENDED) }) else {
+        return super::FileOpenAppsResponse {
+            apps: Vec::new(),
+            file_manager_icon: fm_icon,
+        };
+    };
+
+    struct RawWinHandler {
+        is_default: bool,
+        is_recommended: bool,
+        order: usize,
+        id: String,
+        name: String,
+        icon_loc: Option<(String, i32)>,
+    }
+
+    let mut raw_handlers = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_names = HashSet::new();
+    let mut batch = [None];
+
+    for order in 0..64 {
+        batch[0] = None;
+        let mut fetched = 0u32;
+        if unsafe { enumerator.Next(&mut batch, Some(&mut fetched)) }.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(handler) = batch[0].take() else {
+            continue;
+        };
+        let Some(id) = unsafe { handler.GetName() }.ok().and_then(take_com_pwstr) else {
+            continue;
+        };
+        let Some(name) = unsafe { handler.GetUIName() }.ok().and_then(take_com_pwstr) else {
+            continue;
+        };
+        let name_lower = name.to_ascii_lowercase();
+        let id_lower = id.to_ascii_lowercase();
+        if name_lower.contains("keyline") || id_lower.contains("keyline") {
+            continue;
+        }
+        if !seen_ids.insert(id_lower.clone()) || !seen_names.insert(name_lower.clone()) {
+            continue;
+        }
+        let is_default = default_exe.as_deref() == Some(id_lower.as_str())
+            || default_friendly.as_deref() == Some(name_lower.as_str());
+        let is_recommended = unsafe { handler.IsRecommended() } == S_OK;
+        let mut icon_path_ptr = PWSTR::null();
+        let mut icon_index = 0i32;
+        let icon_loc =
+            if unsafe { handler.GetIconLocation(&mut icon_path_ptr, &mut icon_index) }.is_ok() {
+                take_com_pwstr(icon_path_ptr).map(|p| (p, icon_index))
+            } else {
+                None
+            };
+        raw_handlers.push(RawWinHandler {
+            is_default,
+            is_recommended,
+            order,
+            id,
+            name,
+            icon_loc,
+        });
+    }
+
+    raw_handlers.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| b.is_recommended.cmp(&a.is_recommended))
+            .then_with(|| a.order.cmp(&b.order))
+    });
+    raw_handlers.truncate(12);
+    let apps = raw_handlers
+        .into_iter()
+        .map(|item| {
+            let icon = item
+                .icon_loc
+                .and_then(|(p, idx)| cached_windows_icon(&p, idx));
+            super::FileOpenApp {
+                id: item.id,
+                name: item.name,
+                bundle_id: None,
+                icon,
+                is_default: item.is_default,
+            }
+        })
+        .collect();
+    super::FileOpenAppsResponse {
+        apps,
+        file_manager_icon: fm_icon,
+    }
+}
+
+pub fn open_file_with_app(
+    target: &Path,
+    _mime_type: Option<&str>,
+    app_id: &str,
+) -> Result<(), String> {
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            System::Com::IDataObject,
+            UI::Shell::{
+                BHID_DataObject, IShellItem, SHAssocEnumHandlers, SHCreateItemFromParsingName,
+                ASSOC_FILTER_NONE, ASSOC_FILTER_RECOMMENDED,
+            },
+        },
+    };
+
+    let simplified = dunce::simplified(target);
+    if !simplified.is_file() {
+        return Err(crate::i18n::tr("找不到要打开的目标文件。", "Target file to open was not found.").into());
+    }
+    let Some(dot_ext) = dot_extension_from(Some(simplified), "") else {
+        return Err(crate::i18n::tr("无法识别目标文件类型。", "Unable to determine target file type.").into());
+    };
+    let wanted = app_id.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return Err(crate::i18n::tr("未指定打开方式。", "No application was specified.").into());
+    }
+
+    let _com = ComApartmentGuard::enter();
+    let mut matched = None;
+    for filter in [ASSOC_FILTER_RECOMMENDED, ASSOC_FILTER_NONE] {
+        let Ok(enumerator) = (unsafe { SHAssocEnumHandlers(&HSTRING::from(&dot_ext), filter) }) else {
+            continue;
+        };
+        let mut batch = [None];
+        for _ in 0..64 {
+            batch[0] = None;
+            let mut fetched = 0u32;
+            if unsafe { enumerator.Next(&mut batch, Some(&mut fetched)) }.is_err() || fetched == 0 {
+                break;
+            }
+            let Some(handler) = batch[0].take() else {
+                continue;
+            };
+            let Some(id) = unsafe { handler.GetName() }.ok().and_then(take_com_pwstr) else {
+                continue;
+            };
+            if id.to_ascii_lowercase() == wanted {
+                matched = Some(handler);
+                break;
+            }
+        }
+        if matched.is_some() {
+            break;
+        }
+    }
+
+    let Some(handler) = matched else {
+        return Err(crate::i18n::tr(
+            "所选应用不在系统允许打开此文件的应用列表中。",
+            "The selected application is not registered by the system to open this file.",
+        )
+        .into());
+    };
+
+    let item: IShellItem = unsafe {
+        SHCreateItemFromParsingName(&HSTRING::from(simplified.as_os_str()), None)
+    }
+    .map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Unable to prepare target file for Windows Shell: {e}")
+        } else {
+            format!("无法为 Windows Shell 准备目标文件：{e}")
+        }
+    })?;
+    let data_object: IDataObject = unsafe { item.BindToHandler(None, &BHID_DataObject) }.map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Unable to bind file data object: {e}")
+        } else {
+            format!("无法绑定文件数据对象：{e}")
+        }
+    })?;
+    unsafe { handler.Invoke(&data_object) }.map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Windows could not open this file with the selected application: {e}")
+        } else {
+            format!("Windows 无法使用所选应用打开该文件：{e}")
+        }
+    })
+}
+
 fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};

@@ -1332,6 +1332,190 @@ pub(crate) fn application_icon(path: &Path) -> Option<String> {
     autoreleasepool(|_| app_icon(&NSString::from_str(path.to_str()?)))
 }
 
+fn cached_application_icon(path: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(path) {
+            return found.clone();
+        }
+    }
+    let icon = application_icon(Path::new(path));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(path.to_owned(), icon.clone());
+    }
+    icon
+}
+
+pub fn file_manager_icon() -> Option<String> {
+    use std::sync::OnceLock;
+    static FINDER_ICON: OnceLock<Option<String>> = OnceLock::new();
+    FINDER_ICON
+        .get_or_init(|| application_icon(Path::new("/System/Library/CoreServices/Finder.app")))
+        .clone()
+}
+
+extern "C" {
+    fn keyline_list_open_apps_json(
+        file_path: *const std::ffi::c_char,
+        file_name: *const std::ffi::c_char,
+        mime_type: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_char;
+    fn keyline_open_file_with_app(
+        file_path: *const std::ffi::c_char,
+        app_path: *const std::ffi::c_char,
+        error_out: *mut *mut std::ffi::c_char,
+    ) -> std::os::raw::c_int;
+    fn keyline_open_with_free_string(ptr: *mut std::ffi::c_char);
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMacOpenApp {
+    id: String,
+    name: String,
+    bundle_id: Option<String>,
+    is_default: bool,
+}
+
+fn query_raw_open_apps(
+    file_path: Option<&Path>,
+    file_name: &str,
+    mime_type: Option<&str>,
+) -> Vec<RawMacOpenApp> {
+    use std::ffi::{CStr, CString};
+
+    let c_path = file_path
+        .and_then(|p| p.to_str())
+        .and_then(|s| CString::new(s).ok());
+    let c_name = (!file_name.trim().is_empty())
+        .then(|| CString::new(file_name.trim()).ok())
+        .flatten();
+    let c_mime = mime_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| CString::new(s).ok());
+
+    let raw_ptr = unsafe {
+        keyline_list_open_apps_json(
+            c_path.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_name.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            c_mime.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        )
+    };
+    if raw_ptr.is_null() {
+        return Vec::new();
+    }
+    let json_text = unsafe { CStr::from_ptr(raw_ptr) }.to_string_lossy().into_owned();
+    unsafe { keyline_open_with_free_string(raw_ptr) };
+    serde_json::from_str::<Vec<RawMacOpenApp>>(&json_text).unwrap_or_default()
+}
+
+pub fn list_open_apps_for_file(
+    file_path: Option<&Path>,
+    file_name: &str,
+    mime_type: Option<&str>,
+) -> super::FileOpenAppsResponse {
+    let raw = query_raw_open_apps(file_path, file_name, mime_type);
+    let apps = raw
+        .into_iter()
+        .map(|item| {
+            let icon = cached_application_icon(&item.id);
+            super::FileOpenApp {
+                id: item.id,
+                name: item.name,
+                bundle_id: item.bundle_id,
+                icon,
+                is_default: item.is_default,
+            }
+        })
+        .collect();
+    super::FileOpenAppsResponse {
+        apps,
+        file_manager_icon: file_manager_icon(),
+    }
+}
+
+pub fn open_file_with_app(
+    target: &Path,
+    mime_type: Option<&str>,
+    app_id: &str,
+) -> Result<(), String> {
+    use std::ffi::{CStr, CString};
+
+    let canonical_target = std::fs::canonicalize(target).map_err(|_| {
+        crate::i18n::tr("找不到要打开的目标文件。", "Target file to open was not found.")
+            .to_owned()
+    })?;
+    let canonical_app = std::fs::canonicalize(Path::new(app_id.trim())).map_err(|_| {
+        crate::i18n::tr("找不到所选的系统应用。", "Selected application could not be found.")
+            .to_owned()
+    })?;
+    let target_name = canonical_target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let matches_app = |candidates: Vec<RawMacOpenApp>| {
+        candidates.into_iter().any(|candidate| {
+            std::fs::canonicalize(Path::new(&candidate.id))
+                .map(|p| p == canonical_app)
+                .unwrap_or_else(|_| Path::new(&candidate.id) == canonical_app)
+        })
+    };
+    let allowed = matches_app(query_raw_open_apps(
+        Some(&canonical_target),
+        target_name,
+        mime_type,
+    )) || matches_app(query_raw_open_apps(None, target_name, mime_type));
+    if !allowed {
+        return Err(crate::i18n::tr(
+            "所选应用不在系统允许打开此文件的应用列表中。",
+            "The selected application is not registered by the system to open this file.",
+        )
+        .into());
+    }
+    let c_file = CString::new(canonical_target.to_string_lossy().as_ref()).map_err(|_| {
+        crate::i18n::tr("目标文件路径包含无效字符。", "Target file path contains invalid characters.")
+            .to_owned()
+    })?;
+    let c_app = CString::new(canonical_app.to_string_lossy().as_ref()).map_err(|_| {
+        crate::i18n::tr("应用路径包含无效字符。", "Application path contains invalid characters.")
+            .to_owned()
+    })?;
+    let mut err_ptr: *mut std::ffi::c_char = std::ptr::null_mut();
+    let ok = unsafe { keyline_open_file_with_app(c_file.as_ptr(), c_app.as_ptr(), &mut err_ptr) };
+    if ok != 0 {
+        if !err_ptr.is_null() {
+            unsafe { keyline_open_with_free_string(err_ptr) };
+        }
+        return Ok(());
+    }
+    let detail = if !err_ptr.is_null() {
+        let msg = unsafe { CStr::from_ptr(err_ptr) }.to_string_lossy().into_owned();
+        unsafe { keyline_open_with_free_string(err_ptr) };
+        msg
+    } else {
+        String::new()
+    };
+    if detail.is_empty() {
+        Err(crate::i18n::tr(
+            "无法使用所选应用打开该文件。",
+            "Unable to open this file with the selected application.",
+        )
+        .into())
+    } else if crate::i18n::is_en() {
+        Err(format!("Unable to open this file with the selected application: {detail}"))
+    } else {
+        Err(format!("无法使用所选应用打开该文件：{detail}"))
+    }
+}
+
 pub fn capture_focus() -> Option<FocusAnchor> {
     let pid = NSWorkspace::sharedWorkspace()
         .frontmostApplication()?
@@ -1752,5 +1936,36 @@ mod tests {
         let settings = PanelAppearance::new("settings");
         assert_eq!(settings.inset, 0.0);
         assert_eq!(settings.radius, 0.0);
+    }
+
+    #[test]
+    fn list_open_apps_for_pdf_finds_preview_and_filters_cache_and_keyline() {
+        let res = list_open_apps_for_file(None, "demo-preview.pdf", Some("application/pdf"));
+        assert!(!res.apps.is_empty(), "macOS should report at least one PDF app");
+        assert!(res.apps.len() <= 12);
+        assert!(res.file_manager_icon.as_deref().is_some_and(|s| s.starts_with("data:image/png;base64,")));
+        for app in &res.apps {
+            assert!(!app.name.trim().is_empty());
+            assert!(app.id.ends_with(".app"));
+            let lower = app.id.to_ascii_lowercase();
+            assert!(!lower.contains("/library/caches/"));
+            assert!(!lower.contains("/.cache/"));
+            assert!(!lower.contains(".backup.app"));
+            assert_ne!(app.bundle_id.as_deref(), Some("dev.keyline.launcher"));
+            assert_ne!(app.bundle_id.as_deref(), Some("dev.keyline.launcher.dev"));
+        }
+        let default_count = res.apps.iter().filter(|a| a.is_default).count();
+        assert!(default_count <= 1);
+        if default_count == 1 {
+            assert!(res.apps[0].is_default, "default app must be placed first");
+        }
+    }
+
+    #[test]
+    fn open_file_with_app_rejects_unregistered_binary() {
+        let tmp = tempfile::Builder::new().suffix(".pdf").tempfile().expect("tmp pdf");
+        let err = open_file_with_app(tmp.path(), Some("application/pdf"), "/bin/sh")
+            .expect_err("non-handler binary must be rejected");
+        assert!(!err.is_empty());
     }
 }

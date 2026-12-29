@@ -50,6 +50,26 @@ pub struct LocalFileHit {
     pub modified_ms: u64,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpenApp {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpenAppsResponse {
+    pub apps: Vec<FileOpenApp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_manager_icon: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ScreenRect {
     #[cfg(target_os = "macos")]
