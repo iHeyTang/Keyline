@@ -364,47 +364,22 @@
   color: var(--keyline-text-primary);
 }
 
-/* Inline Edit & Resend User Bubble */
-.pp-user-inline-edit {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* Inline Edit & Resend User Bubble (reuses unified AgentComposer) */
+.agent-composer.pp-inline-edit-composer {
   width: min(560px, 100%);
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 40%, var(--keyline-surface-border));
-  background: var(--keyline-surface-canvas, #ffffff);
-  box-shadow: 0 6px 20px -8px rgba(15, 23, 42, 0.14);
+  margin: 0;
+  padding: 0;
 }
 
-.pp-user-inline-edit-textarea {
+.agent-composer.pp-inline-edit-composer .agent-composer-box {
+  border-radius: 11px;
+  border-color: var(--pp-hairline-strong, var(--keyline-surface-border));
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas));
+  box-shadow: none;
+}
+
+[data-compact-stream="true"] .agent-composer.pp-inline-edit-composer {
   width: 100%;
-  min-height: 64px;
-  max-height: 220px;
-  resize: vertical;
-  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
-  border-radius: 8px;
-  padding: 7px 9px;
-  background: var(--keyline-surface-control, transparent);
-  color: var(--keyline-text-primary);
-  font-family: var(--keyline-font-sans, inherit);
-  font-size: 13px;
-  line-height: 1.5;
-  outline: none;
-  box-sizing: border-box;
-}
-
-.pp-user-inline-edit-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pp-user-inline-edit-hint {
-  font-size: 11px;
-  color: var(--keyline-text-secondary);
 }
 
 /* Adaptive Delivery & Undo Snapshot Strip */

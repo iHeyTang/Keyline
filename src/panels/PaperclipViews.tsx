@@ -1261,17 +1261,36 @@ export const TasksView = memo(function TasksView({
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
+      if (sidebarStatus.backgroundActivity === "subagent") {
+        const wakeSubagents = (matter.activeAsyncSubagents ?? []).filter((s) => s.wakeOnComplete);
+        if (wakeSubagents.length === 1) {
+          const only = wakeSubagents[0]!;
+          return tr("{engine} 子代理：{title}（完成后自动续跑）", "{engine} sub-agent: {title} (auto-resumes when done)", {
+            engine: only.providerName,
+            title: only.title,
+          });
+        }
+        if (wakeSubagents.length > 1) {
+          return tr("后台执行 {count} 个子代理（完成后自动续跑）", "Running {count} sub-agents (auto-resumes when done)", {
+            count: wakeSubagents.length,
+          });
+        }
+      }
       if (sidebarStatus.backgroundActivity === "command") {
-        const wakeAsync = matter.activeAsyncCommands!.filter((c) => c.wakeOnComplete);
-        return wakeAsync.length === 1
-          ? tr("后台执行：{label}（完成后自动续跑）", "Running in background: {label} (auto-resumes when done)", { label: wakeAsync[0]!.label })
-          : tr("后台执行 {count} 项命令（完成后自动续跑）", "Running {count} background commands (auto-resumes when done)", { count: wakeAsync.length });
+        const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
+        if (wakeAsync.length > 0) {
+          return wakeAsync.length === 1
+            ? tr("后台执行：{label}（完成后自动续跑）", "Running in background: {label} (auto-resumes when done)", { label: wakeAsync[0]!.label })
+            : tr("后台执行 {count} 项命令（完成后自动续跑）", "Running {count} background commands (auto-resumes when done)", { count: wakeAsync.length });
+        }
       }
       if (sidebarStatus.backgroundActivity === "wakeup") {
-        const wakeWatches = matter.activeWakeupWatches!.filter((w) => w.status === "active");
-        return wakeWatches.length === 1
-          ? tr("等待唤醒：{label}（命中后自动续跑）", "Waiting to wake: {label} (auto-resumes on match)", { label: wakeWatches[0]!.label })
-          : tr("等待唤醒 {count} 项监听（命中后自动续跑）", "Waiting on {count} watches (auto-resumes on match)", { count: wakeWatches.length });
+        const wakeWatches = (matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
+        if (wakeWatches.length > 0) {
+          return wakeWatches.length === 1
+            ? tr("等待唤醒：{label}（命中后自动续跑）", "Waiting to wake: {label} (auto-resumes on match)", { label: wakeWatches[0]!.label })
+            : tr("等待唤醒 {count} 项监听（命中后自动续跑）", "Waiting on {count} watches (auto-resumes on match)", { count: wakeWatches.length });
+        }
       }
       if (state === "closed" && matter.artifactCount > 0) {
         return tr(

@@ -639,6 +639,7 @@ export class SubagentProgressTracker {
   }
 
   onEvent(event: RuntimeEvent) {
+    if (this.status !== "running") return;
     const now = Date.now();
     switch (event.type) {
       case "thinking": {
@@ -727,6 +728,9 @@ export class SubagentProgressTracker {
   }
 
   finish(result: { output?: string; error?: string; usage?: RunUsage }): SubagentProgressPayload {
+    if (this.status !== "running") {
+      return this.snapshot();
+    }
     const now = Date.now();
     this.closeOpenThinking(now);
     if (result.usage) {

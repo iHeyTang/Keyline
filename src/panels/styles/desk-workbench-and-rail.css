@@ -377,6 +377,134 @@
   background: var(--pp-surface-subtle);
 }
 
+.pp-async-subagent-dock {
+  container-type: inline-size;
+  border-color: color-mix(in srgb, #0d9488 30%, transparent);
+  background: color-mix(in srgb, #0d9488 5%, var(--pp-paper-bg));
+}
+
+.pp-async-subagent-dock .pp-async-cmd-bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.pp-async-subagent-dock .pp-async-cmd-toggle {
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.pp-async-subagent-dock .pp-async-cmd-headline {
+  flex: 1 1 160px;
+}
+
+.pp-async-subagent-dock .pp-async-cmd-bar-actions {
+  margin-left: auto;
+}
+
+.pp-async-subagent-dock .pp-async-cmd-item-title-wrap {
+  flex-wrap: wrap;
+}
+
+.pp-async-cmd-dot.pp-async-subagent-dot,
+.pp-async-cmd-dot.pp-async-subagent-dot::after {
+  background: #0d9488;
+}
+
+.pp-async-cmd-wake-chip.pp-async-subagent-chip {
+  color: #0f766e;
+  background: rgb(13 148 136 / 12%);
+}
+
+.pp-async-subagent-engine-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+.pp-async-subagent-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--pp-ink-muted);
+  background: var(--pp-surface-subtle);
+}
+
+.pp-async-subagent-dock-steps {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle);
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.pp-async-subagent-empty {
+  font-size: 11.5px;
+  color: var(--pp-ink-muted);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--pp-surface-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .pp-async-subagent-dock {
+    border-color: color-mix(in srgb, #2dd4bf 32%, transparent);
+    background: color-mix(in srgb, #14b8a6 9%, var(--pp-paper-bg));
+  }
+  :root:not([data-keyline-appearance="light"]) .pp-async-cmd-dot.pp-async-subagent-dot,
+  :root:not([data-keyline-appearance="light"]) .pp-async-cmd-dot.pp-async-subagent-dot::after {
+    background: #2dd4bf;
+  }
+  :root:not([data-keyline-appearance="light"]) .pp-async-cmd-wake-chip.pp-async-subagent-chip {
+    color: #5eead4;
+    background: rgb(20 184 166 / 20%);
+  }
+}
+
+:root[data-keyline-appearance="dark"] .pp-async-subagent-dock,
+[data-keyline-appearance="dark"] .pp-async-subagent-dock {
+  border-color: color-mix(in srgb, #2dd4bf 32%, transparent);
+  background: color-mix(in srgb, #14b8a6 9%, var(--pp-paper-bg));
+}
+
+:root[data-keyline-appearance="dark"] .pp-async-cmd-dot.pp-async-subagent-dot,
+:root[data-keyline-appearance="dark"] .pp-async-cmd-dot.pp-async-subagent-dot::after,
+[data-keyline-appearance="dark"] .pp-async-cmd-dot.pp-async-subagent-dot,
+[data-keyline-appearance="dark"] .pp-async-cmd-dot.pp-async-subagent-dot::after {
+  background: #2dd4bf;
+}
+
+:root[data-keyline-appearance="dark"] .pp-async-cmd-wake-chip.pp-async-subagent-chip,
+[data-keyline-appearance="dark"] .pp-async-cmd-wake-chip.pp-async-subagent-chip {
+  color: #5eead4;
+  background: rgb(20 184 166 / 20%);
+}
+
+[data-keyline-appearance="light"] .pp-async-subagent-dock {
+  border-color: color-mix(in srgb, #0d9488 30%, transparent);
+  background: color-mix(in srgb, #0d9488 5%, var(--pp-paper-bg));
+}
+
+[data-keyline-appearance="light"] .pp-async-cmd-dot.pp-async-subagent-dot,
+[data-keyline-appearance="light"] .pp-async-cmd-dot.pp-async-subagent-dot::after {
+  background: #0d9488;
+}
+
+[data-keyline-appearance="light"] .pp-async-cmd-wake-chip.pp-async-subagent-chip {
+  color: #0f766e;
+  background: rgb(13 148 136 / 12%);
+}
+
 .pp-async-cmd-elapsed {
   flex: none;
   font-size: 11.5px;

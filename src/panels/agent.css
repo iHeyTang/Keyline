@@ -580,6 +580,7 @@
 .agent-task-receipt .agent-run-error { margin-block-start: var(--keyline-space-6); }
 
 .agent-composer {
+  box-sizing: border-box;
   margin: 0 auto;
   width: min(100%, var(--agent-column-width));
   padding: 4px var(--agent-inline) 14px;
@@ -1310,6 +1311,11 @@
 }
 .agent-composer-footer { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; }
 .agent-composer-submit { display: flex; flex-wrap: nowrap; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: auto; flex: none; }
+.agent-composer-submit-label {
+  border-radius: 999px;
+  padding-inline: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+}
 .agent-composer-restart > .keyline-tooltip {
   --keyline-tooltip-max-width: 100vw;
   white-space: nowrap;

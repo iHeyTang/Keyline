@@ -12,6 +12,7 @@ import {
   getAutonomousRecentRounds,
 } from "./matter-autonomous-work.ts";
 import { matterThreadRows } from "../panels/matter-thread-rows.ts";
+import { buildAsyncSubagentDockSummary } from "./async-subagent-presentation.ts";
 
 function makeMatter(overrides = {}) {
   const baseTask = {
@@ -1347,4 +1348,72 @@ test("promotes a single completed round waiting on an active async subagent into
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.match(headline.secondary ?? "", /等待 Codex 子代理：复核认证边界/);
+
+  // Guard MatterXrayView so collapsing a single-round waiting chain never drops the row.
+  const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  assert.match(xraySrc, /if \(isCollapsed && role !== "tail" && role !== "single"\) return null;/);
+  assert.match(xraySrc, /<ActiveAsyncSubagentDock\b/);
+});
+
+test("buildAsyncSubagentDockSummary formats single and multi-subagent outer dock headlines cleanly", () => {
+  const one = buildAsyncSubagentDockSummary([
+    {
+      jobId: "sub_1",
+      engine: "codex",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "审核鉴权改动",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 2_000,
+      timeoutSec: 300,
+      stepCount: 6,
+      wakeOnComplete: true,
+    },
+  ]);
+  assert.match(one.headline, /Codex 子代理运行中 · 审核鉴权改动/);
+  assert.equal(one.wakeBadge, "完成后自动续跑");
+  assert.equal(one.totalSteps, 6);
+  assert.equal(one.oldestStartedAt, 2_000);
+
+  const two = buildAsyncSubagentDockSummary([
+    {
+      jobId: "sub_1",
+      engine: "codex",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "任务一",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 5_000,
+      timeoutSec: 300,
+      stepCount: 3,
+      wakeOnComplete: true,
+    },
+    {
+      jobId: "sub_2",
+      engine: "claude-code",
+      providerId: "rt:claude",
+      providerName: "Claude Code",
+      title: "任务二",
+      readOnly: true,
+      status: "running",
+      agentId: "a1",
+      channelId: "ch-1",
+      runId: "r1",
+      startedAt: 1_500,
+      timeoutSec: 300,
+      stepCount: 4,
+      wakeOnComplete: true,
+    },
+  ]);
+  assert.match(two.headline, /跨引擎子代理运行中（2 项）· Codex \/ Claude Code/);
+  assert.equal(two.totalSteps, 7);
+  assert.equal(two.oldestStartedAt, 1_500);
 });

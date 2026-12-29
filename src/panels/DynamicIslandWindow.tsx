@@ -96,6 +96,16 @@ interface GlobalIslandBundle {
   approvals: ApprovalRequest[];
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: { jobId: string; rootTaskId?: string; wakeOnComplete: boolean }[];
+  activeAsyncSubagents?: {
+    jobId: string;
+    providerName: string;
+    title: string;
+    agentId: string;
+    channelId: string;
+    rootTaskId?: string;
+    startedAt: number;
+    wakeOnComplete: boolean;
+  }[];
 }
 
 interface TrackedLiveRun {
@@ -1227,8 +1237,9 @@ export function DynamicIslandWindow() {
     [bundle?.inbox],
   );
   const activeDirectAsyncCount = useMemo(
-    () => (bundle?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length,
-    [bundle?.activeAsyncCommands],
+    () => (bundle?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length
+      + (bundle?.activeAsyncSubagents ?? []).filter((s) => !s.rootTaskId && s.wakeOnComplete).length,
+    [bundle?.activeAsyncCommands, bundle?.activeAsyncSubagents],
   );
   const totalLiveProgress = liveRuns.filter((r) => r.kind === "chat").length + activeMatters.length + activeDirectAsyncCount;
   const urgentCount = Math.max(pendingApprovals.length, urgentInbox.length);
@@ -1374,20 +1385,26 @@ export function DynamicIslandWindow() {
       const leadAgent = workingMembers[0]?.agent ?? allMembers[0]?.agent;
       const extraWorking = Math.max(0, workingMembers.length - 1);
 
+      const activeWakeSubagents = (matter.activeAsyncSubagents ?? []).filter((s) => s.wakeOnComplete);
       let statusLabel: string;
       if (workingMembers.length > 0 && leadAgent) {
         statusLabel = extraWorking > 0
           ? tr("{name} 工作中 +{extra}", "{name} working +{extra}", { name: leadAgent.name, extra: extraWorking })
           : tr("{name} 工作中", "{name} working", { name: leadAgent.name });
+      } else if (activeWakeSubagents.length === 1) {
+        statusLabel = tr("{engine} 子代理执行中", "{engine} sub-agent", { engine: activeWakeSubagents[0]!.providerName });
+      } else if (activeWakeSubagents.length > 1) {
+        statusLabel = tr("{count} 个子代理执行中", "{count} sub-agents", { count: activeWakeSubagents.length });
       } else if (leadAgent) {
         statusLabel = tr("{name} 推进中", "{name} active", { name: leadAgent.name });
       } else {
         statusLabel = tr("任务推进中", "Task active");
       }
 
-      const asyncStarts = (matter.activeAsyncCommands ?? [])
-        .map((c) => c.startedAt)
-        .filter((t): t is number => Number.isFinite(t) && t > 0);
+      const asyncStarts = [
+        ...(matter.activeAsyncCommands ?? []).map((c) => c.startedAt),
+        ...(matter.activeAsyncSubagents ?? []).map((s) => s.startedAt),
+      ].filter((t): t is number => Number.isFinite(t) && t > 0);
       const earliestStart = runs.length > 0
         ? Math.min(...runs.map((r) => r.startedAt))
         : asyncStarts.length > 0
@@ -1442,9 +1459,25 @@ export function DynamicIslandWindow() {
           : { section: "chat", channelId: run.channelId, agentId: run.agentId },
       });
     }
+    const directChatRunChannels = new Set(directChatRuns.map((r) => r.channelId));
+    for (const sub of bundle?.activeAsyncSubagents ?? []) {
+      if (sub.rootTaskId || !sub.wakeOnComplete || directChatRunChannels.has(sub.channelId)) continue;
+      const partner = sub.agentId ? agentsById.get(sub.agentId) : undefined;
+      const channel = channelsById.get(sub.channelId);
+      const channelTitle = channel?.name?.trim() && channel.id !== "default" ? channel.name.trim() : undefined;
+      cards.push({
+        id: `subagent:${sub.jobId}`,
+        title: sub.title || channelTitle || partner?.name || tr("异步子代理", "Async Sub-agent"),
+        roster: partner ? [{ agent: partner, active: true }] : [],
+        overflowCount: 0,
+        statusLabel: tr("{engine} 子代理执行中", "{engine} sub-agent", { engine: sub.providerName }),
+        startedAt: sub.startedAt,
+        target: { section: "chat", channelId: sub.channelId, agentId: sub.agentId },
+      });
+    }
 
     return cards;
-  }, [activeMatters, agentsById, channelsById, liveRuns, mattersByChannelId, mattersByTaskId, tasksById, tr]);
+  }, [activeMatters, agentsById, bundle?.activeAsyncSubagents, channelsById, liveRuns, mattersByChannelId, mattersByTaskId, tasksById, tr]);
 
   const effectiveLiveCount = Math.max(activeActivityCards.length, totalLiveProgress);
 

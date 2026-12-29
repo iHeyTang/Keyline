@@ -5554,6 +5554,7 @@ export class AgentEngine {
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
           activeAsyncCommands,
+          activeAsyncSubagents,
           legacyMigratableChannelIds,
           legacyChatCount: legacyMigratableChannelIds.length,
         };
@@ -26141,6 +26142,9 @@ export class AgentEngine {
     for (const runId of [...this.deferredMatterAsyncWakeups.keys()]) {
       this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
     }
+    // Persist interrupted terminal status for any running async subagents before flipping
+    // `this.closed = true`, so restarted sessions never show zombie ticking subagent rows.
+    this.asyncSubagents.close();
     this.closed = true;
     this.spacePeerQueue.stop();
     this.spacePeerExecutor.emergencyStop({ disableRemoteExec: false });
@@ -26155,7 +26159,6 @@ export class AgentEngine {
     this.asyncCommands.close({
       preserveRunning: opts?.preserveAsyncCommands === true || this.plannedRestartPrepared,
     });
-    this.asyncSubagents.close();
     for (const controller of this.quickRunControllers.values()) {
       controller.abort();
     }

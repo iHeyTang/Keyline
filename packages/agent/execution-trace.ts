@@ -2153,7 +2153,13 @@ export function classifyToolExecution(
           progress.title ? truncateText(progress.title, 48) : (titleHint ? truncateText(titleHint, 48) : ""),
         ].filter(Boolean).join(" · ")
       : (tool.label?.trim() || [engineHint, titleHint].filter(Boolean).join(" · ") || tr("协同处理", "Delegated step"));
-    const subtitle = progress?.status === "running" && progress.activeLabel
+    const isDispatchedAsync = progress?.asyncMode === "async" || progress?.asyncMode === "detached";
+    const resolvedStatus: ExecutionStep["status"] = isDispatchedAsync
+      && tool.status === "completed"
+      && progress?.status === "running"
+      ? "completed"
+      : (progress?.status ?? tool.status);
+    const subtitle = resolvedStatus === "running" && progress?.status === "running" && progress.activeLabel
       ? progress.activeLabel
       : undefined;
     return {
@@ -2161,7 +2167,7 @@ export function classifyToolExecution(
       kind: "subagent",
       title: headline,
       ...(subtitle ? { subtitle } : {}),
-      status: progress?.status ?? tool.status,
+      status: resolvedStatus,
       order,
       startedAt: progress?.startedAt ?? tool.startedAt,
       finishedAt: progress?.finishedAt ?? tool.finishedAt,

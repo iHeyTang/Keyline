@@ -291,7 +291,7 @@ export class AsyncSubagentManager {
   }
 
   private toSnapshot(job: AsyncSubagentJobInternal): AsyncSubagentJobSnapshot {
-    const payload = job.latestPayload;
+    const payload = job.tracker?.snapshot() ?? job.latestPayload;
     const now = job.finishedAt ?? Date.now();
     const durationMs = Math.max(0, now - job.startedAt);
     const steps = payload?.steps ? payload.steps.map((s) => ({ ...s })) : [];
@@ -347,6 +347,18 @@ export class AsyncSubagentManager {
   }
 
   private toActiveSummary(job: AsyncSubagentJobInternal): ActiveAsyncSubagentSummary {
+    const payload = job.tracker?.snapshot() ?? job.latestPayload;
+    const rawSteps = payload?.steps ?? [];
+    const recentSteps = rawSteps.slice(-16).map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      name: s.name,
+      label: s.label.length > 96 ? `${s.label.slice(0, 95)}…` : s.label,
+      status: s.status,
+      startedAt: s.startedAt,
+      ...(s.finishedAt !== undefined ? { finishedAt: s.finishedAt } : {}),
+      ...(s.detail ? { detail: s.detail.length > 120 ? `${s.detail.slice(0, 119)}…` : s.detail } : {}),
+    }));
     return {
       jobId: job.jobId,
       engine: job.engine,
@@ -365,8 +377,9 @@ export class AsyncSubagentManager {
       ...(job.rootTaskId ? { rootTaskId: job.rootTaskId } : {}),
       startedAt: job.startedAt,
       timeoutSec: job.timeoutSec,
-      stepCount: job.latestPayload?.steps.length ?? 0,
-      ...(job.latestPayload?.activeLabel ? { activeLabel: job.latestPayload.activeLabel } : {}),
+      stepCount: rawSteps.length,
+      ...(payload?.activeLabel ? { activeLabel: payload.activeLabel } : {}),
+      ...(recentSteps.length > 0 ? { steps: recentSteps } : {}),
       ...(job.detached ? { detachedFromSync: true } : {}),
       wakeOnComplete: job.wakeOnComplete,
       ...(job.wakeNote ? { wakeNote: job.wakeNote } : {}),
@@ -751,6 +764,7 @@ export class AsyncSubagentManager {
     job.error = opts?.reason?.trim() || "子任务已取消。";
     job.suppressWakeup = opts?.suppressWakeup !== false;
     job.finalized = true;
+    job.tracker?.finish({ error: job.error, usage: job.usage });
     job.controller.abort();
     this.recordHistory(job.jobId);
     const snapshot = this.toSnapshot(job);
@@ -798,11 +812,17 @@ export class AsyncSubagentManager {
     return cancelled;
   }
 
-  close() {
+  close(reason = "应用或后台服务已重启，后台子代理已中断。") {
     this.closed = true;
+    const at = Date.now();
     for (const job of this.jobs.values()) {
       if (job.status === "running") {
+        job.status = "cancelled";
+        job.finishedAt = at;
+        job.error = reason;
         job.suppressWakeup = true;
+        job.finalized = true;
+        job.tracker?.finish({ error: reason, usage: job.usage });
         job.controller.abort();
       }
     }

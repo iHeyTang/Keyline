@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import type {
   ActiveAsyncCommandSummary,
+  ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   AgentProfile,
   ApprovalRequest,
@@ -47,8 +48,10 @@ import { applyPrefillFocusToComposer } from "../shared/composer-prefill";
 import { prependDraftQuotesToText } from "../shared/conversation-selection-quote";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { AsyncSubagentInspectSnapshot } from "../shared/async-subagent-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveAsyncSubagentDock } from "./ActiveAsyncSubagentDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   AgentArtifactPreview,
@@ -113,6 +116,8 @@ export interface UseTaskSideChatExtensionOptions {
   ) => Promise<ApprovalResolveOutcome | void> | void;
   onCancelAsyncCommand?: (jobId: string) => Promise<void> | void;
   onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  onCancelAsyncSubagent?: (jobId: string) => Promise<void> | void;
+  onFetchAsyncSubagentStatus?: (jobId: string) => Promise<AsyncSubagentInspectSnapshot | null>;
   onCancelWakeupWatch?: (watchId: string, triggerId?: string) => Promise<void> | void;
   onCheckWakeupWatchNow?: (watchId: string, triggerId?: string) => Promise<WakeupWatchCheckNowResponse | null>;
   onTriggerWakeupWatchNow?: (watchId: string) => Promise<void> | void;
@@ -481,6 +486,8 @@ interface TaskSideChatTabPaneProps {
   onResolveApproval: UseTaskSideChatExtensionOptions["onResolveApproval"];
   onCancelAsyncCommand?: UseTaskSideChatExtensionOptions["onCancelAsyncCommand"];
   onFetchAsyncCommandStatus?: UseTaskSideChatExtensionOptions["onFetchAsyncCommandStatus"];
+  onCancelAsyncSubagent?: UseTaskSideChatExtensionOptions["onCancelAsyncSubagent"];
+  onFetchAsyncSubagentStatus?: UseTaskSideChatExtensionOptions["onFetchAsyncSubagentStatus"];
   onCancelWakeupWatch?: UseTaskSideChatExtensionOptions["onCancelWakeupWatch"];
   onCheckWakeupWatchNow?: UseTaskSideChatExtensionOptions["onCheckWakeupWatchNow"];
   onTriggerWakeupWatchNow?: UseTaskSideChatExtensionOptions["onTriggerWakeupWatchNow"];
@@ -526,6 +533,8 @@ function TaskSideChatTabPane({
   onResolveApproval,
   onCancelAsyncCommand,
   onFetchAsyncCommandStatus,
+  onCancelAsyncSubagent,
+  onFetchAsyncSubagentStatus,
   onCancelWakeupWatch,
   onCheckWakeupWatchNow,
   onTriggerWakeupWatchNow,
@@ -794,6 +803,11 @@ function TaskSideChatTabPane({
     [boundChannelId, snapshot?.activeAsyncCommands],
   );
 
+  const activeAsyncSubagents = useMemo<ActiveAsyncSubagentSummary[]>(
+    () => (boundChannelId ? (snapshot?.activeAsyncSubagents ?? []).filter((s) => !s.rootTaskId && s.channelId === boundChannelId) : []),
+    [boundChannelId, snapshot?.activeAsyncSubagents],
+  );
+
   const activeWakeupWatches = useMemo<ActiveWakeupWatchSummary[]>(
     () => (boundChannelId
       ? (snapshot?.activeWakeupWatches ?? []).filter((w) => w.status === "active" && !w.rootTaskId && w.channelId === boundChannelId)
@@ -836,7 +850,12 @@ function TaskSideChatTabPane({
       channelId: boundChannelId,
       title: boundChannel?.title ?? null,
       agentId: selectedAgent?.id ?? null,
-      isRunning: Boolean(runningRun || sending || activeAsyncCommands.some((c) => c.wakeOnComplete)),
+      isRunning: Boolean(
+        runningRun
+        || sending
+        || activeAsyncCommands.some((c) => c.wakeOnComplete)
+        || activeAsyncSubagents.some((s) => s.wakeOnComplete)
+      ),
       pendingApprovalCount: pendingApprovals.length,
       lastReplyText: lastCompletedReply,
     });
@@ -849,6 +868,7 @@ function TaskSideChatTabPane({
     runningRun,
     sending,
     activeAsyncCommands,
+    activeAsyncSubagents,
     pendingApprovals.length,
     lastCompletedReply,
   ]);
@@ -1441,6 +1461,27 @@ function TaskSideChatTabPane({
         </div>
       )}
 
+      {activeAsyncSubagents.length > 0 && (
+        <div className="pp-sidechat-dock-wrap">
+          <ActiveAsyncSubagentDock
+            subagents={activeAsyncSubagents}
+            onCancelSubagent={async (jobId) => {
+              if (onCancelAsyncSubagent) {
+                await onCancelAsyncSubagent(jobId);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "async_subagent_cancel", args: { jobId } });
+              }
+              if (boundChannelId) await loadSnapshot(boundChannelId, true);
+            }}
+            onFetchStatus={onFetchAsyncSubagentStatus
+              ?? ((jobId) => invoke<AsyncSubagentInspectSnapshot | null>("agent_workspace_rpc", {
+                method: "async_subagent_status",
+                args: { jobId },
+              }))}
+          />
+        </div>
+      )}
+
       {activeAsyncCommands.length > 0 && (
         <div className="pp-sidechat-dock-wrap">
           <ActiveAsyncCommandDock
@@ -1539,9 +1580,11 @@ function TaskSideChatTabPane({
           onOpenLink={onOpenLink}
           label={tr("侧边聊天消息", "Side chat message")}
           placeholder={
-            !runningRun && activeAsyncCommands.some((c) => c.wakeOnComplete)
-              ? tr("后台命令执行中，完成后自动续跑；也可随时发送新消息…", "Background command running; will resume automatically when done. You can still send a new message…")
-              : tr("围绕当前任务提问或讨论，输入 / 唤起指令，@ 引用文件或文档…", "Ask or discuss this task — / for commands, @ for files & docs…")
+            !runningRun && activeAsyncSubagents.some((s) => s.wakeOnComplete)
+              ? tr("跨引擎子代理运行中，完成后自动续跑；也可随时发送新消息…", "Sub-agent running; will resume automatically when done. You can still send a new message…")
+              : !runningRun && activeAsyncCommands.some((c) => c.wakeOnComplete)
+                ? tr("后台命令执行中，完成后自动续跑；也可随时发送新消息…", "Background command running; will resume automatically when done. You can still send a new message…")
+                : tr("围绕当前任务提问或讨论，输入 / 唤起指令，@ 引用文件或文档…", "Ask or discuss this task — / for commands, @ for files & docs…")
           }
           pending={sending}
           available={Boolean(selectedAgent && !sending && !runningRun)}
@@ -1639,6 +1682,8 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onResolveApproval,
     onCancelAsyncCommand,
     onFetchAsyncCommandStatus,
+    onCancelAsyncSubagent,
+    onFetchAsyncSubagentStatus,
     onCancelWakeupWatch,
     onCheckWakeupWatchNow,
     onTriggerWakeupWatchNow,
@@ -1878,6 +1923,8 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             onResolveApproval={onResolveApproval}
             onCancelAsyncCommand={onCancelAsyncCommand}
             onFetchAsyncCommandStatus={onFetchAsyncCommandStatus}
+            onCancelAsyncSubagent={onCancelAsyncSubagent}
+            onFetchAsyncSubagentStatus={onFetchAsyncSubagentStatus}
             onCancelWakeupWatch={onCancelWakeupWatch}
             onCheckWakeupWatchNow={onCheckWakeupWatchNow}
             onTriggerWakeupWatchNow={onTriggerWakeupWatchNow}
@@ -1927,6 +1974,8 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     onResolveApproval,
     onCancelAsyncCommand,
     onFetchAsyncCommandStatus,
+    onCancelAsyncSubagent,
+    onFetchAsyncSubagentStatus,
     onCancelWakeupWatch,
     onCheckWakeupWatchNow,
     onTriggerWakeupWatchNow,

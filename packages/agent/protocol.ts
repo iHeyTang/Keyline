@@ -2612,6 +2612,17 @@ export interface ActiveAsyncCommandSummary {
   wakeNote?: string;
 }
 
+export interface ActiveAsyncSubagentStep {
+  id: string;
+  kind: "thinking" | "tool";
+  name: string;
+  label: string;
+  status: "running" | "completed" | "failed";
+  startedAt: number;
+  finishedAt?: number;
+  detail?: string;
+}
+
 export interface ActiveAsyncSubagentSummary {
   jobId: string;
   engine: string;
@@ -2632,6 +2643,7 @@ export interface ActiveAsyncSubagentSummary {
   timeoutSec: number;
   stepCount: number;
   activeLabel?: string;
+  steps?: ActiveAsyncSubagentStep[];
   detachedFromSync?: boolean;
   wakeOnComplete: boolean;
   wakeNote?: string;
