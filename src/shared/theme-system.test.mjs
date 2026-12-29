@@ -4,30 +4,21 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   BUILTIN_THEMES,
-  DEFAULT_FONT_SCALE,
   DEFAULT_THEME_ID,
-  FONT_SCALE_PRESETS,
   MANAGED_THEME_CSS_VARS,
-  MAX_FONT_SCALE,
-  MIN_FONT_SCALE,
   cloneThemeForCustomization,
   compileThemeCssVariables,
   contrastRatio,
   deriveOppositeModePalette,
   findActiveTheme,
-  findFontScalePreset,
-  formatFontScaleLabel,
-  formatFontScalePercent,
   generateHarmoniousPaletteFromAccent,
   mixHex,
-  normalizeFontScale,
   normalizeHexColor,
   normalizeThemeSettings,
   parseImportedThemeJson,
   pickReadableForeground,
   resolveAppearance,
   serializeThemeExport,
-  stepFontScale,
 } from "./theme-system.ts";
 
 test("normalizeHexColor handles 3-digit, 6-digit, whitespace and invalid inputs", () => {
@@ -124,55 +115,10 @@ test("normalizeThemeSettings sanitizes malformed payloads, resolves appearances 
 
   assert.equal(normalized.appearanceMode, "system");
   assert.equal(normalized.activeThemeId, DEFAULT_THEME_ID);
-  assert.equal(normalized.fontScale, DEFAULT_FONT_SCALE);
   assert.equal(normalized.customThemes.length, 3);
   assert.notEqual(normalized.customThemes[0].id, "classic");
   assert.notEqual(normalized.customThemes[1].id, normalized.customThemes[2].id);
   assert.equal(findActiveTheme(normalized).id, DEFAULT_THEME_ID);
-});
-
-test("font scale helpers clamp, snap to 5% increments, format labels and compile CSS variables cleanly", () => {
-  assert.equal(normalizeFontScale(undefined), DEFAULT_FONT_SCALE);
-  assert.equal(normalizeFontScale("not-a-number"), DEFAULT_FONT_SCALE);
-  assert.equal(normalizeFontScale(0.2), MIN_FONT_SCALE);
-  assert.equal(normalizeFontScale(2.5), MAX_FONT_SCALE);
-  assert.equal(normalizeFontScale(1.13), 1.15);
-  assert.equal(normalizeFontScale("1.2"), 1.2);
-
-  assert.equal(stepFontScale(1, 1), 1.05);
-  assert.equal(stepFontScale(1, -2), 0.9);
-  assert.equal(stepFontScale(MAX_FONT_SCALE, 3), MAX_FONT_SCALE);
-  assert.equal(stepFontScale(MIN_FONT_SCALE, -3), MIN_FONT_SCALE);
-
-  assert.equal(FONT_SCALE_PRESETS.length, 5);
-  assert.equal(findFontScalePreset(1)?.id, "default");
-  assert.equal(findFontScalePreset(1.15), null);
-  assert.equal(formatFontScalePercent(1.2), "120%");
-  assert.match(formatFontScaleLabel(1.2), /120%/);
-  assert.match(formatFontScaleLabel(1.15), /115%/);
-
-  const normalized = normalizeThemeSettings({ fontScale: 1.22 });
-  assert.equal(normalized.fontScale, 1.2);
-
-  const classic = BUILTIN_THEMES.find((t) => t.id === DEFAULT_THEME_ID);
-  assert.ok(classic);
-  const classicScaled = compileThemeCssVariables(classic, "light", 1.2);
-  assert.equal(classicScaled.isNativeClassic, true);
-  assert.deepEqual(classicScaled.variables, { "--keyline-font-scale": "1.2" });
-  assert.equal(classicScaled.pluginVariables["--keyline-font-scale"], "1.2");
-  assert.equal(classicScaled.pluginVariables["--keyline-font-size-body"], "15.6px");
-  assert.equal(classicScaled.pluginVariables["--keyline-font-size-reading"], "16.8px");
-  assert.equal("--keyline-font-size-body" in classicScaled.variables, false);
-  assert.ok(MANAGED_THEME_CSS_VARS.includes("--keyline-font-scale"));
-  assert.equal(MANAGED_THEME_CSS_VARS.includes("--keyline-font-size-body"), false);
-
-  const paper = BUILTIN_THEMES.find((t) => t.id === "paper");
-  assert.ok(paper);
-  const paperScaled = compileThemeCssVariables(paper, "dark", 1.1);
-  assert.equal(paperScaled.variables["--keyline-font-scale"], "1.1");
-  assert.equal("--keyline-font-size-body" in paperScaled.variables, false);
-  assert.equal(paperScaled.pluginVariables["--keyline-font-scale"], "1.1");
-  assert.equal(paperScaled.pluginVariables["--keyline-font-size-body"], "14.3px");
 });
 
 test("theme JSON export & import roundtrip, renaming conflicts and rejecting bad input", () => {

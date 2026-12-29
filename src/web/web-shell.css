@@ -135,9 +135,9 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   background: transparent;
   border: 1px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
   border-radius: 10px;
-  min-height: calc(34px * var(--keyline-font-scale, 1));
-  line-height: 1.4;
-  padding: 4px 11px;
+  height: 34px;
+  line-height: 32px;
+  padding: 0 11px;
   cursor: pointer;
   outline: none;
 }

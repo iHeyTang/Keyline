@@ -386,7 +386,6 @@ test("web shell security settings default to approvals and render desktop-only p
 
 test("progressive disclosure collapses empty custom themes and runtime assistant model until targeted, and guards switch and refresh controls", () => {
   const collapsedThemes = renderToStaticMarkup(createElement(AppearanceSettings));
-  assert.match(collapsedThemes, /data-settings-target="font-size"[\s\S]*kl-font-scale-slider[\s\S]*100%/);
   assert.match(collapsedThemes, /data-settings-target="custom-theme"[\s\S]*aria-expanded="false"/);
   assert.doesNotMatch(collapsedThemes, />导入 JSON<|>Import JSON</);
 

@@ -102,10 +102,10 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
             gap: 12,
           }}
         >
-          <div style={{ fontSize: "var(--keyline-font-size-subtitle, 15px)", fontWeight: 600 }}>{tr("页面显示遇到一点问题", "Something went wrong displaying this view")}</div>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{tr("页面显示遇到一点问题", "Something went wrong displaying this view")}</div>
           <div
             style={{
-              fontSize: "calc(12.5px * var(--keyline-font-scale, 1))",
+              fontSize: 12.5,
               lineHeight: 1.55,
               color: "var(--keyline-text-secondary, #52525b)",
               wordBreak: "break-word",
@@ -123,7 +123,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 border: "1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.12))",
                 background: "transparent",
                 color: "inherit",
-                fontSize: "calc(12.5px * var(--keyline-font-scale, 1))",
+                fontSize: 12.5,
                 cursor: "pointer",
               }}
             >
@@ -138,7 +138,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 border: "1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.12))",
                 background: "transparent",
                 color: "inherit",
-                fontSize: "calc(12.5px * var(--keyline-font-scale, 1))",
+                fontSize: 12.5,
                 cursor: "pointer",
               }}
             >
@@ -153,7 +153,7 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
                 border: "none",
                 background: "var(--keyline-accent, #18181b)",
                 color: "#ffffff",
-                fontSize: "calc(12.5px * var(--keyline-font-scale, 1))",
+                fontSize: 12.5,
                 fontWeight: 500,
                 cursor: "pointer",
               }}

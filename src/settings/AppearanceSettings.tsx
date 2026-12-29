@@ -5,33 +5,21 @@ import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
-import { formatShortcutKey } from "../shared/platform-copy";
 import {
-  BASE_FONT_SIZE_TOKENS,
   BUILTIN_THEMES,
-  DEFAULT_FONT_SCALE,
   DEFAULT_THEME_ID,
-  FONT_SCALE_PRESETS,
-  FONT_SCALE_STEP,
   MAX_CUSTOM_THEMES,
-  MAX_FONT_SCALE,
-  MIN_FONT_SCALE,
   QUICK_ACCENT_SWATCHES,
   cloneThemeForCustomization,
   contrastRatio,
   deriveOppositeModePalette,
   findActiveTheme,
-  findFontScalePreset,
-  formatFontScaleLabel,
-  formatFontScalePercent,
   generateHarmoniousPaletteFromAccent,
   hexWithAlpha,
-  normalizeFontScale,
   normalizeHexColor,
   parseImportedThemeJson,
   pickReadableForeground,
   serializeThemeExport,
-  stepFontScale,
   type AppearanceMode,
   type ResolvedAppearance,
   type ThemeBorderStrength,
@@ -69,7 +57,7 @@ function ThemeMiniThumbnail({
 
   return (
     <div
-      className="kl-theme-mini kl-font-scale-fixed"
+      className="kl-theme-mini"
       style={{ background: palette.canvas, borderColor: hairline }}
       aria-hidden="true"
     >
@@ -143,7 +131,7 @@ function ThemeModalPreview({
   const ratioGrade = textRatio >= 7 ? "AAA" : textRatio >= 4.5 ? "AA" : tr("偏低", "Low");
 
   return (
-    <div className="kl-preview-pane kl-font-scale-fixed" aria-label={tr("主题实时预览", "Live theme preview")}>
+    <div className="kl-preview-pane" aria-label={tr("主题实时预览", "Live theme preview")}>
       <div
         className="kl-showcase-window"
         style={{
@@ -457,23 +445,14 @@ export function AppearanceSettings({
   const { tr, locale } = useI18n();
   const {
     settings,
-    fontScale,
     systemPrefersDark,
     resolvedAppearance,
     allThemes,
     setAppearanceMode,
     setActiveThemeId,
-    setFontScale,
-    resetFontScale,
-    previewFontScale,
     saveSettings,
     previewSettings,
   } = useThemeSettings();
-
-  const [draftFontScale, setDraftFontScale] = useState<number | null>(null);
-  const draftFontScaleRef = useRef<number | null>(null);
-  const sliderRef = useRef<HTMLInputElement | null>(null);
-  const activeFontScale = draftFontScale ?? fontScale;
 
   const [customThemesOpen, setCustomThemesOpen] = useState(
     () => settings.customThemes.length > 0 || destination?.target === "custom-theme",
@@ -513,70 +492,8 @@ export function AppearanceSettings({
   useEffect(() => {
     return () => {
       previewSettings(null);
-      previewFontScale(null);
     };
-  }, [previewFontScale, previewSettings]);
-
-  // Clear any in-progress local slider draft if persisted fontScale changes externally
-  // (e.g. via Cmd/Ctrl +/-/0 shortcuts or another window).
-  useEffect(() => {
-    draftFontScaleRef.current = null;
-    setDraftFontScale(null);
-  }, [settings.fontScale]);
-
-  const commitFontScale = useCallback((nextScale: number, notify = true) => {
-    const normalized = normalizeFontScale(nextScale);
-    draftFontScaleRef.current = null;
-    setDraftFontScale(null);
-    previewFontScale(null);
-    setError("");
-    void setFontScale(normalized).then(() => {
-      if (notify) {
-        showNotice(tr("界面字号已调整为「{label}」", "Interface font size set to “{label}”", {
-          label: formatFontScaleLabel(normalized),
-        }));
-      }
-    });
-  }, [previewFontScale, setFontScale, showNotice, tr]);
-
-  const handleSliderInput = useCallback((rawPercent: number) => {
-    const normalized = normalizeFontScale(rawPercent / 100);
-    draftFontScaleRef.current = normalized;
-    setDraftFontScale(normalized);
-    previewFontScale(normalized);
-  }, [previewFontScale]);
-
-  const commitSliderDraft = useCallback(() => {
-    const pending = draftFontScaleRef.current;
-    if (pending === null) return;
-    draftFontScaleRef.current = null;
-    setDraftFontScale(null);
-    previewFontScale(null);
-    if (Math.abs(pending - settings.fontScale) >= 0.001) {
-      void setFontScale(pending).then(() => {
-        showNotice(tr("界面字号已调整为「{label}」", "Interface font size set to “{label}”", {
-          label: formatFontScaleLabel(pending),
-        }));
-      });
-    }
-  }, [previewFontScale, setFontScale, settings.fontScale, showNotice, tr]);
-
-  // Native DOM `change` on <input type="range"> fires reliably at the end of a drag
-  // even when the pointer is released outside the slider track (notably on macOS WKWebView).
-  useEffect(() => {
-    const el = sliderRef.current;
-    if (!el) return;
-    const onNativeChange = () => commitSliderDraft();
-    el.addEventListener("change", onNativeChange);
-    return () => el.removeEventListener("change", onNativeChange);
-  }, [commitSliderDraft]);
-
-  const activeFontPreset = useMemo(() => findFontScalePreset(activeFontScale), [activeFontScale, locale]);
-  const scaledBodyPx = Math.round(BASE_FONT_SIZE_TOKENS["--keyline-font-size-body"] * activeFontScale * 10) / 10;
-  const scaledReadingPx = Math.round(BASE_FONT_SIZE_TOKENS["--keyline-font-size-reading"] * activeFontScale * 10) / 10;
-  const canDecreaseFont = activeFontScale > MIN_FONT_SCALE + 0.001;
-  const canIncreaseFont = activeFontScale < MAX_FONT_SCALE - 0.001;
-  const isDefaultFontScale = Math.abs(activeFontScale - DEFAULT_FONT_SCALE) < 0.001;
+  }, [previewSettings]);
 
   // Live preview the theme currently open in the Editor Modal directly on the real app behind it.
   useEffect(() => {
@@ -816,8 +733,8 @@ export function AppearanceSettings({
         id="appearance-settings-heading"
         title={tr("外观与主题", "Appearance & Themes")}
         description={tr(
-          "独立切换浅色与深色模式、调整全局界面字号、选用多套内置配色，或打造并导入导出你的专属自定义主题。",
-          "Switch light and dark modes, adjust global UI font size, choose built-in color schemes, or craft and share your own custom themes.",
+          "独立切换浅色与深色模式、选用多套内置配色，或打造并导入导出你的专属自定义主题。",
+          "Switch light and dark modes, choose built-in color schemes, or craft and share your own custom themes.",
         )}
       />
 
@@ -877,143 +794,7 @@ export function AppearanceSettings({
         </div>
       </SettingsGroup>
 
-      {/* 2. Interface Font Size */}
-      <SettingsGroup data-settings-target="font-size" title={tr("界面字号", "Interface Font Size")}>
-        <div className="kl-font-scale-panel">
-          <div className="kl-font-scale-head">
-            <div className="kl-font-scale-summary">
-              <div className="kl-font-scale-title-row">
-                <span className="kl-font-scale-badge">{formatFontScaleLabel(activeFontScale)}</span>
-                <span className="kl-font-scale-shortcut-hint">
-                  {tr(
-                    "快捷键 {dec} / {inc} / {reset}",
-                    "Shortcuts {dec} / {inc} / {reset}",
-                    {
-                      dec: formatShortcutKey("-"),
-                      inc: formatShortcutKey("+"),
-                      reset: formatShortcutKey("0"),
-                    },
-                  )}
-                </span>
-              </div>
-              <p className="kl-font-scale-desc">
-                {activeFontPreset
-                  ? activeFontPreset.description
-                  : tr(
-                      "自定义缩放比例，实时作用于工作台、对话阅读、设置与插件界面。",
-                      "Custom scale applied live across the workspace, chat reading, settings, and plugin surfaces.",
-                    )}
-              </p>
-            </div>
-            <div className="kl-font-scale-actions">
-              <div className="kl-font-scale-stepper" role="group" aria-label={tr("微调字号", "Step font size")}>
-                <button
-                  type="button"
-                  className="kl-font-scale-step-btn"
-                  disabled={!canDecreaseFont}
-                  aria-label={tr("减小字号", "Decrease font size")}
-                  title={formatShortcutKey("-")}
-                  onClick={() => commitFontScale(stepFontScale(activeFontScale, -1))}
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  className="kl-font-scale-step-btn"
-                  disabled={!canIncreaseFont}
-                  aria-label={tr("增大字号", "Increase font size")}
-                  title={formatShortcutKey("+")}
-                  onClick={() => commitFontScale(stepFontScale(activeFontScale, 1))}
-                >
-                  A+
-                </button>
-              </div>
-              {!isDefaultFontScale && (
-                <button
-                  type="button"
-                  className="kl-btn-ghost"
-                  onClick={() => {
-                    draftFontScaleRef.current = null;
-                    setDraftFontScale(null);
-                    previewFontScale(null);
-                    setError("");
-                    void resetFontScale().then(() => {
-                      showNotice(tr("界面字号已恢复标准 · 100%", "Interface font size reset to Default · 100%"));
-                    });
-                  }}
-                >
-                  {tr("恢复默认", "Reset")}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="kl-font-scale-slider-row">
-            <span className="kl-font-scale-glyph is-small kl-font-scale-fixed" aria-hidden="true">A</span>
-            <div className="kl-font-scale-slider-track-wrap">
-              <input
-                ref={sliderRef}
-                type="range"
-                className="kl-font-scale-slider"
-                aria-label={tr("界面字号比例", "Interface font size scale")}
-                aria-valuetext={formatFontScaleLabel(activeFontScale)}
-                min={Math.round(MIN_FONT_SCALE * 100)}
-                max={Math.round(MAX_FONT_SCALE * 100)}
-                step={Math.round(FONT_SCALE_STEP * 100)}
-                value={Math.round(activeFontScale * 100)}
-                onChange={(event) => handleSliderInput(Number(event.target.value))}
-                onPointerUp={commitSliderDraft}
-                onPointerCancel={commitSliderDraft}
-                onKeyUp={commitSliderDraft}
-                onBlur={commitSliderDraft}
-              />
-            </div>
-            <span className="kl-font-scale-glyph is-large kl-font-scale-fixed" aria-hidden="true">A</span>
-          </div>
-
-          <div className="kl-font-scale-presets" role="group" aria-label={tr("字号预设", "Font size presets")}>
-            {FONT_SCALE_PRESETS.map((preset) => {
-              const selected = Math.abs(activeFontScale - preset.scale) < 0.001;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="kl-font-scale-preset"
-                  aria-pressed={selected}
-                  onClick={() => commitFontScale(preset.scale)}
-                >
-                  <span className="kl-font-scale-preset-label">{preset.shortLabel}</span>
-                  <span className="kl-font-scale-preset-pct">{formatFontScalePercent(preset.scale)}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="kl-font-scale-specimen" aria-label={tr("字号实时示例", "Live typography sample")}>
-            <div className="kl-font-scale-specimen-head">
-              <span className="kl-font-scale-specimen-title">
-                {tr("实时阅读与界面示例", "Live Reading & UI Preview")}
-              </span>
-              <span className="kl-font-scale-specimen-meta">
-                {tr("阅读 {reading}px · 界面 {body}px", "Reading {reading}px · UI {body}px", {
-                  reading: scaledReadingPx,
-                  body: scaledBodyPx,
-                })}
-              </span>
-            </div>
-            <p className="kl-font-scale-specimen-body">
-              {tr(
-                "所有对话正文、侧边栏、任务列表与设置页都会同步按此比例清晰缩放，支持中英混排与代码块如 ",
-                "Conversations, sidebars, task lists, and settings scale smoothly together, including inline code such as ",
-              )}
-              <code className="kl-font-scale-specimen-code">--keyline-font-scale: {activeFontScale}</code>
-              {tr("。", ".")}
-            </p>
-          </div>
-        </div>
-      </SettingsGroup>
-
-      {/* 3. Sidebar Layout Mode */}
+      {/* 2. Sidebar Layout Mode */}
       <SettingsGroup data-settings-target="sidebar-layout" title={tr("任务侧边栏布局", "Task Sidebar Layout")}>
         <div className="kl-layout-mode-grid" role="group" aria-label={tr("任务侧边栏布局选择", "Task sidebar layout selection")}>
           {sidebarLayoutOptions.map((item) => {
@@ -1059,7 +840,7 @@ export function AppearanceSettings({
         </div>
       </SettingsGroup>
 
-      {/* 4. Built-in Preset Themes */}
+      {/* 3. Built-in Preset Themes */}
       <SettingsGroup data-settings-target="themes" title={tr("内置配色主题", "Built-in Themes")}>
         <div className="kl-theme-grid" role="list" aria-label={tr("内置配色主题", "Built-in Themes")}>
           {BUILTIN_THEMES.map((theme) => {

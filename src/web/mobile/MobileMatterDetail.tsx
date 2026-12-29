@@ -712,12 +712,12 @@ function MobileAutonomousWorkRow({
           <>
           {group.executionPlan && group.executionPlan.steps.length > 0 && (
             <div style={{ marginBottom: 12, padding: "8px 10px", borderRadius: 10, background: "var(--m-surface-subtle, rgba(127,127,127,0.08))" }}>
-              <div style={{ fontSize: "var(--keyline-font-size-label, 12px)", fontWeight: 600, marginBottom: 6, opacity: 0.85 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, opacity: 0.85 }}>
                 {tr("阶段进度", "Stages")}
               </div>
               <ol style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
                 {group.executionPlan.steps.map((step) => (
-                  <li key={step.id} style={{ display: "flex", alignItems: "baseline", gap: 6, fontSize: "calc(12.5px * var(--keyline-font-scale, 1))", opacity: step.status === "completed" ? 0.65 : 1 }}>
+                  <li key={step.id} style={{ display: "flex", alignItems: "baseline", gap: 6, fontSize: 12.5, opacity: step.status === "completed" ? 0.65 : 1 }}>
                     <span aria-hidden="true">
                       {step.status === "completed" ? "✓" : step.status === "in_progress" ? "●" : step.status === "blocked" ? "!" : step.status === "skipped" ? "–" : "○"}
                     </span>

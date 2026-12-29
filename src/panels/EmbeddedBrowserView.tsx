@@ -85,7 +85,6 @@ import {
   syncBrowserViewport,
 } from "../shared/browser-viewport";
 import { observeBrowserViewportGeometry } from "../shared/browser-viewport-geometry";
-import { subscribeThemeRuntime } from "../shared/theme-runtime";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr, useI18n } from "../shared/i18n";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
@@ -1033,14 +1032,10 @@ export function EmbeddedBrowserView({
         geometryObserver?.nudge();
       }
     };
-    const unsubscribeTheme = subscribeThemeRuntime(() => {
-      geometryObserver?.nudge();
-    });
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       if (clearPosterRaf !== 0) cancelAnimationFrame(clearPosterRaf);
-      unsubscribeTheme();
       geometryObserver?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
     };
