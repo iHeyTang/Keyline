@@ -103,6 +103,18 @@ import {
   type IndependentVerifyRequest,
   type IndependentVerifyResult,
 } from "./independent-verify.ts";
+import {
+  isSameLogicalEngine,
+  resolveSubagentTargetProvider,
+  runIsolatedEngineSubagent,
+  type PiSubagentInput,
+  type RunEngineSubagentInput,
+  type RunEngineSubagentResult,
+} from "./subagent-runner.ts";
+import {
+  PiSubagentConcurrencyGate,
+  runInProcessPiSubagent,
+} from "./pi-subagent.ts";
 import { skillAliases } from "./skill-names.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import { renderSchedulePrompt } from "./schedule-config.ts";
@@ -702,6 +714,13 @@ interface ActiveRun {
   authorizedDirs?: string[];
   pendingCapabilityGrants?: PendingCapabilityGrantNotice[];
   scheduleOutput?: { hash: string; updatedAt: number };
+  publishStep?: () => void;
+  requestPermission?: (
+    permission: RuntimePermissionRequest,
+    safetyMode: ExecutionSafetyMode | undefined,
+  ) => Promise<ApprovalDecisionResult>;
+  claimedSubagentToolCallIds?: Set<string>;
+  piSubagentGate?: PiSubagentConcurrencyGate;
 }
 
 const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
@@ -2077,6 +2096,8 @@ export class AgentEngine {
         return xray.matter.workingLedger;
       },
       onIndependentVerify: (grant, input) => this.executeIndependentVerify(grant, input),
+      onRunEngineSubagent: (grant, input) => this.executeRunEngineSubagent(grant, input),
+      onRunPiSubagent: (grant, input) => this.executeRunPiSubagent(grant, input),
       onSubtaskSkipped: (taskId, channelId, reason) => {
         this.orchestrator.onTaskRunFinished(taskId, "completed", `（已跳过：${reason}）`);
         this.publish(this.snapshot(undefined, channelId));
@@ -6916,22 +6937,9 @@ export class AgentEngine {
         const rawOneShotProvider = rawOneShot
           ? rawOneShot.runtimeProviderId
           : (autoReturn ? args.runtimeProviderId : undefined);
-        const rawOneShotModel = rawOneShot
-          ? rawOneShot.runtimeModel
-          : (autoReturn ? args.runtimeModel : undefined);
-        const rawOneShotEffort = rawOneShot
-          ? rawOneShot.reasoningEffort
-          : (autoReturn ? args.reasoningEffort : undefined);
-        let oneShotRuntime: {
-          runtimeProviderId: string;
-          runtimeModel?: string;
-          reasoningEffort?: ReasoningEffortLevel;
-        } | undefined;
-        let returnToRuntime: {
-          runtimeProviderId: string;
-          runtimeModel?: string;
-          reasoningEffort?: ReasoningEffortLevel;
-        } | undefined;
+        if (typeof rawOneShotProvider === "string" && rawOneShotProvider.trim()) {
+          throw new Error("不支持静默单轮换模；如需在当前轮次借用其他引擎协助，请让主对话调用子任务，或在输入栏切换后续消息使用的模型。");
+        }
 
         if (args.executionSafetyMode !== undefined) {
           const overrideMode = args.executionSafetyMode === null || args.executionSafetyMode === ""
@@ -6940,47 +6948,7 @@ export class AgentEngine {
           this.store.setMatterSafetyMode(matterTaskId, overrideMode);
         }
 
-        if (typeof rawOneShotProvider === "string" && rawOneShotProvider.trim()) {
-          const cleanOneShotProvider = validation(rawOneShotProvider, "执行引擎标识", 64).trim();
-          if (!this.store.workspace.findProvider(cleanOneShotProvider)) {
-            throw new Error("找不到所选的执行引擎。");
-          }
-          const cleanOneShotModel = typeof rawOneShotModel === "string" && rawOneShotModel.trim()
-            ? validation(rawOneShotModel, "模型标识", 160).trim()
-            : undefined;
-          const cleanOneShotEffort = rawOneShotEffort !== undefined && rawOneShotEffort !== null && rawOneShotEffort !== ""
-            ? parseOptionalReasoningEffort(rawOneShotEffort) ?? undefined
-            : undefined;
-          oneShotRuntime = {
-            runtimeProviderId: cleanOneShotProvider,
-            ...(cleanOneShotModel ? { runtimeModel: cleanOneShotModel } : {}),
-            ...(cleanOneShotEffort ? { reasoningEffort: cleanOneShotEffort } : {}),
-          };
-          if (autoReturn) {
-            const targetTask = this.store.background.task(matterTaskId);
-            const rootIdForReturn = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
-            const rootMatter = this.store.background.task(rootIdForReturn);
-            const ownerAgent = this.store.workspace.resolveAgent(rootMatter.assigneeAgentId, rootMatter.orgId);
-            const matterProject = rootMatter.projectId ? this.store.workspace.findProject(rootMatter.projectId) : undefined;
-            const resolvedPrimary = this.resolveEffectiveRuntimeAgent(ownerAgent, matterProject, {
-              runtimeProviderId: rootMatter.runtimeProviderId,
-              runtimeModel: rootMatter.runtimeModel,
-              reasoningEffort: rootMatter.reasoningEffort,
-            });
-            const primaryProviderId = resolvedPrimary.effectiveAgent.runtimeProviderId?.trim();
-            if (primaryProviderId && primaryProviderId !== cleanOneShotProvider) {
-              const primaryModel = typeof resolvedPrimary.effectiveAgent.runtimeOverride?.model === "string"
-                && resolvedPrimary.effectiveAgent.runtimeOverride.model.trim()
-                ? resolvedPrimary.effectiveAgent.runtimeOverride.model.trim()
-                : undefined;
-              returnToRuntime = {
-                runtimeProviderId: primaryProviderId,
-                ...(primaryModel ? { runtimeModel: primaryModel } : {}),
-                ...(resolvedPrimary.effectiveReasoningEffort ? { reasoningEffort: resolvedPrimary.effectiveReasoningEffort } : {}),
-              };
-            }
-          }
-        } else if (args.runtimeProviderId !== undefined || args.runtimeModel !== undefined) {
+        if (args.runtimeProviderId !== undefined || args.runtimeModel !== undefined) {
           const nextProviderId = args.runtimeProviderId === undefined
             ? undefined
             : (args.runtimeProviderId === null || (typeof args.runtimeProviderId === "string" && !args.runtimeProviderId.trim())
@@ -7039,8 +7007,6 @@ export class AgentEngine {
             threadPage: matterReplyPage(args),
             ...(args.skipMentionFanout === true ? { skipMentionFanout: true } : {}),
             ...(contextMode ? { contextMode } : {}),
-            ...(oneShotRuntime ? { oneShotRuntime } : {}),
-            ...(returnToRuntime ? { returnToRuntime } : {}),
           },
         );
       }
@@ -12488,6 +12454,307 @@ export class AgentEngine {
     }
   }
 
+  private loadAuthorizedSubagentDocuments(grant: McpRunGrant, documentIds?: readonly string[]): MatterDocument[] {
+    if (!documentIds?.length) return [];
+    const docs: MatterDocument[] = [];
+    for (const rawId of documentIds.slice(0, 6)) {
+      const doc = this.store.workspace.getDocument(rawId);
+      const belongsToMatter = Boolean(grant.rootTaskId && doc.rootTaskId === grant.rootTaskId);
+      const belongsToChannel = Boolean(grant.channelId && doc.channelId === grant.channelId);
+      if (!belongsToMatter && !belongsToChannel) {
+        throw new Error(`无权在当前任务中读取文档：${rawId}`);
+      }
+      docs.push(doc);
+    }
+    return docs;
+  }
+
+  private async executeRunEngineSubagent(
+    grant: McpRunGrant,
+    input: RunEngineSubagentInput,
+  ): Promise<RunEngineSubagentResult> {
+    if (this.closed) {
+      throw new Error("引擎已关闭，无法执行子任务。");
+    }
+    if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
+      throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
+    }
+
+    const allProviders = this.store.workspace.listProviders();
+    const availableProviders = allProviders.filter((p) => p.available);
+    const targetProvider = resolveSubagentTargetProvider(allProviders, input.engine);
+    if (!targetProvider) {
+      const hint = availableProviders.map((p) => `${runtimeEngineKey(p)} (${p.name})`).join("、");
+      throw new Error(`找不到目标执行引擎「${input.engine}」。${hint ? `本机可用引擎：${hint}` : "请先在「设置 → 执行引擎」接入至少一个引擎。"}`);
+    }
+    if (!targetProvider.available) {
+      const hint = availableProviders.map((p) => `${runtimeEngineKey(p)} (${p.name})`).join("、");
+      throw new Error(`目标执行引擎「${targetProvider.name}」当前不可用。${hint ? `本机可用引擎：${hint}` : ""}`);
+    }
+
+    const callerTask = grant.taskId ? this.store.background.findTask(grant.taskId) : undefined;
+    const callerProviderId = grant.runtimeProviderId
+      || callerTask?.runtimeProviderId
+      || grant.agent.runtimeProviderId;
+    const callerProvider = callerProviderId ? this.store.workspace.findProvider(callerProviderId) : undefined;
+
+    // If the target is Keyline AI (`rt:keyline`), route through the in-process Pi runner.
+    if (targetProvider.id === KEYLINE_RUNTIME_ID) {
+      return await this.executeRunPiSubagent(grant, {
+        prompt: input.prompt,
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+        readOnly: input.readOnly,
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        ...(input.paths ? { paths: input.paths } : {}),
+        ...(input.documentIds ? { documentIds: input.documentIds } : {}),
+        ...(input.timeoutSec ? { timeoutSec: input.timeoutSec } : {}),
+      });
+    }
+
+    // Prevent external CLIs from accidentally calling run_engine_subagent on themselves.
+    const explicitDifferentSlot = input.engine.trim() === targetProvider.id && callerProviderId && targetProvider.id !== callerProviderId;
+    if (callerProvider && !explicitDifferentSlot && isSameLogicalEngine(callerProvider, targetProvider)) {
+      throw new Error(
+        `目标引擎「${targetProvider.name}」与当前主对话相同。同生态内并发检索或上下文隔离请直接使用你自身的原生子代理；run_engine_subagent 仅用于调用另一款本地引擎。`,
+      );
+    }
+
+    const active = this.activeByRunId(grant.runId);
+    const parentSignal = active?.externalAbort?.signal;
+    const documents = this.loadAuthorizedSubagentDocuments(grant, input.documentIds);
+    const effectiveSafetyMode: ExecutionSafetyMode = grant.executionSafetyMode
+      ?? active?.executionSafetyMode
+      ?? grant.agent.executionSafetyMode
+      ?? DEFAULT_EXECUTION_SAFETY_MODE;
+
+    const attempt = resolveRuntimeAttempt(
+      grant.agent,
+      targetProvider,
+      this.store.workspace.findProvider(grant.agent.runtimeProviderId),
+      this.readRuntimePoolSettings(),
+    );
+    const resolvedModel = input.model?.trim()
+      || (typeof attempt.agent.runtimeOverride?.model === "string" && attempt.agent.runtimeOverride.model.trim()
+        ? attempt.agent.runtimeOverride.model.trim()
+        : undefined);
+    const resolvedReasoningEffort = input.reasoningEffort
+      ?? parseOptionalReasoningEffort(attempt.agent.runtimeOverride?.reasoningEffort);
+
+    let claimedIds = active?.claimedSubagentToolCallIds;
+    if (active && !claimedIds) {
+      claimedIds = new Set<string>();
+      active.claimedSubagentToolCallIds = claimedIds;
+    }
+    const matchedCall = this.store.findRunningSubagentToolCall(
+      grant.runId,
+      "run_engine_subagent",
+      { engine: input.engine, title: input.title, prompt: input.prompt },
+      claimedIds,
+    );
+    const boundToolCallId = matchedCall?.id ?? `subagent:${randomUUID().slice(0, 10)}`;
+    const boundToolName = matchedCall?.name ?? "run_engine_subagent";
+    const syntheticToolRow = !matchedCall;
+    claimedIds?.add(boundToolCallId);
+
+    try {
+      const result = await runIsolatedEngineSubagent({
+        dataDir: this.store.dataDir,
+        grant,
+        input,
+        targetProvider,
+        resolvedAgent: attempt.agent,
+        resolvedModel,
+        resolvedReasoningEffort,
+        effectiveSafetyMode,
+        adapter: this.adapterFor(targetProvider),
+        documents,
+        parentSignal,
+        onPermissionRequest: active?.requestPermission
+          ? (perm) => active.requestPermission!(perm, effectiveSafetyMode)
+          : undefined,
+        touchRunTimeout: () => this.touchRunTimeout(grant.runId),
+        onProgress: (payload, headlineLabel) => {
+          this.store.updateSubagentProgress(
+            grant.runId,
+            boundToolCallId,
+            boundToolName,
+            headlineLabel,
+            JSON.stringify(payload),
+            {
+              status: payload.status,
+              ...(payload.error ? { error: payload.error } : {}),
+              createIfMissing: syntheticToolRow,
+            },
+          );
+          active?.publishStep?.();
+        },
+        onRecordUsage: ({ providerId, model, usage, durationMs }) => {
+          try {
+            this.store.workspace.recordUsageLedger({
+              runId: grant.runId,
+              rootTaskId: grant.rootTaskId,
+              agentId: grant.agentId,
+              providerId,
+              ...ledgerCounters(usage),
+              ...(model ? { model } : {}),
+              durationMs,
+            });
+          } catch {
+            // Non-fatal usage ledger accounting
+          }
+        },
+      });
+
+      this.store.audit.record({
+        category: "subagent",
+        action: "run_engine_subagent",
+        actorType: "agent",
+        actorId: grant.agentId,
+        actorName: grant.agent.name,
+        target: grant.rootTaskId ?? grant.channelId,
+        riskLevel: result.readOnly ? "low" : "medium",
+        outcome: "allowed",
+        detail: {
+          executionPath: result.executionPath,
+          providerId: result.providerId,
+          providerName: result.providerName,
+          ...(result.model ? { model: result.model } : {}),
+          readOnly: result.readOnly,
+          durationMs: result.durationMs,
+        },
+      });
+
+      return result;
+    } finally {
+      claimedIds?.delete(boundToolCallId);
+    }
+  }
+
+  private async executeRunPiSubagent(
+    grant: McpRunGrant,
+    input: PiSubagentInput,
+  ): Promise<RunEngineSubagentResult> {
+    if (this.closed) {
+      throw new Error("引擎已关闭，无法执行 Keyline AI 内部子任务。");
+    }
+    if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
+      throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
+    }
+
+    const active = this.activeByRunId(grant.runId);
+    const parentSignal = active?.externalAbort?.signal;
+    const documents = this.loadAuthorizedSubagentDocuments(grant, input.documentIds);
+    const effectiveSafetyMode: ExecutionSafetyMode = grant.executionSafetyMode
+      ?? active?.executionSafetyMode
+      ?? grant.agent.executionSafetyMode
+      ?? DEFAULT_EXECUTION_SAFETY_MODE;
+
+    if (active && !active.piSubagentGate) {
+      active.piSubagentGate = new PiSubagentConcurrencyGate();
+    }
+    let claimedIds = active?.claimedSubagentToolCallIds;
+    if (active && !claimedIds) {
+      claimedIds = new Set<string>();
+      active.claimedSubagentToolCallIds = claimedIds;
+    }
+    const matchedCall = this.store.findRunningSubagentToolCall(
+      grant.runId,
+      "subagent",
+      { title: input.title, prompt: input.prompt },
+      claimedIds,
+    ) ?? this.store.findRunningSubagentToolCall(
+      grant.runId,
+      "run_engine_subagent",
+      { engine: "keyline-ai", title: input.title, prompt: input.prompt },
+      claimedIds,
+    );
+    const boundToolCallId = matchedCall?.id ?? `pi-subagent:${randomUUID().slice(0, 10)}`;
+    const boundToolName = matchedCall?.name ?? "subagent";
+    const syntheticToolRow = !matchedCall;
+    claimedIds?.add(boundToolCallId);
+
+    const isCallerKeyline = grant.runtimeProviderId === KEYLINE_RUNTIME_ID;
+    const parentModelId = isCallerKeyline
+      ? (grant.runtimeModel
+        ?? active?.runtimeModel
+        ?? (typeof grant.agent.runtimeOverride?.model === "string" && grant.agent.runtimeOverride.model.trim()
+          ? grant.agent.runtimeOverride.model.trim()
+          : undefined))
+      : undefined;
+
+    try {
+      const result = await runInProcessPiSubagent({
+        grant,
+        input,
+        parentModelId,
+        effectiveSafetyMode,
+        documents,
+        parentSignal,
+        gate: active?.piSubagentGate,
+        requestPermission: active?.requestPermission
+          ? (perm, mode) => active.requestPermission!(perm, mode)
+          : undefined,
+        runHarness: (params) => this.keylineAI.runInProcessSubagent(params),
+        touchRunTimeout: () => this.touchRunTimeout(grant.runId),
+        onProgress: (payload, headlineLabel) => {
+          this.store.updateSubagentProgress(
+            grant.runId,
+            boundToolCallId,
+            boundToolName,
+            headlineLabel,
+            JSON.stringify(payload),
+            {
+              status: payload.status,
+              ...(payload.error ? { error: payload.error } : {}),
+              createIfMissing: syntheticToolRow,
+            },
+          );
+          active?.publishStep?.();
+        },
+        onRecordUsage: ({ providerId, model, usage, durationMs }) => {
+          try {
+            this.store.workspace.recordUsageLedger({
+              runId: grant.runId,
+              rootTaskId: grant.rootTaskId,
+              agentId: grant.agentId,
+              providerId,
+              ...ledgerCounters(usage),
+              ...(model ? { model } : {}),
+              durationMs,
+            });
+          } catch {
+            // Non-fatal usage ledger accounting
+          }
+        },
+      });
+
+      this.store.audit.record({
+        category: "subagent",
+        action: "pi_subagent",
+        actorType: "agent",
+        actorId: grant.agentId,
+        actorName: grant.agent.name,
+        target: grant.rootTaskId ?? grant.channelId,
+        riskLevel: result.readOnly ? "low" : "medium",
+        outcome: "allowed",
+        detail: {
+          executionPath: result.executionPath,
+          providerId: result.providerId,
+          providerName: result.providerName,
+          ...(result.model ? { model: result.model } : {}),
+          readOnly: result.readOnly,
+          durationMs: result.durationMs,
+        },
+      });
+
+      return result;
+    } finally {
+      claimedIds?.delete(boundToolCallId);
+    }
+  }
+
   private buildOverviewCuratorInputs(
     rootId: string,
     opts: {
@@ -15242,37 +15509,6 @@ export class AgentEngine {
           explicitAssigneeAgentId,
         );
 
-    // Explicit reviews use one-off sessions. Multiple reviewers still run in
-    // parallel with one owner summary, just like other multi-mentions.
-    const reviewCmd = (composer?.skipMentionFanout || composer?.oneShotRuntime || composer?.contextMode === "clean")
-      ? { isReview: false, focusText: "" }
-      : parseMatterReviewInstruction(rawInstruction);
-    if (!firstPartnerTurn && reviewCmd.isReview && mentionedIds.length <= 1) {
-      const reviewerId = resolvedAssigneeId
-        ?? this.selectBestIndependentReviewer(
-          matter.orgId,
-          defaultOwnerId,
-          matter.title,
-          withoutWorkbenchReference(reviewCmd.focusText) || withoutWorkbenchReference(matter.text),
-        )?.id
-        ?? defaultOwnerId;
-      this.orchestrator.dispatchMatterReview({
-        rootTaskId: rootId,
-        threadPage: composer?.threadPage,
-        reviewerAgentId: reviewerId,
-        requestedBy: "boss",
-        focusPoints: reviewCmd.focusText || undefined,
-        rawUserText: rawInstruction,
-        attachments,
-        triggerMeta,
-        deferTick: true,
-      });
-      this.tickBackground();
-      const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
-      this.publish(this.snapshot(undefined, xray.matter.task.channelId));
-      return xray;
-    }
-
     // Direct zero-hop parallel fan-out when user explicitly @mentions 2+ partners in a follow-up.
     if (mentionedIds.length >= 2) {
       if (deliveryMode === "interrupt") {
@@ -15283,7 +15519,6 @@ export class AgentEngine {
         threadPage: composer?.threadPage,
         mentionedAgentIds: mentionedIds,
         rawUserText: rawInstruction,
-        ...(!firstPartnerTurn && reviewCmd.isReview ? { reviewFocus: reviewCmd.focusText } : {}),
         attachments,
         deliveryMode,
         triggerMeta,
@@ -15356,11 +15591,19 @@ export class AgentEngine {
     }
 
     // deliveryMode === "steer" | "auto": try native in-turn steering (e.g. Codex turn/steer)
-    // ONLY when the active run belongs to the target partner and neither clean context nor
-    // a one-shot engine switch was requested.
+    // ONLY when the active run belongs to the target partner, matches the Matter's current
+    // selected runtime/model (so mid-run model switches take effect on subsequent turns rather
+    // than silently steering into the previous model), and clean context was not requested.
+    const desiredProviderId = matter.runtimeProviderId;
+    const desiredModel = matter.runtimeModel;
     const steerRun = (composer?.contextMode === "clean" || composer?.oneShotRuntime)
       ? undefined
-      : activeLeadRuns.find((run) => Boolean(run.steer) && run.agentId === targetAgentId);
+      : activeLeadRuns.find((run) => {
+          if (!run.steer || run.agentId !== targetAgentId) return false;
+          if (desiredProviderId && run.runtimeProviderId && run.runtimeProviderId !== desiredProviderId) return false;
+          if (desiredModel && run.runtimeModel && run.runtimeModel !== desiredModel) return false;
+          return true;
+        });
     const safeAttachments = Array.isArray(attachments) ? attachments : [];
     const canSteerAttachments = safeAttachments.every((att) => {
       if (typeof att !== "object" || att === null || "artifactId" in att || !/^image\//i.test(att.mimeType) || !steerRun?.inputsDir) {
@@ -18939,6 +19182,7 @@ export class AgentEngine {
         publishTimer.unref?.();
       }
     };
+    active.publishStep = publishStep;
 
     const publishTextDelta = () => {
       clearTimeout(deltaTimer);
@@ -19965,6 +20209,7 @@ export class AgentEngine {
           privateChatTaskRouting: Boolean(privateChatTaskRouting),
           signal: active.externalAbort!.signal,
         });
+        active.requestPermission = requestRuntimePermission;
 
         const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
           && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
@@ -21048,9 +21293,7 @@ export class AgentEngine {
             ? `【任务群聊介入协议】你是被用户邀请在任务「${matterTitle}」（rootTaskId: ${matterId}，负责人：${rootOwnerName}）群聊中介入协助的伙伴，你的实时工作过程与完整回复都会直接呈现在任务对话流中。`
             : `【任务负责人协同协议】你是任务「${matterTitle}」（rootTaskId: ${matterId}）的负责人，对整体进展与最终交付负总责。本任务是一个多伙伴实时群聊协作空间，任何被你邀请参与的伙伴都会以自己的头像、实时执行轨迹和完整回复直接出现在对话流中。`,
           "1. 用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
-          canTeam
-            ? "2. 用户指定让其他执行引擎协助某一步，或确需换用另一款引擎/模型专长时，用 `engine_handoff` 或 `task_plan_steps`。勿重复分派。写清目标、授权范围、证据位置和待办；若需要对方完成后交回你续接原会话与缓存继续推进、修改或收口，必须设 `autoReturn: true`；仅在用户明确要求从头独立评估时设 `contextMode: \"clean\"` 或调用 `independent_verify`（否则默认沿用目标引擎在本任务的独立会话，且你的原会话与缓存都会被系统保留）。仅当要把后续主导权彻底交给对方或仅需对方直接向用户答复时才省略 `autoReturn`。交接后简短告知用户并结束本轮。"
-            : "2. 仅在用户明确要求从头独立评估时调用 `independent_verify`，异步发起后简短告知并结束本轮。",
+          "2. 主对话执行期间由当前主模型一贯到底，严禁自行切换或交接主模型（仅用户手动切换模型时才对后续新消息生效）。同生态内并发检索、读大文件或隔离上下文时，直接使用你自身内置的原生 subagent（若你是 Keyline AI 则使用原生 `subagent` 工具）。当需要借用另一款本地执行引擎/模型专长（例如请 Codex 审核代码或交叉排查）时，直接调用 `run_engine_subagent({ engine, prompt, readOnly: true })`，结果会直接返回到你当前轮次中继续处理或收口。",
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
           "4. 正式计划、核查报告和长明细用 matter_doc_write 保存，不重复导出同名附件。二进制或 ZIP 用 artifact_materialize 落盘读取。",
@@ -21110,8 +21353,8 @@ export class AgentEngine {
           "普通检查和复验对照原件和最新材料，说明证据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
           ...(canTeam
             ? [
-              `2. 用户指定或确需换用另一款执行引擎时，用 \`engine_handoff\`，不限交接方向${relayInfo?.fromProviderId ? `（可传 \`targetEngine\` 交回原引擎继续处理）` : ""}。写清目标、授权范围和材料；需要对方完成后交回你续接原会话继续处理时设 \`autoReturn: true\`；需要不受此前讨论影响的干净视角时设 \`contextMode: "clean"\`。`,
-              "3. 达到接力上限就停止交接，汇报结论和剩余问题。仍有关键分歧需用户决定时，调用 `team_escalate_to_boss` 并列说明各方观点与推荐方案。",
+              "2. 主对话保持单一主模型。需要借用另一款引擎/模型专长（如让 Codex 审核或交叉验证）时，调用 `run_engine_subagent`（`engine` 必填）拉起隔离子代理，主模型不切换；仅在需要由其他伙伴持续接手后续协作时调用 `team_handoff`。",
+              "3. 达到协作上限就停止交接，汇报结论和剩余问题。仍有关键分歧需用户决定时，调用 `team_escalate_to_boss` 并列说明各方观点与推荐方案。",
             ]
             : []),
           "4. 正式计划、核查报告和长明细写入 matter_doc_write，交接简报保留结论、授权、证据位置和待办。二进制或 ZIP 用 artifact_materialize 落盘读取。",
@@ -21162,8 +21405,8 @@ export class AgentEngine {
             : "直接向用户说明结论和依据，无需交给前序引擎转述。",
           ...(canTeam && !isStrictReadOnly && !hasAutoReturn
             ? [
-              `仅当用户明确授权后续修改、确需交由另一款引擎继续处理且还有剩余接力跳数时，才可用 \`engine_handoff\` 转交（写明问题、证据与待办，交接后结束本轮）。`,
-              "达到接力上限就停止交接并汇报。只有确需用户裁决的关键分歧才用 `team_escalate_to_boss`。",
+              "如需借用另一款引擎/模型专长协助分析或核验，在当前主模型下调用 `run_engine_subagent`（`engine` 必填），主模型不切换。",
+              "只有确需用户裁决的关键分歧才用 `team_escalate_to_boss`。",
             ]
             : []),
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
@@ -24262,6 +24505,25 @@ export class AgentEngine {
         publishTimer.unref?.();
       }
     };
+    active.publishStep = publishStep;
+    active.requestPermission = (perm, modeOverride) => this.executeRuntimePermissionGate({
+      perm,
+      safetyMode: modeOverride ?? agent.executionSafetyMode,
+      channelId: channel.id,
+      taskId: backgroundTaskId,
+      rootTaskId: resolvedRootTaskId,
+      runId,
+      agent,
+      providerId: provider.id,
+      providerName: provider.name,
+      ...(provider.preset ? { providerPreset: provider.preset } : {}),
+      fallbackCwd: record.cwd,
+      authorizedDirs: active.authorizedDirs,
+      rawIntentText: active.latestIntentText,
+      latestSteerText: active.latestSteerText,
+      privateChatTaskRouting: Boolean(record.privateChatTaskRouting),
+      signal: active.externalAbort!.signal,
+    });
     const publishTextDelta = () => {
       clearTimeout(deltaTimer);
       deltaTimer = undefined;

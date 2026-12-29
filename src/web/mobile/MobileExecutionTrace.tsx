@@ -7,6 +7,7 @@ import {
   formatCompactTokens,
   formatRunElapsedDuration,
   parseMediaToolStep,
+  parseSubagentProgressPayload,
   resolveNativeMediaEngineLabel,
   resolveUsageBreakdown,
   summarizeExecutionTrace,
@@ -408,6 +409,75 @@ function MobileTraceStepRow({
         <div className="m-trace-step-body">
           <div className="m-trace-err">{msg}</div>
         </div>
+      </div>
+    );
+  }
+
+  if (step.kind === "subagent") {
+    const progress = (deferredDetail?.output ? parseSubagentProgressPayload(deferredDetail.output) : null)
+      ?? step.subagent
+      ?? parseSubagentProgressPayload(step.tool?.output);
+    const isSubRunning = (progress?.status ?? step.status) === "running";
+    const isSubFailed = (progress?.status ?? step.status) === "failed";
+    const subDur = progress?.durationMs ? formatDurationMsShort(progress.durationMs, tr) : stepDurationShort(step);
+    const subSteps = progress?.steps ?? [];
+    const activeAction = isSubRunning ? (progress?.activeLabel ?? step.subtitle) : undefined;
+    const fullOutput = progress?.output;
+    const subError = progress?.error ?? step.error;
+    const canExpand = !inline && (subSteps.length > 0 || Boolean(fullOutput?.trim()) || Boolean(subError?.trim()) || isDeferredTool);
+    const handleToggle = () => {
+      const next = !expanded;
+      setExpanded(next);
+      if (next && isDeferredTool && workstationOnline && !deferredDetail && !loadingDeferred) {
+        void loadDeferredOutput();
+      }
+    };
+    const head = (
+      <>
+        <span className="m-trace-glyph" aria-hidden="true">↳</span>
+        <span className="m-trace-tool-main m-subagent-row-main">
+          <span className="m-trace-tool-name">{step.title}</span>
+          {activeAction && <span className="m-subagent-live-action">{activeAction}</span>}
+        </span>
+        <span className="m-trace-row-right">
+          {isSubRunning && <span className="m-pill is-busy">{subDur ?? tr("执行中", "Running")}</span>}
+          {isSubFailed && <span className="m-pill is-danger">{tr("失败", "Failed")}</span>}
+          {!isSubRunning && !isSubFailed && subDur && <span className="m-trace-dur">{subDur}</span>}
+          {canExpand && <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>}
+        </span>
+      </>
+    );
+    return (
+      <div className="m-trace-step m-subagent-step" data-kind="subagent" data-inline-glyph="true" data-status={progress?.status ?? step.status}>
+        {canExpand ? (
+          <button type="button" className="m-trace-row-btn" aria-expanded={expanded} onClick={handleToggle}>
+            {head}
+          </button>
+        ) : (
+          <div className="m-trace-row-static">{head}</div>
+        )}
+        {expanded && canExpand && (
+          <div className="m-trace-step-sub m-subagent-body">
+            {subSteps.length > 0 && (
+              <ul className="m-subagent-steps">
+                {subSteps.map((s) => (
+                  <li key={s.id} className="m-subagent-subitem" data-status={s.status}>
+                    <span className="m-subagent-submark" aria-hidden="true">
+                      {s.status === "running" ? "●" : s.status === "failed" ? "×" : "✓"}
+                    </span>
+                    <span>{s.label}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {subError && <div className="m-trace-err">{subError}</div>}
+            {loadingDeferred && <div className="m-trace-sub">{tr("正在读取完整输出…", "Loading full output…")}</div>}
+            {deferredError && <div className="m-trace-err">{deferredError}</div>}
+            {!isSubRunning && fullOutput?.trim() && (
+              <pre className="m-subagent-output">{fullOutput}</pre>
+            )}
+          </div>
+        )}
       </div>
     );
   }

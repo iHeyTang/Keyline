@@ -129,6 +129,7 @@ import {
   resolveReadableMemoryScopes,
   resolveWritableMemoryScope,
 } from "../unified-memory.ts";
+import { normalizePiSubagentInput, normalizeRunEngineSubagentInput } from "../subagent-runner.ts";
 import {
   evaluateMemoryWriteForMachineLocalLeak,
   evaluateMemoryWriteInProjectContext,
@@ -340,6 +341,37 @@ export async function handleWorkspaceMcpTool(
           taskId: grant.taskId,
         });
         return saved;
+      }
+
+      case "run_engine_subagent": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许拉起跨引擎子任务。");
+        }
+        if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
+          throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
+        }
+        if (!ctx.callbacks.onRunEngineSubagent) {
+          throw new Error("当前运行环境暂不支持跨引擎子任务。");
+        }
+        const input = normalizeRunEngineSubagentInput(args);
+        return await ctx.callbacks.onRunEngineSubagent(grant, input);
+      }
+
+      case "subagent": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许拉起内部子任务。");
+        }
+        if (grant.piHostMode !== "local" && grant.piHostMode !== "automation") {
+          throw new Error("subagent 仅对 Keyline AI 内部运行开放；外部 CLI 请使用自身原生子代理，跨引擎请调用 run_engine_subagent。");
+        }
+        if (grant.piSubagentDepth && grant.piSubagentDepth > 0) {
+          throw new Error("子任务执行过程中禁止嵌套拉起新的子任务。");
+        }
+        if (!ctx.callbacks.onRunPiSubagent) {
+          throw new Error("当前运行环境暂不支持 Keyline AI 内部子任务。");
+        }
+        const input = normalizePiSubagentInput(args);
+        return await ctx.callbacks.onRunPiSubagent(grant, input);
       }
 
       case "independent_verify": {

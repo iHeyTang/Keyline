@@ -1,3 +1,5 @@
+import http from "node:http";
+import https from "node:https";
 import { createInterface } from "node:readline";
 
 const url = process.env.KEYLINE_MCP_URL;
@@ -5,6 +7,51 @@ const token = process.env.KEYLINE_MCP_TOKEN;
 if (!url || !token) {
   process.stderr.write("KEYLINE_MCP_URL and KEYLINE_MCP_TOKEN are required.\n");
   process.exit(1);
+}
+
+const parsedUrl = new URL(url);
+const requestTimeoutMs = (() => {
+  const raw = Number(process.env.KEYLINE_MCP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 60_000 ? Math.floor(raw) : 960_000;
+})();
+
+function postJsonRpc(body) {
+  return new Promise((resolve, reject) => {
+    const client = parsedUrl.protocol === "https:" ? https : http;
+    const payload = Buffer.from(body, "utf8");
+    const req = client.request(
+      {
+        protocol: parsedUrl.protocol,
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : undefined,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(payload.byteLength),
+          authorization: `Bearer ${token}`,
+        },
+        timeout: requestTimeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error(`Keyline MCP bridge request timed out after ${requestTimeoutMs}ms`));
+    });
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -18,17 +65,9 @@ async function forward(line) {
     return;
   }
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      body: line,
-    });
+    const response = await postJsonRpc(line);
     if (response.status === 202 || response.status === 204) return;
-    const text = await response.text();
-    if (text.trim()) process.stdout.write(text.trim() + "\n");
+    if (response.text.trim()) process.stdout.write(response.text.trim() + "\n");
   } catch (error) {
     if (parsed && parsed.id !== undefined) {
       const payload = {

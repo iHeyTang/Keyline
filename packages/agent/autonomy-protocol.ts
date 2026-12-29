@@ -474,7 +474,7 @@ export function buildAutonomyProtocolLines(params: {
         "用户机密只用 boss_request_secret 盲填。临时口令用 ephemeral_secret，长期按需选 tool_secret、keychain_generic、mcp_secret 或 connector_secret，可附 actionUrl。明文不得进聊天，不开 Terminal、不用 .command、shell、osascript、swift 弹窗或引导手动打开钥匙串。成功后继续验证。",
       );
       if (!params.hasMatterTeamProtocol) {
-        lines.push('用户指定或确需换用其他执行引擎时，用 `engine_handoff` 或 `task_plan_steps`，勿重复分派。写清目标、授权、证据位置和待办；需要对方完成后交回你续接原会话继续处理/修改时，必须设 `autoReturn: true`；仅在用户明确要求从头独立评估时设 `contextMode: "clean"` 或调用 `independent_verify`，否则默认沿用目标引擎在本任务的独立会话。交接后简短告知用户并结束本轮。');
+        lines.push('主对话保持当前模型与会话连续不换模。同生态内并发检索或上下文隔离直接用自身原生子代理；需要借用另一款本地执行引擎（如请 Codex 审核代码或交叉排查）时，调用 `run_engine_subagent({ engine, prompt, readOnly: true })` 直接在当前轮次获取结果后继续推进。');
       }
     }
   }

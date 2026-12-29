@@ -21,7 +21,7 @@ const bundle = await build({
       export { MobileChiefCommandContent, MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
       export { MobileNewTaskPage } from "./mobile/MobileNewTaskPage.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
-      export { MobileIndependentVerifyContent, MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
+      export { MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
       export { MobileLearningReceiptRow } from "./mobile/MobileLearningReceiptRow.tsx";
       export { MobileParallelCollabRow } from "./mobile/MobileParallelCollabRow.tsx";
       export { MobilePartnerChat, MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
@@ -69,8 +69,6 @@ const {
   MobileCardInteraction,
   MobileCardWorkspace,
   MobileMatterThread,
-  MobileIndependentVerifyContent,
-  MobileIndependentVerifySheet,
   MobileReviewVerdictBox,
   MobileLearningReceiptRow,
   MobileParallelCollabRow,
@@ -2283,48 +2281,39 @@ test("unified workstation v2 polish: MobileReviewVerdictBox guards approved/ackn
   assert.match(doneHtml, /class="test-hoisted-art">audit-report\.pdf</, "collapsed group must hoist subtask artifacts");
 });
 
-test("unified workstation v2 polish: MobileIndependentVerifyContent supports cross-engine provider picker and single-engine guidance", () => {
-  const lead = { id: "ag_lead", name: "首席搭档", runtimeProviderId: "claude-code", runtimeOverride: { model: "sonnet-4" }, archived: false };
-  const peer = { id: "ag_peer", name: "架构专家", runtimeProviderId: "codex", archived: false };
-  const providers = [
-    { id: "claude-code", name: "Claude Code", available: true, defaultModel: "sonnet-4" },
-    { id: "codex", name: "Codex", available: true, defaultModel: "gpt-5.4" },
-  ];
-
-  const html = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
-    owner: lead,
-    agents: [lead, peer],
-    providers,
-    selection: "",
-    focusPoints: "",
-    onSelectionChange: () => {},
-    onFocusPointsChange: () => {},
+test("single-model subagent architecture: MobileExecutionTrace renders inline subagent progress step cleanly without engineering jargon", () => {
+  const payload = JSON.stringify({
+    __keylineSubagent: 1,
+    executionPath: "external_adapter",
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    model: "gpt-5.4",
+    title: "核查认证模块改动",
+    readOnly: true,
+    status: "running",
+    startedAt: Date.now() - 18_000,
+    durationMs: 18_000,
+    activeLabel: "读取 auth.ts",
+    steps: [
+      { id: "s1", kind: "tool", name: "read_file", label: "读取 auth.ts", status: "running", startedAt: Date.now() - 5_000 },
+    ],
+  });
+  const html = renderToStaticMarkup(h(MobileExecutionTrace, {
+    runId: "run-sub-1",
+    status: "running",
+    presentation: "inline",
+    tools: [{
+      id: "tc-sub-1",
+      name: "mcp__keyline__run_engine_subagent",
+      label: "Codex · 核查认证模块改动 · 读取 auth.ts",
+      status: "running",
+      output: payload,
+    }],
   }));
-  assert.match(html, /role="radiogroup"/);
-  assert.match(html, /role="radio"/);
-  assert.match(html, /自动选择/);
-  assert.match(html, /将由「Codex」检查当前成果/);
-  assert.match(html, /当前引擎/);
-  assert.match(html, /其他引擎/);
-  assert.match(html, /gpt-5\.4/);
-  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|跨引擎/);
-  assert.doesNotMatch(html, /架构专家/, "single-partner cross-engine verify selects engines directly without peer specialist agents");
-  assert.doesNotMatch(html, /m-verify-note/, "single-engine note stays hidden when multiple engines are available");
-
-  const singleHtml = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
-    owner: lead,
-    agents: [lead],
-    providers: [providers[0]],
-    selection: "",
-    focusPoints: "",
-    onSelectionChange: () => {},
-    onFocusPointsChange: () => {},
-  }));
-  assert.match(singleHtml, /对照原始要求检查当前交付/);
-  assert.doesNotMatch(singleHtml, /is-purple">其他引擎</);
-  assert.doesNotMatch(singleHtml, /独立复核|干净上下文|异构引擎|只读隔离|无偏见/);
-  assert.match(singleHtml, /m-verify-note/);
-  assert.match(singleHtml, /当前仅配置了 1 个可用引擎/);
+  assert.match(html, /Codex/);
+  assert.match(html, /核查认证模块改动/);
+  assert.doesNotMatch(html, /独立复核|干净上下文|异构引擎|只读隔离|Sub-Agent/);
 });
 
 test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* channels & review matching reads reviewRound/parentTaskId fallbacks", () => {

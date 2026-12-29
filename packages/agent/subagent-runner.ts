@@ -1,0 +1,840 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import {
+  DEFAULT_EXECUTION_SAFETY_MODE,
+  boundText,
+  normalizeReasoningEffort,
+  type AgentProfile,
+  type ExecutionSafetyMode,
+  type MatterDocument,
+  type ReasoningEffortLevel,
+  type RunUsage,
+  type RuntimeProviderRecord,
+} from "./protocol.ts";
+import { findRuntimeCatalogEntry, KEYLINE_RUNTIME_ID, runtimeEngineKey } from "./runtime-catalog.ts";
+import type { AgentRuntimeAdapter, RuntimeEvent, RuntimeLaunchRequest } from "./runtime-adapter.ts";
+import { PauseableTimeout } from "./runtime-permissions.ts";
+import { mergeUsage, summarizeToolCallLabel } from "./execution-trace.ts";
+import { isPathInside, resolveGrantPath, type McpRunGrant } from "./mcp/types.ts";
+import {
+  SUBAGENT_MAX_STEPS,
+  extractCanonicalSubagentToolName,
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+  type SubagentLiveStep,
+  type SubagentProgressPayload,
+} from "./subagent-protocol.ts";
+export {
+  SUBAGENT_MAX_STEPS,
+  extractCanonicalSubagentToolName,
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+  type SubagentLiveStep,
+  type SubagentProgressPayload,
+};
+
+export const RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC = 600;
+export const RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC = 900;
+export const PI_SUBAGENT_DEFAULT_TIMEOUT_SEC = 300;
+export const PI_SUBAGENT_MAX_TIMEOUT_SEC = 600;
+export const SUBAGENT_MIN_TIMEOUT_SEC = 15;
+export const SUBAGENT_PROGRESS_THROTTLE_MS = 250;
+export const SUBAGENT_MAX_DOCUMENTS = 6;
+export const SUBAGENT_MAX_DOCUMENT_BYTES = 12_000;
+export const SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES = 36_000;
+export const SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES = 48_000;
+
+export interface RunEngineSubagentInput {
+  engine: string;
+  prompt: string;
+  title?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  readOnly?: boolean;
+  cwd?: string;
+  paths?: string[];
+  documentIds?: string[];
+  timeoutSec?: number;
+}
+
+export interface RunEngineSubagentResult {
+  ok: true;
+  executionPath: "external_adapter" | "in_process_pi";
+  providerId: string;
+  providerName: string;
+  model?: string;
+  readOnly: boolean;
+  durationMs: number;
+  output: string;
+  usage?: RunUsage;
+}
+
+export interface PiSubagentInput {
+  prompt: string;
+  title?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  readOnly?: boolean;
+  cwd?: string;
+  paths?: string[];
+  documentIds?: string[];
+  timeoutSec?: number;
+}
+
+export interface CheckedSubagentPath {
+  raw: string;
+  resolved: string;
+  exists: boolean;
+  kind: "file" | "dir" | "symlink" | "missing";
+}
+
+export function resolveSubagentTargetProvider(
+  providers: readonly RuntimeProviderRecord[],
+  rawTarget?: string,
+): RuntimeProviderRecord | undefined {
+  const clean = rawTarget?.trim();
+  if (!clean) return undefined;
+  const direct = providers.find((p) => p.id === clean);
+  if (direct) return direct;
+  const needle = clean.toLowerCase();
+  const aliasMap: Record<string, string> = {
+    agy: "antigravity",
+    antigravity: "antigravity",
+    claude: "claude-code",
+    "claude-code": "claude-code",
+    "claude code": "claude-code",
+    codex: "codex",
+    opencode: "opencode",
+    gemini: "gemini",
+    keyline: "keyline-ai",
+    "keyline-ai": "keyline-ai",
+    "keyline ai": "keyline-ai",
+  };
+  const canonicalNeedle = aliasMap[needle] ?? needle;
+  const candidates = providers.filter((p) => {
+    const key = runtimeEngineKey(p).toLowerCase();
+    const preset = (p.preset ?? "").toLowerCase();
+    const cat = findRuntimeCatalogEntry(p);
+    const catId = (cat?.id ?? "").toLowerCase();
+    const shortName = (cat?.shortName ?? "").toLowerCase();
+    const name = p.name.toLowerCase();
+    return (
+      key === canonicalNeedle
+      || preset === canonicalNeedle
+      || catId === canonicalNeedle
+      || shortName === canonicalNeedle
+      || name === canonicalNeedle
+      || key === needle
+      || preset === needle
+      || shortName === needle
+      || name.includes(needle)
+    );
+  });
+  return candidates.find((p) => p.available) ?? candidates[0];
+}
+
+function cleanStringArray(value: unknown, maxItems = 24, maxLength = 512): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    out.push(trimmed.slice(0, maxLength));
+    if (out.length >= maxItems) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseTimeoutSec(value: unknown, fallback: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(SUBAGENT_MIN_TIMEOUT_SEC, Math.min(max, Math.floor(value)));
+}
+
+export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): RunEngineSubagentInput {
+  const engine = typeof args.engine === "string" ? args.engine.trim() : "";
+  if (!engine) {
+    throw new Error("请提供必填参数 engine（目标本地引擎键/名，例如 \"codex\"、\"claude-code\"、\"antigravity\" 或 providerId）。");
+  }
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) {
+    throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
+  }
+  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
+  const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
+  const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
+  const readOnly = args.readOnly === false ? false : true;
+  const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim().slice(0, 512) : undefined;
+  const paths = cleanStringArray(args.paths, 24, 512);
+  const documentIds = cleanStringArray(args.documentIds, SUBAGENT_MAX_DOCUMENTS, 120);
+  const timeoutSec = parseTimeoutSec(args.timeoutSec, RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC, RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC);
+  return {
+    engine,
+    prompt,
+    ...(title ? { title } : {}),
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    readOnly,
+    ...(cwd ? { cwd } : {}),
+    ...(paths ? { paths } : {}),
+    ...(documentIds ? { documentIds } : {}),
+    timeoutSec,
+  };
+}
+
+export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubagentInput {
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) {
+    throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
+  }
+  const title = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : undefined;
+  const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
+  const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
+  const readOnly = args.readOnly === false ? false : true;
+  const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim().slice(0, 512) : undefined;
+  const paths = cleanStringArray(args.paths, 24, 512);
+  const documentIds = cleanStringArray(args.documentIds, SUBAGENT_MAX_DOCUMENTS, 120);
+  const timeoutSec = parseTimeoutSec(args.timeoutSec, PI_SUBAGENT_DEFAULT_TIMEOUT_SEC, PI_SUBAGENT_MAX_TIMEOUT_SEC);
+  return {
+    prompt,
+    ...(title ? { title } : {}),
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    readOnly,
+    ...(cwd ? { cwd } : {}),
+    ...(paths ? { paths } : {}),
+    ...(documentIds ? { documentIds } : {}),
+    timeoutSec,
+  };
+}
+
+export function inspectSubagentPaths(
+  rawPaths: readonly string[] | undefined,
+  resolvePath: (raw: string) => string,
+): CheckedSubagentPath[] {
+  if (!rawPaths?.length) return [];
+  const seen = new Set<string>();
+  const out: CheckedSubagentPath[] = [];
+  for (const raw of rawPaths) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const resolved = resolvePath(clean);
+    if (!resolved || seen.has(resolved)) continue;
+    seen.add(resolved);
+    let exists = false;
+    let kind: CheckedSubagentPath["kind"] = "missing";
+    try {
+      const stat = lstatSync(resolved);
+      exists = true;
+      kind = stat.isSymbolicLink() ? "symlink" : stat.isDirectory() ? "dir" : "file";
+    } catch {
+      exists = false;
+      kind = "missing";
+    }
+    out.push({ raw: clean, resolved, exists, kind });
+  }
+  return out;
+}
+
+export function resolveSubagentWorkingDirectory(grant: McpRunGrant, requestedCwd?: string): string {
+  const baseCwd = grant.cwd && existsSync(grant.cwd) ? grant.cwd : "";
+  if (!requestedCwd) {
+    return baseCwd;
+  }
+  const candidate = resolveGrantPath(grant, requestedCwd);
+  if (!candidate || !existsSync(candidate)) {
+    throw new Error(`指定的子目录不存在：${requestedCwd}`);
+  }
+  if (baseCwd && !isPathInside(baseCwd, candidate)) {
+    throw new Error(`cwd 必须位于当前授权工作区内：${requestedCwd}`);
+  }
+  return candidate;
+}
+
+export function buildSubagentSystemPrompt(params: {
+  readOnly: boolean;
+  executionPath: "external_adapter" | "in_process_pi";
+}): string {
+  const lines = [
+    "你正在 Keyline 宿主的隔离执行上下文中完成主对话委派的单个自包含子任务。",
+    "你的完整输出会直接返回给主对话继续推进，因此请结论先行、提供精确依据（文件路径、行号、命令/校验结果或未核实项），避免寒暄与无关铺垫。",
+    params.readOnly
+      ? "【只读边界】本次执行严格处于只读模式：禁止修改、写入、删除文件，禁止执行写状态命令或对外发送。"
+      : "【受限执行边界】本次执行允许在授权工作区内进行必要操作，涉及敏感或高风险动作将由宿主审批门禁把关；请严格限定在子任务目标范围内。",
+    "【隔离约束】禁止嵌套发起新的跨引擎/内部子代理，禁止修改长期记忆或对外发送消息。",
+  ];
+  if (params.executionPath === "in_process_pi") {
+    lines.push("优先使用只读代码与文档检索工具快速定位事实，收集完关键证据后立即整理返回。");
+  }
+  return lines.join("\n");
+}
+
+export function buildSubagentUserPrompt(params: {
+  prompt: string;
+  checkedPaths?: readonly CheckedSubagentPath[];
+  documents?: readonly MatterDocument[];
+}): string {
+  const sections: string[] = [params.prompt.trim()];
+  if (params.checkedPaths && params.checkedPaths.length > 0) {
+    const pathLines = params.checkedPaths.map((item) => {
+      const status = item.exists ? item.kind : "missing";
+      return `- ${item.raw} -> ${item.resolved} (${status})`;
+    });
+    sections.push(`## 重点关注路径\n${pathLines.join("\n")}`);
+  }
+  if (params.documents && params.documents.length > 0) {
+    let remaining = SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES;
+    const docBlocks: string[] = [];
+    for (const doc of params.documents.slice(0, SUBAGENT_MAX_DOCUMENTS)) {
+      if (remaining <= 0) break;
+      const budget = Math.min(SUBAGENT_MAX_DOCUMENT_BYTES, remaining);
+      const excerpt = boundText(doc.content ?? "", budget);
+      remaining -= Buffer.byteLength(excerpt, "utf8");
+      docBlocks.push(`### ${doc.title} (${doc.id}, v${doc.currentRevision})\n${excerpt}`);
+    }
+    if (docBlocks.length > 0) {
+      sections.push(`## 附带任务文档\n${docBlocks.join("\n\n")}`);
+    }
+  }
+  return sections.join("\n\n");
+}
+
+function compactEngineLabel(providerName: string, preset?: string): string {
+  if (preset) {
+    const entry = findRuntimeCatalogEntry({ preset } as RuntimeProviderRecord);
+    if (entry?.shortName) return entry.shortName;
+  }
+  return providerName.trim() || "执行引擎";
+}
+
+function sanitizeSubagentStepLabel(name: string, label?: string, input?: string): string {
+  const cleanLabel = (label ?? "").trim();
+  if (cleanLabel && cleanLabel.toLowerCase() !== name.trim().toLowerCase()) {
+    return boundText(cleanLabel, 96);
+  }
+  return boundText(summarizeToolCallLabel(name, input), 96);
+}
+
+export class SubagentProgressTracker {
+  private readonly executionPath: "external_adapter" | "in_process_pi";
+  private readonly providerId: string;
+  private readonly providerName: string;
+  private readonly providerPreset?: string;
+  private model?: string;
+  private readonly title?: string;
+  private readonly readOnly: boolean;
+  private readonly startedAt: number;
+  private readonly onPublish: (payload: SubagentProgressPayload, headlineLabel: string, force: boolean) => void;
+  private readonly steps: SubagentLiveStep[] = [];
+  private readonly stepIndexById = new Map<string, number>();
+  private thinkingSeq = 0;
+  private activeThinkingId: string | undefined;
+  private activeLabel: string | undefined;
+  private usage: RunUsage | undefined;
+  private lastPublishedAt = 0;
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private status: "running" | "completed" | "failed" = "running";
+  private finishedAt: number | undefined;
+  private output: string | undefined;
+  private error: string | undefined;
+
+  constructor(params: {
+    executionPath: "external_adapter" | "in_process_pi";
+    providerId: string;
+    providerName: string;
+    providerPreset?: string;
+    model?: string;
+    title?: string;
+    readOnly: boolean;
+    startedAt?: number;
+    onPublish: (payload: SubagentProgressPayload, headlineLabel: string, force: boolean) => void;
+  }) {
+    this.executionPath = params.executionPath;
+    this.providerId = params.providerId;
+    this.providerName = params.providerName;
+    this.providerPreset = params.providerPreset;
+    this.model = params.model;
+    this.title = params.title;
+    this.readOnly = params.readOnly;
+    this.startedAt = params.startedAt ?? Date.now();
+    this.onPublish = params.onPublish;
+  }
+
+  private pushOrUpdateStep(step: SubagentLiveStep) {
+    const existingIdx = this.stepIndexById.get(step.id);
+    if (existingIdx !== undefined && this.steps[existingIdx]) {
+      this.steps[existingIdx] = {
+        ...this.steps[existingIdx]!,
+        ...step,
+        startedAt: this.steps[existingIdx]!.startedAt,
+      };
+      return;
+    }
+    this.steps.push(step);
+    if (this.steps.length > SUBAGENT_MAX_STEPS) {
+      // Preserve earliest 10 steps + most recent 30 steps.
+      const keepHead = 10;
+      const keepTail = SUBAGENT_MAX_STEPS - keepHead;
+      const trimmed = [
+        ...this.steps.slice(0, keepHead),
+        ...this.steps.slice(-keepTail),
+      ];
+      this.steps.length = 0;
+      this.steps.push(...trimmed);
+      this.stepIndexById.clear();
+      this.steps.forEach((item, idx) => this.stepIndexById.set(item.id, idx));
+      return;
+    }
+    this.stepIndexById.set(step.id, this.steps.length - 1);
+  }
+
+  private closeOpenThinking(now: number, detail?: string) {
+    if (!this.activeThinkingId) return;
+    const idx = this.stepIndexById.get(this.activeThinkingId);
+    if (idx !== undefined && this.steps[idx]) {
+      this.steps[idx] = {
+        ...this.steps[idx]!,
+        status: "completed",
+        finishedAt: now,
+        ...(detail ? { detail: boundText(detail, 240) } : {}),
+      };
+    }
+    this.activeThinkingId = undefined;
+  }
+
+  snapshot(): SubagentProgressPayload {
+    const now = this.finishedAt ?? Date.now();
+    return {
+      __keylineSubagent: 1,
+      executionPath: this.executionPath,
+      providerId: this.providerId,
+      providerName: this.providerName,
+      ...(this.providerPreset ? { providerPreset: this.providerPreset } : {}),
+      ...(this.model ? { model: this.model } : {}),
+      ...(this.title ? { title: this.title } : {}),
+      readOnly: this.readOnly,
+      status: this.status,
+      startedAt: this.startedAt,
+      ...(this.finishedAt ? { finishedAt: this.finishedAt } : {}),
+      durationMs: Math.max(0, now - this.startedAt),
+      ...(this.activeLabel ? { activeLabel: this.activeLabel } : {}),
+      steps: this.steps.map((s) => ({ ...s })),
+      ...(this.output !== undefined ? { output: boundText(this.output, SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES) } : {}),
+      ...(this.error ? { error: boundText(this.error, 800) } : {}),
+      ...(this.usage ? { usage: this.usage } : {}),
+    };
+  }
+
+  headlineLabel(): string {
+    const engine = compactEngineLabel(this.providerName, this.providerPreset);
+    const parts: string[] = [engine];
+    if (this.title) parts.push(boundText(this.title, 48));
+    if (this.status === "running" && this.activeLabel) {
+      parts.push(boundText(this.activeLabel, 48));
+    }
+    return parts.join(" · ");
+  }
+
+  private schedulePublish(force = false) {
+    if (force) {
+      if (this.flushTimer) {
+        clearTimeout(this.flushTimer);
+        this.flushTimer = undefined;
+      }
+      this.lastPublishedAt = Date.now();
+      this.onPublish(this.snapshot(), this.headlineLabel(), true);
+      return;
+    }
+    const elapsed = Date.now() - this.lastPublishedAt;
+    if (elapsed >= SUBAGENT_PROGRESS_THROTTLE_MS) {
+      if (this.flushTimer) {
+        clearTimeout(this.flushTimer);
+        this.flushTimer = undefined;
+      }
+      this.lastPublishedAt = Date.now();
+      this.onPublish(this.snapshot(), this.headlineLabel(), false);
+      return;
+    }
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = undefined;
+        this.lastPublishedAt = Date.now();
+        this.onPublish(this.snapshot(), this.headlineLabel(), false);
+      }, Math.max(20, SUBAGENT_PROGRESS_THROTTLE_MS - elapsed));
+      this.flushTimer.unref?.();
+    }
+  }
+
+  emitInitial() {
+    this.activeLabel = "准备执行";
+    this.schedulePublish(true);
+  }
+
+  setModel(model?: string) {
+    const clean = model?.trim();
+    if (clean) this.model = clean;
+  }
+
+  onEvent(event: RuntimeEvent) {
+    const now = Date.now();
+    switch (event.type) {
+      case "thinking": {
+        const clean = event.detail.trim();
+        if (!clean) break;
+        if (!this.activeThinkingId) {
+          this.thinkingSeq += 1;
+          this.activeThinkingId = `think-${this.thinkingSeq}`;
+          this.pushOrUpdateStep({
+            id: this.activeThinkingId,
+            kind: "thinking",
+            name: "thinking",
+            label: boundText(clean.split(/\r?\n/, 1)[0] || "分析思路", 80),
+            status: "running",
+            startedAt: now,
+            detail: boundText(clean, 240),
+          });
+        } else {
+          this.pushOrUpdateStep({
+            id: this.activeThinkingId,
+            kind: "thinking",
+            name: "thinking",
+            label: boundText(clean.split(/\r?\n/, 1)[0] || "分析思路", 80),
+            status: "running",
+            startedAt: now,
+            detail: boundText(clean, 240),
+          });
+        }
+        this.activeLabel = boundText(clean.split(/\r?\n/, 1)[0] || "思考中", 64);
+        this.schedulePublish(false);
+        break;
+      }
+      case "tool_start": {
+        this.closeOpenThinking(now);
+        const label = sanitizeSubagentStepLabel(event.name, event.label, event.input);
+        this.pushOrUpdateStep({
+          id: event.id,
+          kind: "tool",
+          name: event.name,
+          label,
+          status: "running",
+          startedAt: now,
+        });
+        this.activeLabel = label;
+        this.schedulePublish(false);
+        break;
+      }
+      case "tool_end": {
+        this.closeOpenThinking(now);
+        const existingIdx = this.stepIndexById.get(event.id);
+        const existing = existingIdx !== undefined ? this.steps[existingIdx] : undefined;
+        const label = sanitizeSubagentStepLabel(
+          event.name || existing?.name || "tool",
+          event.label || existing?.label,
+          event.input,
+        );
+        const status = event.status ?? (event.error ? "failed" : "completed");
+        this.pushOrUpdateStep({
+          id: event.id,
+          kind: "tool",
+          name: event.name || existing?.name || "tool",
+          label,
+          status,
+          startedAt: existing?.startedAt ?? now,
+          finishedAt: now,
+          ...(event.error ? { detail: boundText(event.error, 200) } : {}),
+        });
+        this.schedulePublish(false);
+        break;
+      }
+      case "text_delta": {
+        if (event.text.trim()) {
+          this.closeOpenThinking(now);
+          this.activeLabel = "整理结论";
+          this.schedulePublish(false);
+        }
+        break;
+      }
+      case "usage": {
+        this.usage = mergeUsage(this.usage, event.usage);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  finish(result: { output?: string; error?: string; usage?: RunUsage }): SubagentProgressPayload {
+    const now = Date.now();
+    this.closeOpenThinking(now);
+    if (result.usage) {
+      this.usage = mergeUsage(this.usage, result.usage);
+    }
+    for (let i = 0; i < this.steps.length; i += 1) {
+      if (this.steps[i]!.status === "running") {
+        this.steps[i] = {
+          ...this.steps[i]!,
+          status: result.error ? "failed" : "completed",
+          finishedAt: now,
+        };
+      }
+    }
+    this.finishedAt = now;
+    if (result.error) {
+      this.status = "failed";
+      this.error = result.error;
+      this.activeLabel = undefined;
+    } else {
+      this.status = "completed";
+      this.output = result.output ?? "";
+      this.activeLabel = undefined;
+    }
+    this.schedulePublish(true);
+    return this.snapshot();
+  }
+
+  dispose() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+  }
+}
+
+export interface RunIsolatedSubagentDeps {
+  dataDir: string;
+  grant: McpRunGrant;
+  input: RunEngineSubagentInput;
+  targetProvider: RuntimeProviderRecord;
+  resolvedAgent: AgentProfile;
+  resolvedModel?: string;
+  resolvedReasoningEffort?: ReasoningEffortLevel;
+  effectiveSafetyMode: ExecutionSafetyMode;
+  adapter: AgentRuntimeAdapter;
+  documents: MatterDocument[];
+  parentSignal?: AbortSignal;
+  onPermissionRequest?: RuntimeLaunchRequest["onPermissionRequest"];
+  touchRunTimeout: () => void;
+  onProgress: (payload: SubagentProgressPayload, headlineLabel: string, force: boolean) => void;
+  onRecordUsage?: (entry: {
+    providerId: string;
+    model?: string;
+    usage: RunUsage;
+    durationMs: number;
+  }) => void;
+}
+
+export async function runIsolatedEngineSubagent(
+  deps: RunIsolatedSubagentDeps,
+): Promise<RunEngineSubagentResult> {
+  const {
+    dataDir,
+    grant,
+    input,
+    targetProvider,
+    resolvedAgent,
+    resolvedModel,
+    resolvedReasoningEffort,
+    effectiveSafetyMode,
+    adapter,
+    documents,
+    parentSignal,
+    onPermissionRequest,
+    touchRunTimeout,
+    onProgress,
+    onRecordUsage,
+  } = deps;
+
+  const readOnly = input.readOnly !== false;
+  if (!readOnly && effectiveSafetyMode === "readonly") {
+    throw new Error("当前运行处于只读安全模式，禁止以可写模式拉起子代理（readOnly: false）。");
+  }
+  if (parentSignal?.aborted) {
+    throw new Error("当前任务或对话已停止，子任务已取消。");
+  }
+
+  const resolvedCwd = resolveSubagentWorkingDirectory(grant, input.cwd);
+  const checkedPaths = inspectSubagentPaths(input.paths, (raw) => resolveGrantPath(grant, raw));
+
+  const systemPrompt = buildSubagentSystemPrompt({
+    readOnly,
+    executionPath: "external_adapter",
+  });
+  const userPrompt = buildSubagentUserPrompt({
+    prompt: input.prompt,
+    checkedPaths,
+    documents,
+  });
+
+  // Strictly isolated agent profile: disable all host MCP mutations/recursion and never pass mcpEndpoint.
+  const isolatedAgent: AgentProfile = {
+    ...resolvedAgent,
+    ...(resolvedModel || resolvedReasoningEffort
+      ? {
+          runtimeOverride: {
+            ...(resolvedAgent.runtimeOverride ?? {}),
+            ...(resolvedModel ? { model: resolvedModel } : {}),
+            ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
+          },
+        }
+      : {}),
+    executionSafetyMode: readOnly
+      ? "readonly"
+      : (effectiveSafetyMode === "readonly" ? "readonly" : (effectiveSafetyMode || DEFAULT_EXECUTION_SAFETY_MODE)),
+    mcpPolicy: {
+      team: false,
+      artifacts: false,
+      extensions: false,
+      memoryRead: false,
+      memoryWrite: false,
+      partnerAdmin: false,
+    },
+  };
+
+  const timeoutSec = input.timeoutSec ?? RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC;
+  const timeoutMs = timeoutSec * 1000;
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  const timeout = new PauseableTimeout(timeoutMs, () => controller.abort());
+  const wrappedPermissionRequest: RuntimeLaunchRequest["onPermissionRequest"] = !readOnly && onPermissionRequest
+    ? async (perm) => {
+        timeout.pause();
+        try {
+          return await onPermissionRequest(perm);
+        } finally {
+          timeout.resume();
+        }
+      }
+    : undefined;
+
+  const subagentDir = join(dataDir, "subagent-runs", randomUUID().slice(0, 12));
+  mkdirSync(subagentDir, { recursive: true, mode: 0o700 });
+  const cwd = resolvedCwd || subagentDir;
+  const startedAt = Date.now();
+
+  const tracker = new SubagentProgressTracker({
+    executionPath: "external_adapter",
+    providerId: targetProvider.id,
+    providerName: findRuntimeCatalogEntry(targetProvider)?.shortName ?? targetProvider.name,
+    providerPreset: targetProvider.preset,
+    model: resolvedModel,
+    title: input.title,
+    readOnly,
+    startedAt,
+    onPublish: onProgress,
+  });
+  tracker.emitInitial();
+
+  let streamed = "";
+  let finalText = "";
+  let runtimeError: string | undefined;
+  let usage: RunUsage | undefined;
+
+  try {
+    await adapter.run(
+      {
+        runId: `subagent:${randomUUID().slice(0, 12)}`,
+        channelId: grant.channelId,
+        agent: isolatedAgent,
+        provider: targetProvider,
+        cwd,
+        prompt: userPrompt,
+        systemContext: systemPrompt,
+        attachments: [],
+        executionSafetyMode: isolatedAgent.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
+        taskDir: subagentDir,
+        timeoutMs,
+        signal: controller.signal,
+        // Intentionally omit mcpEndpoint and resumeSessionId:
+        // - Zero recursion (child cannot invoke run_engine_subagent or mutate host state)
+        // - Zero pollution of parent channel_sessions
+        ...(wrappedPermissionRequest ? { onPermissionRequest: wrappedPermissionRequest } : {}),
+      },
+      (event) => {
+        touchRunTimeout();
+        timeout.touch();
+        tracker.onEvent(event);
+        if (event.type === "text_delta" && event.text) {
+          streamed += event.text;
+        } else if (event.type === "usage") {
+          usage = mergeUsage(usage, event.usage);
+        } else if (event.type === "completed") {
+          if (event.finalText) finalText = event.finalText;
+        } else if (event.type === "failed") {
+          runtimeError = event.error;
+        }
+      },
+    );
+
+    if (controller.signal.aborted) {
+      const msg = parentSignal?.aborted
+        ? "当前任务或对话已停止，子任务已取消。"
+        : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
+      tracker.finish({ error: msg, usage });
+      throw new Error(msg);
+    }
+    if (runtimeError) {
+      const msg = `子任务执行失败：${runtimeError}`;
+      tracker.finish({ error: msg, usage });
+      throw new Error(msg);
+    }
+
+    const output = (finalText.trim() || streamed.trim());
+    if (!output) {
+      const msg = "子任务未返回有效结果，请检查目标执行引擎状态。";
+      tracker.finish({ error: msg, usage });
+      throw new Error(msg);
+    }
+
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    tracker.finish({ output, usage });
+
+    return {
+      ok: true,
+      executionPath: "external_adapter",
+      providerId: targetProvider.id,
+      providerName: findRuntimeCatalogEntry(targetProvider)?.shortName ?? targetProvider.name,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      readOnly,
+      durationMs,
+      output,
+      ...(usage ? { usage } : {}),
+    };
+  } catch (err) {
+    if (tracker.snapshot().status === "running") {
+      tracker.finish({
+        error: err instanceof Error ? err.message : String(err),
+        usage,
+      });
+    }
+    throw err;
+  } finally {
+    if (usage && onRecordUsage) {
+      try {
+        onRecordUsage({
+          providerId: targetProvider.id,
+          model: resolvedModel,
+          usage,
+          durationMs: Math.max(0, Date.now() - startedAt),
+        });
+      } catch {
+        // Non-fatal usage accounting
+      }
+    }
+    timeout.dispose();
+    parentSignal?.removeEventListener("abort", onParentAbort);
+    tracker.dispose();
+    try { rmSync(subagentDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+export function isSameLogicalEngine(
+  a: RuntimeProviderRecord | undefined,
+  b: RuntimeProviderRecord | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a.id === b.id) return true;
+  if (a.id === KEYLINE_RUNTIME_ID && b.id === KEYLINE_RUNTIME_ID) return true;
+  return runtimeEngineKey(a) === runtimeEngineKey(b);
+}

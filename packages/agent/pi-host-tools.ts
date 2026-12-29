@@ -65,6 +65,41 @@ const external: McpToolDescriptor[] = [{
 
 export const EXTERNAL_MCP_PROXY_DESCRIPTORS: McpToolDescriptor[] = external;
 
+export const PI_SUBAGENT_DESCRIPTOR: McpToolDescriptor = {
+  name: "subagent",
+  description: "在 Keyline AI 进程内快速拉起一个隔离的子代理完成自包含只读检索、代码/文档分析或受限子任务，结果直接返回当前轮次。支持同轮并发调用多个只读 subagent（上限 4 路）以隔离大体积上下文。默认 readOnly: true，可选 model: \"inherit\"（继承当前主模型，默认）| \"fast\"（同生态轻快档）| 可用目录内具体模型 ID。如需调用本机外部引擎（如 Codex / Claude Code），请改用 run_engine_subagent。",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["prompt"],
+    properties: {
+      prompt: { type: "string", description: "必填：自包含子任务说明（目标、范围、输出要求）。" },
+      title: { type: "string", description: "可选：简短自然语言标题，供界面折叠行展示。" },
+      model: { type: "string", description: "可选：\"inherit\"（默认）| \"fast\" | Keyline-Cloud 目录内具体模型 ID。" },
+      reasoningEffort: { type: "string", enum: ["low", "medium", "high", "max", "xhigh"] },
+      readOnly: { type: "boolean", description: "默认 true（只读检索与分析，可并发扇出）；false 按当前任务安全档位走审批门禁。" },
+      cwd: { type: "string", description: "可选：限定在当前授权工作区内的子目录。" },
+      paths: { type: "array", items: { type: "string" }, description: "可选：重点关注的文件/目录路径。" },
+      documentIds: { type: "array", items: { type: "string" }, description: "可选：需附带的任务文档 ID。" },
+      timeoutSec: { type: "integer", minimum: 15, maximum: 600, description: "可选：单次超时秒数，默认 300，上限 600。" },
+    },
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+  },
+};
+
+function piSubagentAuthorized(grant: McpRunGrant) {
+  return (grant.piHostMode === "local" || grant.piHostMode === "automation")
+    && !grant.externalLink
+    && !grant.externalInboundMessageId
+    && (grant.externalTrustScope ?? "owner") === "owner"
+    && !grant.privateChatTaskRouting
+    && !(grant.piSubagentDepth && grant.piSubagentDepth > 0);
+}
+
 function codeReadAuthorized(grant: McpRunGrant) {
   return (grant.piHostMode === "local" || grant.piHostMode === "automation")
     && !grant.externalLink
@@ -101,7 +136,8 @@ function isAutomationGrant(grant: McpRunGrant) {
 export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpToolDescriptor[] {
   const canCodeRead = codeReadAuthorized(grant);
   const canWriteHost = authorized(grant);
-  if (!canCodeRead && !canWriteHost) return [];
+  const canPiSubagent = piSubagentAuthorized(grant);
+  if (!canCodeRead && !canWriteHost && !canPiSubagent) return [];
   const policy = grant.agent.mcpPolicy;
   const hasExternalMcp = Boolean(
     ctx.callbacks.resolvePiMcpServer
@@ -114,6 +150,7 @@ export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpT
   return [
     ...(canCodeRead ? codeReadTools : []),
     ...(canCodeRead && canWriteHost ? codeWriteTools : []),
+    ...(canPiSubagent ? [PI_SUBAGENT_DESCRIPTOR] : []),
     ...(canWriteHost && grant.piProjectEdit && grant.taskId && ctx.callbacks.canEditPiProject?.(grant.taskId, grant.cwd) ? projectFileTools : []),
     ...(canWriteHost && ctx.callbacks.asyncCommands ? [shell] : []),
     ...(canWriteHost && hasExternalMcp ? external : []),

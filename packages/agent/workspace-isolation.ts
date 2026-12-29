@@ -670,9 +670,10 @@ export function syncAgentSkillsToWorkspace(
 
 export function writeWorkspaceMcpConfig(
   mcpConfigPath: string,
-  mcpEndpoint: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">,
+  mcpEndpoint: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs" | "toolTimeoutSeconds">,
   extraServers: readonly AgentMcpServerConfig[] = [],
 ) {
+  const timeoutMs = String(((mcpEndpoint.toolTimeoutSeconds ?? 900) + 60) * 1000);
   const mcpServers: Record<string, Record<string, unknown>> = {
     keyline: {
       command: mcpEndpoint.stdioBridgeCommand,
@@ -680,6 +681,7 @@ export function writeWorkspaceMcpConfig(
       env: {
         KEYLINE_MCP_URL: mcpEndpoint.url,
         KEYLINE_MCP_TOKEN: mcpEndpoint.token,
+        KEYLINE_MCP_TIMEOUT_MS: timeoutMs,
       },
     },
   };
@@ -727,7 +729,7 @@ export async function prepareExecutionWorkspace(options: {
   channelId?: string;
   briefMarkdown: string;
   attachments: { artifact: Artifact; sourcePath?: string; readBytes?: () => Buffer }[];
-  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs">;
+  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "token" | "stdioBridgeCommand" | "stdioBridgeArgs" | "toolTimeoutSeconds">;
   /** Optional ExecutionBackend SPI provider (defaults to local execution when omitted or `"local"`). */
   executionBackend?: ExecutionBackendProvider;
   /** Optional per-project / per-partner backend config passed to `executionBackend.prepareWorkspace`. */

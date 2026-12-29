@@ -120,7 +120,7 @@ const WORKING_ROUTINE_CURATOR_SYSTEM_PROMPT = `你是 Keyline 后台静默运行
 2. **情境防串味**：\`intentKinds\` 仅从 \`bugfix / feature_dev / delivery / ops / other\` 中选择，绝不要套用到纯问答（不要包含 \`qa_only\`），\`triggerSummary\` 写清适用条件。
 3. **项目差异放 \`projectFacts\` 和条件步骤 \`condition\`**：例如分支名（如 \`mainBranch: "pre"\`）、发布脚本、审批人或审批群等稳定参数，属于特定项目时设 \`scope: "project"\`；跨项目通用流程才设 \`scope: "org"\`。
 4. **风险分层与自主权规则（务必遵守）**：
-   - \`riskTier: "reversible"\`（排查、写方案、开发修复、本地单测/E2E、代码审校/独立复核、部署预发、预发 E2E）：
+   - \`riskTier: "reversible"\`（排查、写方案、开发修复、本地单测/E2E、代码审校与复核、部署预发、预发 E2E）：
      - 若用户口头说“直接跑/不用问/测完发预发再找我” → \`autonomy: "auto"\` + \`userPinned: true\`；
      - 若从多次轨迹观察到用户总是顺着往下推 → 可设为 \`autonomy: "auto"\`。
    - \`riskTier: "external_collab"\`（合入主分支、跑发布分支脚本、提审批单、在外部群 @ 审批人）：
@@ -130,7 +130,7 @@ const WORKING_ROUTINE_CURATOR_SYSTEM_PROMPT = `你是 Keyline 后台静默运行
    - \`riskTier: "irreversible_prod"\`（正式线上发布/部署、不可逆变更）：
      - 默认永远是 \`autonomy: "human_checkpoint"\`；只有用户**明确口头要求自动执行**（如“以后审批通过直接发上线”）才允许 \`autonomy: "auto"\` + \`userPinned: true\` + \`explicitUserAuthorized: true\`。
 5. **复杂步骤的执行提示**：
-   - 需要干净上下文审校/代码审核的步骤，写 \`executionHint: { "mode": "fresh_verify", "requireIndependentVerify": true }\`；
+   - 常规步骤与同轮审校（含需要借用另一款本地引擎做代码审校或排查的步骤）默认由当前负责人通过 \`executionHint: { "mode": "owner_continue" }\` 在主会话内推进（按需调用 \`run_engine_subagent\` 获取辅助结果，**不要再输出 \`requireIndependentVerify: true\` 或旧独立审核模式**）；
    - 需要跨通道同伴去外部群发消息的步骤，写 \`executionHint: { "mode": "peer_handoff" }\`；
    - 尽量**合并更新已有同主题习惯**（复用已有 \`id\`），不要制造重复条目。
 6. **大白话命名**：\`title\` 和每个步骤的 \`label\` 必须用日常自然语言（如「修问题与发版习惯」「部署预发并验证」），避免生硬术语。
@@ -159,7 +159,7 @@ const WORKING_ROUTINE_CURATOR_SYSTEM_PROMPT = `你是 Keyline 后台静默运行
           "condition": "可选条件，如仅大需求需要",
           "autonomy": "auto" | "human_checkpoint" | "async_wait",
           "riskTier": "reversible" | "external_collab" | "irreversible_prod",
-          "executionHint": { "mode": "owner_continue" | "fresh_verify" | "peer_handoff", "requireIndependentVerify": false, "wakeupHint": "" },
+          "executionHint": { "mode": "owner_continue" | "peer_handoff", "wakeupHint": "" },
           "autoConfirmedCount": 1,
           "userPinned": true
         }

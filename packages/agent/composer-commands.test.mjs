@@ -125,7 +125,7 @@ test("parseLeadingSlashInput and composeComposerPrompt handle builtin commands, 
 
   const composed = composeComposerPrompt({
     text: "帮我分析 @src/main.ts 的入口流程",
-    command: BUILTIN_SLASH_COMMANDS.find((c) => c.id === "review"),
+    command: BUILTIN_SLASH_COMMANDS.find((c) => c.id === "plan"),
     skills,
     contextRefs: [
       { id: "file:src/main.ts", kind: "file", label: "main.ts", path: "src/main.ts" },
@@ -133,7 +133,7 @@ test("parseLeadingSlashInput and composeComposerPrompt handle builtin commands, 
       { id: "doc:doc-1", kind: "doc", label: "架构方案", docId: "doc-1", docKind: "plan" },
     ],
   });
-  assert.match(composed, /指令 \/review/);
+  assert.match(composed, /指令 \/plan/);
   assert.match(composed, /调用技能：数据图表 \(skillId: data-charts\)/);
   assert.doesNotMatch(composed, /参考文件：src\/main\.ts/); // Already inline as @src/main.ts
   assert.match(composed, /参考文件：README\.md/);
@@ -146,30 +146,20 @@ test("parseLeadingSlashInput and composeComposerPrompt handle builtin commands, 
   assert.match(bareSummarize, /总结本轮对话/);
 });
 
-test("review stays available by explicit command and in history without a menu recommendation", () => {
+test("legacy /review slash command is retired from BUILTIN_SLASH_COMMANDS while historical header parsing stays compatible", () => {
   const modes = SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode");
   assert.ok(modes.some((cmd) => cmd.id === "plan"));
   assert.ok(modes.some((cmd) => cmd.id === "summarize"));
   assert.ok(SUGGESTED_SLASH_COMMANDS.some((cmd) => cmd.id === "task"));
   assert.ok(!SUGGESTED_SLASH_COMMANDS.some((cmd) => cmd.id === "review"));
+  assert.ok(!BUILTIN_SLASH_COMMANDS.some((cmd) => cmd.id === "review"));
 
   const focusText = "@财务伙伴 核对预算金额";
   const expected = { isReview: true, focusText };
   for (const alias of ["review", "audit", "复核", "审查", "检查", "复盘"]) {
     const raw = `/${alias} ${focusText}`;
-    assert.equal(findActiveComposerTrigger(`/${alias}`), null);
-    assert.equal(parseLeadingSlashInput(raw)?.command?.id, "review");
-    assert.deepEqual(parseMatterReviewInstruction(raw), expected);
-  }
-  assert.equal(findActiveComposerTrigger("/review @财务")?.trigger, "@");
-  assert.equal(findActiveComposerTrigger("/review-notes")?.trigger, "/");
-  assert.equal(findActiveComposerTrigger("$review")?.trigger, "$");
-  const command = parseLeadingSlashInput("/review")?.command;
-  for (const text of ["", focusText]) {
-    const composed = composeComposerPrompt({ command, text });
-    assert.match(composed, /independent_verify/);
-    assert.doesNotMatch(composed, /污染/);
-    assert.deepEqual(parseMatterReviewInstruction(composed), { isReview: true, focusText: text });
+    assert.equal(parseLeadingSlashInput(raw), null);
+    assert.equal(parseMatterReviewInstruction(raw).isReview, false);
   }
   assert.deepEqual(parseMatterReviewInstruction(`[指令 /review：旧版指令]\n\n${focusText}`), expected);
   assert.equal(parseMatterReviewInstruction("@财务伙伴 帮我检查").isReview, false);

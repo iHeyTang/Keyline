@@ -34,6 +34,22 @@ export interface SelectionPopoverPosition {
   placement: "below" | "above";
 }
 
+export interface QuotePreviewPopoverPositionInput {
+  anchorRect: SelectionRectLike;
+  viewportWidth: number;
+  viewportHeight: number;
+  popoverWidth: number;
+  popoverHeight: number;
+  gap?: number;
+  edgePadding?: number;
+}
+
+export interface QuotePreviewPopoverPosition {
+  left: number;
+  top: number;
+  placement: "above" | "below";
+}
+
 export interface SelectionShortcutKeyEventLike {
   key: string;
   metaKey: boolean;
@@ -192,6 +208,62 @@ export function computeSelectionPopoverPosition(
   return {
     left,
     top: Math.round(fallbackTop),
+    placement: "below",
+  };
+}
+
+/**
+ * Anchors a floating quote preview popover above a clicked composer quote chip without
+ * altering the composer's layout. Flips below when top viewport clearance is insufficient
+ * and clamps horizontally within viewport margins.
+ */
+export function computeQuotePreviewPopoverPosition(
+  input: QuotePreviewPopoverPositionInput,
+): QuotePreviewPopoverPosition {
+  const {
+    anchorRect,
+    viewportWidth,
+    viewportHeight,
+    popoverWidth,
+    popoverHeight,
+    gap = 6,
+    edgePadding = 12,
+  } = input;
+
+  const maxLeft = Math.max(edgePadding, viewportWidth - popoverWidth - edgePadding);
+  const left = Math.round(Math.max(edgePadding, Math.min(maxLeft, anchorRect.left)));
+
+  const aboveTop = anchorRect.top - popoverHeight - gap;
+  const belowTop = anchorRect.bottom + gap;
+
+  if (aboveTop >= edgePadding) {
+    return {
+      left,
+      top: Math.round(aboveTop),
+      placement: "above",
+    };
+  }
+
+  if (belowTop + popoverHeight <= viewportHeight - edgePadding) {
+    return {
+      left,
+      top: Math.round(belowTop),
+      placement: "below",
+    };
+  }
+
+  const spaceAbove = anchorRect.top - edgePadding;
+  const spaceBelow = viewportHeight - edgePadding - anchorRect.bottom;
+  if (spaceAbove >= spaceBelow) {
+    return {
+      left,
+      top: Math.round(Math.max(edgePadding, aboveTop)),
+      placement: "above",
+    };
+  }
+  return {
+    left,
+    top: Math.round(Math.max(edgePadding, Math.min(viewportHeight - popoverHeight - edgePadding, belowTop))),
     placement: "below",
   };
 }

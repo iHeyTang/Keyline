@@ -1,0 +1,837 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildMcpCatalogForGrant } from "./mcp/tool-catalog.ts";
+import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
+import { BUILTIN_SLASH_COMMANDS, parseMatterReviewInstruction } from "./composer-commands.ts";
+import { AgentStore } from "./store.ts";
+import { classifyToolExecution } from "./execution-trace.ts";
+import {
+  compactSubagentProgressPayload,
+  isSubagentToolName,
+  parseSubagentProgressPayload,
+} from "./subagent-protocol.ts";
+import {
+  normalizePiSubagentInput,
+  normalizeRunEngineSubagentInput,
+  resolveSubagentTargetProvider,
+  runIsolatedEngineSubagent,
+} from "./subagent-runner.ts";
+import {
+  PI_SUBAGENT_MAX_CONCURRENCY,
+  PiSubagentConcurrencyGate,
+  buildPiSubagentDirectTools,
+  resolveKeylineSubagentModel,
+  runInProcessPiSubagent,
+} from "./pi-subagent.ts";
+import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+function makeMockGrant(overrides = {}) {
+  return {
+    token: "tok-test",
+    runId: "run-parent-1",
+    channelId: "ch-1",
+    agentId: "agent-1",
+    runtimeProviderId: "rt:claude",
+    taskId: "task-1",
+    rootTaskId: "task-1",
+    role: "owner",
+    agent: {
+      id: "agent-1",
+      orgId: "org-1",
+      name: "幕僚长",
+      runtimeProviderId: "rt:claude",
+      executionSafetyMode: "workspace_write",
+      mcpPolicy: {
+        team: true,
+        artifacts: true,
+        extensions: false,
+        memoryRead: true,
+        memoryWrite: true,
+        partnerAdmin: false,
+      },
+    },
+    taskDir: tmpdir(),
+    cwd: tmpdir(),
+    externalTrustScope: "owner",
+    ...overrides,
+  };
+}
+
+function makeMockMcpCtx(providers = []) {
+  const list = providers.length > 0 ? providers : [
+    { id: "rt:claude", name: "Claude Code CLI", preset: "claude", kind: "cli_process", command: "claude", available: true },
+    { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process", command: "codex", available: true },
+    { id: KEYLINE_RUNTIME_ID, name: "Keyline AI", preset: "keyline", kind: "acp_local", command: "builtin:keyline", available: true },
+  ];
+  return {
+    store: {
+      workspace: {
+        listProviders: () => list,
+        findProvider: (id) => list.find((p) => p.id === id),
+        resolveAgentMcpServers: () => [],
+      },
+      background: {
+        findTask: () => undefined,
+      },
+      connectors: {
+        listBindingsForAgent: () => [],
+        listChannelLinksForAgent: () => [],
+      },
+      skills: {
+        listEffectiveSkillsForAgent: () => [],
+      },
+    },
+    callbacks: {
+      hostCall: async () => ({}),
+      onTaskCreated: () => {},
+      onMailSent: () => {},
+      onSubmitReview: () => {},
+      requestApproval: async () => "approved",
+      listRunningAgentCounts: () => ({}),
+    },
+    assertActiveGrant: () => {},
+    skillTemplateVars: () => ({}),
+    syncPartnerSkills: () => ({}),
+    refreshRunGrantAgent: () => {},
+  };
+}
+
+test("Plan A tool exposure: external CLI sees run_engine_subagent only (never subagent); Keyline AI sees both; nested subagent sees neither", () => {
+  const ctx = makeMockMcpCtx();
+
+  // 1. External CLI normal & focused coding turn
+  const extCatalog = buildMcpCatalogForGrant(makeMockGrant(), ctx);
+  assert.ok(extCatalog.exposedTools.some((t) => t.name === "run_engine_subagent"), "external CLI must expose run_engine_subagent");
+  assert.equal(extCatalog.authorizedTools.has("subagent"), false, "external CLI must NEVER see Keyline AI native subagent");
+  assert.equal(extCatalog.authorizedTools.has("independent_verify"), false, "independent_verify must be removed from default catalog");
+  assert.equal(extCatalog.authorizedTools.has("engine_handoff"), false, "engine_handoff must be removed from default catalog");
+
+  const runEngineDesc = extCatalog.authorizedTools.get("run_engine_subagent");
+  assert.deepEqual(runEngineDesc.inputSchema.required, ["engine", "prompt"]);
+
+  const focusedCatalog = buildMcpCatalogForGrant(makeMockGrant({ hotContext: { focusedCoding: true } }), ctx);
+  assert.ok(
+    focusedCatalog.exposedTools.some((t) => t.name === "run_engine_subagent"),
+    "run_engine_subagent must remain directly exposed in focusedCoding mode",
+  );
+
+  // 2. Keyline AI (`piHostMode: "local"`)
+  const piCatalog = buildMcpCatalogForGrant(makeMockGrant({
+    runtimeProviderId: KEYLINE_RUNTIME_ID,
+    piHostMode: "local",
+  }), ctx);
+  assert.ok(piCatalog.exposedTools.some((t) => t.name === "subagent"), "Keyline AI must expose native subagent");
+  assert.ok(piCatalog.exposedTools.some((t) => t.name === "run_engine_subagent"), "Keyline AI must also expose run_engine_subagent");
+  const piSubDesc = piCatalog.authorizedTools.get("subagent");
+  assert.deepEqual(piSubDesc.inputSchema.required, ["prompt"]);
+  assert.equal("engine" in piSubDesc.inputSchema.properties, false, "Keyline AI native subagent must not have an engine field");
+
+  // 3. Nested subagent (`piSubagentDepth > 0`) cannot recurse
+  const nestedCatalog = buildMcpCatalogForGrant(makeMockGrant({
+    runtimeProviderId: KEYLINE_RUNTIME_ID,
+    piHostMode: "local",
+    piSubagentDepth: 1,
+  }), ctx);
+  assert.equal(nestedCatalog.authorizedTools.has("subagent"), false, "nested subagent must not see subagent");
+  assert.equal(nestedCatalog.authorizedTools.has("run_engine_subagent"), false, "nested subagent must not see run_engine_subagent");
+
+  // 4. Non-owner external trust scope gets neither
+  const untrustedCatalog = buildMcpCatalogForGrant(makeMockGrant({ externalTrustScope: "external_peer" }), ctx);
+  assert.equal(untrustedCatalog.authorizedTools.has("run_engine_subagent"), false);
+  assert.equal(untrustedCatalog.authorizedTools.has("subagent"), false);
+});
+
+test("Input normalization & provider resolution enforce required fields and bounds", () => {
+  assert.throws(() => normalizeRunEngineSubagentInput({ prompt: "check" }), /engine/);
+  assert.throws(() => normalizeRunEngineSubagentInput({ engine: "codex" }), /prompt/);
+  assert.throws(() => normalizePiSubagentInput({}), /prompt/);
+
+  const norm = normalizeRunEngineSubagentInput({
+    engine: "codex",
+    prompt: "Check auth module",
+    title: "核查认证模块",
+    timeoutSec: 9999,
+  });
+  assert.equal(norm.engine, "codex");
+  assert.equal(norm.readOnly, true);
+  assert.equal(norm.timeoutSec, 900);
+
+  const providers = [
+    { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process", command: "codex", available: true },
+    { id: "rt:agy", name: "Antigravity CLI", preset: "agy", kind: "cli_process", command: "agy", available: true },
+  ];
+  assert.equal(resolveSubagentTargetProvider(providers, "codex")?.id, "rt:codex");
+  assert.equal(resolveSubagentTargetProvider(providers, "agy")?.id, "rt:agy");
+  assert.equal(resolveSubagentTargetProvider(providers, "antigravity")?.id, "rt:agy");
+});
+
+test("Permissions classifier fast-allows readOnly subagent calls and guards write calls in readonly mode", () => {
+  assert.equal(
+    classifyKeylineNativeMcpPermission("mcp__keyline__run_engine_subagent", "readonly", { engine: "codex", prompt: "inspect", readOnly: true })?.decision,
+    "allow",
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("mcp__keyline__run_engine_subagent", "readonly", { engine: "codex", prompt: "edit", readOnly: false })?.decision,
+    "reject",
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("mcp__keyline__run_engine_subagent", "workspace_write", { engine: "codex", prompt: "edit", readOnly: false })?.decision,
+    "allow",
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("subagent", "readonly", { prompt: "search" }, true)?.decision,
+    "allow",
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("subagent", "readonly", { prompt: "edit", readOnly: false }, true)?.decision,
+    "reject",
+  );
+});
+
+test("Phase 1 isolated external subagent: streams live steps, isolates mcp/session, records usage, and aborts on parent stop", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-subagent-p1-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-subagent-data-"));
+  try {
+    writeFileSync(join(workDir, "sample.ts"), "export const x = 1;\n", "utf8");
+    const targetProvider = {
+      id: "rt:codex",
+      name: "Codex CLI",
+      preset: "codex",
+      kind: "cli_process",
+      command: "codex",
+      available: true,
+    };
+    const grant = makeMockGrant({ cwd: workDir });
+
+    // 1. Happy path with live steps & usage
+    const progressEvents = [];
+    const recordedUsages = [];
+    let touchCount = 0;
+    let capturedLaunch = null;
+
+    const fakeAdapter = {
+      kind: "cli_process",
+      async run(req, emit) {
+        capturedLaunch = req;
+        emit({ type: "thinking", detail: "先检查 sample.ts 的导出结构" });
+        emit({ type: "tool_start", id: "t1", name: "read_file", input: JSON.stringify({ path: "sample.ts" }) });
+        emit({ type: "tool_end", id: "t1", name: "read_file", status: "completed", output: "export const x = 1;" });
+        emit({ type: "text_delta", text: "检查通过：无风险。" });
+        emit({ type: "usage", usage: { inputTokens: 1200, outputTokens: 280, model: "gpt-5.4" } });
+        emit({ type: "completed", finalText: "检查通过：sample.ts 仅导出常量 x = 1，无异常。" });
+      },
+    };
+
+    const result = await runIsolatedEngineSubagent({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({
+        engine: "codex",
+        prompt: "检查 sample.ts",
+        title: "核查 sample.ts",
+        model: "gpt-5.4",
+        paths: ["sample.ts"],
+      }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      resolvedModel: "gpt-5.4",
+      effectiveSafetyMode: "workspace_write",
+      adapter: fakeAdapter,
+      documents: [],
+      touchRunTimeout: () => { touchCount += 1; },
+      onProgress: (payload, headline) => progressEvents.push({ payload, headline }),
+      onRecordUsage: (entry) => recordedUsages.push(entry),
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.executionPath, "external_adapter");
+    assert.equal(result.providerId, "rt:codex");
+    assert.equal(result.model, "gpt-5.4");
+    assert.match(result.output, /检查通过/);
+    assert.ok(touchCount >= 5, "each child event must renew parent run timeout");
+    assert.equal(capturedLaunch.mcpEndpoint, undefined, "isolated child must not receive mcpEndpoint (prevents recursion)");
+    assert.equal(capturedLaunch.resumeSessionId, undefined, "isolated child must not touch parent session");
+    assert.equal(capturedLaunch.executionSafetyMode, "readonly");
+    assert.equal(capturedLaunch.agent.mcpPolicy.team, false);
+    assert.equal(recordedUsages.length, 1);
+    assert.equal(recordedUsages[0].providerId, "rt:codex");
+    assert.equal(recordedUsages[0].usage.inputTokens, 1200);
+    const finalSnapshot = progressEvents.at(-1)?.payload;
+    assert.equal(finalSnapshot?.status, "completed");
+    assert.ok(finalSnapshot?.steps.some((s) => s.name === "read_file" && s.status === "completed"));
+
+    // 2. Parent abort cancels child immediately
+    const parentAbort = new AbortController();
+    let childAborted = false;
+    const hangingAdapter = {
+      kind: "cli_process",
+      async run(req) {
+        await new Promise((resolve) => {
+          req.signal.addEventListener("abort", () => {
+            childAborted = true;
+            resolve();
+          }, { once: true });
+        });
+      },
+    };
+    const abortPromise = runIsolatedEngineSubagent({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "long run" }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "workspace_write",
+      adapter: hangingAdapter,
+      documents: [],
+      parentSignal: parentAbort.signal,
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+    });
+    setTimeout(() => parentAbort.abort(), 25);
+    await assert.rejects(abortPromise, /已停止|已取消/);
+    assert.equal(childAborted, true);
+
+    // 3. Rejects cwd escaping authorized workspace & rejects write mode when parent is readonly
+    await assert.rejects(
+      () => runIsolatedEngineSubagent({
+        dataDir,
+        grant,
+        input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "read", cwd: "/etc" }),
+        targetProvider,
+        resolvedAgent: grant.agent,
+        effectiveSafetyMode: "workspace_write",
+        adapter: fakeAdapter,
+        documents: [],
+        touchRunTimeout: () => {},
+        onProgress: () => {},
+      }),
+      /工作区/,
+    );
+    await assert.rejects(
+      () => runIsolatedEngineSubagent({
+        dataDir,
+        grant,
+        input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "edit", readOnly: false }),
+        targetProvider,
+        resolvedAgent: grant.agent,
+        effectiveSafetyMode: "readonly",
+        adapter: fakeAdapter,
+        documents: [],
+        touchRunTimeout: () => {},
+        onProgress: () => {},
+      }),
+      /只读安全模式/,
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Timeout hardening removes 300s caps across mcp-bridge, runtime-broker, stdio-bridge, and Claude env", () => {
+  const bridgeSrc = readFileSync(join(REPO_ROOT, "packages/agent/mcp-bridge.ts"), "utf8");
+  assert.match(bridgeSrc, /server\.requestTimeout\s*=\s*0/);
+
+  const brokerSrc = readFileSync(join(REPO_ROOT, "packages/agent/runtime-broker-server.ts"), "utf8");
+  assert.match(brokerSrc, /srv\.requestTimeout\s*=\s*0/);
+
+  const stdioBridgeSrc = readFileSync(join(REPO_ROOT, "runtime/mcp-stdio-bridge.mjs"), "utf8");
+  assert.match(stdioBridgeSrc, /from "node:http"/);
+  assert.doesNotMatch(stdioBridgeSrc, /\bfetch\(/, "mcp-stdio-bridge must avoid undici fetch 300s headersTimeout");
+
+  const adapterSrc = readFileSync(join(REPO_ROOT, "packages/agent/runtime-adapter.ts"), "utf8");
+  assert.match(adapterSrc, /MCP_TOOL_TIMEOUT:/);
+  assert.match(adapterSrc, /KEYLINE_MCP_TIMEOUT_MS:/);
+  const piExtIdx = adapterSrc.indexOf("export function buildPiKeylineBridgeExtensionSource()");
+  const piExtSlice = adapterSrc.slice(piExtIdx, piExtIdx + 2400);
+  assert.doesNotMatch(piExtSlice, /await\s+fetch\(/, "Pi CLI bridge extension must avoid undici fetch 300s headersTimeout");
+
+  const piToolsSrc = readFileSync(join(REPO_ROOT, "packages/agent/pi-harness-tools.ts"), "utf8");
+  assert.match(piToolsSrc, /from "node:http"/);
+  assert.doesNotMatch(piToolsSrc, /await fetch\(endpoint\.url/, "Keyline AI PiTools rpc() must avoid undici fetch 300s headersTimeout");
+});
+
+test("Store preserves structured subagent progress against CLI toolEnd overwrite and compacts for list projection", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-subagent-store-"));
+  const store = new AgentStore(dir);
+  try {
+    const channels = store.workspace.listChannels();
+    const channelId = channels[0].id;
+    const agent = store.workspace.listAgents()[0];
+    const sub = store.begin({
+      requestId: "req-sub-1",
+      channelId,
+      agentId: agent.id,
+      text: "请 Codex 核查代码",
+    }, "请 Codex 核查代码");
+    const runId = sub.id;
+
+    store.toolStart(runId, "call-codex-1", "mcp__keyline__run_engine_subagent", "Codex · 核查代码", JSON.stringify({
+      engine: "codex",
+      title: "核查代码",
+      prompt: "检查认证模块",
+    }));
+
+    const matched = store.findRunningSubagentToolCall(runId, "run_engine_subagent", { engine: "codex", title: "核查代码" });
+    assert.equal(matched?.id, "call-codex-1");
+
+    const bigOutput = "详细核查结论：".repeat(120);
+    const manySteps = Array.from({ length: 22 }, (_, i) => ({
+      id: `s-${i + 1}`,
+      kind: "tool",
+      name: "read_file",
+      label: `读取文件 file-${i + 1}.ts`,
+      status: "completed",
+      startedAt: 1000 + i * 100,
+      finishedAt: 1050 + i * 100,
+    }));
+    const fullPayload = {
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      providerPreset: "codex",
+      model: "gpt-5.4",
+      title: "核查代码",
+      readOnly: true,
+      status: "completed",
+      startedAt: 1000,
+      finishedAt: 5200,
+      durationMs: 4200,
+      steps: manySteps,
+      output: bigOutput,
+    };
+
+    store.updateSubagentProgress(
+      runId,
+      "call-codex-1",
+      "mcp__keyline__run_engine_subagent",
+      "Codex · 核查代码",
+      JSON.stringify(fullPayload),
+      { status: "completed" },
+    );
+
+    // Outer CLI tool_end arrives later with raw JSON string — must NOT clobber structured progress
+    store.toolEnd(runId, "call-codex-1", "mcp__keyline__run_engine_subagent", undefined, '{"ok":true,"output":"truncated"}');
+
+    const detail = store.toolExecutionDetail(runId, "call-codex-1");
+    const parsedDetail = parseSubagentProgressPayload(detail.output);
+    assert.ok(parsedDetail, "toolExecutionDetail must return full structured subagent payload");
+    assert.equal(parsedDetail.steps.length, 22);
+    assert.equal(parsedDetail.output, bigOutput);
+
+    // Compact payload stays valid JSON and marks deferred
+    const compacted = compactSubagentProgressPayload(detail.output);
+    assert.ok(compacted);
+    assert.equal(compacted.deferred, true);
+    const parsedCompact = parseSubagentProgressPayload(compacted.compactJson);
+    assert.ok(parsedCompact);
+    assert.equal(parsedCompact.steps.length, 16);
+    assert.ok((parsedCompact.output?.length ?? 0) < bigOutput.length);
+
+    // Execution trace classifies as `subagent` step
+    const step = classifyToolExecution({
+      id: "call-codex-1",
+      name: "mcp__keyline__run_engine_subagent",
+      status: "completed",
+      output: compacted.compactJson,
+      outputDeferred: true,
+    }, 1);
+    assert.equal(step.kind, "subagent");
+    assert.equal(step.subagent?.providerName, "Codex");
+    assert.equal(isSubagentToolName("mcp__keyline__run_engine_subagent"), true);
+    assert.equal(isSubagentToolName("subagent"), true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 3 Keyline AI subagent: model tiers (inherit/fast/explicit), deterministic direct tools, concurrency cap 4 & write mutex, and shared abort", async () => {
+  const catalogModels = [
+    { id: "claude-opus-4-6", displayName: "Claude Opus", supportsImages: true, supportsReasoning: true },
+    { id: "claude-haiku-4-5", displayName: "Claude Haiku", supportsImages: true, supportsReasoning: false },
+    { id: "gemini-2.5-pro", displayName: "Gemini Pro", supportsImages: true, supportsReasoning: true },
+    { id: "gemini-2.5-flash", displayName: "Gemini Flash", supportsImages: true, supportsReasoning: true },
+  ];
+
+  assert.equal(resolveKeylineSubagentModel(catalogModels, undefined, "claude-opus-4-6", "gemini-2.5-pro").id, "claude-opus-4-6");
+  assert.equal(resolveKeylineSubagentModel(catalogModels, "inherit", "claude-opus-4-6", "gemini-2.5-pro").id, "claude-opus-4-6");
+  assert.equal(resolveKeylineSubagentModel(catalogModels, "fast", "claude-opus-4-6", "gemini-2.5-pro").id, "claude-haiku-4-5");
+  assert.equal(resolveKeylineSubagentModel(catalogModels, "fast", "gemini-2.5-pro", "claude-opus-4-6").id, "gemini-2.5-flash");
+  assert.equal(resolveKeylineSubagentModel(catalogModels, "gemini-2.5-pro", "claude-opus-4-6", "claude-opus-4-6").id, "gemini-2.5-pro");
+  assert.throws(() => resolveKeylineSubagentModel(catalogModels, "unknown-model", "claude-opus-4-6", "claude-opus-4-6"), /不在当前可用目录/);
+
+  // Direct in-process tools: sorted, readonly subset vs scoped_write
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-pisub-work-"));
+  try {
+    writeFileSync(join(workDir, "alpha.ts"), "export const greeting = 'hello keyline';\n", "utf8");
+    const ac = new AbortController();
+    const roToolsA = buildPiSubagentDirectTools({ cwd: workDir, readOnly: true, safetyMode: "readonly", signal: ac.signal });
+    const roToolsB = buildPiSubagentDirectTools({ cwd: workDir, readOnly: true, safetyMode: "readonly", signal: ac.signal });
+    assert.deepEqual(roToolsA.map((t) => t.name), ["glob", "grep", "read_file"]);
+    assert.equal(
+      JSON.stringify(roToolsA.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))),
+      JSON.stringify(roToolsB.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))),
+      "readonly direct tool schemas must be byte-stable for prompt cache hits",
+    );
+    const readTool = roToolsA.find((t) => t.name === "read_file");
+    const readRes = await readTool.execute("tc-1", { path: "alpha.ts" }, ac.signal);
+    assert.match(readRes.content[0].text, /hello keyline/);
+
+    const rwTools = buildPiSubagentDirectTools({ cwd: workDir, readOnly: false, safetyMode: "workspace_write", signal: ac.signal });
+    assert.deepEqual(rwTools.map((t) => t.name), ["apply_patch", "edit_file", "glob", "grep", "read_file"]);
+
+    // Concurrency gate: 3 parallel readonly run concurrently, 6 capped at 4, write runs exclusively
+    const gate = new PiSubagentConcurrencyGate(PI_SUBAGENT_MAX_CONCURRENCY);
+    assert.equal(PI_SUBAGENT_MAX_CONCURRENCY, 4);
+    let current = 0;
+    let peak = 0;
+    await Promise.all(Array.from({ length: 6 }, () => gate.run(true, undefined, async () => {
+      current += 1;
+      peak = Math.max(peak, current);
+      await new Promise((r) => setTimeout(r, 25));
+      current -= 1;
+    })));
+    assert.equal(peak, 4, "readonly concurrency must fan out up to 4 and cap at 4");
+
+    // 3 concurrent in-process Pi subagents share byte-identical staticSystemPrompt & directTools and record usage
+    const grant = makeMockGrant({ runtimeProviderId: KEYLINE_RUNTIME_ID, piHostMode: "local", cwd: workDir });
+    const seenPrompts = new Set();
+    const seenToolSignatures = new Set();
+    const recordedUsages = [];
+    const results = await Promise.all([1, 2, 3].map((idx) => runInProcessPiSubagent({
+      grant,
+      input: normalizePiSubagentInput({ prompt: `检查模块 ${idx}`, title: `并发检索 ${idx}`, model: "fast" }),
+      parentModelId: "claude-opus-4-6",
+      effectiveSafetyMode: "workspace_write",
+      documents: [],
+      gate,
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+      onRecordUsage: (entry) => recordedUsages.push(entry),
+      runHarness: async ({ staticSystemPrompt, directTools, emit }) => {
+        seenPrompts.add(staticSystemPrompt);
+        seenToolSignatures.add(JSON.stringify(directTools.map((t) => t.name)));
+        emit({ type: "tool_start", id: `g-${idx}`, name: "grep", input: JSON.stringify({ pattern: "greeting" }) });
+        await new Promise((r) => setTimeout(r, 20));
+        emit({ type: "tool_end", id: `g-${idx}`, name: "grep", status: "completed" });
+        emit({ type: "usage", usage: { inputTokens: 400 * idx, outputTokens: 80, model: "claude-haiku-4-5" } });
+        emit({ type: "completed", finalText: `分支 ${idx} 完成` });
+        return { modelId: "claude-haiku-4-5" };
+      },
+    })));
+    assert.equal(results.length, 3);
+    assert.equal(seenPrompts.size, 1, "sibling readonly subagents must share byte-identical static system prompt");
+    assert.equal(seenToolSignatures.size, 1, "sibling readonly subagents must share identical sorted tools");
+    assert.equal(recordedUsages.length, 3);
+    assert.equal(recordedUsages[0].model, "claude-haiku-4-5");
+    assert.equal(results[0].executionPath, "in_process_pi");
+
+    // Parent abort stops all parallel in-process subagents simultaneously
+    const parentAbort = new AbortController();
+    let abortedCount = 0;
+    const parallelAborts = [1, 2, 3].map((idx) => runInProcessPiSubagent({
+      grant,
+      input: normalizePiSubagentInput({ prompt: `阻塞分支 ${idx}` }),
+      effectiveSafetyMode: "workspace_write",
+      documents: [],
+      parentSignal: parentAbort.signal,
+      gate,
+      touchRunTimeout: () => {},
+      onProgress: () => {},
+      runHarness: async ({ request }) => {
+        await new Promise((resolve) => {
+          request.signal.addEventListener("abort", () => {
+            abortedCount += 1;
+            resolve();
+          }, { once: true });
+        });
+        return { modelId: "claude-haiku-4-5" };
+      },
+    }));
+    setTimeout(() => parentAbort.abort(), 25);
+    const settled = await Promise.allSettled(parallelAborts);
+    assert.ok(settled.every((s) => s.status === "rejected"));
+    assert.equal(abortedCount, 3, "all parallel branches must abort together when parent stops");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("Legacy /review slash command is removed from BUILTIN_SLASH_COMMANDS while historical header parsing stays compatible", () => {
+  assert.equal(BUILTIN_SLASH_COMMANDS.some((cmd) => cmd.id === "review"), false);
+  const legacy = parseMatterReviewInstruction("[指令 /review：请调用 `independent_verify` 检查]\n核查边界条件");
+  assert.equal(legacy.isReview, true);
+  assert.equal(legacy.focusText, "核查边界条件");
+  assert.equal(parseMatterReviewInstruction("/review 核查边界条件").isReview, false);
+});
+
+test("mcp-stdio-bridge.mjs forwards JSON-RPC over node:http without undici fetch timeout", async () => {
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+
+  const srv = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      assert.equal(req.headers.authorization, "Bearer secret-tok");
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { ok: true, method: body.method } }));
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = srv.address().port;
+
+  try {
+    const child = spawn(process.execPath, [join(REPO_ROOT, "runtime/mcp-stdio-bridge.mjs")], {
+      env: {
+        ...process.env,
+        KEYLINE_MCP_URL: `http://127.0.0.1:${port}/mcp`,
+        KEYLINE_MCP_TOKEN: "secret-tok",
+        KEYLINE_MCP_TIMEOUT_MS: "960000",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const lines = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        if (line.trim()) lines.push(JSON.parse(line));
+      }
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "run_engine_subagent" } }) + "\n");
+    child.stdin.end();
+    await new Promise((resolve) => child.on("close", resolve));
+
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].result.method, "initialize");
+    assert.equal(lines[1].result.method, "tools/call");
+  } finally {
+    srv.close();
+  }
+});
+
+test("User manual model switch applies to subsequent turns without altering in-flight runs, while silent oneShotRuntime swap is rejected", async () => {
+  const { AgentEngine } = await import("./engine.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-lock-engine-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  engine.tickBackground = () => ({ needsConnection: false });
+  try {
+    const pClaude = store.workspace.upsertProvider({
+      id: "rt:claude",
+      name: "Claude Code CLI",
+      preset: "claude",
+      kind: "cli_process",
+      command: "claude",
+      available: true,
+    });
+    const pCodex = store.workspace.upsertProvider({
+      id: "rt:codex",
+      name: "Codex CLI",
+      preset: "codex",
+      kind: "cli_process",
+      command: "codex",
+      available: true,
+    });
+    const channel = store.workspace.listChannels()[0];
+    const agent = store.workspace.listAgents()[0];
+    const task = store.createBackgroundTask({
+      requestId: "req-lock-1",
+      title: "手动切模与静默切模边界测试",
+      text: "实现功能 A",
+      channelId: channel.id,
+      assigneeAgentId: agent.id,
+      taskKind: "matter",
+      runtimeProviderId: pClaude.id,
+    });
+    // Create an already-running followup turn on Claude + a queued followup turn
+    const runningFollowup = store.createBackgroundTask({
+      requestId: "req-running-1",
+      title: "进行中的轮次",
+      text: "正在执行当前改动",
+      channelId: channel.id,
+      assigneeAgentId: agent.id,
+      taskKind: "followup",
+      rootTaskId: task.id,
+      parentTaskId: task.id,
+      runtimeProviderId: pClaude.id,
+    });
+    store.db.prepare("UPDATE background_tasks SET status = 'running' WHERE id = ?").run(runningFollowup.id);
+
+    const queuedFollowup = store.createBackgroundTask({
+      requestId: "req-queued-1",
+      title: "后续排队轮次",
+      text: "下一轮内容",
+      channelId: channel.id,
+      assigneeAgentId: agent.id,
+      taskKind: "followup",
+      rootTaskId: task.id,
+      parentTaskId: task.id,
+      runtimeProviderId: pClaude.id,
+    });
+
+    // 1. User manual matter_set_runtime succeeds even while a turn is running:
+    //    applies to root + queued subsequent turns, leaving the already-running turn on Claude intact.
+    const switched = await engine.handle("matter_set_runtime", {
+      taskId: task.id,
+      runtimeProviderId: pCodex.id,
+    });
+    assert.equal(switched.task.runtimeProviderId, pCodex.id);
+    assert.equal(store.background.task(runningFollowup.id).runtimeProviderId, pClaude.id, "in-flight running turn must keep its original model");
+    assert.equal(store.background.task(queuedFollowup.id).runtimeProviderId, pCodex.id, "queued subsequent turn must adopt newly selected model");
+
+    // 2. Silent oneShotRuntime single-turn swap is still rejected
+    await assert.rejects(
+      async () => engine.handle("matter_instruct", {
+        taskId: task.id,
+        instruction: "帮我检查一下",
+        oneShotRuntime: { runtimeProviderId: pClaude.id },
+      }),
+      /不支持静默单轮换模/,
+    );
+
+    // 3. Explicit user model switch on subsequent matter_instruct succeeds
+    await engine.handle("matter_instruct", {
+      taskId: task.id,
+      instruction: "后续内容改回 Claude",
+      deliveryMode: "queue",
+      runtimeProviderId: pClaude.id,
+    });
+    assert.equal(store.background.task(task.id).runtimeProviderId, pClaude.id);
+    assert.equal(store.background.task(runningFollowup.id).runtimeProviderId, pClaude.id);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PiSubagentConcurrencyGate prevents writer starvation and drains queued readers when head writer aborts", async () => {
+  const gate = new PiSubagentConcurrencyGate(4);
+  const events = [];
+  let releaseReader1;
+  const r1Ready = new Promise((r) => { releaseReader1 = r; });
+
+  // Reader 1 holds a read slot
+  const r1 = gate.run(true, undefined, async () => {
+    events.push("r1:start");
+    await r1Ready;
+    events.push("r1:end");
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Writer queues behind Reader 1 (waiting for activeReadOnly === 0)
+  const writerAbort = new AbortController();
+  const w1 = gate.run(false, writerAbort.signal, async () => {
+    events.push("w1:start");
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Reader 2 arrives AFTER Writer — must NOT jump ahead of queued Writer
+  let r2Started = false;
+  const r2 = gate.run(true, undefined, async () => {
+    r2Started = true;
+    events.push("r2:start");
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r2Started, false, "Reader 2 must wait behind queued Writer to prevent writer starvation");
+
+  // Aborting queued Writer must immediately drain Reader 2 even while Reader 1 is still active
+  writerAbort.abort();
+  await assert.rejects(w1, /已停止|已取消/);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(r2Started, true, "Aborting head Writer must drain waiting Reader immediately");
+
+  releaseReader1();
+  await Promise.all([r1, r2]);
+  assert.deepEqual(events, ["r1:start", "r2:start", "r1:end"]);
+});
+
+test("Subagent usage_ledger records accumulated usage even on child failure, and execution-trace summarizes subagent steps", async () => {
+  const { buildRunTraceDigest, buildRunExecutionTrace, summarizeExecutionTrace } = await import("./execution-trace.ts");
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-sub-usage-fail-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-usage-data-"));
+  try {
+    const grant = makeMockGrant({ cwd: workDir, taskDir: workDir, runtimeProviderId: "rt:claude", piHostMode: false });
+    const targetProvider = {
+      id: "rt:codex",
+      name: "Codex CLI",
+      preset: "codex",
+      kind: "cli_process",
+      command: "codex",
+      available: true,
+    };
+    const recorded = [];
+    const failingAdapter = {
+      async run(_req, onEvent) {
+        onEvent({ type: "usage", usage: { model: "gpt-5.4", inputTokens: 900, outputTokens: 210 } });
+        onEvent({ type: "failed", error: "upstream rate limited" });
+      },
+    };
+    await assert.rejects(
+      () => runIsolatedEngineSubagent({
+        dataDir,
+        grant,
+        input: normalizeRunEngineSubagentInput({ engine: "codex", prompt: "audit" }),
+        targetProvider,
+        resolvedAgent: grant.agent,
+        effectiveSafetyMode: "workspace_write",
+        adapter: failingAdapter,
+        documents: [],
+        touchRunTimeout: () => {},
+        onProgress: () => {},
+        onRecordUsage: (rec) => recorded.push(rec),
+      }),
+      /upstream rate limited/,
+    );
+    assert.equal(recorded.length, 1, "failed subagent must still persist accumulated usage");
+    assert.equal(recorded[0].usage.inputTokens, 900);
+
+    const payload = JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "核查安全边界",
+      readOnly: true,
+      status: "completed",
+      startedAt: 1000,
+      finishedAt: 6000,
+      durationMs: 5000,
+      steps: [],
+      output: "通过",
+    });
+    const tools = [
+      { id: "tc-sub-1", name: "run_engine_subagent", status: "completed", output: payload, startedAt: 1000, finishedAt: 6000 },
+    ];
+    const mockRun = {
+      id: "run-1",
+      status: "completed",
+      createdAt: 1000,
+      updatedAt: 6000,
+      tools,
+      thinking: [],
+      artifacts: [],
+    };
+    const trace = buildRunExecutionTrace(mockRun);
+    const summary = summarizeExecutionTrace(mockRun, trace);
+    assert.match(summary, /协同处理 1 项/);
+    const digest = buildRunTraceDigest(tools);
+    assert.ok(digest, "buildRunTraceDigest must not drop subagent-only runs");
+    assert.equal(digest.otherToolCount, 1);
+    assert.ok(digest.highlights.some((h) => h.includes("核查安全边界")));
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
