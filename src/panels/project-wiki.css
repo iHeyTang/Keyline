@@ -700,15 +700,9 @@
   --pw-change-color: var(--keyline-status-warning, #b45309);
 }
 
-.pw-read-article [data-source-change]:not(tr),
-.pw-read-article tr[data-source-change] > :is(th, td) {
-  background: var(--pw-change-tint);
-}
-
-.pw-read-article [data-source-change]:not(tr),
-.pw-read-article tr[data-source-change] > :first-child {
-  box-shadow: inset 3px 0 var(--pw-change-color);
-  padding-inline-start: 9px;
+.pw-read-scroll[data-change-highlight] .pw-read-article [data-source-change]:not(tr),
+.pw-read-scroll[data-change-highlight] .pw-read-article tr[data-source-change] > :is(th, td) {
+  background-color: var(--pw-change-tint);
 }
 
 .pw-wiki-change-diff {
