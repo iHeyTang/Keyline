@@ -910,8 +910,8 @@ export function compileThemeCssVariables(
   const sidebarShadow = borderStrength === "strong"
     ? `0 0 0 1px ${hairlineStrong}`
     : isDark
-      ? `0 4px 20px rgb(0 0 0 / 34%), 0 0 0 0.5px ${hairline}`
-      : `0 2px 14px rgb(0 0 0 / 5.5%), 0 0 0 0.5px ${hairline}`;
+      ? `0 1px 6px rgb(0 0 0 / 28%), 0 0 0 0.5px ${hairline}`
+      : `0 1px 6px rgb(0 0 0 / 5.5%), 0 0 0 0.5px ${hairline}`;
 
   const statusVars: Record<string, string> = {};
   if (palette.statusSuccess) {
