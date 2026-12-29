@@ -724,6 +724,10 @@ export interface McpToolDescriptor {
   annotations?: McpToolAnnotations;
 }
 
+export function isGrantReadonly(grant: Pick<McpRunGrant, "executionSafetyMode" | "agent">): boolean {
+  return grant.executionSafetyMode === "readonly" || grant.agent.executionSafetyMode === "readonly";
+}
+
 const CORE_READ_ONLY_TOOLS = new Set([
   "keyline_toolset_help",
   "keyline_toolset_read",
@@ -792,7 +796,6 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "external_group_set_reply_mode",
   "browser_list_tabs",
   "browser_snapshot",
-  "browser_screenshot",
   "browser_diagnostics",
   "async_command_status",
   "wakeup_watch_list",
@@ -998,5 +1001,13 @@ export class McpStructuredToolError extends Error {
     super(message);
     this.name = "McpStructuredToolError";
     this.payload = { ok: false, error: message, ...payload };
+  }
+}
+
+/** A refused operation still has a tools/call result for the caller. */
+export class McpToolDenial extends McpStructuredToolError {
+  constructor(code: "policy_denied" | "user_denied", message: string) {
+    super(message, { code, status: "rejected" });
+    this.name = "McpToolDenial";
   }
 }

@@ -30,6 +30,7 @@ import { MICRO_TOOL_ALLOWED_PERMISSIONS } from "../micro-tool-runner.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../runtime-catalog.ts";
 import {
   annotateKeylineMcpTool,
+  isGrantReadonly,
   type McpRunGrant,
   type McpToolContext,
   type McpToolDescriptor,
@@ -219,7 +220,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   const connectors = connectorSchemas(ctx.callbacks.connectorCatalog?.());
   const trustScope = grant.externalTrustScope ?? "owner";
   const isOwner = trustScope === "owner";
-  const isReadonlyMode = grant.agent.executionSafetyMode === "readonly";
+  const isReadonlyMode = isGrantReadonly(grant);
   const inMatter = Boolean(grant.rootTaskId);
 
   const unlocked = new Set<McpToolsetId>([
@@ -426,13 +427,15 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "artifact_materialize",
-        description: "Save an authorized artifact (image/PDF/ZIP/file) to local workspace (`cwd`, `inputs`, or `shared`) for direct inspection.",
+        description: isReadonlyMode
+          ? "Save an authorized artifact (image/PDF/ZIP/file) to the isolated read-only `inputs` inspection directory."
+          : "Save an authorized artifact (image/PDF/ZIP/file) to local workspace (`cwd`, `inputs`, or `shared`) for direct inspection.",
         inputSchema: {
           type: "object",
           properties: {
             artifactId: { type: "string" },
             destPath: { type: "string" },
-            scope: { type: "string", enum: ["cwd", "inputs", "shared"] },
+            scope: { type: "string", enum: isReadonlyMode ? ["inputs"] : ["cwd", "inputs", "shared"] },
           },
           required: ["artifactId"],
           additionalProperties: false,
@@ -515,7 +518,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       { expose: true },
     );
 
-    if (grant.agent.executionSafetyMode !== "readonly") {
+    if (!isReadonlyMode) {
       register(
         {
           name: "working_routine_update",
@@ -1891,7 +1894,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
         name: "browser_screenshot",
         description: isReadonlyMode
           ? "Capture a PNG screenshot of a tab or page mention (bref_ tabId) without publishing an artifact."
-          : "Capture a PNG screenshot of the tab and optionally publish it as an artifact (default true). A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+          : "Capture a PNG screenshot of the tab. Direct calls and keyline_toolset_exec publish an artifact by default. Use keyline_toolset_read with saveAsArtifact: false for an inline image. A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+        ...(isReadonlyMode ? {
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        } : {}),
         inputSchema: {
           type: "object",
           properties: {
@@ -3288,7 +3294,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   // =========================================================================
   const spaceKeyForPeer = grant.spaceKey?.trim()
     || (grant.projectId ? ctx.store.workspace.findProject(grant.projectId)?.spaceKey?.trim() : undefined);
-  const isTurnReadonly = isReadonlyMode || grant.executionSafetyMode === "readonly";
+  const isTurnReadonly = isReadonlyMode;
   if (
     isOwner
     && spaceKeyForPeer

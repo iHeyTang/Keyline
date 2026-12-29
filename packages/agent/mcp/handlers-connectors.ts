@@ -114,6 +114,7 @@ import {
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
+  isGrantReadonly,
   isPathInside,
   parseTimeOfDay,
   requiresToolImportApproval,
@@ -403,7 +404,7 @@ export async function handleConnectorsMcpTool(
         const rawConfig = args.config && typeof args.config === "object" && !Array.isArray(args.config)
           ? (args.config as Record<string, unknown>)
           : undefined;
-        if (grant.agent.executionSafetyMode === "readonly") throw new Error("只读模式下不能发起连接测试。");
+        if (isGrantReadonly(grant)) throw new Error("只读模式下不能发起连接测试。");
         const catalog = ctx.callbacks.connectorCatalog?.();
         const binding = bindingId && catalog ? ctx.store.connectors.getBinding(bindingId) : undefined;
         const id = binding?.endpointId ?? endpointId;
@@ -602,7 +603,7 @@ export async function handleConnectorsMcpTool(
 
       case "signal_flow_request_repository_maintenance":
       case "signal_flow_request_repository_rebaseline": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner" || grant.agent.executionSafetyMode === "readonly" ||
+        if ((grant.externalTrustScope ?? "owner") !== "owner" || isGrantReadonly(grant) ||
           grant.externalLink || grant.piHostMode === "automation" || grant.piHostMode === "external") {
           throw new Error("仅本机主人会话中的可写伙伴可发起仓库维护审批。");
         }

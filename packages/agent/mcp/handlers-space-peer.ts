@@ -15,6 +15,7 @@ import {
 import { inferMimeType } from "../workspace-isolation.ts";
 import {
   UNHANDLED_MCP_TOOL,
+  isGrantReadonly,
   type McpRunGrant,
   type McpToolContext,
 } from "./types.ts";
@@ -81,7 +82,7 @@ export async function handleSpacePeerMcpTool(
   if ((grant.externalTrustScope ?? "owner") !== "owner") {
     throw new Error("跨设备空间协同工具仅限工作区主人会话使用。");
   }
-  const isReadonlyTurn = grant.executionSafetyMode === "readonly" || grant.agent.executionSafetyMode === "readonly";
+  const isReadonlyTurn = isGrantReadonly(grant);
   if (isReadonlyTurn && (name === "space_node_exec" || name === "space_node_pipeline")) {
     throw new Error("当前会话处于只读模式，禁止发起跨设备命令执行或流水线。");
   }

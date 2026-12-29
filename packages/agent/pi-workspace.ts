@@ -1,4 +1,4 @@
-import type { McpRunGrant, McpToolContext, McpToolDescriptor } from "./mcp/types.ts";
+import { isGrantReadonly, type McpRunGrant, type McpToolContext, type McpToolDescriptor } from "./mcp/types.ts";
 import { editDocument, editTool } from "./pi-office-edit.ts";
 import { officeTools, createOffice } from "./pi-office.ts";
 import { dataTools, runDataTool } from "./pi-data.ts";
@@ -21,7 +21,7 @@ export const workspaceTools: McpToolDescriptor[] = [
 
 export function workspaceAccess(grant: McpRunGrant, name: string) {
   return grant.piAttachmentIds !== undefined && (grant.externalTrustScope ?? "owner") === "owner"
-    && grant.agent.mcpPolicy.artifacts && (grant.agent.executionSafetyMode !== "readonly"
+    && grant.agent.mcpPolicy.artifacts && (!isGrantReadonly(grant)
       || name === "view_image" || name === "read_document" || name === "analyze_data");
 }
 
@@ -29,7 +29,7 @@ const MB = 1024 * 1024;
 export async function handlePiWorkspace(ctx: McpToolContext, grant: McpRunGrant, name: string, args: Record<string, unknown>) {
   const check = (write = false) => {
     ctx.assertActiveGrant(grant);
-    if (!workspaceAccess(grant, name) || (write && grant.agent.executionSafetyMode === "readonly"))
+    if (!workspaceAccess(grant, name) || (write && isGrantReadonly(grant)))
       throw new Error("当前会话未授权此文件操作。");
   };
   check(name === "analyze_data" && args.export !== undefined);

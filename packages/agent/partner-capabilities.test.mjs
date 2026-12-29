@@ -548,7 +548,8 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
     jsonrpc: "2.0", id: 2, method: "tools/call",
     params: { name: "team_upsert_agent", arguments: { name: "非法", description: "d", systemPrompt: "p" } },
   });
-  assert.match(deniedUpsert.json.error.message, /无权调用/);
+  assert.equal(deniedUpsert.json.result.isError, true);
+  assert.equal(JSON.parse(deniedUpsert.json.result.content[0].text).code, "policy_denied");
 
   // Admin agent provisions skill + shared MCP + new specialist partner + workspace seedFiles
   const adminRun = store.begin({
@@ -1124,7 +1125,8 @@ test("any specialist partner in foreground chat can launch a background Matter v
     jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args },
   });
   const rejection = await call(7, "keyline_run_tool", { toolId: "any" });
-  assert.match(rejection.json.error.message, /无权调用/);
+  assert.equal(rejection.json.result.isError, true);
+  assert.equal(JSON.parse(rejection.json.result.content[0].text).code, "policy_denied");
   const otherOrg = store.workspace.upsertOrganization({ name: "另一空间" });
   const otherPartner = store.workspace.upsertAgent({ orgId: otherOrg.id, name: "其他伙伴" });
   const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件\n\n" + reference };
