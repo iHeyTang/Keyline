@@ -39,6 +39,8 @@ import "./project-wiki.css";
 
 export type { ProjectWikiActiveView };
 
+const WIKI_CHANGE_HIGHLIGHT_DURATION_MS = 10_000;
+
 export interface ProjectWikiRevealRequest {
   projectId: string;
   rootKey?: string;
@@ -418,6 +420,7 @@ export function ProjectWikiView({
   } | null>(null);
   const [changePreview, setChangePreview] = useState<WikiChangePreview | null>(null);
   const [unrenderedChanges, setUnrenderedChanges] = useState<WikiChangePreview | null>(null);
+  const [highlightedChange, setHighlightedChange] = useState<WikiChangePreview | null>(null);
 
   const [inlineAction, setInlineAction] = useState<
     | null
@@ -1160,10 +1163,19 @@ export function ProjectWikiView({
     if (target) {
       scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 56;
       scrolledChangeRef.current = visibleChange;
+      if (!showChangeDiff) setHighlightedChange(visibleChange);
     } else if (!showChangeDiff && visibleChange.changedLines.size) {
       setUnrenderedChanges(visibleChange);
     }
   }, [active, showStagePane, effectiveViewMode, visibleChange, showChangeDiff]);
+
+  useEffect(() => {
+    if (!highlightedChange) return;
+    const timeout = window.setTimeout(() => {
+      setHighlightedChange(null);
+    }, WIKI_CHANGE_HIGHLIGHT_DURATION_MS);
+    return () => window.clearTimeout(timeout);
+  }, [highlightedChange]);
 
   useEffect(() => {
     onActiveViewChange?.({
@@ -2317,7 +2329,11 @@ export function ProjectWikiView({
           ) : !doc && !showChangeDiff ? (
             <div className="pw-doc-loading">{tr("从左侧选择一份文档查看或编辑", "Select a document from the left to view or edit")}</div>
           ) : !doc || effectiveViewMode === "read" ? (
-            <div className="pw-read-scroll" ref={readScrollRef}>
+            <div
+              className="pw-read-scroll"
+              ref={readScrollRef}
+              data-change-highlight={visibleChange && highlightedChange === visibleChange ? "" : undefined}
+            >
               {visibleChange?.unavailable && (
                 <div className="pw-banner" role="status">{tr("无法载入本次改动", "Could not load selected changes")}</div>
               )}
