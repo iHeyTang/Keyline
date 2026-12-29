@@ -19,6 +19,7 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
+import { summarizeExecutionPlanProgress } from "../execution-plan.ts";
 import { formatWorkingRoutinesPlainLanguage } from "../working-routines.ts";
 import {
   auditMemoryHealth,
@@ -88,7 +89,7 @@ import {
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type ExternalChannelLink, type HostToolResult,
-  type KtoolImportPreview, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
+  type KtoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
@@ -350,6 +351,149 @@ export async function handleWorkspaceMcpTool(
           taskId: grant.taskId,
         });
         return saved;
+      }
+
+      case "matter_plan_update": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new McpToolDenial("policy_denied", "当前信任域不允许更新任务执行计划。");
+        }
+        const grantTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
+        const authorizedRootId = grant.rootTaskId?.trim()
+          || (grantTask ? (grantTask.taskKind === "matter" ? grantTask.id : (grantTask.rootTaskId ?? grantTask.id)) : undefined);
+        if (!authorizedRootId) {
+          throw new Error("当前会话未关联任务，无法更新执行计划。");
+        }
+        const requestedRootId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
+          ? args.rootTaskId.trim()
+          : undefined;
+        if (requestedRootId && requestedRootId !== authorizedRootId) {
+          throw new McpToolDenial("policy_denied", "无权修改其他任务的执行计划。");
+        }
+        const authorizedRootTask = ctx.store.background.findTask(authorizedRootId);
+        if (!authorizedRootTask || authorizedRootTask.taskKind !== "matter") {
+          throw new Error("当前授权的顶层任务不存在，无法更新执行计划。");
+        }
+        if (authorizedRootTask.channelId && authorizedRootTask.channelId !== grant.channelId) {
+          throw new McpToolDenial("policy_denied", "目标任务不属于当前频道，无权更新执行计划。");
+        }
+        if (authorizedRootTask.orgId && grant.agent?.orgId && authorizedRootTask.orgId !== grant.agent.orgId) {
+          throw new McpToolDenial("policy_denied", "目标任务不属于当前组织，无权更新执行计划。");
+        }
+        if (grantTask) {
+          const grantTaskRoot = grantTask.taskKind === "matter" ? grantTask.id : (grantTask.rootTaskId ?? grantTask.id);
+          if (grantTaskRoot !== authorizedRootId) {
+            throw new McpToolDenial("policy_denied", "当前执行轮次不属于目标任务，无权更新执行计划。");
+          }
+        }
+        const rawSteps = Array.isArray(args.steps)
+          ? args.steps
+          : (Array.isArray(args.items) ? args.items : []);
+        if (rawSteps.length === 0 || rawSteps.length > 24) {
+          throw new Error("steps 必须为包含 1–24 个步骤的数组。");
+        }
+        const allowedStatuses = new Set(["pending", "in_progress", "completed", "blocked", "skipped"]);
+        const normalizedSteps: Array<{
+          title: string;
+          status: "pending" | "in_progress" | "completed" | "blocked" | "skipped";
+          note?: string;
+        }> = [];
+        for (const raw of rawSteps) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            throw new Error("每个步骤必须为对象，包含 title 与 status。");
+          }
+          const rec = raw as Record<string, unknown>;
+          const stepTitle = typeof rec.title === "string" && rec.title.trim()
+            ? rec.title.trim()
+            : (typeof rec.step === "string" ? rec.step.trim() : "");
+          const status = typeof rec.status === "string" ? rec.status.trim() : "";
+          if (!stepTitle || !allowedStatuses.has(status)) {
+            throw new Error("每个步骤需提供有效 title 与 status（pending | in_progress | completed | blocked | skipped）。");
+          }
+          const note = typeof rec.note === "string" && rec.note.trim() ? rec.note.trim() : undefined;
+          normalizedSteps.push({
+            title: stepTitle,
+            status: status as "pending" | "in_progress" | "completed" | "blocked" | "skipped",
+            ...(note ? { note } : {}),
+          });
+        }
+        const rawLinkedDocId = typeof args.linkedDocId === "string" && args.linkedDocId.trim()
+          ? args.linkedDocId.trim()
+          : undefined;
+        const rawLinkedDocKey = typeof args.linkedDocKey === "string" && args.linkedDocKey.trim()
+          ? args.linkedDocKey.trim()
+          : undefined;
+        let validatedDocId: string | undefined;
+        let validatedDocKey: string | undefined;
+        if (rawLinkedDocId || rawLinkedDocKey) {
+          const byId = rawLinkedDocId ? ws.findDocument(rawLinkedDocId) : undefined;
+          const byKey = rawLinkedDocKey
+            ? ws.findDocumentByScopeKey({ channelId: grant.channelId, rootTaskId: authorizedRootId }, rawLinkedDocKey)
+            : undefined;
+          const isAuthorizedDoc = (doc: MatterDocument | undefined) => Boolean(
+            doc
+            && doc.channelId === grant.channelId
+            && (!doc.rootTaskId || doc.rootTaskId === authorizedRootId),
+          );
+          if (rawLinkedDocId && !isAuthorizedDoc(byId)) {
+            throw new Error(`找不到可关联的任务文档：${rawLinkedDocId}`);
+          }
+          if (rawLinkedDocKey && !isAuthorizedDoc(byKey)) {
+            throw new Error(`找不到可关联的任务文档：${rawLinkedDocKey}`);
+          }
+          if (byId && byKey && byId.id !== byKey.id) {
+            throw new Error("linkedDocId 与 linkedDocKey 指向的不是同一份任务文档。");
+          }
+          const resolved = byId ?? byKey;
+          if (resolved) {
+            validatedDocId = resolved.id;
+            validatedDocKey = resolved.docKey;
+          }
+        }
+        const payload = {
+          ...(typeof args.title === "string" && args.title.trim() ? { title: args.title.trim() } : {}),
+          ...(typeof args.explanation === "string" && args.explanation.trim() ? { explanation: args.explanation.trim() } : {}),
+          ...(validatedDocId ? { linkedDocId: validatedDocId } : {}),
+          ...(validatedDocKey ? { linkedDocKey: validatedDocKey } : {}),
+          steps: normalizedSteps,
+        };
+        const savedPlan = ctx.store.recordMatterExecutionPlanFromTool(authorizedRootId, {
+          toolName: "matter_plan_update",
+          input: JSON.stringify(payload),
+          taskId: grant.taskId ?? authorizedRootId,
+          agentId: grant.agentId,
+          channelId: grant.channelId,
+          orgId: grant.agent?.orgId,
+        });
+        if (!savedPlan) {
+          throw new Error("无法保存执行计划，请确认任务存在且步骤非空。");
+        }
+        ctx.callbacks.onMatterChanged?.(grant.channelId);
+        const stats = summarizeExecutionPlanProgress(savedPlan);
+        const summaryParts = [`已完成 ${stats.completed}/${stats.total}`];
+        if (stats.activeStep) summaryParts.push(`当前：${stats.activeStep.title}`);
+        if (stats.pending + stats.blocked > 0) summaryParts.push(`剩余 ${stats.pending + stats.blocked} 步`);
+        return {
+          ok: true,
+          revision: savedPlan.revision,
+          ...(savedPlan.title ? { title: savedPlan.title } : {}),
+          ...(savedPlan.explanation ? { explanation: savedPlan.explanation } : {}),
+          ...(savedPlan.linkedDocId
+            ? {
+                linkedDoc: {
+                  id: savedPlan.linkedDocId,
+                  docKey: savedPlan.linkedDocKey,
+                  title: savedPlan.linkedDocTitle,
+                  revision: savedPlan.linkedDocRevision,
+                },
+              }
+            : {}),
+          steps: savedPlan.steps.map((s) => ({
+            title: s.title,
+            status: s.status,
+            ...(s.note ? { note: s.note } : {}),
+          })),
+          summary: summaryParts.join("｜"),
+        };
       }
 
       case "run_engine_subagent": {

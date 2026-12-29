@@ -41,7 +41,10 @@ import type { CliLogEntry } from "./PaperclipViews";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
-import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
+import {
+  excludeLinkedPlanDocument,
+  ThreadExecutionProgress,
+} from "./ThreadExecutionProgress";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
 
@@ -93,6 +96,7 @@ export interface AutonomousWorkStepRowProps {
   formatThreadTime: (at: number) => string;
   isSidebarArtifactActive: (artifactId: string) => boolean;
   renderInlineMatterDocs: (docs?: readonly MatterDocument[]) => ReactNode;
+  onOpenDocument?: (doc: MatterDocument) => void;
   onCopyText: (id: string, text: string) => void;
   onStopTask: (taskId: string) => void;
   onCancelAsyncSubagent?: (jobId: string) => Promise<void> | void;
@@ -522,6 +526,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   formatThreadTime,
   isSidebarArtifactActive,
   renderInlineMatterDocs,
+  onOpenDocument,
   onCopyText,
   onStopTask,
   onCancelAsyncSubagent,
@@ -847,6 +852,8 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           plan={group.executionPlan}
           live={false}
           incomplete={isIncomplete}
+          documents={matterDocs}
+          onOpenDocument={onOpenDocument}
         />
       )}
 
@@ -992,6 +999,8 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           activeWatches={group.activeWatches}
           live
           liveActionLabel={activeLiveStepText}
+          documents={matterDocs}
+          onOpenDocument={onOpenDocument}
         />
       )}
 
@@ -1054,7 +1063,11 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           onOpenPreview={onPreviewArtifact}
         />
       )}
-      {isTailRow && renderInlineMatterDocs(chainDocs)}
+      {isTailRow && renderInlineMatterDocs(
+        (isInProgress || !collapsed)
+          ? excludeLinkedPlanDocument(chainDocs, group.executionPlan, matterDocs, Boolean(onOpenDocument))
+          : chainDocs,
+      )}
       {isTailRow && (collapsed ? collapsedChainWikiReceipts : (showMainBody ? roundWikiReceipts : [])).length > 0 && (
         <InlineTurnWikiReceipts
           receipts={collapsed ? collapsedChainWikiReceipts : roundWikiReceipts}

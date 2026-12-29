@@ -65,7 +65,10 @@ import {
   type MatterAutonomousWorkModel,
 } from "../shared/matter-autonomous-work";
 import { AutonomousWorkStepRow } from "./AutonomousWorkGroupRow";
-import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
+import {
+  excludeLinkedPlanDocument,
+  ThreadExecutionProgress,
+} from "./ThreadExecutionProgress";
 import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
@@ -4305,6 +4308,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   formatThreadTime={formatThreadTime}
                   isSidebarArtifactActive={isSidebarArtifactActive}
                   renderInlineMatterDocs={renderInlineMatterDocs}
+                  onOpenDocument={openMatterDoc}
                   onCopyText={(id, text) => { void handleCopyText(id, text); }}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
                   onCancelAsyncSubagent={async (jobId) => {
@@ -4410,17 +4414,23 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )}
                   {(() => {
                     const hasSubsequent = hasSubsequentConversationAfter(threadModel.entries, entryIndex);
-                    if (hasSubsequent) return null;
-                    const singleCommands = (liveActiveAsyncCommands ?? []).filter((cmd) => (
-                      cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
-                    ));
-                    const singleSubagents = (liveActiveAsyncSubagents ?? []).filter((sub) => (
-                      sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter.task.id)
-                    ));
-                    const singleWatches = (liveActiveWakeupWatches ?? []).filter((w) => (
-                      w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
-                    ));
-                    const matchedPlan = matter.executionPlan?.steps?.length
+                    const singleCommands = !hasSubsequent
+                      ? (liveActiveAsyncCommands ?? []).filter((cmd) => (
+                          cmd.wakeOnComplete !== false && (!cmd.taskId || cmd.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const singleSubagents = !hasSubsequent
+                      ? (liveActiveAsyncSubagents ?? []).filter((sub) => (
+                          sub.wakeOnComplete !== false && (!sub.taskId || sub.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const singleWatches = !hasSubsequent
+                      ? (liveActiveWakeupWatches ?? []).filter((w) => (
+                          w.status === "active" && (!w.taskId || w.taskId === matter.task.id)
+                        ))
+                      : [];
+                    const matchedPlan = !hasSubsequent
+                      && matter.executionPlan?.steps?.length
                       && (
                         isRootActive
                         || matter.executionPlan.updatedByTaskId === matter.task.id
@@ -4429,32 +4439,38 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )
                       ? matter.executionPlan
                       : undefined;
-                    if (!matchedPlan && singleCommands.length === 0 && singleSubagents.length === 0 && singleWatches.length === 0) return null;
+                    const inlineDocs = excludeLinkedPlanDocument(entryDocsById.get(entry.id), matchedPlan, matterDocs);
                     return (
-                      <ThreadExecutionProgress
-                        plan={matchedPlan}
-                        activeCommands={singleCommands}
-                        activeSubagents={singleSubagents}
-                        activeWatches={singleWatches}
-                        live={isRootActive || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0}
-                        liveActionLabel={rootRunSummary?.traceDigest?.activeLabel}
-                      />
+                      <>
+                        {(matchedPlan || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0) && (
+                          <ThreadExecutionProgress
+                            plan={matchedPlan}
+                            activeCommands={singleCommands}
+                            activeSubagents={singleSubagents}
+                            activeWatches={singleWatches}
+                            live={isRootActive || singleCommands.length > 0 || singleSubagents.length > 0 || singleWatches.length > 0}
+                            liveActionLabel={rootRunSummary?.traceDigest?.activeLabel}
+                            documents={matterDocs}
+                            onOpenDocument={openMatterDoc}
+                          />
+                        )}
+                        {rootInterimBody?.kind === "summary" ? (
+                          <div className="pp-assistant-body">
+                            <AgentMarkdown
+                              text={rootInterimBody.text}
+                              incomplete={isActiveMatter}
+                              onOpenLink={onOpenLink}
+                            />
+                          </div>
+                        ) : rootInterimBody?.kind === "status_note" ? (
+                          <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                            {rootInterimBody.text}
+                          </div>
+                        ) : null}
+                        {renderInlineMatterDocs(inlineDocs)}
+                      </>
                     );
                   })()}
-                  {rootInterimBody?.kind === "summary" ? (
-                    <div className="pp-assistant-body">
-                      <AgentMarkdown
-                        text={rootInterimBody.text}
-                        incomplete={isActiveMatter}
-                        onOpenLink={onOpenLink}
-                      />
-                    </div>
-                  ) : rootInterimBody?.kind === "status_note" ? (
-                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
-                      {rootInterimBody.text}
-                    </div>
-                  ) : null}
-                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isActiveMatter || (isRootActive && hasParallelActiveTurns)) && (
                     <div className="pp-assistant-foot">
@@ -4667,6 +4683,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                         activeWatches={singleWatches}
                         live={isWaitingAsync}
                         incomplete={isRootIncompleteTerminal}
+                        documents={matterDocs}
+                        onOpenDocument={openMatterDoc}
                       />
                     );
                   })()}
@@ -4711,7 +4729,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                       onOpenPreview={openArtifactPreview}
                     />
                   )}
-                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineMatterDocs(
+                    excludeLinkedPlanDocument(
+                      entryDocsById.get(entry.id),
+                      matter.executionPlan?.steps?.length
+                        && (
+                          matter.executionPlan.updatedByTaskId === matter.task.id
+                          || matter.executionPlan.chainStartTaskId === matter.task.id
+                          || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
+                        )
+                        ? matter.executionPlan
+                        : undefined,
+                      matterDocs,
+                    ),
+                  )}
                   {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
@@ -5083,6 +5114,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                             live={isLiveOrWaiting}
                             incomplete={isFollowupIncompleteTerminal}
                             liveActionLabel={followupRunSummary?.traceDigest?.activeLabel}
+                            documents={matterDocs}
+                            onOpenDocument={openMatterDoc}
                           />
                         )}
                         {followupBody ? (
@@ -5153,7 +5186,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                       onOpenPreview={openArtifactPreview}
                     />
                   )}
-                  {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineMatterDocs(
+                    excludeLinkedPlanDocument(
+                      entryDocsById.get(entry.id),
+                      matter.executionPlan?.steps?.length
+                        && ev.taskId
+                        && (
+                          matter.executionPlan.updatedByTaskId === ev.taskId
+                          || matter.executionPlan.chainStartTaskId === ev.taskId
+                          || Boolean(matter.executionPlan.taskIds?.includes(ev.taskId))
+                        )
+                        ? matter.executionPlan
+                        : undefined,
+                      matterDocs,
+                    ),
+                  )}
                   {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isFollowupActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
                     <div className="pp-assistant-foot">

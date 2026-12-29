@@ -3147,7 +3147,14 @@ export interface ExecutionPlanStep {
 
 export interface MatterExecutionPlan {
   revision: number;
+  /** Optional concise human-readable plan title (e.g. "FDE 服务端正式发布"). */
+  title?: string;
   explanation?: string;
+  /** Optional cross-link to an approved/reference proposal MatterDocument (`kind: "plan"` / `"spec"`). */
+  linkedDocId?: string;
+  linkedDocKey?: string;
+  linkedDocTitle?: string;
+  linkedDocRevision?: number;
   steps: ExecutionPlanStep[];
   updatedByTaskId?: string;
   updatedByAgentId?: string;

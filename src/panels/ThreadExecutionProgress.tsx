@@ -4,6 +4,7 @@ import type {
   ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   ExecutionPlanStep,
+  MatterDocument,
   MatterExecutionPlan,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
@@ -26,6 +27,41 @@ export interface ThreadExecutionProgressProps {
   incomplete?: boolean;
   /** Optional concise active tool/command label currently running in the live turn. */
   liveActionLabel?: string;
+  /** Task documents available for resolving `plan.linkedDocId` / `plan.linkedDocKey`. */
+  documents?: readonly MatterDocument[];
+  /** Opens the linked proposal document in the sidebar. */
+  onOpenDocument?: (doc: MatterDocument) => void;
+}
+
+/** Resolve the live MatterDocument referenced by an ExecutionPlan's linkedDoc fields. */
+export function resolveLinkedPlanDocument(
+  plan?: MatterExecutionPlan,
+  documents?: readonly MatterDocument[],
+): MatterDocument | undefined {
+  if (!plan || !documents?.length) return undefined;
+  if (plan.linkedDocId) {
+    const byId = documents.find((d) => d.id === plan.linkedDocId);
+    if (byId) return byId;
+  }
+  if (plan.linkedDocKey) {
+    const byKey = documents.find((d) => d.docKey === plan.linkedDocKey);
+    if (byKey) return byKey;
+  }
+  return undefined;
+}
+
+/** Filter out a proposal document from an inline doc list only when the adjacent Live Plan Card renders a clickable link to it. */
+export function excludeLinkedPlanDocument(
+  docs: readonly MatterDocument[] | undefined,
+  plan?: MatterExecutionPlan,
+  allDocuments?: readonly MatterDocument[],
+  canOpenDocument = true,
+): readonly MatterDocument[] | undefined {
+  if (!docs?.length || !plan || !canOpenDocument) return docs;
+  const linked = resolveLinkedPlanDocument(plan, allDocuments ?? docs);
+  if (!linked) return docs;
+  const filtered = docs.filter((d) => d.id !== linked.id);
+  return filtered.length > 0 ? filtered : undefined;
 }
 
 function formatStepClock(ts?: number): string {
@@ -39,6 +75,22 @@ function formatStepRange(step: ExecutionPlanStep): string {
   const end = formatStepClock(step.finishedAt);
   if (start && end && start !== end) return `${start}–${end}`;
   return end || start;
+}
+
+function computePlanElapsedSec(steps: readonly ExecutionPlanStep[]): number | undefined {
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = 0;
+  for (const s of steps) {
+    if (typeof s.startedAt === "number" && s.startedAt > 0 && s.startedAt < minStart) {
+      minStart = s.startedAt;
+    }
+    const end = s.finishedAt ?? s.startedAt;
+    if (typeof end === "number" && end > maxEnd) {
+      maxEnd = end;
+    }
+  }
+  if (!Number.isFinite(minStart) || maxEnd <= minStart) return undefined;
+  return Math.max(1, Math.round((maxEnd - minStart) / 1_000));
 }
 
 function singleLineCommand(cmd: string, maxChars = 120): string {
@@ -167,9 +219,10 @@ function ActiveWatchLine({
 }
 
 /**
- * Unified conversation-thread execution progress track:
- * - While live: shows where the agent is (X/N), what command/watch is running now, and remaining pending steps.
- * - After completion: freezes cleanly into the macro step timeline (auto-folding early completed steps on long runs).
+ * Unified conversation-thread Live Plan Card:
+ * - While live: expanded with progress bar, clear upcoming steps, and active commands/subagents/watches
+ *   nested directly under the active step, plus a quick link to any associated proposal document.
+ * - After completion: collapses cleanly into a single-row expandable summary strip (stays expanded on failure/block).
  */
 export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   plan,
@@ -179,9 +232,12 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   live = false,
   incomplete = false,
   liveActionLabel,
+  documents,
+  onOpenDocument,
 }: ThreadExecutionProgressProps) {
   const { tr } = useI18n();
   const [showAllEarlier, setShowAllEarlier] = useState(false);
+  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const hasLiveTicking = activeCommands.length > 0 || activeSubagents.length > 0;
@@ -195,24 +251,54 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   const steps = plan?.steps ?? [];
   const hasPlan = steps.length > 0;
   const hasLiveTargets = activeCommands.length > 0 || activeSubagents.length > 0 || activeWatches.length > 0;
+  const linkedDoc = useMemo(() => resolveLinkedPlanDocument(plan, documents), [plan, documents]);
 
   const stats = useMemo(() => {
     let done = 0;
+    let inProgress = 0;
     let remaining = 0;
     let blocked = 0;
+    let skipped = 0;
     let firstUnfinishedIdx = -1;
+    let activeStepId: string | undefined;
     for (let i = 0; i < steps.length; i += 1) {
       const s = steps[i]!;
-      if (s.status === "completed") done += 1;
-      else if (s.status === "skipped") continue;
-      else {
+      if (s.status === "completed") {
+        done += 1;
+      } else if (s.status === "skipped") {
+        skipped += 1;
+      } else {
         if (firstUnfinishedIdx < 0) firstUnfinishedIdx = i;
-        if (s.status === "blocked") blocked += 1;
-        else if (s.status === "pending") remaining += 1;
+        if (s.status === "in_progress") {
+          inProgress += 1;
+          activeStepId ??= s.id;
+        } else if (s.status === "blocked") {
+          blocked += 1;
+          activeStepId ??= s.id;
+        } else if (s.status === "pending") {
+          remaining += 1;
+        }
       }
     }
-    return { done, remaining, blocked, total: steps.length, firstUnfinishedIdx };
-  }, [steps]);
+    const effectiveTotal = Math.max(1, steps.length - skipped);
+    const rawPct = Math.round((done / effectiveTotal) * 100);
+    const progressPct = live && rawPct === 0 && inProgress > 0 ? 8 : Math.min(100, Math.max(0, rawPct));
+    const allDone = steps.length > 0 && !live && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
+    const elapsedSec = computePlanElapsedSec(steps);
+    return {
+      done,
+      inProgress,
+      remaining,
+      blocked,
+      skipped,
+      total: steps.length,
+      firstUnfinishedIdx,
+      activeStepId,
+      progressPct,
+      allDone,
+      elapsedSec,
+    };
+  }, [steps, live, incomplete]);
 
   // Collapse early completed steps on long plans (> 6 steps) while keeping the most recent
   // completed step + active/blocked + all remaining pending steps immediately visible.
@@ -233,97 +319,187 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
 
   if (!hasPlan && !hasLiveTargets) return null;
 
+  const isWarnTone = incomplete || stats.blocked > 0;
+  const defaultExpanded = live || isWarnTone || !hasPlan;
+  const cardExpanded = expandedOverride !== null ? expandedOverride : defaultExpanded;
+  const planTitle = plan?.title?.trim() || "";
+  const elapsedLabel = !live && stats.elapsedSec ? formatElapsedDuration(stats.elapsedSec, tr) : undefined;
+  const hostStepId = live && cardExpanded && stats.activeStepId && visibleSteps.some((s) => s.id === stats.activeStepId)
+    ? stats.activeStepId
+    : undefined;
+  const nestLiveInsideStep = Boolean(hostStepId && (hasLiveTargets || liveActionLabel));
+  const tone = isWarnTone ? "warn" : stats.allDone ? "done" : live ? "live" : "neutral";
+
+  const renderLiveTargets = () => (
+    <>
+      {activeSubagents.map((sub) => (
+        <ActiveSubagentLine key={sub.jobId} subagent={sub} nowMs={nowMs} />
+      ))}
+      {activeCommands.map((cmd) => (
+        <ActiveCommandLine key={cmd.jobId} cmd={cmd} nowMs={nowMs} />
+      ))}
+      {activeWatches.map((watch) => (
+        <ActiveWatchLine key={watch.watchId} watch={watch} />
+      ))}
+    </>
+  );
+
   return (
     <div
       className="pp-exec-plan-rail"
       data-live={live || undefined}
+      data-collapsed={(!cardExpanded && hasPlan) || undefined}
+      data-tone={tone}
       role="region"
-      aria-label={tr("任务执行进度", "Execution progress")}
+      aria-label={planTitle || tr("任务执行进度", "Execution progress")}
     >
       {hasPlan && (
         <>
           <div className="pp-exec-plan-head">
-            <span className="pp-exec-plan-title">
-              {live
-                ? tr("执行进度 · {done}/{total} 已完成", "Progress · {done}/{total} done", { done: stats.done, total: stats.total })
-                : tr("阶段进度 · {done}/{total} 已完成", "Stages · {done}/{total} done", { done: stats.done, total: stats.total })}
-            </span>
-            {live && stats.remaining > 0 && (
-              <span className="pp-exec-plan-rem">
-                {tr("还差 {n} 步", "{n} remaining", { n: stats.remaining })}
+            <div className="pp-exec-plan-head-main">
+              <span className="pp-exec-plan-status-icon" data-tone={tone} aria-hidden="true">
+                {live ? (
+                  <span className="pp-trace-dot" />
+                ) : isWarnTone ? (
+                  "!"
+                ) : (
+                  "✓"
+                )}
               </span>
-            )}
-            {live && liveActionLabel && !hasLiveTargets && (
-              <span className="pp-exec-plan-live-action" title={liveActionLabel}>
-                · {liveActionLabel}
+              <span className="pp-exec-plan-title" title={planTitle || undefined}>
+                {planTitle
+                  ? planTitle
+                  : (live
+                      ? tr("执行进度 · {done}/{total} 已完成", "Progress · {done}/{total} done", { done: stats.done, total: stats.total })
+                      : tr("阶段进度 · {done}/{total} 已完成", "Stages · {done}/{total} done", { done: stats.done, total: stats.total }))}
               </span>
-            )}
+              {planTitle && (
+                <span className="pp-exec-plan-count" data-tone={tone}>
+                  {stats.done}/{stats.total}
+                </span>
+              )}
+              {live && stats.remaining > 0 && (
+                <span className="pp-exec-plan-rem">
+                  {tr("还差 {n} 步", "{n} remaining", { n: stats.remaining })}
+                </span>
+              )}
+              {elapsedLabel && (
+                <span className="pp-exec-plan-rem">{elapsedLabel}</span>
+              )}
+              {live && liveActionLabel && !hasLiveTargets && !nestLiveInsideStep && (
+                <span className="pp-exec-plan-live-action" title={liveActionLabel}>
+                  · {liveActionLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="pp-exec-plan-head-actions">
+              {linkedDoc && onOpenDocument && (
+                <button
+                  type="button"
+                  className="pp-exec-plan-doc-link"
+                  title={linkedDoc.title}
+                  onClick={() => onOpenDocument(linkedDoc)}
+                >
+                  {tr("查看方案 v{rev} →", "Proposal v{rev} →", { rev: linkedDoc.currentRevision ?? 1 })}
+                </button>
+              )}
+              <button
+                type="button"
+                className="pp-exec-plan-toggle"
+                aria-expanded={cardExpanded}
+                onClick={() => setExpandedOverride(!cardExpanded)}
+              >
+                <span>{cardExpanded ? tr("收起", "Hide") : tr("展开", "Steps")}</span>
+                <span className="pp-exec-plan-chev" data-open={cardExpanded || undefined} aria-hidden="true">▾</span>
+              </button>
+            </div>
           </div>
 
-          {hiddenCompletedCount > 0 && (
-            <button
-              type="button"
-              className="pp-exec-plan-more"
-              onClick={() => setShowAllEarlier(true)}
-            >
-              {tr("展开已完成的前 {n} 步 ›", "Show {n} earlier completed steps ›", { n: hiddenCompletedCount })}
-            </button>
-          )}
+          {cardExpanded && (
+            <>
+              <div className="pp-exec-plan-bar-track" aria-hidden="true">
+                <div
+                  className="pp-exec-plan-bar-fill"
+                  data-tone={tone}
+                  style={{ width: `${stats.progressPct}%` }}
+                />
+              </div>
 
-          <ol className="pp-exec-plan-list">
-            {visibleSteps.map((step) => {
-              const effectiveState = step.status === "in_progress"
-                ? (live ? "live" : incomplete ? "warn" : "done")
-                : step.status === "blocked"
-                  ? "warn"
-                  : step.status === "completed"
-                    ? "done"
-                    : step.status === "skipped"
-                      ? "skipped"
-                      : "pending";
-              const timeLabel = formatStepRange(step);
-              return (
-                <li key={step.id} className="pp-exec-plan-step" data-state={effectiveState}>
-                  <span className="pp-exec-plan-glyph" aria-hidden="true">
-                    {effectiveState === "live" ? (
-                      <span className="pp-trace-dot" />
-                    ) : effectiveState === "done" ? (
-                      "✓"
-                    ) : effectiveState === "warn" ? (
-                      "!"
-                    ) : effectiveState === "skipped" ? (
-                      "–"
-                    ) : (
-                      "○"
-                    )}
-                  </span>
-                  <span className="pp-exec-plan-step-body">
-                    <span className="pp-exec-plan-step-title">{step.title}</span>
-                    {step.note && (
-                      <span className="pp-exec-plan-step-note">{step.note}</span>
-                    )}
-                  </span>
-                  {timeLabel && (
-                    <time className="pp-exec-plan-step-time">{timeLabel}</time>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
+              {plan?.explanation && (
+                <p className="pp-exec-plan-explanation">{plan.explanation}</p>
+              )}
+
+              {hiddenCompletedCount > 0 && (
+                <button
+                  type="button"
+                  className="pp-exec-plan-more"
+                  onClick={() => setShowAllEarlier(true)}
+                >
+                  {tr("展开已完成的前 {n} 步 ›", "Show {n} earlier completed steps ›", { n: hiddenCompletedCount })}
+                </button>
+              )}
+
+              <ol className="pp-exec-plan-list">
+                {visibleSteps.map((step) => {
+                  const effectiveState = step.status === "in_progress"
+                    ? (live ? "live" : incomplete ? "warn" : "done")
+                    : step.status === "blocked"
+                      ? "warn"
+                      : step.status === "completed"
+                        ? "done"
+                        : step.status === "skipped"
+                          ? "skipped"
+                          : "pending";
+                  const timeLabel = formatStepRange(step);
+                  const hostsLive = nestLiveInsideStep && step.id === hostStepId;
+                  return (
+                    <li key={step.id} className="pp-exec-plan-step" data-state={effectiveState}>
+                      <span className="pp-exec-plan-glyph" aria-hidden="true">
+                        {effectiveState === "live" ? (
+                          <span className="pp-trace-dot" />
+                        ) : effectiveState === "done" ? (
+                          "✓"
+                        ) : effectiveState === "warn" ? (
+                          "!"
+                        ) : effectiveState === "skipped" ? (
+                          "–"
+                        ) : (
+                          "○"
+                        )}
+                      </span>
+                      <span className="pp-exec-plan-step-body">
+                        <span className="pp-exec-plan-step-title">{step.title}</span>
+                        {step.note && (
+                          <span className="pp-exec-plan-step-note">{step.note}</span>
+                        )}
+                      </span>
+                      {timeLabel && (
+                        <time className="pp-exec-plan-step-time">{timeLabel}</time>
+                      )}
+                      {hostsLive && (
+                        <div className="pp-exec-step-live-nest">
+                          {hasLiveTargets ? renderLiveTargets() : (
+                            liveActionLabel && (
+                              <div className="pp-exec-step-live-action" title={liveActionLabel}>
+                                {liveActionLabel}
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
         </>
       )}
 
-      {hasLiveTargets && (
+      {hasLiveTargets && !nestLiveInsideStep && (
         <div className="pp-exec-live-targets">
-          {activeSubagents.map((sub) => (
-            <ActiveSubagentLine key={sub.jobId} subagent={sub} nowMs={nowMs} />
-          ))}
-          {activeCommands.map((cmd) => (
-            <ActiveCommandLine key={cmd.jobId} cmd={cmd} nowMs={nowMs} />
-          ))}
-          {activeWatches.map((watch) => (
-            <ActiveWatchLine key={watch.watchId} watch={watch} />
-          ))}
+          {renderLiveTargets()}
         </div>
       )}
     </div>

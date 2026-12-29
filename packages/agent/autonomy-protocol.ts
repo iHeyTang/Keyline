@@ -405,7 +405,7 @@ export function buildAutonomyProtocolLines(params: {
   const fanout = subtask && params.isMatterFanoutTurn;
   if (params.compact && owner && !external && !privateChat) {
     const compactLines = [
-      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。多步或异步长任务在开始和阶段切换时用计划工具（update_plan / TodoWrite）维护进度与剩余步骤。",
+      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。多步或异步长任务在开干前和阶段切换时用计划工具（matter_plan_update / update_plan / TodoWrite）维护对话流实时进度（按已过目方案开工时传 linkedDocKey 互链）；方案文档（matter_doc_write kind:plan）仅用于需要用户先过目拍板的复杂方案，勿当进度条用。",
     ];
     if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
       compactLines.push("确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由。");
@@ -427,7 +427,7 @@ export function buildAutonomyProtocolLines(params: {
     return compactLines;
   }
   const lines = [
-    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。多步或异步长任务在开始与阶段切换时用计划工具（update_plan / TodoWrite）同步已完成与待执行步骤。",
+    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。多步或异步长任务（≥3 步或耗时操作）在开干前与阶段切换时用计划工具（matter_plan_update / update_plan / TodoWrite）同步对话流实时执行进度（按已过目方案开工时传 linkedDocKey 互链）；matter_doc_write(kind:plan) 仅用于写给用户过目拍板的复杂方案，勿用来替代实时进度。",
   ];
   if (!params.hasMatterTeamProtocol) {
     lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");

@@ -4609,45 +4609,146 @@ button.pp-autowork-subagent-row:hover,
 }
 
 /* ============================================================================
-   Unified Conversation Execution Progress Rail (Live + Historical Plan Track)
+   Unified Conversation Execution Progress Rail (Live Plan Card + History Strip)
    ============================================================================ */
 
 .pp-exec-plan-rail {
-  margin: 4px 0 6px;
-  padding: 7px 11px;
-  border-radius: 9px;
+  margin: 4px 0 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
   background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.055));
   border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 7px;
   min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pp-exec-plan-rail[data-collapsed="true"] {
+  padding: 7px 11px;
+  gap: 0;
 }
 
 .pp-exec-plan-rail[data-live="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
+  border-color: color-mix(in srgb, var(--keyline-accent) 30%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
+  background: color-mix(in srgb, var(--keyline-accent) 3.5%, var(--pp-surface-subtle, rgba(127, 127, 127, 0.055)));
+}
+
+.pp-exec-plan-rail[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 34%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
 }
 
 .pp-exec-plan-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
   line-height: 1.4;
   min-width: 0;
 }
 
+.pp-exec-plan-head-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pp-exec-plan-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pp-exec-plan-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--pp-ink-faint);
+}
+
+.pp-exec-plan-status-icon[data-tone="done"] {
+  color: var(--keyline-status-success, #22c55e);
+}
+
+.pp-exec-plan-status-icon[data-tone="warn"] {
+  color: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-exec-plan-status-icon[data-tone="live"] > .pp-trace-dot {
+  background: var(--keyline-accent);
+}
+
 .pp-exec-plan-title {
-  font-weight: var(--keyline-font-weight-medium);
-  color: var(--keyline-text-secondary);
+  font-weight: var(--keyline-font-weight-semibold, 600);
+  color: var(--keyline-text-primary);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+
+.pp-exec-plan-rail[data-collapsed="true"] .pp-exec-plan-head-main {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.pp-exec-plan-rail[data-collapsed="true"] .pp-exec-plan-title {
+  font-weight: var(--keyline-font-weight-medium, 500);
+  color: var(--keyline-text-secondary);
+  min-width: 0;
+}
+
+.pp-exec-plan-count {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(127, 127, 127, 0.22);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+  background: rgba(127, 127, 127, 0.11);
+  color: var(--keyline-text-primary);
+}
+
+.pp-exec-plan-count[data-tone="live"] {
+  background: color-mix(in srgb, var(--keyline-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 32%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-exec-plan-count[data-tone="done"] {
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 14%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-success, #22c55e) 34%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.pp-exec-plan-count[data-tone="warn"] {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 16%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 38%, transparent);
+  color: var(--keyline-text-primary);
 }
 
 .pp-exec-plan-rem {
   font-size: 11px;
   color: var(--pp-ink-faint);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pp-exec-plan-live-action {
@@ -4657,6 +4758,86 @@ button.pp-autowork-subagent-row:hover,
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 280px;
+}
+
+.pp-exec-plan-doc-link {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline, rgba(127, 127, 127, 0.16)));
+  background: color-mix(in srgb, var(--keyline-accent) 8%, transparent);
+  color: var(--keyline-accent);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pp-exec-plan-doc-link:hover {
+  background: color-mix(in srgb, var(--keyline-accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent) 42%, transparent);
+}
+
+.pp-exec-plan-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 5px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--pp-ink-faint);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pp-exec-plan-toggle:hover {
+  color: var(--keyline-text-secondary);
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.pp-exec-plan-chev {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 140ms ease;
+}
+
+.pp-exec-plan-chev[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.pp-exec-plan-bar-track {
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.14);
+  overflow: hidden;
+}
+
+.pp-exec-plan-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--keyline-accent);
+  transition: width 240ms ease, background-color 180ms ease;
+}
+
+.pp-exec-plan-bar-fill[data-tone="done"] {
+  background: var(--keyline-status-success, #22c55e);
+}
+
+.pp-exec-plan-bar-fill[data-tone="warn"] {
+  background: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-exec-plan-explanation {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--pp-ink-faint);
 }
 
 .pp-exec-plan-more {
@@ -4680,15 +4861,15 @@ button.pp-autowork-subagent-row:hover,
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .pp-exec-plan-step {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
-  column-gap: 7px;
+  column-gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: 12.25px;
   line-height: 1.45;
   color: var(--keyline-text-secondary);
   min-width: 0;
@@ -4738,6 +4919,7 @@ button.pp-autowork-subagent-row:hover,
 .pp-exec-plan-step-body {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -4752,6 +4934,29 @@ button.pp-autowork-subagent-row:hover,
   line-height: 1.4;
 }
 
+.pp-exec-step-live-nest {
+  grid-column: 2 / -1;
+  margin-top: 4px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border-left: 2px solid color-mix(in srgb, var(--keyline-accent) 62%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 5%, rgba(127, 127, 127, 0.05));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-weight: 400;
+  min-width: 0;
+}
+
+.pp-exec-step-live-action {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pp-exec-plan-step-time {
   font-size: 11px;
   font-weight: 400;
@@ -4764,7 +4969,7 @@ button.pp-autowork-subagent-row:hover,
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding-top: 4px;
+  padding-top: 5px;
   border-top: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.12));
 }
 

@@ -3655,6 +3655,20 @@ export class WorkspaceStore {
     return rows.map(mailFromRow);
   }
 
+  findFollowupTriggerMail(rootTaskId: string, followupTaskId: string): MailboxMessage | undefined {
+    const cleanRoot = rootTaskId.trim();
+    const cleanFollowup = followupTaskId.trim();
+    if (!cleanRoot || !cleanFollowup) return undefined;
+    const row = this.db.prepare(
+      `SELECT * FROM agent_mailbox
+       WHERE root_task_id = ? AND kind = 'boss_instruction'
+         AND json_extract(metadata_json, '$.followupTaskId') = ?
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`,
+    ).get(cleanRoot, cleanFollowup) as MailboxRow | undefined;
+    return row ? mailFromRow(row) : undefined;
+  }
+
   markMailRead(ids: string[], at = Date.now()): { updated: number } {
     const valid = assertStringArray(ids, "消息标识列表", 100);
     if (!valid.length) return { updated: 0 };

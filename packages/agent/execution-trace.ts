@@ -1159,7 +1159,9 @@ export function isPlanToolName(name: string): boolean {
     || lower === "todo_write"
     || lower === "plan"
     || lower === "update_plan"
+    || lower === "matter_plan_update"
     || lower.endsWith("__update_plan")
+    || lower.endsWith("__matter_plan_update")
     || lower.endsWith("__todowrite")
     || lower.endsWith("__todo_write");
 }
@@ -1235,8 +1237,9 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
     return url ? truncateText(url, 72) : "读取网页";
   }
 
-  if (lower === "todo_list" || lower === "todowrite" || lower === "todo_write" || lower === "plan" || lower === "update_plan") {
-    return "更新任务清单";
+  if (isPlanToolName(lower)) {
+    const planTitle = typeof rec?.title === "string" ? rec.title.trim() : "";
+    return planTitle ? `更新执行计划 · ${truncateText(planTitle, 44)}` : "更新执行计划";
   }
 
   if (isSubagentToolName(name)) {
@@ -2375,12 +2378,18 @@ export function classifyToolExecution(
   // 5. Plan / checklist
   if (isPlanToolName(lower)) {
     const planItems = normalizePlanItems(
-      parsedOutput?.items ?? parsedOutput?.plan ?? parsedOutput?.todos ?? parsedInput?.plan ?? parsedInput?.todos ?? parsedInput?.items,
+      parsedOutput?.steps ?? parsedOutput?.items ?? parsedOutput?.plan ?? parsedOutput?.todos
+      ?? parsedInput?.steps ?? parsedInput?.plan ?? parsedInput?.todos ?? parsedInput?.items,
     );
+    const planTitle = typeof parsedInput?.title === "string" && parsedInput.title.trim()
+      ? parsedInput.title.trim()
+      : (typeof parsedOutput?.title === "string" && parsedOutput.title.trim() ? parsedOutput.title.trim() : "");
     const doneCount = planItems.filter((item) => item.status === "completed").length;
     const title = planItems.length > 0
-      ? `执行计划 · ${doneCount}/${planItems.length} 已完成`
-      : (tool.label?.trim() || "更新执行计划");
+      ? (planTitle
+          ? `${truncateText(planTitle, 40)} · ${doneCount}/${planItems.length} 已完成`
+          : `执行计划 · ${doneCount}/${planItems.length} 已完成`)
+      : (planTitle ? `更新执行计划 · ${truncateText(planTitle, 44)}` : (tool.label?.trim() || "更新执行计划"));
     return {
       id: `tool-${tool.id}`,
       kind: "plan",

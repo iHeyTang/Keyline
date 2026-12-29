@@ -101,7 +101,10 @@ import {
   type MobileToolImageTarget,
 } from "./MobileArtifactPreview.tsx";
 import { MobileUnifiedLiveBar } from "./MobileLiveDocks.tsx";
-import { MobileExecutionPlanRail } from "./MobileExecutionPlanRail.tsx";
+import {
+  excludeMobileLinkedPlanDocument,
+  MobileExecutionPlanRail,
+} from "./MobileExecutionPlanRail.tsx";
 import { MobileLearningReceiptRow } from "./MobileLearningReceiptRow.tsx";
 import { MobileMatterOverviewLedger } from "./MobileMatterOverview.tsx";
 import { MobileReviewVerdictBox } from "./MobileMatterReviewControls.tsx";
@@ -445,6 +448,7 @@ function MobileAutonomousWorkRow({
   renderArtifactChips,
   renderInlineDocs,
   renderWikiReceiptsList,
+  onOpenDocument,
   onOpenLink,
   onRetryTask,
 }: {
@@ -465,6 +469,7 @@ function MobileAutonomousWorkRow({
   renderArtifactChips: (arts: readonly Artifact[]) => ReactNode;
   renderInlineDocs: (docs: readonly MatterDocument[] | undefined) => ReactNode;
   renderWikiReceiptsList: (receipts: readonly WikiUpdateReceipt[]) => ReactNode;
+  onOpenDocument?: (doc: MatterDocument) => void;
   onOpenLink?: (href: string) => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
@@ -588,7 +593,8 @@ function MobileAutonomousWorkRow({
   const tailProvId = tail.runtimeProviderId ?? tail.runSummary?.runtimeProviderId ?? tail.relay?.toProviderId ?? sender?.runtimeProviderId;
   const tailProvider = tailProvId ? providers.find((p) => p.id === tailProvId) : undefined;
   const tailRuntimeBadge = resolveStepEngineLabel(tail);
-  const hasLivePlan = isInProgress && !showMainBody && (Boolean(group.executionPlan?.steps?.length) || group.activeSubagents.length > 0);
+  const hasPlanRail = Boolean(group.executionPlan?.steps?.length)
+    || (isInProgress && !showMainBody && group.activeSubagents.length > 0);
   const [expandedSubagentNodes, setExpandedSubagentNodes] = useState<Record<string, boolean>>({});
   const toggleSubagentNode = useCallback((key: string) => {
     setExpandedSubagentNodes((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -628,14 +634,17 @@ function MobileAutonomousWorkRow({
         {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
       </div>
       <div className="m-bubble-assistant">
-        {hasLivePlan ? (
+        {hasPlanRail ? (
           <MobileExecutionPlanRail
             plan={group.executionPlan}
-            activeCommands={group.activeCommands}
-            activeSubagents={group.activeSubagents}
-            activeWatches={group.activeWatches}
-            live
-            liveActionLabel={liveRoundSummary || undefined}
+            activeCommands={isInProgress ? group.activeCommands : []}
+            activeSubagents={isInProgress ? group.activeSubagents : []}
+            activeWatches={isInProgress ? group.activeWatches : []}
+            live={isInProgress}
+            incomplete={isIncomplete}
+            liveActionLabel={isInProgress ? (liveRoundSummary || undefined) : undefined}
+            documents={matterDocs}
+            onOpenDocument={onOpenDocument}
           />
         ) : isInProgress && !showMainBody && liveRoundSummary ? (
           <div className="m-autowork-live-line" role="status">
@@ -697,7 +706,11 @@ function MobileAutonomousWorkRow({
         )}
 
         {renderArtifactChips(chainArtifacts)}
-        {renderInlineDocs(chainDocs)}
+        {renderInlineDocs(
+          hasPlanRail
+            ? excludeMobileLinkedPlanDocument(chainDocs, group.executionPlan, matterDocs, Boolean(onOpenDocument))
+            : chainDocs,
+        )}
         {renderWikiReceiptsList(chainWikiReceipts)}
       </div>
 
@@ -1075,7 +1088,7 @@ export function MobileMatterThread({
 
   const renderInlineDocs = (docs: readonly MatterDocument[] | undefined) => (
     docs && docs.length > 0 ? (
-      <div className="m-inline-doc-list" aria-label={tr("本轮产出的计划与文档", "Plans and documents from this turn")}>
+      <div className="m-inline-doc-list" aria-label={tr("本轮产出的方案与文档", "Proposals and documents from this turn")}>
         {docs.map((doc) => (
           <MobileInlineDocCard
             key={doc.id}
@@ -1360,6 +1373,7 @@ export function MobileMatterThread({
               renderArtifactChips={renderArtifactChips}
               renderInlineDocs={renderInlineDocs}
               renderWikiReceiptsList={renderWikiReceiptsList}
+              onOpenDocument={onOpenDocument}
               onOpenLink={onOpenLink}
               onRetryTask={onRetryTask}
             />
@@ -1402,20 +1416,20 @@ export function MobileMatterThread({
             ? (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? [])
                 .filter((w) => w.status === "active" && (!w.taskId || w.taskId === matter.task.id))
             : [];
-          const rootReportPlan = !hasSubsequentRootReport
-            && (isRootActive || rootReportCmds.length > 0 || rootReportSubagents.length > 0 || rootReportWatches.length > 0)
-            && matter.executionPlan?.steps?.length
+          const rootReportIsLiveOrWaiting = isRootActive
+            || rootReportCmds.length > 0
+            || rootReportSubagents.length > 0
+            || rootReportWatches.length > 0;
+          const rootReportPlan = matter.executionPlan?.steps?.length
             && (
-              isRootActive
-              || matter.executionPlan.updatedByTaskId === matter.task.id
+              matter.executionPlan.updatedByTaskId === matter.task.id
               || matter.executionPlan.chainStartTaskId === matter.task.id
               || Boolean(matter.executionPlan.taskIds?.includes(matter.task.id))
-              || rootReportCmds.length > 0
-              || rootReportSubagents.length > 0
-              || rootReportWatches.length > 0
+              || (!hasSubsequentRootReport && rootReportIsLiveOrWaiting)
             )
             ? matter.executionPlan
             : undefined;
+          const showRootReportRail = Boolean(rootReportPlan || rootReportSubagents.length > 0 || rootReportCmds.length > 0 || rootReportWatches.length > 0);
           return (
             <MobileAssistantMessage
               key={entry.id}
@@ -1431,22 +1445,25 @@ export function MobileMatterThread({
               time={formatMobileTime(entry.at)}
               trace={traceWithPlannedSubtasks(rootRun, entry.runSegment, entry.id)}
             >
+              {showRootReportRail && (
+                <MobileExecutionPlanRail
+                  plan={rootReportPlan}
+                  activeCommands={rootReportCmds}
+                  activeSubagents={rootReportSubagents}
+                  activeWatches={rootReportWatches}
+                  live={rootReportIsLiveOrWaiting}
+                  incomplete={isRootIncompleteTerminal}
+                  liveActionLabel={rootReportIsLiveOrWaiting ? rootRun?.traceDigest?.activeLabel : undefined}
+                  documents={matterDocs}
+                  onOpenDocument={onOpenDocument}
+                />
+              )}
               <MobileMarkdown
                 text={matter.task.result.text}
                 streaming={isRootActive}
                 superseded={hasSubsequentRootReport}
                 onOpenLink={onOpenLink}
               />
-              {(rootReportPlan || rootReportSubagents.length > 0) && (
-                <MobileExecutionPlanRail
-                  plan={rootReportPlan}
-                  activeCommands={rootReportCmds}
-                  activeSubagents={rootReportSubagents}
-                  activeWatches={rootReportWatches}
-                  live
-                  liveActionLabel={rootRun?.traceDigest?.activeLabel}
-                />
-              )}
               {showRootRecovery ? (
                 <div style={{ marginTop: 10 }}>
                   <MobileRecoveryCard
@@ -1471,7 +1488,11 @@ export function MobileMatterThread({
                 </p>
               ) : null}
               {renderArtifactChips(rootReportArtifacts)}
-              {renderInlineDocs(entryDocsById?.get(entry.id))}
+              {renderInlineDocs(
+                showRootReportRail
+                  ? excludeMobileLinkedPlanDocument(entryDocsById?.get(entry.id), rootReportPlan, matterDocs, Boolean(onOpenDocument))
+                  : entryDocsById?.get(entry.id),
+              )}
               {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
@@ -1529,6 +1550,8 @@ export function MobileMatterThread({
                   activeWatches={rootActiveWatches}
                   live={isRootActive || isRunning || rootActiveCmds.length > 0 || rootActiveSubagents.length > 0 || rootActiveWatches.length > 0}
                   liveActionLabel={rootRun?.traceDigest?.activeLabel}
+                  documents={matterDocs}
+                  onOpenDocument={onOpenDocument}
                 />
               )}
               {rootInterimBody?.kind === "summary" ? (
@@ -1545,7 +1568,11 @@ export function MobileMatterThread({
                   </span>
                 </div>
               ) : null}
-              {renderInlineDocs(entryDocsById?.get(entry.id))}
+              {renderInlineDocs(
+                (rootPlan || rootActiveSubagents.length > 0)
+                  ? excludeMobileLinkedPlanDocument(entryDocsById?.get(entry.id), rootPlan, matterDocs, Boolean(onOpenDocument))
+                  : entryDocsById?.get(entry.id),
+              )}
               {renderEntryWikiReceipts(entry.id)}
             </MobileAssistantMessage>
           );
@@ -1758,15 +1785,19 @@ export function MobileMatterThread({
                   .filter((w) => w.status === "active" && (!w.taskId || w.taskId === item.taskId))
               : [];
             const isFollowupWaiting = followupCmds.length > 0 || followupSubagents.length > 0 || followupWatches.length > 0;
-            const followupPlan = (isFollowupActive || isFollowupWaiting) && !hasSubsequent && matter?.executionPlan?.steps?.length
+            const isFollowupLiveOrWaiting = isFollowupActive || isFollowupWaiting;
+            const followupPlan = matter?.executionPlan?.steps?.length
               && (
-                matter.executionPlan.updatedByTaskId === item.taskId
-                || matter.executionPlan.chainStartTaskId === item.taskId
-                || Boolean(item.taskId && matter.executionPlan.taskIds?.includes(item.taskId))
-                || isFollowupWaiting
+                (item.taskId && (
+                  matter.executionPlan.updatedByTaskId === item.taskId
+                  || matter.executionPlan.chainStartTaskId === item.taskId
+                  || Boolean(matter.executionPlan.taskIds?.includes(item.taskId))
+                ))
+                || (!hasSubsequent && isFollowupWaiting)
               )
               ? matter.executionPlan
               : undefined;
+            const showFollowupPlanRail = Boolean(followupPlan || followupSubagents.length > 0 || followupCmds.length > 0 || followupWatches.length > 0);
             return (
               <MobileAssistantMessage
                 key={entry.id}
@@ -1781,14 +1812,17 @@ export function MobileMatterThread({
                 time={isFollowupActive ? "" : formatMobileTime(followupDisplayAt)}
                 trace={traceWithPlannedSubtasks(followupRun, entry.runSegment, entry.id)}
               >
-                {(followupPlan || followupSubagents.length > 0) && (
+                {showFollowupPlanRail && (
                   <MobileExecutionPlanRail
                     plan={followupPlan}
                     activeCommands={followupCmds}
                     activeSubagents={followupSubagents}
                     activeWatches={followupWatches}
-                    live
-                    liveActionLabel={followupRun?.traceDigest?.activeLabel}
+                    live={isFollowupLiveOrWaiting}
+                    incomplete={isFollowupIncompleteTerminal}
+                    liveActionLabel={isFollowupLiveOrWaiting ? followupRun?.traceDigest?.activeLabel : undefined}
+                    documents={matterDocs}
+                    onOpenDocument={onOpenDocument}
                   />
                 )}
                 {followupBody ? (
@@ -1856,7 +1890,11 @@ export function MobileMatterThread({
                   </p>
                 ) : null}
                 {renderArtifactChips(attachedArts)}
-                {renderInlineDocs(entryDocs)}
+                {renderInlineDocs(
+                  showFollowupPlanRail
+                    ? excludeMobileLinkedPlanDocument(entryDocs, followupPlan, matterDocs, Boolean(onOpenDocument))
+                    : entryDocs,
+                )}
                 {renderEntryWikiReceipts(entry.id)}
               </MobileAssistantMessage>
             );

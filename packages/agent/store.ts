@@ -37,7 +37,7 @@ import {
   type ActiveAsyncCommandSummary, type ActiveAsyncSubagentSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
-  type MailboxMessage, type MatterAutomationOrigin, type MatterEngineSessionSummary, type MatterNavigation, type MatterDisposition, type MatterExecutionPlan, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSessionMode, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MailboxMessage, type MatterAutomationOrigin, type MatterDocument, type MatterEngineSessionSummary, type MatterNavigation, type MatterDisposition, type MatterExecutionPlan, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSessionMode, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RunTrace, type RunTraceDigest, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
@@ -48,7 +48,11 @@ import {
   isSubagentToolName,
   parseSubagentProgressPayload,
 } from "./subagent-protocol.ts";
-import { extractExecutionPlanFromTool, mergeMatterExecutionPlan } from "./execution-plan.ts";
+import {
+  extractExecutionPlanFromTool,
+  isExecutionPlanSemanticallyEqual,
+  mergeMatterExecutionPlan,
+} from "./execution-plan.ts";
 import {
   boundMediaAwareToolPayload,
   compactMediaToolForPagePreview,
@@ -4558,6 +4562,107 @@ export class AgentStore {
     return rootTask?.executionPlan;
   }
 
+  private resolveFollowupPlanContext(rootId: string, taskId: string): {
+    isAutoContinuation: boolean;
+    sourceTaskId?: string;
+    triggerText?: string;
+  } {
+    if (!taskId || taskId === rootId) return { isAutoContinuation: false };
+    const task = this.background.findTask(taskId);
+    if (!task || task.taskKind !== "followup") return { isAutoContinuation: false };
+    const triggerMail = this.workspace.findFollowupTriggerMail(rootId, taskId);
+    const triggerKind = typeof triggerMail?.metadata?.triggerKind === "string"
+      ? triggerMail.metadata.triggerKind.trim()
+      : "";
+    const isAutoContinuation = Boolean(
+      triggerKind === "async_command_completed"
+      || triggerKind === "async_subagent_completed"
+      || triggerKind === "async_wakeup_triggered"
+      || triggerKind === "auto_resume_dependency"
+      || triggerKind === "auto_resume_schedule"
+      || triggerKind === "signal_flow_wake"
+      || triggerKind === "silent_continuity_advance"
+      || triggerKind === "retry_with_runtime"
+      || triggerMail?.metadata?.silentContinuity === true,
+    );
+    const sourceTaskId = typeof triggerMail?.metadata?.asyncSourceTaskId === "string" && triggerMail.metadata.asyncSourceTaskId.trim()
+      ? triggerMail.metadata.asyncSourceTaskId.trim()
+      : (typeof triggerMail?.metadata?.sourceTaskId === "string" && triggerMail.metadata.sourceTaskId.trim()
+          ? triggerMail.metadata.sourceTaskId.trim()
+          : undefined);
+    return {
+      isAutoContinuation,
+      ...(sourceTaskId ? { sourceTaskId } : {}),
+      triggerText: triggerMail?.body ?? task.text,
+    };
+  }
+
+  private resolveLinkedPlanDoc(params: {
+    rootId: string;
+    channelId?: string;
+    linkedDocId?: string;
+    linkedDocKey?: string;
+    autoLinkBeforeAt?: number;
+    autoLinkPreviousRunId?: string;
+    autoLinkUserText?: string;
+  }): { id: string; docKey: string; title: string; revision?: number } | undefined {
+    const {
+      rootId,
+      channelId,
+      linkedDocId,
+      linkedDocKey,
+      autoLinkBeforeAt,
+      autoLinkPreviousRunId,
+      autoLinkUserText,
+    } = params;
+    const isAuthorized = (doc: MatterDocument | undefined): doc is MatterDocument => Boolean(
+      doc
+      && (!doc.rootTaskId || doc.rootTaskId === rootId)
+      && (!channelId || doc.channelId === channelId),
+    );
+    if (linkedDocId || linkedDocKey) {
+      const byId = linkedDocId ? this.workspace.findDocument(linkedDocId) : undefined;
+      const byKey = linkedDocKey
+        ? (channelId
+            ? this.workspace.findDocumentByScopeKey({ channelId, rootTaskId: rootId }, linkedDocKey)
+            : this.workspace.listDocuments({ rootTaskId: rootId, limit: 30, metadataOnly: true })
+                .find((d) => d.docKey === linkedDocKey))
+        : undefined;
+      if (linkedDocId && !isAuthorized(byId)) return undefined;
+      if (linkedDocKey && !isAuthorized(byKey)) return undefined;
+      if (byId && byKey && byId.id !== byKey.id) return undefined;
+      const resolved = byId ?? byKey;
+      if (!resolved) return undefined;
+      return {
+        id: resolved.id,
+        docKey: resolved.docKey,
+        title: resolved.title,
+        revision: resolved.currentRevision,
+      };
+    }
+    if (typeof autoLinkBeforeAt === "number" && Number.isFinite(autoLinkBeforeAt) && autoLinkBeforeAt > 0) {
+      const planDocs = this.workspace
+        .listDocuments({ rootTaskId: rootId, kind: "plan", limit: 10, metadataOnly: true })
+        .filter((d) => d.status !== "archived" && d.createdAt < autoLinkBeforeAt);
+      const fromPrevRun = autoLinkPreviousRunId
+        ? planDocs.find((d) => d.sourceRunId === autoLinkPreviousRunId)
+        : undefined;
+      const explicitlyConfirmsProposal = Boolean(
+        autoLinkUserText && /(?:方案|按.*(?:计划|方案|这个)|开始(?:实施|执行|改造|开发)|开工|批准|确认.*(?:方案|执行|开工)|approve|proceed|go ahead|implement)/i.test(autoLinkUserText),
+      );
+      const chosen = fromPrevRun ?? (explicitlyConfirmsProposal ? planDocs[0] : undefined);
+      if (chosen) {
+        return {
+          id: chosen.id,
+          docKey: chosen.docKey,
+          title: chosen.title,
+          revision: chosen.currentRevision,
+        };
+      }
+    }
+    return undefined;
+  }
+
   recordMatterExecutionPlanFromTool(
     taskOrRootId: string,
     params: {
@@ -4566,7 +4671,10 @@ export class AgentStore {
       output?: string;
       taskId?: string;
       agentId?: string;
+      channelId?: string;
+      orgId?: string;
       chainStartTaskId?: string;
+      autoLinkPlanDoc?: boolean;
       now?: number;
     },
   ): MatterExecutionPlan | undefined {
@@ -4577,12 +4685,91 @@ export class AgentStore {
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const rootTask = this.background.findTask(rootId);
     if (!rootTask) return undefined;
-    const merged = mergeMatterExecutionPlan(rootTask.executionPlan, parsed, {
-      taskId: params.taskId ?? target.id,
+    if (params.channelId && rootTask.channelId && rootTask.channelId !== params.channelId) {
+      return undefined;
+    }
+    if (params.orgId && rootTask.orgId && rootTask.orgId !== params.orgId) {
+      return undefined;
+    }
+    const effectiveTaskId = params.taskId ?? target.id;
+    const effectiveTask = effectiveTaskId === target.id ? target : (this.background.findTask(effectiveTaskId) ?? target);
+    const effectiveTaskRoot = effectiveTask.taskKind === "matter" ? effectiveTask.id : (effectiveTask.rootTaskId ?? effectiveTask.id);
+    if (effectiveTaskRoot !== rootId) {
+      return undefined;
+    }
+    const followupCtx = this.resolveFollowupPlanContext(rootId, effectiveTaskId);
+    const prevPlan = rootTask.executionPlan;
+    // Prevent stale async wakeup from an earlier chain from overwriting or merging into a newer chain's plan.
+    if (followupCtx.isAutoContinuation && followupCtx.sourceTaskId && prevPlan) {
+      const sourceMatchesPrev = prevPlan.chainStartTaskId === followupCtx.sourceTaskId
+        || prevPlan.updatedByTaskId === followupCtx.sourceTaskId
+        || Boolean(prevPlan.taskIds?.includes(followupCtx.sourceTaskId));
+      if (!sourceMatchesPrev) {
+        const sourceTask = this.background.findTask(followupCtx.sourceTaskId);
+        const prevAnchorTask = prevPlan.chainStartTaskId ? this.background.findTask(prevPlan.chainStartTaskId) : undefined;
+        if (sourceTask && prevAnchorTask && prevAnchorTask.createdAt > sourceTask.createdAt) {
+          return prevPlan;
+        }
+      }
+    }
+    const resolvedChainStartTaskId = params.chainStartTaskId !== undefined
+      ? params.chainStartTaskId
+      : (followupCtx.isAutoContinuation
+          ? (followupCtx.sourceTaskId
+              && prevPlan
+              && (prevPlan.chainStartTaskId === followupCtx.sourceTaskId
+                || prevPlan.updatedByTaskId === followupCtx.sourceTaskId
+                || prevPlan.taskIds?.includes(followupCtx.sourceTaskId))
+              ? prevPlan.chainStartTaskId
+              : (followupCtx.sourceTaskId ?? undefined))
+          : effectiveTaskId);
+    const sameChain = Boolean(
+      prevPlan
+      && (!resolvedChainStartTaskId
+        || !prevPlan.chainStartTaskId
+        || prevPlan.chainStartTaskId === resolvedChainStartTaskId
+        || prevPlan.taskIds?.includes(effectiveTaskId)),
+    );
+    const shouldAutoLink = Boolean(
+      params.autoLinkPlanDoc !== false
+      && !parsed.linkedDocId
+      && !parsed.linkedDocKey
+      && !(sameChain && prevPlan?.linkedDocId)
+      && effectiveTask.taskKind === "followup"
+      && !followupCtx.isAutoContinuation,
+    );
+    const previousCompletedRunId = shouldAutoLink
+      ? (() => {
+          const priorTasks = [
+            rootTask,
+            ...this.background.listFollowupsForMatter(rootId).filter((f) => f.id !== effectiveTaskId && f.createdAt < effectiveTask.createdAt),
+          ].sort((a, b) => b.createdAt - a.createdAt);
+          return priorTasks.find((t) => Boolean(t.runId))?.runId;
+        })()
+      : undefined;
+    const linkedDoc = this.resolveLinkedPlanDoc({
+      rootId,
+      channelId: params.channelId ?? rootTask.channelId,
+      linkedDocId: parsed.linkedDocId,
+      linkedDocKey: parsed.linkedDocKey,
+      ...(shouldAutoLink
+        ? {
+            autoLinkBeforeAt: effectiveTask.createdAt,
+            autoLinkPreviousRunId: previousCompletedRunId,
+            autoLinkUserText: followupCtx.triggerText,
+          }
+        : {}),
+    });
+    const merged = mergeMatterExecutionPlan(prevPlan, parsed, {
+      taskId: effectiveTaskId,
       agentId: params.agentId ?? target.assigneeAgentId,
-      chainStartTaskId: params.chainStartTaskId,
+      ...(resolvedChainStartTaskId ? { chainStartTaskId: resolvedChainStartTaskId } : {}),
+      ...(linkedDoc ? { linkedDoc } : {}),
       now: params.now,
     });
+    if (isExecutionPlanSemanticallyEqual(prevPlan, merged)) {
+      return prevPlan;
+    }
     this.updateMatterMeta(rootId, {
       executionPlan: merged,
       touchUpdatedAt: false,
@@ -7332,16 +7519,18 @@ export class AgentStore {
     const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
       CASE
         WHEN input IS NULL THEN NULL
-        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan', 'matter_plan_update')
           OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__matter_plan_update'
           OR lower(name) LIKE '%__todowrite'
           OR lower(name) LIKE '%__todo_write' THEN substr(input, 1, 4096)
         ELSE substr(input, 1, 512)
       END AS input,
       CASE
         WHEN output IS NULL THEN NULL
-        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan')
+        WHEN lower(name) IN ('todo_list', 'todowrite', 'todo_write', 'plan', 'update_plan', 'matter_plan_update')
           OR lower(name) LIKE '%__update_plan'
+          OR lower(name) LIKE '%__matter_plan_update'
           OR lower(name) LIKE '%__todowrite'
           OR lower(name) LIKE '%__todo_write' THEN substr(output, 1, 4096)
         ELSE substr(output, 1, 256)
