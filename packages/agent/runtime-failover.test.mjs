@@ -10,6 +10,7 @@ import {
   describeFailoverReason,
   isFailoverEligibleError,
   isProviderWideFailoverError,
+  isRuntimeAuthFailureError,
   resolveProviderChain,
 } from "./runtime-failover.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
@@ -398,6 +399,20 @@ describe("runtime failover & retry-with-runtime", () => {
     );
     assert.equal(isFailoverEligibleError("Unknown model ID: gemini-4-neon-xhigh"), true);
     assert.equal(isFailoverEligibleError("SyntaxError in user code"), false);
+    assert.equal(
+      isRuntimeAuthFailureError("401 Authentication required. Please use /login command to sign in to your account"),
+      true,
+    );
+    assert.equal(isRuntimeAuthFailureError("401 Unauthorized"), true);
+    assert.equal(isRuntimeAuthFailureError("invalid_token: Session has been revoked"), true);
+    assert.equal(isRuntimeAuthFailureError("HTTP 401"), true);
+    assert.equal(isRuntimeAuthFailureError("status code 401"), true);
+    assert.equal(isRuntimeAuthFailureError("登录已失效，请重新授权"), true);
+    assert.equal(isRuntimeAuthFailureError("SyntaxError at line 401"), false);
+    assert.equal(isRuntimeAuthFailureError("Timed out after 401 ms"), false);
+    assert.equal(isRuntimeAuthFailureError("HTTP 429 Too Many Requests"), false);
+    assert.equal(isRuntimeAuthFailureError("HTTP 403 Forbidden: insufficient workspace permission"), false);
+    assert.equal(isRuntimeAuthFailureError("spawn codex ENOENT"), false);
     assert.equal(
       isProviderWideFailoverError("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
       false,

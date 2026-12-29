@@ -361,6 +361,7 @@ import {
   formatFailoverTargetLabel,
   isFailoverEligibleError,
   isProviderWideFailoverError,
+  isRuntimeAuthFailureError,
   lockedRuntimePauseError,
   type FailoverSwitchInfo,
 } from "./runtime-failover.ts";
@@ -5547,7 +5548,7 @@ export class AgentEngine {
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
         const reauth = Boolean(args.reauth);
-        if (reauth && existing) {
+        if (existing && (reauth || this.runtimeLifecycle.hasRuntimeAuthInvalidation(existing.id))) {
           this.evictRuntimeProviderProcesses(existing.id);
         }
         return this.runtimeLifecycle.startLogin(
@@ -11446,6 +11447,12 @@ export class AgentEngine {
     this.acpAdapter.evictProvider(providerId);
   }
 
+  private recordRuntimeAuthFailureIfNeeded(provider: RuntimeProviderRecord, errorText?: string | null): void {
+    if (!isRuntimeAuthFailureError(errorText)) return;
+    this.evictRuntimeProviderProcesses(provider.id);
+    this.runtimeLifecycle.reportRuntimeAuthFailure(provider, "登录已失效，请重新授权");
+  }
+
   private getRuntimePoolState() {
     const settings = this.readRuntimePoolSettings();
     const providers = this.listExternalProviders();
@@ -12614,10 +12621,12 @@ export class AgentEngine {
           };
         }
         const errText = rateLimitMsg || failedError || "quick_runtime_empty";
+        this.recordRuntimeAuthFailureIfNeeded(provider, errText);
         this.recordQuickRuntimeFailure(picked.key, errText, Boolean(rateLimitMsg));
       } catch (err) {
         if (signal?.aborted) return { text: null };
         const errText = errorMessage(err);
+        this.recordRuntimeAuthFailureIfNeeded(provider, errText);
         this.recordQuickRuntimeFailure(picked.key, errText, false);
       } finally {
         clearTimeout(attemptTimer);
@@ -21688,6 +21697,15 @@ export class AgentEngine {
           && !active.stopRequested
           && !active.interruptedByShutdown
           && !this.closed
+        ) {
+          this.recordRuntimeAuthFailureIfNeeded(currentProvider, failure);
+        }
+        if (
+          attemptStatus === "failed"
+          && failure
+          && !active.stopRequested
+          && !active.interruptedByShutdown
+          && !this.closed
           && attemptIdx + 1 < maxAttempts
           && isFailoverEligibleError(failure)
         ) {
@@ -21822,6 +21840,7 @@ export class AgentEngine {
       } else {
         status = "failed";
         failure = errorMessage(error);
+        this.recordRuntimeAuthFailureIfNeeded(activeProvider, failure);
       }
     } finally {
       if (active.detachedForRestart) this.capabilities.mounts.detach(runId);
@@ -23037,6 +23056,7 @@ export class AgentEngine {
         return { ...streamMeta, result: partial, aborted: true };
       }
       if (runtimeFailure) {
+        this.recordRuntimeAuthFailureIfNeeded(provider, runtimeFailure);
         const rateLimitAlert = detectRateLimitFromErrorText(runtimeFailure);
         if (rateLimitAlert) {
           this.recordProviderRateLimit(
@@ -25884,6 +25904,7 @@ export class AgentEngine {
       } else {
         status = "failed";
         failure = errorMessage(error);
+        this.recordRuntimeAuthFailureIfNeeded(provider, failure);
       }
     } finally {
       active.steer = undefined;
