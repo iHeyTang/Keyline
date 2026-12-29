@@ -8,8 +8,10 @@ import type {
   WikiHealthAuditReport,
   WikiRevisionRecord,
 } from "../../packages/agent/protocol.ts";
+import type { DiffSideRow } from "../../packages/agent/text-diff.ts";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import { isUnsupportedScopedRollbackError } from "../shared/matter-thread-receipts";
+import type { WikiLinkHighlightDiff } from "./agent-links";
 
 export interface WikiHistoryRpcResponse {
   projectId: string;
@@ -26,6 +28,7 @@ export interface WikiDiffRpcResponse {
   isMetaOnly: boolean;
   unified: string;
   stats: { added: number; removed: number; modified: number; unchanged: number; identical: boolean };
+  rows?: DiffSideRow[];
   fromRevision?: WikiRevisionRecord;
   toRevision?: WikiRevisionRecord;
 }
@@ -113,7 +116,7 @@ export function ProjectWikiHistoryDrawer({
   refreshKey: number;
   onClose: () => void;
   onOpenLink: (url: string) => void;
-  onSelectFile?: (relativePath: string) => void;
+  onSelectFile?: (relativePath: string, highlightDiff?: WikiLinkHighlightDiff) => void;
   onRestored: () => void;
 }) {
   const { tr } = useI18n();
@@ -596,7 +599,7 @@ export function ProjectWikiHistoryDrawer({
                         <button
                           type="button"
                           className="pw-rev-file-link"
-                          onClick={() => onSelectFile?.(ch.relativePath)}
+                          onClick={() => onSelectFile?.(ch.relativePath, { seqs: [rev.seq] })}
                           title={ch.relativePath}
                         >
                           {ch.relativePath}

@@ -1532,6 +1532,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       setLocalWikiRevealRequest({
         projectId: internal.projectId,
         relativePath: internal.relativePath,
+        ...(internal.highlightDiff ? { highlightDiff: internal.highlightDiff } : {}),
         nonce: Date.now(),
       });
       taskSidebarOpenExtensionRef.current("wiki");

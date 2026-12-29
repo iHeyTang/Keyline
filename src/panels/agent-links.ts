@@ -2,7 +2,7 @@ const uuidLink = /^keyline:\/\/(message|artifact)\/([a-fA-F0-9]{8}-[a-fA-F0-9]{4
 const taskNewLink = /^keyline:\/\/task\/new(?:\?([^#\s]*))?$/u;
 const taskLink = /^keyline:\/\/task\/([a-zA-Z0-9._:-]{1,120})$/u;
 const docLink = /^keyline:\/\/doc\/([a-zA-Z0-9._:-]{1,120})$/u;
-const wikiLink = /^keyline:\/\/wiki\/([^/?#\s]+)\/([^?#\s]+?)(?:[?#][^\s]*)?$/u;
+const wikiLink = /^keyline:\/\/wiki\/([^/?#\s]+)\/([^?#\s]+?)(?:\?([^#\s]*))?(?:#[^\s]*)?$/u;
 const inboxLink = /^keyline:\/\/inbox\/?$/u;
 const toolsLink = /^keyline:\/\/tools\/?$/u;
 const toolLink = /^keyline:\/\/tool\/([^/?#\s]+)$/u;
@@ -10,6 +10,96 @@ const toolNewLink = /^keyline:\/\/tool\/new(?:\?([^#\s]*))?$/u;
 const playbookNewLink = /^keyline:\/\/playbook\/new(?:\?([^#\s]*))?$/u;
 const agentLink = /^keyline:\/\/(?:agent|partner)\/([^/?#\s]+)(?:\/(chat|config))?(?:\?([^#\s]*))?(?:#(config))?$/u;
 const scheduleNewLink = /^keyline:\/\/schedule\/new(?:\?([^#\s]*))?$/u;
+
+export interface WikiLinkHighlightDiff {
+  seqs?: number[];
+  fromRevision?: number;
+  toRevision?: number;
+}
+
+function parseWikiHighlightDiffParams(rawQuery?: string): WikiLinkHighlightDiff | undefined {
+  if (!rawQuery) return undefined;
+  const params = new URLSearchParams(rawQuery);
+  const parsePosInt = (raw: string | null): number | undefined => {
+    if (!raw || !/^\d{1,12}$/u.test(raw.trim())) return undefined;
+    const n = Number(raw.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  };
+  const parseNonNegInt = (raw: string | null): number | undefined => {
+    if (!raw || !/^\d{1,12}$/u.test(raw.trim())) return undefined;
+    const n = Number(raw.trim());
+    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+
+  const rawSeqs = params.get("seqs");
+  let seqs: number[] | undefined;
+  if (rawSeqs) {
+    const parsed = [...new Set(
+      rawSeqs
+        .split(",")
+        .slice(0, 32)
+        .map((part) => parsePosInt(part))
+        .filter((n): n is number => n !== undefined),
+    )].sort((a, b) => a - b);
+    if (parsed.length > 0) seqs = parsed;
+  }
+  if (!seqs) {
+    const rev = parsePosInt(params.get("rev"));
+    if (rev !== undefined) seqs = [rev];
+  }
+
+  const fromRevision = parseNonNegInt(params.get("from"));
+  const toRevision = parsePosInt(params.get("to"));
+  const hasRange = toRevision !== undefined && (fromRevision === undefined || fromRevision < toRevision);
+
+  if (!seqs && !hasRange) return undefined;
+  return {
+    ...(seqs ? { seqs } : {}),
+    ...(hasRange && fromRevision !== undefined ? { fromRevision } : {}),
+    ...(hasRange && toRevision !== undefined ? { toRevision } : {}),
+  };
+}
+
+export function buildWikiInternalUrl(
+  projectId: string,
+  relativePath: string,
+  highlightDiff?: WikiLinkHighlightDiff | null,
+): string {
+  const encodedPath = relativePath
+    .split("/")
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join("/");
+  const base = `keyline://wiki/${encodeURIComponent(projectId)}/${encodedPath}`;
+  if (!highlightDiff) return base;
+
+  const params = new URLSearchParams();
+  const normalizedSeqs = highlightDiff.seqs
+    ? [...new Set(highlightDiff.seqs.filter((s) => Number.isSafeInteger(s) && s > 0))].sort((a, b) => a - b).slice(0, 32)
+    : [];
+  if (normalizedSeqs.length === 1) {
+    params.set("rev", String(normalizedSeqs[0]));
+  } else if (normalizedSeqs.length > 1) {
+    params.set("seqs", normalizedSeqs.join(","));
+  } else if (
+    typeof highlightDiff.toRevision === "number"
+    && Number.isSafeInteger(highlightDiff.toRevision)
+    && highlightDiff.toRevision > 0
+  ) {
+    if (
+      typeof highlightDiff.fromRevision === "number"
+      && Number.isSafeInteger(highlightDiff.fromRevision)
+      && highlightDiff.fromRevision >= 0
+      && highlightDiff.fromRevision < highlightDiff.toRevision
+    ) {
+      params.set("from", String(highlightDiff.fromRevision));
+    }
+    params.set("to", String(highlightDiff.toRevision));
+  }
+
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
 
 export type AgentInternalLink =
   | { kind: "browser"; tabId: string; url?: never }
@@ -19,7 +109,7 @@ export type AgentInternalLink =
   | { kind: "task"; id: string }
   | { kind: "task_new"; text?: string; projectId?: string; agentId?: string }
   | { kind: "doc"; id: string }
-  | { kind: "wiki"; projectId: string; relativePath: string }
+  | { kind: "wiki"; projectId: string; relativePath: string; highlightDiff?: WikiLinkHighlightDiff }
   | { kind: "inbox" }
   | { kind: "tool"; id?: string }
   | {
@@ -239,7 +329,13 @@ export function agentInternalLink(href: string): AgentInternalLink | undefined {
       }
       const relativePath = decodedSegs.join("/");
       if (relativePath.length > 1_024) return undefined;
-      return { kind: "wiki", projectId, relativePath };
+      const highlightDiff = parseWikiHighlightDiffParams(wikiMatch[3]);
+      return {
+        kind: "wiki",
+        projectId,
+        relativePath,
+        ...(highlightDiff ? { highlightDiff } : {}),
+      };
     } catch {
       return undefined;
     }
