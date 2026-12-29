@@ -1353,7 +1353,7 @@ export function MobileMatterThread({
             { replyText: matter.task.result.text, matterDocs },
           );
           const showRootRecovery = isRootIncompleteTerminal
-            && !threadModel?.hasFollowupAfterRoot
+            && (!threadModel?.hasFollowupAfterRoot || matter.task.waitingMeta?.lockedRuntimeTaskId === matter.task.id)
             && interactionState === "needs_review";
           const rootResultPill = isRootInterrupted
             ? { label: tr("中断前进展", "Before interruption"), tone: "is-warn" }
@@ -1436,7 +1436,7 @@ export function MobileMatterThread({
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask ? () => onRetryTask(matter.task.id) : undefined}
                     availableProviders={store.providers}
-                    currentProviderId={rootActor?.runtimeProviderId}
+                    currentProviderId={rootProvId}
                     onRetryWithProvider={onRetryWithProvider}
                   />
                 </div>
@@ -1533,7 +1533,8 @@ export function MobileMatterThread({
         }
 
         if (entry.kind === "root_terminal") {
-          const canRetryRoot = !threadModel?.hasFollowupAfterRoot
+          const canRetryRoot = (!threadModel?.hasFollowupAfterRoot
+            || Boolean(matter && matter.task.waitingMeta?.lockedRuntimeTaskId === matter.task.id))
             && interactionState === "needs_review"
             && store.workstationOnline
             && Boolean(onRetryTask);
@@ -1553,7 +1554,7 @@ export function MobileMatterThread({
                 canRetry={canRetryRoot}
                 onRetry={onRetryTask && matter ? () => onRetryTask(matter.task.id) : undefined}
                 availableProviders={store.providers}
-                currentProviderId={rootActor?.runtimeProviderId}
+                currentProviderId={termProvId}
                 onRetryWithProvider={onRetryWithProvider}
               />
               {renderInlineDocs(entryDocsById?.get(entry.id))}
@@ -1673,7 +1674,7 @@ export function MobileMatterThread({
             }
             const showFollowupRecovery = isFollowupIncompleteTerminal
               && Boolean(item.taskId)
-              && !hasSubsequent
+              && (!hasSubsequent || matter?.task.waitingMeta?.lockedRuntimeTaskId === item.taskId)
               && interactionState === "needs_review";
             const followupProvId = followupRun?.runtimeProviderId
               ?? (typeof item.metadata?.relayToProviderId === "string" ? item.metadata.relayToProviderId : undefined)
@@ -1787,7 +1788,7 @@ export function MobileMatterThread({
                           canRetry={store.workstationOnline && Boolean(onRetryTask)}
                           onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
                           availableProviders={store.providers}
-                          currentProviderId={owner?.runtimeProviderId}
+                          currentProviderId={followupRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? owner?.runtimeProviderId}
                           onRetryWithProvider={onRetryWithProvider}
                         />
                       </div>
@@ -1821,7 +1822,7 @@ export function MobileMatterThread({
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
                     availableProviders={store.providers}
-                    currentProviderId={owner?.runtimeProviderId}
+                    currentProviderId={followupRun?.runtimeProviderId ?? matter?.task.runtimeProviderId ?? owner?.runtimeProviderId}
                     onRetryWithProvider={onRetryWithProvider}
                   />
                 ) : isFollowupIncompleteTerminal ? (

@@ -57,6 +57,9 @@ export function resolveMatterInteractionState(
   if (pendingApprovals > 0) {
     return "awaiting_approval";
   }
+  if (matter.disposition === "needs_action" && matter.task.waitingMeta?.lockedRuntimeTaskId) {
+    return "needs_review";
+  }
   if (
     ctx?.hasActiveLeadTurn
     || ACTIVE_MATTER_PHASES.has(matter.matterPhase)

@@ -10761,6 +10761,7 @@ export function AgentWorkspaceWindow({
                         <ComposerRuntimePicker
                           providers={bundle?.providers ?? []}
                           value={newTaskRuntimeOverride}
+                          pinSelectedModel
                           space={selectedTaskProject ?? null}
                           partner={targetTaskAgent ?? null}
                           scopeLabel={tr("当前任务", "This task")}

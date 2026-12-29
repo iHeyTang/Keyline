@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId, normalizeReasoningEffort,
+  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId, isLockedRuntimePauseError, normalizeReasoningEffort,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
@@ -1216,6 +1216,11 @@ export class TeamOrchestrator {
       || triggerKind === "auto_resume_dependency"
       || triggerKind === "auto_resume_schedule"
       || triggerKind === "retry_with_runtime";
+    if (matter.waitingMeta?.lockedRuntimeTaskId && isSystemAutoTrigger && triggerKind !== "retry_with_runtime") {
+      // Keep the callback in the conversation and queue until the user resumes the lead.
+      this.callbacks.onStateChange(channelId);
+      return rootId;
+    }
     const resetLedgerForUserWave = !isSystemAutoTrigger && matter.workingLedger?.executionTrack
       ? {
           ...matter.workingLedger,
@@ -2068,7 +2073,14 @@ export class TeamOrchestrator {
     const providerLabel = targetProvider?.name ?? "指定引擎";
     const targetLabel = cleanModel ? `${providerLabel} · ${cleanModel}` : providerLabel;
     const userNote = params.instruction?.trim();
-    const sourceTurnText = params.sourceTurnText?.trim();
+    const pausedTaskId = matter.waitingMeta?.lockedRuntimeTaskId;
+    const switchesLockedPrimary = Boolean(pausedTaskId && (targetProvider || cleanModel)
+      && assigneeAgentId === this.store.workspace.resolveAgent(matter.assigneeAgentId, matter.orgId).id);
+    const interruptedInstruction = switchesLockedPrimary && pausedTaskId !== rootId
+      ? this.store.workspace.recentMatterInstructions(rootId)
+        .find((message) => message.metadata?.followupTaskId === pausedTaskId)?.body
+      : undefined;
+    const sourceTurnText = params.sourceTurnText?.trim() || interruptedInstruction;
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
     const promptSections = sourceTurnText
       ? [
@@ -2118,6 +2130,14 @@ export class TeamOrchestrator {
       },
       priority: (matter.priority ?? 0) + 5,
     });
+    if (switchesLockedPrimary) {
+      this.store.setMatterRuntime(rootId, {
+        ...(targetProvider ? { runtimeProviderId: targetProvider.id } : {}),
+        runtimeModel: cleanModel ?? null,
+        reasoningEffort: normalizeReasoningEffort(params.reasoningEffort) ?? null,
+        runtimeRoutingMeta: { source: "manual", lockModel: true, decidedAt: Date.now() },
+      });
+    }
 
     const summaryLine = userNote
       ? `换用「${targetLabel}」重答：${boundText(userNote, 120)}`
@@ -2449,7 +2469,7 @@ export class TeamOrchestrator {
   private syncMatterAfterSubtaskProgress(rootTaskId: string, latestNote: string) {
     const updated = this.store.recomputeMatterProgress(rootTaskId);
     if (!updated || updated.taskKind !== "matter") return;
-    if (updated.matterPhase === "cancelled") return;
+    if (updated.matterPhase === "cancelled" || updated.waitingMeta?.lockedRuntimeTaskId) return;
     const subtasks = this.store.listSubtasksForMatter(rootTaskId, false).filter((s) => s.taskKind === "subtask");
     const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId, status: "pending", limit: 1 });
     if (pendingDecisions.length > 0) return;
@@ -2918,13 +2938,13 @@ export class TeamOrchestrator {
     return chosen;
   }
 
-  private markMatterInterrupted(rootId: string, summary: string, _resultText?: string) {
+  private markMatterInterrupted(rootId: string, summary: string, _resultText?: string, lockedRuntimeTaskId?: string) {
     const now = Date.now();
     this.store.updateMatterMeta(rootId, {
       matterPhase: "interrupted",
       disposition: "needs_action",
       lastDeliveredAt: now,
-      waitingMeta: null,
+      waitingMeta: lockedRuntimeTaskId ? { lockedRuntimeTaskId, setAt: now } : null,
       closedAt: null,
       bossSummary: summary,
     });
@@ -2961,6 +2981,12 @@ export class TeamOrchestrator {
     const isFollowup = task.taskKind === "followup" && rootId !== task.id;
     const isRecovery = task.taskKind === "recovery";
     const isMatter = task.taskKind === "matter" || rootId === task.id;
+
+    if (status === "failed" && task.error && isLockedRuntimePauseError(task.error)) {
+      this.markMatterInterrupted(rootId, task.error, resultText, task.id);
+      this.callbacks.onStateChange(channelId);
+      return;
+    }
 
     if (status !== "completed") {
       if (status === "stopped") {
