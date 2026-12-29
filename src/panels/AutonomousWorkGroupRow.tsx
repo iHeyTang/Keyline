@@ -93,6 +93,7 @@ export interface AutonomousWorkStepRowProps {
   renderInlineMatterDocs: (docs?: readonly MatterDocument[]) => ReactNode;
   onCopyText: (id: string, text: string) => void;
   onStopTask: (taskId: string) => void;
+  onCancelAsyncSubagent?: (jobId: string) => Promise<void> | void;
   onRetryTask: (taskId: string) => void;
   onRetryWithRuntime?: (rootTaskId: string, providerId: string) => void;
   onLoadLogs?: (runId: string) => void;
@@ -305,13 +306,17 @@ function AutonomousLiveSubagentTimelineNode({
   hasNext,
   nextInline,
   nowMs,
+  onCancel,
 }: {
   subagent: ActiveAsyncSubagentSummary;
   hasNext: boolean;
   nextInline?: boolean;
   nowMs: number;
+  onCancel?: (jobId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(true);
+  const [cancelling, setCancelling] = useState(false);
   const providerStub = useMemo<RuntimeProviderRecord>(() => ({
     id: subagent.providerId,
     name: subagent.providerName,
@@ -327,6 +332,19 @@ function AutonomousLiveSubagentTimelineNode({
   ), [subagent.startedAt, nowMs]);
   const elapsedSec = Math.max(0, Math.floor((nowMs - subagent.startedAt) / 1_000));
   const durationLabel = elapsedSec >= 1 ? formatElapsedDuration(elapsedSec, tr) : undefined;
+  const compactModel = subagent.model ? formatCompactModelLabel(subagent.model) : "";
+  const liveSteps = subagent.steps ?? [];
+  const stepCount = Math.max(subagent.stepCount ?? 0, liveSteps.length);
+
+  const handleStop = async () => {
+    if (!onCancel || cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancel(subagent.jobId);
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   return (
     <div
@@ -336,37 +354,93 @@ function AutonomousLiveSubagentTimelineNode({
       data-status="running"
       data-has-next={hasNext || undefined}
       data-next-inline={nextInline || undefined}
+      data-open={expanded || undefined}
     >
       <span className="pp-autowork-tl-glyph" data-state="live" aria-hidden="true">
         <span className="pp-trace-dot" />
       </span>
       <div className="pp-autowork-tl-content">
-        <div className="pp-autowork-subagent-row" data-live="true">
-          {startStamp && <time className="pp-autowork-step-time">{startStamp}</time>}
-          <span className="pp-autowork-subagent-icon" aria-hidden="true">
-            <RuntimeEngineIcon provider={providerStub} size={13} />
-          </span>
-          <span className="pp-autowork-subagent-title">
-            <span className="pp-autowork-subagent-engine">{subagent.providerName}</span>
-            <span className="pp-autowork-subagent-sep" aria-hidden="true">·</span>
-            <span className="pp-autowork-subagent-name">{subagent.title}</span>
-            {subagent.activeLabel && (
-              <span className="pp-subagent-step-live-action" title={subagent.activeLabel}>{subagent.activeLabel}</span>
-            )}
-          </span>
-          <span className="pp-autowork-subagent-meta">
-            {subagent.detachedFromSync && (
-              <span className="pp-autowork-subagent-tag">{tr("已自动转后台", "Auto-detached")}</span>
-            )}
-            {subagent.stepCount > 0 && (
-              <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
-            )}
-            <span className="pp-subagent-step-state" data-tone="running">
-              <span className="pp-subagent-step-dot" aria-hidden="true" />
-              <span>{durationLabel ?? tr("执行中", "Running")}</span>
+        <div className="pp-autowork-subagent-live-head">
+          <button
+            type="button"
+            className="pp-autowork-subagent-row"
+            data-live="true"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {startStamp && <time className="pp-autowork-step-time">{startStamp}</time>}
+            <span className="pp-autowork-subagent-icon" aria-hidden="true">
+              <RuntimeEngineIcon provider={providerStub} size={13} />
             </span>
-          </span>
+            <span className="pp-autowork-subagent-title">
+              <span className="pp-autowork-subagent-engine">{subagent.providerName}</span>
+              <span className="pp-autowork-subagent-sep" aria-hidden="true">·</span>
+              <span className="pp-autowork-subagent-name">{subagent.title}</span>
+              {!expanded && subagent.activeLabel && (
+                <span className="pp-subagent-step-live-action" title={subagent.activeLabel}>{subagent.activeLabel}</span>
+              )}
+            </span>
+            <span className="pp-autowork-subagent-meta">
+              {compactModel && (
+                <span className="pp-autowork-subagent-tag">{compactModel}</span>
+              )}
+              {subagent.readOnly && (
+                <span className="pp-autowork-subagent-tag">{tr("只读", "Read-only")}</span>
+              )}
+              {subagent.detachedFromSync && (
+                <span className="pp-autowork-subagent-tag">{tr("已自动转后台", "Auto-detached")}</span>
+              )}
+              {stepCount > 0 && (
+                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: stepCount })}</span>
+              )}
+              <span className="pp-subagent-step-state" data-tone="running">
+                <span className="pp-subagent-step-dot" aria-hidden="true" />
+                <span>{durationLabel ?? tr("执行中", "Running")}</span>
+              </span>
+              <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+            </span>
+          </button>
+          {onCancel && (
+            <button
+              type="button"
+              className="pp-autowork-subagent-stop-btn"
+              disabled={cancelling}
+              onClick={() => { void handleStop(); }}
+            >
+              {cancelling ? tr("停止中…", "Stopping…") : tr("停止", "Stop")}
+            </button>
+          )}
         </div>
+
+        {expanded && (
+          <div className="pp-trace-item-sub pp-subagent-step-body pp-autowork-subagent-body">
+            {liveSteps.length > 0 ? (
+              <ul className="pp-subagent-step-list" role="list">
+                {liveSteps.map((sub) => {
+                  const subMs = sub.finishedAt && sub.finishedAt >= sub.startedAt
+                    ? sub.finishedAt - sub.startedAt
+                    : (sub.status === "running" ? Math.max(0, nowMs - sub.startedAt) : undefined);
+                  const subDur = subMs !== undefined && subMs >= 1_000
+                    ? formatElapsedDuration(Math.max(1, Math.round(subMs / 1_000)), tr)
+                    : undefined;
+                  return (
+                    <li key={sub.id} className="pp-subagent-subitem" data-status={sub.status} data-kind={sub.kind}>
+                      <span className="pp-subagent-subitem-mark" aria-hidden="true">
+                        {sub.status === "running" ? "●" : sub.status === "failed" ? "×" : "✓"}
+                      </span>
+                      <span className="pp-subagent-subitem-label">{sub.label}</span>
+                      {subDur && <span className="pp-subagent-subitem-dur">{subDur}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="pp-autowork-subagent-live-hint">
+                {subagent.activeLabel || tr("正在独立后台节点执行，完成后自动唤醒当前主模型继续推进…", "Running in an independent background node; will auto-resume the main model when done…")}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -446,6 +520,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   renderInlineMatterDocs,
   onCopyText,
   onStopTask,
+  onCancelAsyncSubagent,
   onRetryTask,
   onRetryWithRuntime,
   onLoadLogs,
@@ -891,6 +966,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
               hasNext={subIdx < group.activeSubagents.length - 1 || hasNext}
               nextInline={subIdx < group.activeSubagents.length - 1}
               nowMs={nowMs}
+              onCancel={onCancelAsyncSubagent}
             />
           ))}
         </>

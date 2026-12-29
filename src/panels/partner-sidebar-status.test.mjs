@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   formatLiveChatPhaseLabel,
   reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveActiveAsyncSubagents,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
   resolvePartnerRowLiveStatus,
@@ -243,4 +244,57 @@ test("task side-chat runs and async commands do not pollute Partner nav activity
   });
   assert.notEqual(row.badgeKind, "chat");
   assert.equal(row.chatRun, undefined);
+});
+
+test("reconcileEffectiveActiveAsyncSubagents merges snapshot and bundle subagents and surfaces direct-chat activity", () => {
+  const directSub = {
+    jobId: "sub_direct_1",
+    engine: "codex",
+    providerId: "rt:codex",
+    providerName: "Codex",
+    title: "审阅接口",
+    readOnly: true,
+    status: "running",
+    agentId: "ag-1",
+    channelId: "ch-direct-1",
+    runId: "run-1",
+    startedAt: 2000,
+    timeoutSec: 300,
+    stepCount: 3,
+    wakeOnComplete: true,
+  };
+  const matterSub = {
+    ...directSub,
+    jobId: "sub_matter_1",
+    channelId: "ch-matter-1",
+    rootTaskId: "matter-1",
+    startedAt: 1000,
+  };
+  const merged = reconcileEffectiveActiveAsyncSubagents({
+    bundleSubagents: [matterSub, { ...directSub, jobId: "sub_stale_in_ch" }],
+    snapshotChannelId: "ch-direct-1",
+    snapshotSubagents: [directSub],
+  });
+  assert.deepEqual(merged.map((s) => s.jobId), ["sub_matter_1", "sub_direct_1"]);
+
+  const nav = summarizePartnersNavActivity({
+    liveRuns: [],
+    activeAsyncCommands: [],
+    activeAsyncSubagents: merged,
+    pendingChatApprovalCount: 0,
+  });
+  assert.equal(nav.status, "running");
+  assert.equal(nav.activeAsyncCount, 1);
+  assert.equal(nav.tooltipSuffix, "1 项后台执行中");
+
+  const directRow = resolvePartnerRowLiveStatus({
+    agentId: "ag-1",
+    directChannelId: "ch-direct-1",
+    liveRuns: [],
+    activeAsyncCommands: [],
+    activeAsyncSubagents: [directSub],
+  });
+  assert.equal(directRow.isBusy, true);
+  assert.equal(directRow.badgeKind, "async");
+  assert.equal(directRow.asyncCommandCount, 1);
 });

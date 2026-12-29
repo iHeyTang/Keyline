@@ -1056,3 +1056,42 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
   const cmdToggle = pCollected.find((n) => n.props?.className === "pp-exec-live-toggle");
   assert.equal(cmdToggle?.props?.children, "完整命令");
 });
+
+test("RunExecutionTrace renders dispatched async subagents in Matters as static receipts without duplicate live steps or timers", () => {
+  const asyncTool = {
+    id: "tc-sub-async-1",
+    name: "mcp__keyline__run_engine_subagent",
+    input: JSON.stringify({ engine: "codex", title: "复核双模子代理", async: true, readOnly: true }),
+    output: JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      providerPreset: "codex",
+      title: "复核双模子代理",
+      readOnly: true,
+      status: "running",
+      startedAt: Date.now() - 400_000,
+      durationMs: 0,
+      activeLabel: "rg -n engine.ts",
+      steps: [
+        { id: "s1", kind: "tool", name: "shell", label: "rg -n engine.ts", status: "running", startedAt: Date.now() - 30_000 },
+      ],
+      jobId: "sub_receipt_1",
+      asyncMode: "async",
+    }),
+    status: "completed",
+    startedAt: Date.now() - 400_000,
+    finishedAt: Date.now() - 399_000,
+  };
+
+  // classifyToolExecution must NOT revert a completed dispatch call back to running.
+  const classified = execution.classifyToolExecution(asyncTool, 1);
+  assert.equal(classified.status, "completed");
+  assert.equal(classified.subtitle, undefined);
+
+  // Source guards for SubagentStepItem dispatch receipt in Matters.
+  assert.match(source, /const dispatchedToTimeline = Boolean\(inMatterTimeline && isAsyncMode\);/);
+  assert.match(source, /data-dispatched="true"/);
+  assert.match(source, /inMatterTimeline=\{Boolean\(matterTaskId\)\}/);
+});

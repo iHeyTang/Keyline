@@ -702,10 +702,12 @@ function SubagentStepItem({
   runId,
   step,
   nowMs,
+  inMatterTimeline = false,
 }: {
   runId: string;
   step: ExecutionStep;
   nowMs?: number;
+  inMatterTimeline?: boolean;
 }) {
   const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -741,7 +743,11 @@ function SubagentStepItem({
     return step.subagent ?? parseSubagentProgressPayload(step.tool?.output);
   }, [deferredRead, step.subagent, step.tool?.output]);
 
-  const isRunning = (progress?.status ?? step.status) === "running";
+  const isAsyncMode = progress?.asyncMode === "async" || progress?.asyncMode === "detached";
+  const dispatchedToTimeline = Boolean(inMatterTimeline && isAsyncMode);
+  const isRunning = !dispatchedToTimeline
+    && (progress?.status ?? step.status) === "running"
+    && (Boolean(nowMs) || Boolean(isAsyncMode));
   const isFailed = (progress?.status ?? step.status) === "failed";
   const elapsedMs = isRunning && progress?.startedAt
     ? Math.max(0, (nowMs ?? Date.now()) - progress.startedAt)
@@ -765,7 +771,96 @@ function SubagentStepItem({
   const activeAction = isRunning ? (progress?.activeLabel ?? step.subtitle) : undefined;
   const finalOutput = progress?.output ?? (deferredRead && "output" in deferredRead && !parseSubagentProgressPayload(deferredRead.output) ? deferredRead.output : undefined);
   const errorText = progress?.error ?? step.error;
-  const hasExpandable = steps.length > 0 || Boolean(finalOutput?.trim()) || Boolean(errorText?.trim()) || isDeferred;
+  const hasExpandable = dispatchedToTimeline
+    ? Boolean(isFailed && (errorText?.trim() || steps.length > 0))
+    : (steps.length > 0 || Boolean(finalOutput?.trim()) || Boolean(errorText?.trim()) || isDeferred);
+
+  if (dispatchedToTimeline) {
+    const receiptPrefix = progress?.asyncMode === "detached"
+      ? tr("已转后台独立节点", "Detached to timeline node")
+      : tr("已派发独立节点", "Dispatched to timeline node");
+    const receiptFailedLabel = errorText && /取消/.test(errorText)
+      ? tr("已取消", "Cancelled")
+      : errorText && /重启|中断/.test(errorText)
+        ? tr("已中断", "Interrupted")
+        : tr("失败", "Failed");
+    const receiptRow = (
+      <>
+        <span className="pp-trace-glyph pp-subagent-step-icon" aria-hidden="true">
+          {providerStub ? <RuntimeEngineIcon provider={providerStub} size={13} /> : <StepGlyph kind="subagent" />}
+        </span>
+        <span className="pp-subagent-step-main">
+          <span className="pp-subagent-step-title">{receiptPrefix} · {step.title}</span>
+        </span>
+        <span className="pp-trace-row-meta pp-subagent-step-meta">
+          {isFailed && steps.length > 0 && (
+            <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
+          )}
+          {isFailed ? (
+            <span className="pp-trace-state" data-tone="failed">{receiptFailedLabel}</span>
+          ) : (
+            <span className="pp-subagent-step-count">
+              {progress?.asyncMode === "detached"
+                ? tr("已转独立节点", "Detached")
+                : tr("见下方独立节点", "See node below")}
+            </span>
+          )}
+          {hasExpandable && (
+            <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+          )}
+        </span>
+      </>
+    );
+    return (
+      <li
+        className="pp-trace-item pp-subagent-step"
+        data-kind="subagent"
+        data-dispatched="true"
+        data-inline-glyph="true"
+        data-status={isFailed ? "failed" : "completed"}
+        data-open={expanded || undefined}
+      >
+        {hasExpandable ? (
+          <button
+            type="button"
+            className="pp-trace-row pp-trace-row-btn pp-subagent-step-row"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {receiptRow}
+          </button>
+        ) : (
+          <div className="pp-trace-row pp-subagent-step-row">{receiptRow}</div>
+        )}
+        {expanded && hasExpandable && (
+          <div className="pp-trace-item-sub pp-subagent-step-body">
+            {steps.length > 0 && (
+              <ul className="pp-subagent-step-list" role="list">
+                {steps.map((sub) => {
+                  const subMs = sub.finishedAt && sub.finishedAt >= sub.startedAt
+                    ? sub.finishedAt - sub.startedAt
+                    : undefined;
+                  const subDur = subMs && subMs >= 1000
+                    ? formatElapsedDuration(Math.max(1, Math.round(subMs / 1000)), tr)
+                    : undefined;
+                  return (
+                    <li key={sub.id} className="pp-subagent-subitem" data-status={sub.status} data-kind={sub.kind}>
+                      <span className="pp-subagent-subitem-mark" aria-hidden="true">
+                        {sub.status === "running" ? "●" : sub.status === "failed" ? "×" : "✓"}
+                      </span>
+                      <span className="pp-subagent-subitem-label">{sub.label}</span>
+                      {subDur && <span className="pp-subagent-subitem-dur">{subDur}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {errorText?.trim() && <div className="pp-trace-err-text">{errorText.trim()}</div>}
+          </div>
+        )}
+      </li>
+    );
+  }
 
   const handleCopy = () => {
     if (!finalOutput?.trim()) return;
@@ -1651,6 +1746,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
                 runId={run.id}
                 step={step}
                 nowMs={running ? now : undefined}
+                inMatterTimeline={Boolean(matterTaskId)}
               />
             ) : (
               <TraceStepItem

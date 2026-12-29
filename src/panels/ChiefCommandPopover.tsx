@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import type {
   ActiveAsyncCommandSummary,
+  ActiveAsyncSubagentSummary,
   AgentProfile,
   Channel,
   LiveRunSummary,
@@ -30,6 +31,7 @@ export interface ChiefCommandPopoverProps {
   externalChannelsByAgentId: ReadonlyMap<string, readonly Channel[]>;
   liveRuns: readonly LiveRunSummary[];
   activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
+  activeAsyncSubagents?: readonly ActiveAsyncSubagentSummary[];
   activeRunCountByAgent: Record<string, number>;
   pendingApprovalsByChannel: ReadonlyMap<string, number>;
   legacyChatCount: number;
@@ -86,6 +88,7 @@ export function ChiefCommandPopover({
   externalChannelsByAgentId,
   liveRuns,
   activeAsyncCommands = [],
+  activeAsyncSubagents = [],
   activeRunCountByAgent,
   pendingApprovalsByChannel,
   legacyChatCount,
@@ -129,11 +132,13 @@ export function ChiefCommandPopover({
       collapsedExternalChannelIds: exts.map((ch) => ch.id),
       liveRuns,
       activeAsyncCommands,
+      activeAsyncSubagents,
       fallbackActiveCount: activeRunCountByAgent[chief.id] ?? 0,
       pendingApprovalCount: pending,
     });
   }, [
     activeAsyncCommands,
+    activeAsyncSubagents,
     activeRunCountByAgent,
     chief.id,
     externalChannelsByAgentId,
@@ -408,6 +413,7 @@ export function ChiefCommandPopover({
                 collapsedExternalChannelIds: agentExts.map((ch) => ch.id),
                 liveRuns,
                 activeAsyncCommands,
+                activeAsyncSubagents,
                 fallbackActiveCount: activeRunCountByAgent[ag.id] ?? 0,
                 pendingApprovalCount: extPending,
               });

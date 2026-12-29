@@ -517,6 +517,7 @@ export function AutomationCenterView({
       ? (matchedRule ? getRuleTitle(matchedRule) : formatAutomationRuleKindLabel(source.kind))
       : undefined;
 
+    const wakeSubagents = (matter.activeAsyncSubagents ?? []).filter((s) => s.wakeOnComplete);
     const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
     const wakeWatches = (matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
     const hasRunningSubtask = Boolean(
@@ -525,6 +526,16 @@ export function AutomationCenterView({
     const detailSnippet = (() => {
       if (matter.task.error?.trim()) return matter.task.error.trim();
       if (state === "waiting") return formatWaitingSummary(matter.waitingMeta, mattersById);
+      if (state === "in_progress" && wakeSubagents.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+        return wakeSubagents.length === 1
+          ? tr("{engine} 子代理：{title}（完成后自动续跑）", "{engine} sub-agent: {title} (auto-resumes when done)", {
+              engine: wakeSubagents[0]!.providerName,
+              title: wakeSubagents[0]!.title,
+            })
+          : tr("后台执行 {count} 个子代理（完成后自动续跑）", "Running {count} sub-agents (auto-resumes when done)", {
+              count: wakeSubagents.length,
+            });
+      }
       if (state === "in_progress" && wakeAsync.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
         return wakeAsync.length === 1
           ? tr("后台执行：{label}（完成后自动续跑）", "Running in background: {label} (auto-resumes when done)", { label: wakeAsync[0]!.label })

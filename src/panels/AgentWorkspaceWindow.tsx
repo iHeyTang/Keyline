@@ -252,6 +252,7 @@ import {
   chatPhaseToAvatarScene,
   formatLiveChatPhaseLabel,
   reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveActiveAsyncSubagents,
   reconcileEffectiveActiveWakeupWatches,
   reconcileEffectiveLiveRuns,
   resolveChannelLiveChatRun,
@@ -259,6 +260,7 @@ import {
   summarizePartnersNavActivity,
 } from "./partner-sidebar-status";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveAsyncSubagentDock } from "./ActiveAsyncSubagentDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   deviceDisplayName,
@@ -272,6 +274,7 @@ import {
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { AsyncSubagentInspectSnapshot } from "../shared/async-subagent-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
 import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } from "./browser-links";
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
@@ -4766,6 +4769,24 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
+  const handleCancelAsyncSubagent = useCallback(async (jobId: string, rootTaskId?: string) => {
+    try {
+      await workspaceRpc("async_subagent_cancel", { jobId });
+      await loadBundle();
+      if (rootTaskId) {
+        await loadMatterXray(rootTaskId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [loadBundle, loadMatterXray]);
+
+  const handleFetchAsyncSubagentStatus = useCallback(async (jobId: string) => {
+    return workspaceRpc<AsyncSubagentInspectSnapshot | null>("async_subagent_status", {
+      jobId,
+    });
+  }, []);
+
   const handleCancelWakeupWatch = useCallback(async (watchId: string, rootTaskId?: string, triggerId?: string) => {
     try {
       await workspaceRpc("wakeup_watch_cancel", { watchId, ...(triggerId ? { triggerId } : {}) });
@@ -6641,6 +6662,20 @@ export function AgentWorkspaceWindow({
       : []),
     [currentChannel, effectiveActiveAsyncCommands],
   );
+  const effectiveActiveAsyncSubagents = useMemo(
+    () => reconcileEffectiveActiveAsyncSubagents({
+      bundleSubagents: bundle?.activeAsyncSubagents,
+      snapshotChannelId: bundle?.snapshot.channelId ?? currentChannel?.id,
+      snapshotSubagents: bundle?.snapshot.activeAsyncSubagents,
+    }),
+    [bundle?.activeAsyncSubagents, bundle?.snapshot.activeAsyncSubagents, bundle?.snapshot.channelId, currentChannel?.id],
+  );
+  const currentChannelDirectAsyncSubagents = useMemo(
+    () => (currentChannel
+      ? effectiveActiveAsyncSubagents.filter((s) => !s.rootTaskId && s.channelId === currentChannel.id)
+      : []),
+    [currentChannel, effectiveActiveAsyncSubagents],
+  );
   const effectiveActiveWakeupWatches = useMemo(
     () => reconcileEffectiveActiveWakeupWatches({
       bundleWatches: bundle?.activeWakeupWatches,
@@ -6668,9 +6703,10 @@ export function AgentWorkspaceWindow({
     () => summarizePartnersNavActivity({
       liveRuns: effectiveLiveRuns,
       activeAsyncCommands: effectiveActiveAsyncCommands,
+      activeAsyncSubagents: effectiveActiveAsyncSubagents,
       pendingChatApprovalCount: totalPendingChatApprovals,
     }),
-    [effectiveActiveAsyncCommands, effectiveLiveRuns, locale, totalPendingChatApprovals],
+    [effectiveActiveAsyncCommands, effectiveActiveAsyncSubagents, effectiveLiveRuns, locale, totalPendingChatApprovals],
   );
   const effectiveActiveRunCounts = useMemo(() => {
     const baseByAgent = bundle?.activeRunCounts.byAgent ?? {};
@@ -7926,6 +7962,8 @@ export function AgentWorkspaceWindow({
         onStopTurn={handleStopMatterTurn}
         onCancelAsyncCommand={handleCancelAsyncCommand}
         onFetchAsyncCommandStatus={handleFetchAsyncCommandStatus}
+        onCancelAsyncSubagent={handleCancelAsyncSubagent}
+        onFetchAsyncSubagentStatus={handleFetchAsyncSubagentStatus}
         onCancelWakeupWatch={handleCancelWakeupWatch}
         onCheckWakeupWatchNow={handleCheckWakeupWatchNow}
         onTriggerWakeupWatchNow={handleTriggerWakeupWatchNow}
@@ -10110,6 +10148,7 @@ export function AgentWorkspaceWindow({
                       })}
                       {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
                         && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
+                        && !currentChannelDirectAsyncSubagents.some(s => s.wakeOnComplete)
                         && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
                           <ProactiveHelp key={lastSnapshotRun.id} draftKey={chatDraftPersistenceKey} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
                         )}
@@ -10235,9 +10274,11 @@ export function AgentWorkspaceWindow({
                 ? tr("就这段{platform}记录在本地问 AI（不会发回{platform}）…", "Ask AI locally about this {platform} thread (won't post back to {platform})…", {
                     platform: currentExternalHeaderBadge.platformLabel,
                   })
-                : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
-                  ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
-                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
+                : !runningRun && currentChannelDirectAsyncSubagents.some((s) => s.wakeOnComplete)
+                  ? tr("跨引擎子代理运行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Sub-agent running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                  : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
+                    ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                    : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用空间、文件与技能…", "Message {partner} — type / for commands, @ to reference Spaces, files, and skills…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
               pending={sending}
               available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
               notice={embedded ? undefined : error || undefined}
@@ -10310,6 +10351,16 @@ export function AgentWorkspaceWindow({
                       if (sidebarTaskId && sidebarTaskId !== selectedTaskId) await loadMatterXray(sidebarTaskId);
                     }}
                     onOpenLink={openExternalLink}
+                  />
+                </div>
+              )}
+
+              {currentChannelDirectAsyncSubagents.length > 0 && (
+                <div className="pp-chat-async-dock-wrap">
+                  <ActiveAsyncSubagentDock
+                    subagents={currentChannelDirectAsyncSubagents}
+                    onCancelSubagent={(jobId) => handleCancelAsyncSubagent(jobId)}
+                    onFetchStatus={handleFetchAsyncSubagentStatus}
                   />
                 </div>
               )}
@@ -12005,6 +12056,7 @@ export function AgentWorkspaceWindow({
           externalChannelsByAgentId={externalChannelsByAgentId}
           liveRuns={effectiveLiveRuns}
           activeAsyncCommands={effectiveActiveAsyncCommands}
+          activeAsyncSubagents={effectiveActiveAsyncSubagents}
           activeRunCountByAgent={effectiveActiveRunCounts.byAgent}
           pendingApprovalsByChannel={pendingChatApprovalsByChannel}
           legacyChatCount={effectiveLegacyChatCount}

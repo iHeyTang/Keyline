@@ -706,7 +706,7 @@ export interface MatterSidebarStatusPresentation {
   /** Canonical semantic tone for pills/dots representing this matter's state. */
   statusTone: MatterSidebarStatusTone;
   /** Background activity shown when the task has no work ready or in flight. */
-  backgroundActivity?: "command" | "wakeup";
+  backgroundActivity?: "command" | "subagent" | "wakeup";
 }
 
 /**
@@ -772,13 +772,16 @@ export function resolveMatterSidebarStatus(
     ));
     const backgroundActivity = hasActiveTaskWork
       ? undefined
-      : (hasActiveWakeAsyncCommands(matter) || hasActiveWakeAsyncSubagents(matter)) ? "command"
-        : hasActiveWakeupWatches(matter) ? "wakeup" : undefined;
-    const activeLabel = backgroundActivity === "command"
-      ? tr("后台执行中", "In Background")
-      : backgroundActivity === "wakeup"
-        ? tr("等待唤醒中", "Awaiting Wake")
-        : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
+      : hasActiveWakeAsyncSubagents(matter) ? "subagent"
+        : hasActiveWakeAsyncCommands(matter) ? "command"
+          : hasActiveWakeupWatches(matter) ? "wakeup" : undefined;
+    const activeLabel = backgroundActivity === "subagent"
+      ? tr("子代理执行中", "Sub-agent Running")
+      : backgroundActivity === "command"
+        ? tr("后台执行中", "In Background")
+        : backgroundActivity === "wakeup"
+          ? tr("等待唤醒中", "Awaiting Wake")
+          : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
     return {
       iconKind,
       iconTone: "busy",

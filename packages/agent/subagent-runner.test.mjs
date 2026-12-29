@@ -1324,3 +1324,149 @@ test("LocalMcpBridge.restoreRunGrant preserves runtimeProviderId, runtimeModel, 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("AsyncSubagentManager close() and cancel() finalize progress tracker synchronously and expose live steps on summaries", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "keyline-sub-close-work-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-close-data-"));
+  const logDir = join(dataDir, "async-subagents");
+  const manager = new AsyncSubagentManager({ logDir });
+  const targetProvider = {
+    id: "rt:codex",
+    name: "Codex CLI",
+    preset: "codex",
+    kind: "cli_process",
+    command: "codex",
+    available: true,
+  };
+  const grant = makeMockGrant({ cwd: workDir, taskDir: workDir, runtimeProviderId: "rt:agy", piHostMode: false });
+  const seenPayloads = [];
+  const slowAdapter = {
+    async run(req, onEvent) {
+      onEvent({ type: "tool_start", id: "tool-1", name: "shell", label: "rg -n asyncSubagents packages/agent" });
+      onEvent({ type: "tool_end", id: "tool-1", name: "shell", status: "completed" });
+      onEvent({ type: "tool_start", id: "tool-2", name: "shell", label: "nl -ba packages/agent/engine.ts" });
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 10_000);
+        req.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    },
+  };
+
+  try {
+    const res = await manager.startOrWait({
+      dataDir,
+      grant,
+      input: normalizeRunEngineSubagentInput({
+        engine: "codex",
+        prompt: "inspect async subagent lifecycle",
+        title: "检查重启终态",
+        async: true,
+      }),
+      targetProvider,
+      resolvedAgent: grant.agent,
+      effectiveSafetyMode: "auto_approve",
+      adapter: slowAdapter,
+      documents: [],
+      touchRunTimeout: () => {},
+      onProgress: (payload) => {
+        seenPayloads.push(structuredClone(payload));
+      },
+    });
+    assert.equal(res.mode, "async");
+    await new Promise((r) => setTimeout(r, 40));
+
+    const active = manager.listActiveSummaries({ rootTaskId: grant.rootTaskId });
+    assert.equal(active.length, 1);
+    assert.equal(active[0].steps?.length, 2, "active async subagent summary must expose compact live steps");
+    assert.equal(active[0].steps[0].status, "completed");
+    assert.equal(active[0].steps[1].status, "running");
+
+    // Closing the manager (daemon shutdown) must synchronously invoke tracker.finish so
+    // tool_executions persists a terminal failed state before DB closes.
+    manager.close("应用或后台服务已重启，后台子代理已中断。");
+    const lastPayload = seenPayloads.at(-1);
+    assert.ok(lastPayload);
+    assert.equal(lastPayload.status, "failed");
+    assert.match(lastPayload.error ?? "", /重启|中断/);
+    assert.equal(manager.listActiveSummaries().length, 0);
+
+    // Late events or duplicate finish() after terminal state must not overwrite reason or steps.
+    const countAfterClose = seenPayloads.length;
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(seenPayloads.length, countAfterClose, "no late payload must overwrite terminal close state");
+    assert.equal(seenPayloads.at(-1)?.error, "应用或后台服务已重启，后台子代理已中断。");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("AgentStore startup recovery heals orphaned running subagent tool rows on already-completed runs", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-sub-startup-heal-"));
+  try {
+    const store1 = new AgentStore(dataDir);
+    const channels = store1.workspace.listChannels();
+    const channelId = channels[0]?.id ?? DEFAULT_CHANNEL_ID;
+    const agent = store1.workspace.listAgents()[0];
+    const run = store1.begin({
+      requestId: "req-zombie-heal",
+      channelId,
+      agentId: agent.id,
+      text: "launch async subagent",
+    }, "launch async subagent");
+
+    const runningPayload = (jobId) => JSON.stringify({
+      __keylineSubagent: 1,
+      executionPath: "external_adapter",
+      providerId: "rt:codex",
+      providerName: "Codex",
+      title: "僵尸实测",
+      readOnly: true,
+      status: "running",
+      startedAt: Date.now() - 60_000,
+      durationMs: 0,
+      activeLabel: "rg -n engine.ts",
+      steps: [
+        { id: "s1", kind: "tool", name: "shell", label: "rg -n engine.ts", status: "running", startedAt: Date.now() - 30_000 },
+      ],
+      jobId,
+      asyncMode: "async",
+    });
+
+    // Case 1: SQL status still 'running' on a completed parent run
+    store1.updateSubagentProgress(run.id, "tc-zombie-running", "run_engine_subagent", "Codex · 僵尸1", runningPayload("sub_z1"), {
+      status: "running",
+      createIfMissing: true,
+    });
+    // Case 2: SQL status already 'completed' (dispatch returned) but JSON payload stuck at status='running'
+    store1.toolStart(run.id, "tc-zombie-payload", "run_engine_subagent", "Codex · 僵尸2", "{}");
+    store1.toolEnd(run.id, "tc-zombie-payload", "run_engine_subagent", undefined, runningPayload("sub_z2"), { status: "completed" });
+
+    store1.finish(run.id, "completed");
+    store1.close();
+
+    // Simulate daemon restart: opening a fresh AgentStore must heal both zombie rows.
+    const store2 = new AgentStore(dataDir);
+    try {
+      for (const toolId of ["tc-zombie-running", "tc-zombie-payload"]) {
+        const row = store2.db
+          .prepare("SELECT status, error, output FROM tool_executions WHERE run_id = ? AND id = ?")
+          .get(run.id, toolId);
+        assert.equal(row.status, "failed", `${toolId} must be finalized to failed on startup`);
+        assert.match(String(row.error ?? ""), /重启|中断/);
+        const parsed = JSON.parse(String(row.output));
+        assert.equal(parsed.status, "failed", `${toolId} payload status must no longer be running`);
+        assert.equal(parsed.activeLabel, undefined);
+        assert.equal(parsed.steps[0].status, "failed");
+        assert.ok(typeof parsed.finishedAt === "number" && parsed.finishedAt > 0);
+      }
+    } finally {
+      store2.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

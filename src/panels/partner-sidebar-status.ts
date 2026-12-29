@@ -1,5 +1,6 @@
 import type {
   ActiveAsyncCommandSummary,
+  ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   LiveRunSummary,
   Run,
@@ -117,6 +118,39 @@ export function reconcileEffectiveActiveAsyncCommands(params: {
   return out.sort((a, b) => a.startedAt - b.startedAt);
 }
 
+export function reconcileEffectiveActiveAsyncSubagents(params: {
+  bundleSubagents?: readonly ActiveAsyncSubagentSummary[];
+  snapshotChannelId?: string;
+  snapshotSubagents?: readonly ActiveAsyncSubagentSummary[];
+}): ActiveAsyncSubagentSummary[] {
+  const snapshotChannelId = params.snapshotChannelId;
+  const snapshotSubagents = params.snapshotSubagents;
+  const out: ActiveAsyncSubagentSummary[] = [];
+  const seen = new Set<string>();
+
+  if (snapshotChannelId && snapshotSubagents !== undefined) {
+    for (const sub of snapshotSubagents) {
+      if (seen.has(sub.jobId)) continue;
+      seen.add(sub.jobId);
+      out.push(sub);
+    }
+    for (const sub of params.bundleSubagents ?? []) {
+      if (sub.channelId === snapshotChannelId) continue;
+      if (seen.has(sub.jobId)) continue;
+      seen.add(sub.jobId);
+      out.push(sub);
+    }
+  } else {
+    for (const sub of params.bundleSubagents ?? []) {
+      if (seen.has(sub.jobId)) continue;
+      seen.add(sub.jobId);
+      out.push(sub);
+    }
+  }
+
+  return out.sort((a, b) => a.startedAt - b.startedAt);
+}
+
 export function reconcileEffectiveActiveWakeupWatches(params: {
   bundleWatches?: readonly ActiveWakeupWatchSummary[];
   snapshotChannelId?: string;
@@ -167,6 +201,7 @@ export function resolvePartnerRowLiveStatus(params: {
   collapsedExternalChannelIds?: readonly string[];
   liveRuns: readonly LiveRunSummary[];
   activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
+  activeAsyncSubagents?: readonly ActiveAsyncSubagentSummary[];
   fallbackActiveCount?: number;
   pendingApprovalCount?: number;
 }): PartnerRowLiveStatus {
@@ -176,6 +211,7 @@ export function resolvePartnerRowLiveStatus(params: {
     collapsedExternalChannelIds = [],
     liveRuns,
     activeAsyncCommands = [],
+    activeAsyncSubagents = [],
     fallbackActiveCount = 0,
     pendingApprovalCount = 0,
   } = params;
@@ -191,7 +227,10 @@ export function resolvePartnerRowLiveStatus(params: {
     ?? collapsedExtChatRun
     ?? liveRuns.find((r) => r.kind === "chat" && r.agentId === agentId && !isSideChatChannelId(r.channelId));
 
-  const wakeAsync = activeAsyncCommands.filter((c) => c.wakeOnComplete);
+  const wakeAsync: ReadonlyArray<{ agentId: string; channelId: string; rootTaskId?: string; wakeOnComplete: boolean }> = [
+    ...activeAsyncCommands.filter((c) => c.wakeOnComplete),
+    ...activeAsyncSubagents.filter((s) => s.wakeOnComplete),
+  ];
   const directAsyncCmds = wakeAsync.filter((c) => (
     !c.rootTaskId && !isSideChatChannelId(c.channelId) && (directChannelId ? c.channelId === directChannelId : c.agentId === agentId)
   ));
@@ -315,10 +354,12 @@ export interface PartnersNavActivitySummary {
 export function summarizePartnersNavActivity(params: {
   liveRuns: readonly LiveRunSummary[];
   activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
+  activeAsyncSubagents?: readonly ActiveAsyncSubagentSummary[];
   pendingChatApprovalCount: number;
 }): PartnersNavActivitySummary {
   const activeChatCount = params.liveRuns.filter((r) => r.kind === "chat" && !isSideChatChannelId(r.channelId)).length;
-  const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && !isSideChatChannelId(c.channelId) && c.wakeOnComplete).length;
+  const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && !isSideChatChannelId(c.channelId) && c.wakeOnComplete).length
+    + (params.activeAsyncSubagents ?? []).filter((s) => !s.rootTaskId && !isSideChatChannelId(s.channelId) && s.wakeOnComplete).length;
   const pendingApprovals = Math.max(0, params.pendingChatApprovalCount);
 
   const formatActiveChats = (count: number): string => (

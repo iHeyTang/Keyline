@@ -84,6 +84,7 @@ interface GlobalPetBundle {
   activeRunCounts: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: { jobId: string; rootTaskId?: string; wakeOnComplete: boolean }[];
+  activeAsyncSubagents?: { jobId: string; rootTaskId?: string; wakeOnComplete: boolean }[];
 }
 
 interface TrackedLiveRun {
@@ -759,8 +760,9 @@ export function DesktopPetWindow() {
   );
 
   const activeDirectAsyncCount = useMemo(
-    () => (bundle?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length,
-    [bundle?.activeAsyncCommands],
+    () => (bundle?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length
+      + (bundle?.activeAsyncSubagents ?? []).filter((s) => !s.rootTaskId && s.wakeOnComplete).length,
+    [bundle?.activeAsyncCommands, bundle?.activeAsyncSubagents],
   );
   const totalLiveProgress = liveChatRuns.length + activeMatters.length + activeDirectAsyncCount;
 
@@ -2450,18 +2452,24 @@ export function DesktopPetWindow() {
                     </div>
                     {activeMatters.slice(0, 4).map((matter) => {
                       const owner = agentsById.get(matter.ownerAgentId);
-                      const waitingOnAsync = Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete))
-                        && matter.task.status !== "running"
-                        && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
-                      const waitingOnWatch = !waitingOnAsync
-                        && Boolean(matter.activeWakeupWatches?.some((w) => w.status === "active"))
-                        && matter.task.status !== "running"
-                        && !(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
-                      const phase = waitingOnAsync
-                        ? tr("后台执行中", "Running in Background")
-                        : waitingOnWatch
-                          ? tr("等待唤醒中", "Waiting to Resume")
-                          : localizeMatterPhaseLabel(matter.matterPhase);
+                      const hasMainTurnWork = matter.task.status === "running"
+                        || Boolean(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
+                      const waitingOnSubagent = !hasMainTurnWork
+                        && Boolean(matter.activeAsyncSubagents?.some((s) => s.wakeOnComplete));
+                      const waitingOnAsync = !hasMainTurnWork
+                        && !waitingOnSubagent
+                        && Boolean(matter.activeAsyncCommands?.some((c) => c.wakeOnComplete));
+                      const waitingOnWatch = !hasMainTurnWork
+                        && !waitingOnSubagent
+                        && !waitingOnAsync
+                        && Boolean(matter.activeWakeupWatches?.some((w) => w.status === "active"));
+                      const phase = waitingOnSubagent
+                        ? tr("子代理执行中", "Sub-agent Running")
+                        : waitingOnAsync
+                          ? tr("后台执行中", "Running in Background")
+                          : waitingOnWatch
+                            ? tr("等待唤醒中", "Waiting to Resume")
+                            : localizeMatterPhaseLabel(matter.matterPhase);
                       const linkedLive = liveRuns.find((r) => r.backgroundTaskId === matter.task.id);
                       return (
                         <button
