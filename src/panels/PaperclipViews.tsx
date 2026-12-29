@@ -1786,10 +1786,17 @@ export const TasksView = memo(function TasksView({
 
     const activity = projectNavActivity?.get(proj.id);
     const dotStatus = activity?.tone ?? "idle";
+    const showSpaceStatusDot = dotStatus !== "idle" && dotStatus !== "done";
     const statusSummary = formatProjectNavStatusSummary(activity);
     const linkedCount = proj.contextScopeMode === "linked"
       ? (proj.linkedProjectIds?.length ?? 0) + (proj.linkedChannelIds?.length ?? 0)
       : 0;
+    const spaceMetaSummary = [
+      archived ? tr("已归档", "Archived") : "",
+      statusSummary,
+      linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
+    ].filter(Boolean).join(" · ");
+    const spaceStatusId = spaceMetaSummary ? `${previewIdPrefix}-space-${proj.id}-status` : undefined;
 
     const isTaskDropHovered = !archived && taskDropHoverProjectId === proj.id;
     const isTaskDropTarget = isTaskDropHovered
@@ -1816,6 +1823,7 @@ export const TasksView = memo(function TasksView({
       linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
     ].filter(Boolean).join(" · ");
 
+    const hasTrailingMeta = linkedCount > 0 || bucket.active.length > 0 || showSpaceStatusDot;
     const spaceTriggerContent = (
       <>
         <svg
@@ -1834,16 +1842,24 @@ export const TasksView = memo(function TasksView({
         >
           <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
         </svg>
-        <span className="pp-project-nav-dot" data-status={dotStatus} aria-hidden="true" />
         {proj.icon && proj.icon !== "📁" && proj.icon !== "folder" && (
           <span className="pp-unified-space-emoji" aria-hidden="true">{proj.icon}</span>
         )}
         <span className="pp-unified-space-name">{proj.name}</span>
-        {linkedCount > 0 && (
-          <span className="pp-unified-space-linked" aria-hidden="true">↗{linkedCount}</span>
-        )}
-        {bucket.active.length > 0 && (
-          <span className="pp-unified-space-count">{bucket.active.length}</span>
+        {hasTrailingMeta && (
+          <span className="pp-unified-space-trailing" aria-hidden="true">
+            {linkedCount > 0 && (
+              <span className="pp-unified-space-linked">↗{linkedCount}</span>
+            )}
+            {bucket.active.length > 0 && (
+              <span className="pp-unified-space-count">{bucket.active.length}</span>
+            )}
+            {showSpaceStatusDot && (
+              <span className="pp-unified-space-status" data-status={dotStatus}>
+                <span className="pp-project-nav-dot" data-status={dotStatus} />
+              </span>
+            )}
+          </span>
         )}
       </>
     );
@@ -1863,11 +1879,15 @@ export const TasksView = memo(function TasksView({
           data-drop-target={isTaskDropTarget || undefined}
           data-drop-current={isTaskDropCurrent || undefined}
         >
+          {spaceStatusId && (
+            <span id={spaceStatusId} className="pp-sr-only">{spaceMetaSummary}</span>
+          )}
           {hasExpandableChildren ? (
             <button
               type="button"
               className="pp-unified-space-trigger"
               aria-expanded={isExpanded}
+              aria-describedby={spaceStatusId}
               title={spaceTriggerTitle}
               onClick={() => toggleUnifiedSpaceExpanded(proj.id, isExpanded)}
             >
@@ -2138,9 +2158,12 @@ export const TasksView = memo(function TasksView({
             const unassignedExpanded = isSearching
               ? unassignedTotal > 0
               : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || unassignedContainsSelected));
-            const unassignedDotStatus = unassignedBucket.active.length > 0
-              ? resolveMatterSidebarStatus(unassignedBucket.active[0]).statusTone
-              : "idle";
+            const unassignedTopStatus = unassignedBucket.active.length > 0
+              ? resolveMatterSidebarStatus(unassignedBucket.active[0])
+              : null;
+            const unassignedDotStatus = unassignedTopStatus?.statusTone ?? "idle";
+            const showUnassignedStatusDot = unassignedDotStatus !== "idle" && unassignedDotStatus !== "done";
+            const unassignedStatusId = unassignedTopStatus ? `${previewIdPrefix}-space-unassigned-status` : undefined;
             const showAllUnassigned = isSearching || Boolean(expandedAllSpaceTasks["__unassigned__"]);
             const { visible: visibleUnassigned, hiddenCount: hiddenUnassigned } = sliceVisibleSpaceMatters(
               unassignedBucket.active,
@@ -2206,10 +2229,15 @@ export const TasksView = memo(function TasksView({
                           data-active-branch={unassignedContainsSelected || undefined}
                         >
                           <div className="pp-unified-space-head">
+                            {unassignedStatusId && unassignedTopStatus && (
+                              <span id={unassignedStatusId} className="pp-sr-only">{unassignedTopStatus.statusLabel}</span>
+                            )}
                             <button
                               type="button"
                               className="pp-unified-space-trigger"
                               aria-expanded={unassignedExpanded}
+                              aria-describedby={unassignedStatusId}
+                              title={unassignedTopStatus ? `${tr("未分类", "Unassigned")} · ${unassignedTopStatus.statusLabel}` : tr("未分类", "Unassigned")}
                               onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
                             >
                               <svg
@@ -2227,10 +2255,18 @@ export const TasksView = memo(function TasksView({
                               >
                                 <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                               </svg>
-                              <span className="pp-project-nav-dot" data-status={unassignedDotStatus} aria-hidden="true" />
                               <span className="pp-unified-space-name">{tr("未分类", "Unassigned")}</span>
-                              {unassignedBucket.active.length > 0 && (
-                                <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                              {(unassignedBucket.active.length > 0 || showUnassignedStatusDot) && (
+                                <span className="pp-unified-space-trailing" aria-hidden="true">
+                                  {unassignedBucket.active.length > 0 && (
+                                    <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                                  )}
+                                  {showUnassignedStatusDot && (
+                                    <span className="pp-unified-space-status" data-status={unassignedDotStatus}>
+                                      <span className="pp-project-nav-dot" data-status={unassignedDotStatus} />
+                                    </span>
+                                  )}
+                                </span>
                               )}
                             </button>
 

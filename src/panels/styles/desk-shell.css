@@ -1153,7 +1153,7 @@
 
 .pp-unified-space-head:hover .pp-unified-space-trigger,
 .pp-unified-space-head:focus-within .pp-unified-space-trigger {
-  padding-right: 44px;
+  padding-right: 46px;
 }
 
 .pp-unified-space-node[data-unassigned="true"] .pp-unified-space-head:hover .pp-unified-space-trigger,
@@ -1197,6 +1197,15 @@
   white-space: nowrap;
 }
 
+.pp-unified-space-trailing {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: opacity 100ms ease;
+}
+
 .pp-unified-space-linked {
   flex: none;
   font-size: 10px;
@@ -1205,17 +1214,103 @@
 
 .pp-unified-space-count {
   flex: none;
-  margin-left: auto;
   font-size: 10.5px;
   font-weight: var(--keyline-font-weight-medium);
   font-variant-numeric: tabular-nums;
   color: var(--pp-ink-faint);
-  transition: opacity 100ms ease;
 }
 
-.pp-unified-space-head:hover .pp-unified-space-count,
-.pp-unified-space-head:focus-within .pp-unified-space-count {
-  opacity: 0;
+.pp-unified-space-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="warn"] {
+  --project-dot-color: #b45309;
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="ready"] {
+  --project-dot-color: #15803d;
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="purple"] {
+  --project-dot-color: #7c3aed;
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="busy"] {
+  background: #2563eb;
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 20%);
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="busy"]::after {
+  background: #2563eb;
+}
+
+.pp-unified-space-status .pp-project-nav-dot[data-status="muted"] {
+  background: color-mix(in srgb, var(--keyline-text-secondary) 82%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="warn"] {
+    --project-dot-color: var(--keyline-status-warning-dot, var(--keyline-status-warning));
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="ready"] {
+    --project-dot-color: var(--keyline-status-success-dot, var(--keyline-status-success));
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="purple"] {
+    --project-dot-color: var(--keyline-status-purple-dot, var(--keyline-status-purple));
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="busy"] {
+    background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 20%, transparent);
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="busy"]::after {
+    background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"])
+    .pp-unified-space-status .pp-project-nav-dot[data-status="muted"] {
+    background: var(--pp-ink-faint);
+  }
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="warn"] {
+  --project-dot-color: var(--keyline-status-warning-dot, var(--keyline-status-warning));
+}
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="ready"] {
+  --project-dot-color: var(--keyline-status-success-dot, var(--keyline-status-success));
+}
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="purple"] {
+  --project-dot-color: var(--keyline-status-purple-dot, var(--keyline-status-purple));
+}
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="busy"] {
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 20%, transparent);
+}
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="busy"]::after {
+  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
+}
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"]
+  .pp-unified-space-status .pp-project-nav-dot[data-status="muted"] {
+  background: var(--pp-ink-faint);
+}
+
+.pp-unified-space-head:hover .pp-unified-space-trailing,
+.pp-unified-space-head:focus-within .pp-unified-space-trailing {
+  display: none;
 }
 
 .pp-unified-space-actions {

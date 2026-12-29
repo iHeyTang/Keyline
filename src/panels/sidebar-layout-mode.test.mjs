@@ -250,6 +250,11 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(shellCss, /\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav/);
   assert.match(viewsSrc, /const compactStatusId = isCompactTree \? `\$\{previewIdPrefix\}-\$\{matter\.task\.id\}-status` : undefined;/, "Single sidebar must expose accessible status description linked to focusable title");
   assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
+  assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
+  assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
+  assert.match(shellCss, /\.pp-unified-space-trailing\s*\{/);
+  assert.match(shellCss, /\.pp-unified-space-status\s*\{/);
+  assert.match(shellCss, /\.pp-unified-space-head:hover\s+\.pp-unified-space-trailing,\s*\.pp-unified-space-head:focus-within\s+\.pp-unified-space-trailing\s*\{\s*display:\s*none;/s);
   assert.match(shellCss, /\.pp-unified-task-status\s*\{/);
   assert.match(shellCss, /\.pp-unified-task-status\s+\.pp-subtask-status-icon\[data-tone="warn"\]\s*\{[^}]*#b45309/);
   assert.match(shellCss, /\.pp-task-rail-item\.pp-unified-tree-task:is\(:hover,\s*:has\(:focus-visible\),\s*\[data-menu-open="true"\]\)\s*\.pp-task-rail-more\s+\.pp-unified-task-status\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
