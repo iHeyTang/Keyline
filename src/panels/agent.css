@@ -1035,26 +1035,26 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 240px;
-  height: 24px;
-  padding: 0 4px 0 8px;
+  min-width: 0;
+  max-width: min(220px, 100%);
+  height: 26px;
+  padding-block: 0;
+  padding-inline: 8px 4px;
   border-radius: 7px;
-  border: 1px solid var(--pp-hairline, var(--glass-separator));
-  background: var(--pp-surface-subtle, rgb(0 0 0 / 4%));
+  border: 0;
+  background: var(--pp-surface-subtle, var(--glass-control, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 5.5%, transparent)));
   color: var(--keyline-text-primary, var(--glass-label));
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1;
 }
 
 .agent-composer-chip[data-kind="browser"],
 .agent-composer-chip[data-kind="command"] {
-  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, transparent);
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
 }
 
 .agent-composer-chip[data-kind="skill"] {
-  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 7%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9%, transparent);
 }
 
 .agent-composer-chip-token {
@@ -1078,6 +1078,7 @@
 }
 
 .agent-composer-chip-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1087,25 +1088,38 @@
 .agent-composer-chip-remove {
   appearance: none;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--pp-ink-faint, var(--glass-secondary));
+  color: var(--pp-ink-faint, var(--keyline-text-secondary, var(--glass-secondary)));
+  opacity: 0.72;
   font-size: 13px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
 }
 
 .agent-composer-chip-remove:hover:not(:disabled) {
-  background: rgb(0 0 0 / 8%);
+  opacity: 1;
+  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 9%, transparent));
   color: var(--keyline-text-primary, var(--glass-label));
+}
+
+.agent-composer-chip-remove:focus-visible:not(:disabled) {
+  opacity: 1;
+  background: var(--keyline-state-focus, rgb(127 127 127 / 14%));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+
+.agent-composer-chip-remove:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Unified `+` button wrapper */
@@ -1363,35 +1377,95 @@
 }
 .agent-attachments b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--keyline-font-weight-regular); }
 .agent-composer-notice { margin: 0 0 5px; font-size: var(--keyline-font-size-label); line-height: 1.4; overflow-wrap: anywhere; }
-.agent-draft-quotes {
+/* Unified composer context tray: quotes, directive/file refs, and attachments share one compact wrap flow */
+.agent-composer-context-tray {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 1px 2px 1px;
-  padding: 2px 0 5px;
-  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border, rgb(127 127 127 / 12%)));
-  max-height: 156px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 4px 3px;
+  max-height: 96px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.agent-draft-quotes + .agent-attachments {
-  margin-top: 5px;
+.agent-composer-context-tray > .agent-draft-quotes,
+.agent-composer-context-tray > .agent-composer-chips,
+.agent-composer-context-tray > .agent-attachments {
+  display: contents;
+}
+.agent-composer-box:has(.tool-material-picker) .agent-composer-context-tray:not(:has(.agent-draft-quote, .agent-composer-chip)) {
+  display: none;
+}
+.agent-composer-context-tray .agent-attachments > span {
+  height: 26px;
+  max-width: min(220px, 100%);
+  padding-block: 0;
+  padding-inline: 2px 3px;
+  border-radius: 7px;
+  background: var(--pp-surface-subtle, var(--glass-control, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 5.5%, transparent)));
+  color: var(--keyline-text-primary, var(--glass-label));
+  font-size: 12px;
+}
+.agent-composer-context-tray .agent-attachments > span[data-has-thumb="true"] {
+  padding-inline-start: 3px;
+}
+.agent-composer-context-tray .agent-attachments > span:has(.agent-attachment-preview-trigger:hover),
+.agent-composer-context-tray .agent-attachments > span:has(.agent-attachment-preview-trigger:focus-visible) {
+  background: var(--pp-row-selected, var(--glass-hover, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 8.5%, transparent)));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-composer-context-tray .agent-attachment-preview-trigger {
+  height: 22px;
+  padding-block: 0;
+  padding-inline: 5px 3px;
+  font-size: 12px;
+}
+.agent-composer-context-tray .agent-attachments > span[data-has-thumb="true"] .agent-attachment-preview-trigger {
+  padding-inline: 0 3px;
+}
+.agent-composer-context-tray .agent-attachment-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4.5px;
+}
+.agent-composer-context-tray .agent-attachment-icon {
+  width: 14px;
+  height: 14px;
+}
+.agent-composer-context-tray .agent-attachment-icon svg {
+  width: 13px;
+  height: 13px;
+}
+.agent-composer-context-tray .agent-attachments b {
+  font-weight: 500;
+}
+
+.agent-draft-quotes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 4px 3px;
+  max-height: 96px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .agent-draft-quote {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
-  padding-block: 3px;
-  padding-inline: 5px 3px;
-  border-radius: 6px;
-  background: transparent;
+  height: 26px;
+  max-width: min(290px, 100%);
+  padding-block: 0;
+  padding-inline: 2px 3px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--pp-surface-subtle, var(--glass-control, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 5.5%, transparent)));
   transition: background-color 110ms ease;
   animation: agent-draft-quote-enter 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.agent-draft-quote[data-expanded="true"] {
-  padding-block: 5px;
 }
 @keyframes agent-draft-quote-enter {
   from {
@@ -1408,23 +1482,26 @@
     animation: none;
   }
 }
-.agent-draft-quote:hover,
-.agent-draft-quote[data-expanded="true"] {
-  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(127 127 127 / 6%)));
+.agent-draft-quote:hover {
+  background: var(--pp-row-selected, var(--glass-hover, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 8.5%, transparent)));
+}
+.agent-draft-quote[data-preview-open="true"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 13%, var(--pp-surface-subtle, var(--glass-control, transparent)));
 }
 .agent-draft-quote-toggle {
   flex: 1 1 auto;
   min-width: 0;
+  height: 22px;
   appearance: none;
   border: 0;
-  padding-block: 1px;
-  padding-inline: 0 2px;
+  padding-block: 0;
+  padding-inline: 5px 3px;
   margin: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   text-align: start;
   color: inherit;
   font: inherit;
@@ -1436,66 +1513,49 @@
 .agent-draft-quote-rail {
   flex: none;
   width: 2px;
-  margin-block: 2px;
+  height: 12px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 26%, transparent);
+  background: color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 30%, transparent);
   transition: background-color 120ms ease;
 }
-.agent-draft-quote:hover .agent-draft-quote-rail,
-.agent-draft-quote[data-expanded="true"] .agent-draft-quote-rail,
+:where(.agent-draft-quote:hover, .agent-draft-quote[data-preview-open="true"]) .agent-draft-quote-rail,
 .agent-draft-quote-toggle:focus-visible .agent-draft-quote-rail {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 72%, var(--keyline-text-secondary, var(--glass-secondary, #686a70)));
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 82%, var(--keyline-text-secondary, var(--glass-secondary, #686a70)));
 }
 .agent-draft-quote-content {
   flex: 1 1 auto;
   min-width: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  line-height: 1.45;
-}
-.agent-draft-quote[data-expanded="true"] .agent-draft-quote-content {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+  gap: 5px;
+  line-height: 1;
 }
 .agent-draft-quote-source {
   flex: none;
   display: inline-block;
-  max-width: min(160px, 45%);
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 7%, transparent));
-  color: var(--keyline-text-secondary, var(--glass-secondary));
+  max-width: 88px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 3.5px;
+  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, var(--glass-label, #0f172a)) 8%, transparent));
   font-size: 10.5px;
-  font-weight: 520;
-  line-height: 17px;
+  font-weight: 540;
+  line-height: 16px;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-draft-quote[data-expanded="true"] .agent-draft-quote-source {
-  max-width: 100%;
-}
 .agent-draft-quote-text {
   min-width: 0;
-  max-width: 100%;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--keyline-text-secondary, var(--glass-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: color 110ms ease;
 }
-.agent-draft-quote[data-expanded="true"] .agent-draft-quote-text {
-  display: block;
-  width: 100%;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--keyline-text-primary, var(--glass-label));
-}
-.agent-draft-quote:hover .agent-draft-quote-text,
+:where(.agent-draft-quote:hover, .agent-draft-quote[data-preview-open="true"]) .agent-draft-quote-text,
 .agent-draft-quote-toggle:focus-visible .agent-draft-quote-text {
   color: var(--keyline-text-primary, var(--glass-label));
 }
@@ -1503,10 +1563,10 @@
   flex: none;
   appearance: none;
   border: 0;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   color: var(--pp-ink-faint, var(--keyline-text-secondary, var(--glass-secondary)));
   opacity: 0.72;
@@ -1516,8 +1576,8 @@
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
 }
-:where(.agent-draft-quote:hover, .agent-draft-quote[data-expanded="true"]) .agent-draft-quote-remove:not(:disabled) {
-  opacity: 0.85;
+:where(.agent-draft-quote:hover, .agent-draft-quote[data-preview-open="true"]) .agent-draft-quote-remove:not(:disabled) {
+  opacity: 0.86;
 }
 .agent-draft-quote-remove:hover:not(:disabled) {
   opacity: 1;
@@ -1532,6 +1592,192 @@
 .agent-draft-quote-remove:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+/* Independent floating preview popover for a clicked composer quote chip (zero layout shift) */
+.agent-draft-quote-popover {
+  position: fixed;
+  z-index: 1065;
+  width: min(420px, calc(100vw - 24px));
+  border-radius: 12px;
+  border: 1px solid var(--pp-hairline-strong, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 12%, transparent));
+  background: var(--pp-surface-strong, var(--pp-paper-bg, var(--keyline-surface-dialog, #ffffff)));
+  color: var(--keyline-text-primary, var(--glass-label, #24262b));
+  box-shadow:
+    0 12px 32px -6px rgb(15 23 42 / 18%),
+    0 2px 8px -2px rgb(15 23 42 / 8%);
+  overflow: hidden;
+  font-family: var(--keyline-font-sans);
+}
+.agent-draft-quote-popover[data-ready="true"] {
+  animation: agent-draft-quote-popover-enter 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.agent-draft-quote-popover[data-ready="true"][data-placement="below"] {
+  animation-name: agent-draft-quote-popover-enter-below;
+}
+@keyframes agent-draft-quote-popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes agent-draft-quote-popover-enter-below {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-draft-quote-popover[data-ready="true"],
+  .agent-draft-quote-popover[data-ready="true"][data-placement="below"] {
+    animation: none;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-draft-quote-popover {
+    border-color: rgb(255 255 255 / 12%);
+    box-shadow:
+      0 14px 36px -6px rgb(0 0 0 / 56%),
+      0 2px 10px -2px rgb(0 0 0 / 34%);
+  }
+}
+:root[data-keyline-appearance="dark"] .agent-draft-quote-popover {
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow:
+    0 14px 36px -6px rgb(0 0 0 / 56%),
+    0 2px 10px -2px rgb(0 0 0 / 34%);
+}
+.agent-draft-quote-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 7px 6px;
+  padding-inline: 12px 8px;
+  border-bottom: 1px solid var(--pp-hairline, var(--keyline-surface-border, rgb(127 127 127 / 12%)));
+}
+.agent-draft-quote-popover-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-draft-quote-popover-title {
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  white-space: nowrap;
+}
+.agent-draft-quote-popover-source {
+  display: inline-block;
+  max-width: 100%;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--pp-row-selected, color-mix(in srgb, var(--keyline-text-primary, #0f172a) 7%, transparent));
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  font-size: 11px;
+  font-weight: 540;
+  line-height: 19px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-draft-quote-popover-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.agent-draft-quote-popover-action {
+  appearance: none;
+  border: 0;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.agent-draft-quote-popover-action:hover:not(:disabled) {
+  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(127 127 127 / 8%)));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-draft-quote-popover-action[data-tone="danger"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-status-destructive, #ef4444) 12%, transparent);
+  color: var(--keyline-status-destructive, #ef4444);
+}
+.agent-draft-quote-popover-action:focus-visible:not(:disabled) {
+  background: var(--keyline-state-focus, rgb(127 127 127 / 14%));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-draft-quote-popover-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.agent-draft-quote-popover-close {
+  appearance: none;
+  border: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.agent-draft-quote-popover-close:hover {
+  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(127 127 127 / 8%)));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-draft-quote-popover-close:focus-visible {
+  background: var(--keyline-state-focus, rgb(127 127 127 / 14%));
+  color: var(--keyline-text-primary, var(--glass-label));
+}
+.agent-draft-quote-popover-body {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+.agent-draft-quote-popover-rail {
+  flex: none;
+  width: 2px;
+  margin-block: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 72%, var(--keyline-text-secondary, var(--glass-secondary, #686a70)));
+}
+.agent-draft-quote-popover-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: min(240px, 38vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--keyline-text-primary, var(--glass-label));
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .agent-draft-references {
   display: grid;
