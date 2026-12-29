@@ -7,13 +7,13 @@ import {
   signInCodeBuddy,
   type CodeBuddySite,
 } from "./codebuddy-control.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { checkKimiAuth, isKimiCodeVersion } from "./kimi-control.ts";
 import { checkCopilotAuth } from "./copilot-control.ts";
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   RuntimeAuthStateInfo,
   RuntimeAuthStatus,
@@ -273,6 +273,14 @@ export interface RuntimeLifecycleOptions {
   onProviderUpdated?: () => void;
 }
 
+const RUNTIME_AUTH_INVALIDATIONS_FILE = "runtime-auth-invalidations.json";
+
+interface PersistedRuntimeAuthInvalidation {
+  fingerprint?: string;
+  detail: string;
+  invalidatedAt: number;
+}
+
 export class RuntimeLifecycleService {
   private readonly dataDir: string;
   private readonly fetchImpl: typeof fetch;
@@ -281,7 +289,7 @@ export class RuntimeLifecycleService {
   private readonly updateCache = new Map<string, { info: RuntimeUpdateInfo; sourceKey?: string }>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
   private readonly authInFlight = new Map<string, { providerId: string; promise: Promise<RuntimeAuthStateInfo> }>();
-  private readonly runtimeAuthInvalidations = new Map<string, { fingerprint?: string; detail: string; invalidatedAt: number }>();
+  private readonly runtimeAuthInvalidations = new Map<string, PersistedRuntimeAuthInvalidation>();
   private authCacheEpoch = 0;
   private readonly authProviderEpoch = new Map<string, number>();
   private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
@@ -293,7 +301,83 @@ export class RuntimeLifecycleService {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.onProviderUpsert = options.onProviderUpsert;
     this.onProviderUpdated = options.onProviderUpdated;
+    this.loadPersistedAuthInvalidations();
     setExtraRuntimeBinDirs([managedNpmBinDir(this.dataDir)]);
+  }
+
+  private authInvalidationsFilePath(): string {
+    return join(this.dataDir, RUNTIME_AUTH_INVALIDATIONS_FILE);
+  }
+
+  private loadPersistedAuthInvalidations(): void {
+    const filePath = this.authInvalidationsFilePath();
+    if (!existsSync(filePath)) return;
+    try {
+      const raw = JSON.parse(readFileSync(filePath, "utf8")) as {
+        version?: unknown;
+        providers?: Record<string, unknown>;
+      } | null;
+      if (!raw || raw.version !== 1 || !raw.providers || typeof raw.providers !== "object" || Array.isArray(raw.providers)) {
+        return;
+      }
+      for (const [providerId, value] of Object.entries(raw.providers)) {
+        if (!providerId || !value || typeof value !== "object" || Array.isArray(value)) continue;
+        const rec = value as Record<string, unknown>;
+        const detail = typeof rec.detail === "string" && rec.detail.trim() ? rec.detail.trim() : undefined;
+        const invalidatedAt = typeof rec.invalidatedAt === "number" && Number.isFinite(rec.invalidatedAt)
+          ? rec.invalidatedAt
+          : undefined;
+        const fingerprint = typeof rec.fingerprint === "string" && rec.fingerprint.trim()
+          ? rec.fingerprint.trim()
+          : undefined;
+        if (!detail || invalidatedAt === undefined) continue;
+        this.runtimeAuthInvalidations.set(providerId, {
+          ...(fingerprint ? { fingerprint } : {}),
+          detail,
+          invalidatedAt,
+        });
+      }
+    } catch {
+      // Ignore corrupt or unreadable persisted invalidation state.
+    }
+  }
+
+  private persistAuthInvalidations(): void {
+    const filePath = this.authInvalidationsFilePath();
+    try {
+      if (this.runtimeAuthInvalidations.size === 0) {
+        if (existsSync(filePath)) rmSync(filePath, { force: true });
+        return;
+      }
+      const providers: Record<string, PersistedRuntimeAuthInvalidation> = {};
+      for (const [providerId, entry] of this.runtimeAuthInvalidations.entries()) {
+        providers[providerId] = entry;
+      }
+      mkdirSync(dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+      writeFileSync(tmpPath, JSON.stringify({ version: 1, providers }), { encoding: "utf8", mode: 0o600 });
+      renameSync(tmpPath, filePath);
+    } catch {
+      // Non-fatal persistence error (e.g. ephemeral read-only dataDir in tests).
+    }
+  }
+
+  private setRuntimeAuthInvalidation(providerId: string, entry: PersistedRuntimeAuthInvalidation): void {
+    this.runtimeAuthInvalidations.set(providerId, entry);
+    this.persistAuthInvalidations();
+  }
+
+  private deleteRuntimeAuthInvalidation(providerId: string): void {
+    if (this.runtimeAuthInvalidations.delete(providerId)) {
+      this.persistAuthInvalidations();
+    }
+  }
+
+  private clearRuntimeAuthInvalidations(): void {
+    if (this.runtimeAuthInvalidations.size > 0) {
+      this.runtimeAuthInvalidations.clear();
+      this.persistAuthInvalidations();
+    }
   }
 
   private async fetchJson(url: string): Promise<Record<string, unknown> | null> {
@@ -463,10 +547,10 @@ export class RuntimeLifecycleService {
     this.bumpAuthEpoch(providerId);
     if (providerId) {
       this.authCache.delete(providerId);
-      this.runtimeAuthInvalidations.delete(providerId);
+      this.deleteRuntimeAuthInvalidation(providerId);
     } else {
       this.authCache.clear();
-      this.runtimeAuthInvalidations.clear();
+      this.clearRuntimeAuthInvalidations();
     }
   }
 
@@ -489,7 +573,18 @@ export class RuntimeLifecycleService {
     if (preset === "codebuddy") {
       const local = readLocalCodeBuddySession(extendedEnv(slotMeta.env));
       const fingerprint = codeBuddySessionFingerprint(local);
-      this.runtimeAuthInvalidations.set(provider.id, {
+      const existing = this.runtimeAuthInvalidations.get(provider.id);
+      const cached = this.authCache.get(provider.id);
+      if (
+        existing
+        && existing.fingerprint === fingerprint
+        && existing.detail === resolvedDetail
+        && cached?.status === "unauthenticated"
+        && cached.detail === resolvedDetail
+      ) {
+        return false;
+      }
+      this.setRuntimeAuthInvalidation(provider.id, {
         ...(fingerprint ? { fingerprint } : {}),
         detail: resolvedDetail,
         invalidatedAt: now,
@@ -551,7 +646,7 @@ export class RuntimeLifecycleService {
           this.authCache.set(provider.id, info);
           return info;
         }
-        this.runtimeAuthInvalidations.delete(provider.id);
+        this.deleteRuntimeAuthInvalidation(provider.id);
       }
       const localStatus = local.kind === "api_key"
         ? "authenticated"
@@ -1171,7 +1266,7 @@ export class RuntimeLifecycleService {
 
     if (preset === "codebuddy") {
       await logoutCodeBuddy(executable, extendedEnv(extraEnv));
-      this.runtimeAuthInvalidations.delete(targetProviderId);
+      this.deleteRuntimeAuthInvalidation(targetProviderId);
       this.setAuthCache(targetProviderId, {
         providerId: targetProviderId,
         preset,
@@ -1330,7 +1425,7 @@ export class RuntimeLifecycleService {
         record.status = "succeeded";
         record.finishedAt = Date.now();
         delete record.authUrl;
-        this.runtimeAuthInvalidations.delete(record.providerId);
+        this.deleteRuntimeAuthInvalidation(record.providerId);
         this.setAuthCache(record.providerId, {
           providerId: record.providerId, preset, status: "authenticated", checkedAt: Date.now(),
         });

@@ -882,8 +882,8 @@ test("parseCodeBuddyQuotaPayload parses personal multi-package credits, cycle re
   assert.equal(enterpriseUnlimited.limitReached, undefined);
 });
 
-test("RuntimeQuotaService probes WorkBuddy live quota by default for both bulk and forced refreshes without calling getAuthState", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codebuddy-quota-default-"));
+test("RuntimeQuotaService pauses WorkBuddy remote quota by default and allows opt-in via KEYLINE_ENABLE_CODEBUDDY_LIVE_QUOTA=1", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-codebuddy-quota-paused-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const now = Date.parse("2026-12-28T10:00:00Z");
   const workBuddy = {
@@ -906,12 +906,43 @@ test("RuntimeQuotaService probes WorkBuddy live quota by default for both bulk a
   let workBuddyProbes = 0;
   const service = new RuntimeQuotaService({
     getLocalUsageByProvider: () => ({ [workBuddy.id]: localUsage }),
-    getAuthState: () => assert.fail("WorkBuddy quota must read local session directly without spawning CLI"),
+    getAuthState: () => assert.fail("paused quota must not check WorkBuddy login"),
     homeDir: dir,
     env: {},
     nowFn: () => now,
     codebuddyProbeOverride: async () => {
       workBuddyProbes += 1;
+      return { ok: false, reason: "unauthorized", httpStatus: 401 };
+    },
+    codexProbeOverride: async () => ({
+      account: { account: { type: "chatgpt", planType: "pro" } },
+      rateLimits: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } },
+    }),
+  });
+
+  const [bulk, codexQuota] = await service.getQuotaStatuses([workBuddy, codex]);
+  const [manual] = await service.getQuotaStatuses([workBuddy, codex], { providerId: workBuddy.id, force: true });
+  for (const snapshot of [bulk, manual]) {
+    assert.equal(snapshot.coverage, "local_only");
+    assert.equal(snapshot.localUsage, localUsage);
+    assert.deepEqual(snapshot.windows, []);
+    assert.equal(snapshot.accountLabel, undefined);
+    assert.match(snapshot.note ?? "", /已暂停/);
+  }
+  assert.equal(workBuddyProbes, 0);
+  assert.equal(codexQuota.coverage, "live_quota");
+  assert.equal(codexQuota.windows[0]?.remainingPercent, 75);
+
+  // Opting back in via KEYLINE_ENABLE_CODEBUDDY_LIVE_QUOTA=1 runs the live probe without calling getAuthState
+  let envEnabledProbes = 0;
+  const envEnabledService = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({ [workBuddy.id]: localUsage }),
+    getAuthState: () => assert.fail("WorkBuddy quota must read local session directly without spawning CLI"),
+    homeDir: dir,
+    env: { KEYLINE_ENABLE_CODEBUDDY_LIVE_QUOTA: "1" },
+    nowFn: () => now,
+    codebuddyProbeOverride: async () => {
+      envEnabledProbes += 1;
       return {
         ok: true,
         kind: "personal",
@@ -924,25 +955,11 @@ test("RuntimeQuotaService probes WorkBuddy live quota by default for both bulk a
         },
       };
     },
-    codexProbeOverride: async () => ({
-      account: { account: { type: "chatgpt", planType: "pro" } },
-      rateLimits: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } },
-    }),
   });
-
-  const [bulk, codexQuota] = await service.getQuotaStatuses([workBuddy, codex]);
-  const [manual] = await service.getQuotaStatuses([workBuddy, codex], { providerId: workBuddy.id, force: true });
-  for (const snapshot of [bulk, manual]) {
-    assert.equal(snapshot.coverage, "live_quota");
-    assert.equal(snapshot.localUsage, localUsage);
-    assert.equal(snapshot.planLabel, "体验版");
-    assert.equal(snapshot.accountLabel, "Local account");
-    assert.equal(snapshot.creditsBalance, "350 / 500");
-    assert.equal(snapshot.windows[0]?.remainingPercent, 70);
-  }
-  assert.equal(workBuddyProbes, 2);
-  assert.equal(codexQuota.coverage, "live_quota");
-  assert.equal(codexQuota.windows[0]?.remainingPercent, 75);
+  const optInSnap = await envEnabledService.getQuotaStatus(workBuddy, { force: true });
+  assert.equal(envEnabledProbes, 1);
+  assert.equal(optInSnap.coverage, "live_quota");
+  assert.equal(optInSnap.creditsBalance, "350 / 500");
 });
 
 test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, private host, API key, and logged-out fallbacks", async () => {
@@ -961,6 +978,7 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
   const authPath = resolveCodeBuddyAuthFilePath({ HOME: dir });
   mkdirSync(join(authPath, ".."), { recursive: true });
   const baseOptions = {
+    enableCodeBuddyQuota: true,
     getLocalUsageByProvider: () => ({}),
     homeDir: dir,
     env: {},
@@ -1035,19 +1053,26 @@ test("RuntimeQuotaService handles WorkBuddy live quota, $wbEncrypted, 401, priva
     assert.equal(encSnap.usagePageUrl, "https://www.codebuddy.ai/profile/plan");
     assert.match(encSnap.note ?? "", /加密保护/);
 
-    // 3. HTTP 401 unauthorized gracefully degrades with re-login hint
+    // 3. HTTP 401 unauthorized gracefully degrades with re-login hint AND syncs auth invalidation
     writeFileSync(authPath, JSON.stringify({
       account: { uid: "u-401", nickname: "失效账号", type: "personal" },
       auth: { accessToken: "revoked-tok", domain: "www.codebuddy.cn", expiresAt: now + 3600_000 },
     }));
+    const authFailures = [];
     const unauthService = new RuntimeQuotaService({
       ...baseOptions,
+      onAuthFailure: (p, detail) => {
+        authFailures.push({ providerId: p.id, detail });
+      },
       codebuddyProbeOverride: async () => ({ ok: false, reason: "unauthorized", httpStatus: 401 }),
     });
     const unauthSnap = await unauthService.getQuotaStatus(provider, { force: true });
     assert.equal(unauthSnap.coverage, "official_plan");
     assert.equal(unauthSnap.accountLabel, "失效账号");
     assert.match(unauthSnap.note ?? "", /已过期|已退出/);
+    assert.equal(authFailures.length, 1);
+    assert.equal(authFailures[0].providerId, provider.id);
+    assert.match(authFailures[0].detail ?? "", /已过期/);
 
     // 4. Non-official self-hosted domain skips remote probe to avoid sending Bearer token to third-party host
     writeFileSync(authPath, JSON.stringify({

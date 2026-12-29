@@ -3148,6 +3148,9 @@ export function resolveRuntimeSandboxStateDirs(
     dirs.add(join(home, "Library", "Application Support", "DeepSeek Harness"));
     dirs.add(join(home, "Library", "Logs", "DeepSeek Harness"));
     dirs.add(join(home, "Library", "Caches", "com.deepseek.dsh"));
+    // Allow bundled `keyline-node` (used by WorkBuddy's turing_sdk.node worker)
+    // to access its macOS WebKit/NSURLCache directory without Seatbelt Cache.db / Code=513 errors.
+    dirs.add(join(home, "Library", "Caches", "keyline-node"));
   }
   const envOverrides = [
     extraEnv?.GEMINI_CLI_HOME?.trim() ? join(extraEnv.GEMINI_CLI_HOME.trim(), ".gemini") : undefined,
@@ -4828,9 +4831,22 @@ interface AcpPooledProcess {
   crushDataDir?: string;
 }
 
-const ACP_POOL_IDLE_TTL_MS = 300_000;
+export const ACP_POOL_IDLE_TTL_MS = 300_000;
+// WorkBuddy / CodeBuddy CLI triggers an immediate single-use refresh-token rotation
+// on every cold process start >30s after the previous refresh; keeping warm ACP workers
+// alive longer avoids frequent cold restarts across normal conversation pauses.
+export const CODEBUDDY_ACP_POOL_IDLE_TTL_MS = 2 * 60 * 60_000;
 const ACP_POOL_MAX_PER_KEY = 3;
 const ACP_POOL_MAX_TOTAL = 8;
+
+export function resolveAcpPoolIdleTtlMs(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset">,
+): number {
+  const isCodeBuddy = provider.preset === "codebuddy"
+    || provider.id === "rt:codebuddy"
+    || provider.id.startsWith("rt:codebuddy:");
+  return isCodeBuddy ? CODEBUDDY_ACP_POOL_IDLE_TTL_MS : ACP_POOL_IDLE_TTL_MS;
+}
 
 export class AcpLocalAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "acp_local";
@@ -6877,7 +6893,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         entry.lastUsedAt = Date.now();
         entry.idleTimer = setTimeout(() => {
           if (!entry.busy) this.destroyEntry(entry);
-        }, ACP_POOL_IDLE_TTL_MS);
+        }, resolveAcpPoolIdleTtlMs(request.provider));
         entry.idleTimer.unref();
       }
     }
