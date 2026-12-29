@@ -2008,6 +2008,8 @@ export interface ActivityFeedItem {
 export interface RuntimeModelOption {
   supportsImages?: boolean;
   supportsReasoning?: boolean;
+  /** Optional semantic capability tier advertised by Keyline-Cloud or runtime metadata. */
+  tier?: "light" | "balanced" | "heavy";
   /** Native reasoning effort levels reported or supported by this model (`[]` means unsupported). */
   supportedReasoningEfforts?: ReasoningEffortLevel[];
   /** Native default reasoning effort reported by the model (e.g. Codex `defaultReasoningEffort`). */
@@ -2018,6 +2020,8 @@ export interface RuntimeModelOption {
   displayName: string;
   description?: string;
   isDefault?: boolean;
+  /** Selection evidence when a catalog mixes discovered entries and suggestions. */
+  availableForAutoSelection?: boolean;
 }
 
 export interface RuntimeModelCatalog {
@@ -2628,6 +2632,7 @@ export interface ActiveAsyncSubagentSummary {
   providerName: string;
   providerPreset?: string;
   model?: string;
+  tier?: "light" | "balanced" | "heavy";
   title: string;
   readOnly: boolean;
   status: "running";

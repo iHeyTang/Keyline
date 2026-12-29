@@ -1474,7 +1474,7 @@ export async function discoverRuntimeModels(
         providerId: provider.id,
         source: "local_config",
         ...(configuredDefault ? { configuredDefault } : {}),
-        models: cachedModels,
+        models: cachedModels.map((model) => ({ ...model, availableForAutoSelection: true })),
       };
     }
     return {
@@ -1550,6 +1550,7 @@ export async function discoverRuntimeModels(
             displayName: configuredDefault,
             description: "当前 ~/.gemini/antigravity-cli/settings.json 默认模型",
             isDefault: true,
+            availableForAutoSelection: false,
           });
         }
         return {
@@ -1634,7 +1635,7 @@ export async function discoverRuntimeModels(
       providerId: provider.id,
       source: models.length ? "local_config" : "none",
       ...(configuredDefault ? { configuredDefault } : {}),
-      models,
+      models: models.map((model) => ({ ...model, availableForAutoSelection: true })),
       ...(!models.length ? { note: "在 Qwen Code 中输入 /model 可查看可用模型，留空沿用当前模型。" } : {}),
     };
   }

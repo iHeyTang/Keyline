@@ -1,10 +1,41 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import test, { after, before } from "node:test";
 import { runPiHarness, clearPiSessions, resolveModelContextWindow } from "./pi-harness.ts";
 import { foldEvictedTurnsIntoSummary, loadPersistedPiSession, savePersistedPiSession } from "./pi-session-store.ts";
 import { AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "./service-entitlements.ts";
 
-const endpoint = { token: "local-grant-ONLY", url: "http://127.0.0.1:40001/mcp" };
+const endpoint = { token: "local-grant-ONLY", url: "" };
+let handleMcp;
+const mcpServer = createServer(async (req, res) => {
+  if (!handleMcp) {
+    res.writeHead(503).end();
+    return;
+  }
+  try {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const call = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body = JSON.stringify({ jsonrpc: "2.0", id: call.id, ...handleMcp(req, call) });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(body);
+  } catch {
+    res.writeHead(500).end();
+  }
+});
+
+before(async () => {
+  mcpServer.listen(0, "127.0.0.1");
+  await once(mcpServer, "listening");
+  endpoint.url = `http://127.0.0.1:${mcpServer.address().port}/mcp`;
+});
+
+after(async () => {
+  const closed = once(mcpServer, "close");
+  mcpServer.close();
+  await closed;
+});
 const textModel = { id: "text-only", displayName: "Text Only", supportsImages: false, supportsReasoning: false };
 const visionModel = { id: "vision", displayName: "Vision", supportsImages: true, supportsReasoning: true };
 const receipt = { prompt_tokens: 22, completion_tokens: 7, total_tokens: 29,
@@ -42,17 +73,16 @@ function descriptor(name, fields = {}) {
 function mcp(t, tools, output = { success: true }) {
   const executed = [];
   const expected = [];
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    const request = new Request(url, init);
-    expected.push({ url: request.url, auth: request.headers.get("authorization"), redirect: request.redirect });
-    const call = await request.json();
-    if (call.method === "tools/list") return Response.json({ result: { tools } });
+  handleMcp = (request, call) => {
+    expected.push({ url: request.url, auth: request.headers.authorization, method: request.method });
+    if (call.method === "tools/list") return { result: { tools } };
     executed.push(call.params);
-    return Response.json({ result: { content: [{ type: "text", text: JSON.stringify(output) }] } });
-  });
+    return { result: { content: [{ type: "text", text: JSON.stringify(output) }] } };
+  };
   t.after(() => {
+    handleMcp = undefined;
     for (const call of expected) {
-      assert.deepEqual(call, { url: endpoint.url, auth: "Bearer " + endpoint.token, redirect: "error" });
+      assert.deepEqual(call, { url: "/mcp", auth: "Bearer " + endpoint.token, method: "POST" });
     }
   });
   return executed;
@@ -347,7 +377,7 @@ test("Logout cancels an in-flight request, discards pending work and closes time
 test("Pi uses the real Keyline MCP grant and a compact subset of the live tool catalog", async t => {
   const { LocalMcpBridge } = await import("./mcp-bridge.ts");
   const bridge = new LocalMcpBridge({
-    workspace: {}, listMemory: () => [], connectors: {
+    workspace: { getOrCreateLocalDeviceId: () => "test-device" }, listMemory: () => [], connectors: {
       listPartnerConnectors: () => [], listBindingsForAgent: () => [], listChannelLinksForAgent: () => [], listEndpoints: () => [],
     },
   }, {});
@@ -368,8 +398,9 @@ test("Pi uses the real Keyline MCP grant and a compact subset of the live tool c
     ({ type: "function", function: { name, description, parameters: inputSchema } }));
   const { events, last, requests } = await run({ agent, mcpEndpoint: grant, prompt: "请用 memory_search 查我的偏好" },
     n => n === 1 ? useTools([["memory_search"]]) : answer());
-  assert.equal(last.type, "completed");
-  assert.equal(events.find(e => e.type === "tool_end").status, "completed");
+  assert.equal(last.type, "completed", last.error);
+  const toolEnd = events.find(e => e.type === "tool_end");
+  assert.equal(toolEnd.status, "completed", toolEnd.error);
   assert.equal(requests.length, 2);
   assert.match(requests[1].messages.at(-1).content, /"items":\[\]/);
   assert.ok(!JSON.stringify(requests).includes(grant.token));
