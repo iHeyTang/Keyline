@@ -19,8 +19,6 @@ export const UNIFIED_SIDEBAR_RIGHT_DRAWER_MIN_WIDTH = 280;
 export const UNIFIED_SIDEBAR_AUTO_YIELD_MIN_WIDTH =
   UNIFIED_SIDEBAR_MIN_WIDTH + CONVERSATION_STREAM_MIN_WIDTH + UNIFIED_SIDEBAR_RIGHT_DRAWER_MIN_WIDTH;
 
-export const UNIFIED_SPACE_DEFAULT_VISIBLE_TASKS = 5;
-
 export function parseSidebarLayoutMode(raw: unknown): SidebarLayoutMode {
   return raw === "dual" || raw === "single" ? raw : DEFAULT_SIDEBAR_LAYOUT_MODE;
 }
@@ -305,26 +303,4 @@ export function resolveUnifiedSpaceExpanded({
     return true;
   }
   return defaultExpandedProjectId === projectId;
-}
-
-export function sliceVisibleSpaceMatters(
-  activeMatters: readonly MatterSummary[],
-  selectedMatterId: string | null,
-  showAll: boolean,
-  limit = UNIFIED_SPACE_DEFAULT_VISIBLE_TASKS,
-): { visible: MatterSummary[]; hiddenCount: number } {
-  if (showAll || activeMatters.length <= limit) {
-    return { visible: [...activeMatters], hiddenCount: 0 };
-  }
-  const visible = activeMatters.slice(0, limit);
-  if (selectedMatterId && !visible.some((m) => m.task.id === selectedMatterId)) {
-    const selected = activeMatters.find((m) => m.task.id === selectedMatterId);
-    if (selected) {
-      visible[visible.length - 1] = selected;
-    }
-  }
-  return {
-    visible,
-    hiddenCount: Math.max(0, activeMatters.length - visible.length),
-  };
 }

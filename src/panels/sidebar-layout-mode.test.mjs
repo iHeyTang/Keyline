@@ -42,7 +42,6 @@ const {
   computeUnifiedSidebarWidthBudget,
   partitionMattersForUnifiedTree,
   resolveUnifiedSpaceExpanded,
-  sliceVisibleSpaceMatters,
   SidebarLayoutModeToggle,
 } = mod.exports;
 
@@ -183,16 +182,22 @@ test("resolveUnifiedSpaceExpanded respects search, manual overrides, selected ma
   }), true);
 });
 
-test("sliceVisibleSpaceMatters caps visible rows at 5 while keeping selected task visible", () => {
-  const list = [1, 2, 3, 4, 5, 6, 7].map((i) => fakeMatter(`m${i}`, "proj:a"));
-  const capped = sliceVisibleSpaceMatters(list, "m7", false, 5);
-  assert.equal(capped.visible.length, 5);
-  assert.equal(capped.hiddenCount, 2);
-  assert.ok(capped.visible.some((m) => m.task.id === "m7"), "Selected matter beyond cap must stay visible");
-
-  const full = sliceVisibleSpaceMatters(list, "m7", true, 5);
-  assert.equal(full.visible.length, 7);
-  assert.equal(full.hiddenCount, 0);
+test("partitionMattersForUnifiedTree preserves all active tasks beyond 5 in both spaces and unassigned", () => {
+  const projects = [fakeProject("proj:a", "Alpha")];
+  const spaceActive = [1, 2, 3, 4, 5, 6, 7].map((i) => fakeMatter(`sa${i}`, "proj:a"));
+  const unassignedActive = [1, 2, 3, 4, 5, 6, 7].map((i) => fakeMatter(`ua${i}`, null));
+  const res = partitionMattersForUnifiedTree({
+    projects,
+    primaryActiveMatters: [...spaceActive, ...unassignedActive],
+    waitingMatters: [fakeMatter("sw1", "proj:a"), fakeMatter("uw1", null)],
+    closedMatters: [fakeMatter("sc1", "proj:a")],
+  });
+  const bucketA = res.byProjectId.get("proj:a");
+  assert.deepEqual(bucketA.active.map((m) => m.task.id), spaceActive.map((m) => m.task.id));
+  assert.deepEqual(bucketA.waiting.map((m) => m.task.id), ["sw1"]);
+  assert.deepEqual(bucketA.closed.map((m) => m.task.id), ["sc1"]);
+  assert.deepEqual(res.unassigned.active.map((m) => m.task.id), unassignedActive.map((m) => m.task.id));
+  assert.deepEqual(res.unassigned.waiting.map((m) => m.task.id), ["uw1"]);
 });
 
 test("SidebarLayoutModeToggle renders accessible toggle states for single and dual modes", () => {
@@ -232,6 +237,10 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /setInPlaceWikiProjectId\(\(curr\) => \(curr && curr === effectiveProjectFilter \? curr : null\)\)/);
   assert.doesNotMatch(viewsSrc, /pp-unified-space-caps/, "Single sidebar must not render Wiki/Skills/Actions pills inside spaces");
   assert.doesNotMatch(viewsSrc, /pp-unified-space-empty/, "Single sidebar must not render empty placeholder + New button inside empty spaces");
+  assert.doesNotMatch(viewsSrc, /pp-unified-more-btn|sliceVisibleSpaceMatters|expandedAllSpaceTasks|展开其余/, "Single sidebar must list all active tasks directly without a 5-item cap or Show More button");
+  assert.match(viewsSrc, /\{bucket\.active\.map\(renderUnifiedMatterItem\)\}/, "Expanded spaces must render all active tasks directly");
+  assert.match(viewsSrc, /\{unassignedBucket\.active\.map\(renderUnifiedMatterItem\)\}/, "Expanded unassigned group must render all active tasks directly");
+  assert.doesNotMatch(shellCss, /\.pp-unified-more-btn\b/, "Dead Show More button styles must be removed");
   const spacesListIdx = viewsSrc.indexOf("activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))");
   const unassignedNodeIdx = viewsSrc.indexOf('data-unassigned="true"');
   assert.ok(spacesListIdx > 0 && unassignedNodeIdx > spacesListIdx, "Unassigned tasks node must appear below active spaces as a peer space node");
@@ -252,9 +261,36 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
   assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
   assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
-  const spaceTriggerRule = shellCss.match(/\.pp-unified-space-trigger\s*\{([^}]*)\}/s)?.[1] ?? "";
+  const spaceNodeStart = viewsSrc.indexOf("const renderUnifiedSpaceNode =");
+  const spaceNodeEnd = viewsSrc.indexOf("const unifiedSidebarTreePortal =", spaceNodeStart);
+  assert.ok(spaceNodeStart > 0 && spaceNodeEnd > spaceNodeStart, "renderUnifiedSpaceNode must exist before unifiedSidebarTreePortal");
+  const spaceNodeSrc = viewsSrc.slice(spaceNodeStart, spaceNodeEnd);
+  const spaceActionsBlock = spaceNodeSrc.match(/<div className="pp-unified-space-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  const spaceActionButtons = Array.from(spaceActionsBlock.matchAll(/<button\b[\s\S]*?<\/button>/g), (m) => m[0]);
+  assert.equal(spaceActionButtons.length, 2, "Single sidebar space row actions must contain exactly settings and add buttons");
+  assert.match(spaceActionButtons[0], /onEditProject\(proj\)/, "First single-sidebar space action must be space settings");
+  assert.match(spaceActionButtons[1], /onCreateTask\(activeFilterAgent\?\.id,\s*proj\.id\)/, "Last (rightmost) single-sidebar space action must be add task (+)");
+  const spaceTriggerRule = shellCss.match(/^\.pp-unified-space-trigger\s*\{([^}]*)\}/m)?.[1] ?? "";
   assert.doesNotMatch(spaceTriggerRule, /padding-right/, "Space trigger must not transition padding-right, which slides trailing count/status horizontally on hover leave");
-  const spaceActionsRule = shellCss.match(/\.pp-unified-space-actions\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.match(spaceTriggerRule, /height:\s*30px;/);
+  assert.match(spaceTriggerRule, /font-size:\s*13\.5px;/);
+  const unifiedTaskRowRule = shellCss.match(/^\.pp-task-rail-item\.pp-unified-tree-task\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskRowRule, /min-height:\s*30px;/);
+  const unifiedTaskTitleRule = shellCss.match(/^\.pp-task-rail-item\.pp-unified-tree-task\s+\.pp-task-rail-title\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskTitleRule, /font-size:\s*13\.5px;/);
+  const unifiedTaskRenameRule = shellCss.match(/^\.pp-task-rail-item\.pp-unified-tree-task\s+\.pp-task-rail-rename-input\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskRenameRule, /box-sizing:\s*border-box;/);
+  assert.match(unifiedTaskRenameRule, /height:\s*24px;/);
+  assert.match(unifiedTaskRenameRule, /margin:\s*-3px\s+-4px;/);
+  assert.match(unifiedTaskRenameRule, /font-size:\s*13\.5px;/);
+  assert.match(shellCss, /^\.pp-unified-spaces-section\s+\.pp-sidebar-section-title\s*\{[^}]*font-size:\s*12px;/m);
+  assert.match(shellCss, /^\.pp-unified-spaces-section\s+\.pp-sidebar-project-empty\s*\{[^}]*font-size:\s*13px;/m);
+  assert.match(shellCss, /^\.pp-unified-spaces-section\s+\.pp-sidebar-project-hint\s*\{[^}]*font-size:\s*12px;/m);
+  assert.match(shellCss, /^\.pp-unified-tree-scroll\s+\.pp-task-rail-empty\s*\{[^}]*font-size:\s*13\.5px;/m);
+  assert.match(shellCss, /^\.pp-unified-spaces-section\s+\.pp-sidebar-archived-toggle\s*\{[^}]*font-size:\s*12\.5px;/m);
+  assert.match(shellCss, /^\.pp-unified-folded-toggle\s*\{[^}]*font-size:\s*12px;/m);
+  assert.match(shellCss, /^\.pp-unified-folded-count\s*\{[^}]*font-size:\s*11\.5px;/m);
+  const spaceActionsRule = shellCss.match(/^\.pp-unified-space-actions\s*\{([^}]*)\}/m)?.[1] ?? "";
   assert.doesNotMatch(spaceActionsRule, /transition:/, "Space hover actions must swap cleanly without ghost-overlapping restored trailing count/status on mouse leave");
   assert.match(shellCss, /\.pp-unified-space-trailing\s*\{/);
   assert.match(shellCss, /\.pp-unified-space-status\s*\{/);

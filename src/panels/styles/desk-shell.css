@@ -1054,6 +1054,14 @@
   padding-bottom: 10px;
 }
 
+.pp-unified-tree-scroll .pp-task-rail-empty {
+  font-size: 13.5px;
+}
+
+.pp-unified-tree-scroll .pp-task-rail-empty .pp-text-link {
+  font-size: 13px;
+}
+
 .pp-unified-pending-group {
   display: flex;
   flex-direction: column;
@@ -1071,13 +1079,27 @@
   padding: 0 2px 2px 2px;
 }
 
+.pp-unified-spaces-section .pp-sidebar-section-title {
+  font-size: 12px;
+}
+
+.pp-unified-spaces-section .pp-sidebar-project-empty {
+  font-size: 13px;
+}
+
+.pp-unified-spaces-section .pp-sidebar-project-hint {
+  font-size: 12px;
+}
+
 .pp-unified-spaces-section .pp-sidebar-archived-wrap {
   margin-top: 4px;
 }
 
 .pp-unified-spaces-section .pp-sidebar-archived-toggle {
+  height: 28px;
   padding: 0 4px 0 2px;
   gap: 4px;
+  font-size: 12.5px;
 }
 
 .pp-unified-pending-group + .pp-unified-spaces-section {
@@ -1128,14 +1150,14 @@
   appearance: none;
   flex: 1 1 0;
   min-width: 0;
-  height: 28px;
+  height: 30px;
   padding: 0 4px 0 2px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--keyline-text-secondary);
   font-family: var(--keyline-font-sans);
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: var(--keyline-font-weight-medium);
   display: flex;
   align-items: center;
@@ -1188,7 +1210,7 @@
 
 .pp-unified-space-emoji {
   flex: none;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1;
 }
 
@@ -1210,13 +1232,13 @@
 
 .pp-unified-space-linked {
   flex: none;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--pp-ink-faint);
 }
 
 .pp-unified-space-count {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: var(--keyline-font-weight-medium);
   font-variant-numeric: tabular-nums;
   color: var(--pp-ink-faint);
@@ -1373,8 +1395,8 @@
 
 .pp-task-rail-item.pp-unified-tree-task {
   align-items: center;
-  min-height: 27px;
-  padding: 4px 4px 4px 5px;
+  min-height: 30px;
+  padding: 5px 4px 5px 5px;
   border-radius: 6px;
   gap: 0;
 }
@@ -1408,12 +1430,20 @@
 }
 
 .pp-task-rail-item.pp-unified-tree-task .pp-task-rail-title {
-  font-size: 12.5px;
-  line-height: 1.35;
+  font-size: 13.5px;
+  line-height: 1.38;
+}
+
+.pp-task-rail-item.pp-unified-tree-task .pp-task-rail-rename-input {
+  box-sizing: border-box;
+  height: 24px;
+  margin: -3px -4px;
+  font-size: 13.5px;
+  line-height: 1.38;
 }
 
 .pp-task-rail-item.pp-unified-tree-task .pp-task-rail-time {
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .pp-task-rail-item.pp-unified-tree-task .pp-task-rail-more {
@@ -1532,32 +1562,13 @@
   pointer-events: none;
 }
 
-.pp-unified-more-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 4px 4px 4px 5px;
-  border-radius: 6px;
-  color: var(--pp-ink-faint);
-  font-family: var(--keyline-font-sans);
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.pp-unified-more-btn:hover {
-  background: var(--pp-nav-hover-bg);
-  color: var(--keyline-text-primary);
-}
-
 .pp-unified-archived-restore {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 3px 4px 3px 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--pp-ink-faint);
 }
 
@@ -1570,14 +1581,14 @@
 .pp-unified-folded-toggle {
   appearance: none;
   width: 100%;
-  height: 23px;
+  height: 26px;
   padding: 0 4px 0 5px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--pp-ink-faint);
   font-family: var(--keyline-font-sans);
-  font-size: 11px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1593,7 +1604,7 @@
 
 .pp-unified-folded-count {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 

@@ -53,7 +53,6 @@ import {
   partitionMattersForUnifiedTree,
   readExpandedSpaceMap,
   resolveUnifiedSpaceExpanded,
-  sliceVisibleSpaceMatters,
   writeExpandedSpaceMap,
   type SidebarLayoutMode,
 } from "./sidebar-layout-mode";
@@ -871,7 +870,6 @@ export const TasksView = memo(function TasksView({
     && !windowsLayout?.match(/^(compact|single)$/);
 
   const [expandedSpaceOverrides, setExpandedSpaceOverrides] = useState<Record<string, boolean>>(() => readExpandedSpaceMap());
-  const [expandedAllSpaceTasks, setExpandedAllSpaceTasks] = useState<Record<string, boolean>>({});
   const [spaceWaitingOpen, setSpaceWaitingOpen] = useState<Record<string, boolean>>({});
   const [spaceClosedOpen, setSpaceClosedOpen] = useState<Record<string, boolean>>({});
   const [unassignedGroupOpen, setUnassignedGroupOpen] = useState<boolean | null>(null);
@@ -1803,12 +1801,6 @@ export const TasksView = memo(function TasksView({
       && !isSameTaskProject(draggingTaskCurrentProjectId, proj.id);
     const isTaskDropCurrent = isTaskDropHovered && !isTaskDropTarget;
 
-    const showAllActive = isSearching || Boolean(expandedAllSpaceTasks[proj.id]);
-    const { visible: visibleActive, hiddenCount } = sliceVisibleSpaceMatters(
-      bucket.active,
-      effectiveMatterId,
-      showAllActive,
-    );
     const waitingExpanded = isSearching
       ? bucket.waiting.length > 0
       : Boolean(spaceWaitingOpen[proj.id]);
@@ -1904,28 +1896,6 @@ export const TasksView = memo(function TasksView({
           )}
 
           <div className="pp-unified-space-actions">
-            {!archived && (
-              <Tooltip
-                content={tr("在「{name}」新建任务", "New task in \"{name}\"", { name: proj.name })}
-                placement="down"
-                renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-unified-space-act-btn"
-                    aria-label={tr("在「{name}」新建任务", "New task in \"{name}\"", { name: proj.name })}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCreateTask(activeFilterAgent?.id, proj.id);
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                      <path d="M8 3.2v9.6M3.2 8h9.6" />
-                    </svg>
-                  </button>
-                )}
-              />
-            )}
             {onEditProject && (
               <Tooltip
                 content={tr("空间设置 · {name}", "Space Settings · {name}", { name: proj.name })}
@@ -1949,6 +1919,28 @@ export const TasksView = memo(function TasksView({
                 )}
               />
             )}
+            {!archived && (
+              <Tooltip
+                content={tr("在「{name}」新建任务", "New task in \"{name}\"", { name: proj.name })}
+                placement="down"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pp-unified-space-act-btn"
+                    aria-label={tr("在「{name}」新建任务", "New task in \"{name}\"", { name: proj.name })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCreateTask(activeFilterAgent?.id, proj.id);
+                    }}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                      <path d="M8 3.2v9.6M3.2 8h9.6" />
+                    </svg>
+                  </button>
+                )}
+              />
+            )}
           </div>
         </div>
 
@@ -1967,27 +1959,9 @@ export const TasksView = memo(function TasksView({
               </div>
             )}
 
-            {visibleActive.length > 0 && (
+            {bucket.active.length > 0 && (
               <div className="pp-unified-task-list">
-                {visibleActive.map(renderUnifiedMatterItem)}
-                {hiddenCount > 0 && (
-                  <button
-                    type="button"
-                    className="pp-unified-more-btn"
-                    onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, [proj.id]: true }))}
-                  >
-                    {tr("展开其余 {count} 条", "Show {count} more", { count: hiddenCount })}
-                  </button>
-                )}
-                {!isSearching && showAllActive && bucket.active.length > 5 && (
-                  <button
-                    type="button"
-                    className="pp-unified-more-btn"
-                    onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, [proj.id]: false }))}
-                  >
-                    {tr("收起多余任务", "Show fewer")}
-                  </button>
-                )}
+                {bucket.active.map(renderUnifiedMatterItem)}
               </div>
             )}
 
@@ -2164,12 +2138,6 @@ export const TasksView = memo(function TasksView({
             const unassignedDotStatus = unassignedTopStatus?.statusTone ?? "idle";
             const showUnassignedStatusDot = unassignedDotStatus !== "idle" && unassignedDotStatus !== "done";
             const unassignedStatusId = unassignedTopStatus ? `${previewIdPrefix}-space-unassigned-status` : undefined;
-            const showAllUnassigned = isSearching || Boolean(expandedAllSpaceTasks["__unassigned__"]);
-            const { visible: visibleUnassigned, hiddenCount: hiddenUnassigned } = sliceVisibleSpaceMatters(
-              unassignedBucket.active,
-              effectiveMatterId,
-              showAllUnassigned,
-            );
             const unassignedWaitingOpen = isSearching ? unassignedBucket.waiting.length > 0 : Boolean(spaceWaitingOpen["__unassigned__"]);
             const unassignedClosedOpen = isSearching ? unassignedBucket.closed.length > 0 : Boolean(spaceClosedOpen["__unassigned__"]);
 
@@ -2296,27 +2264,9 @@ export const TasksView = memo(function TasksView({
 
                           {unassignedExpanded && (
                             <div className="pp-unified-space-children">
-                              {visibleUnassigned.length > 0 && (
+                              {unassignedBucket.active.length > 0 && (
                                 <div className="pp-unified-task-list">
-                                  {visibleUnassigned.map(renderUnifiedMatterItem)}
-                                  {hiddenUnassigned > 0 && (
-                                    <button
-                                      type="button"
-                                      className="pp-unified-more-btn"
-                                      onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: true }))}
-                                    >
-                                      {tr("展开其余 {count} 条", "Show {count} more", { count: hiddenUnassigned })}
-                                    </button>
-                                  )}
-                                  {!isSearching && showAllUnassigned && unassignedBucket.active.length > 5 && (
-                                    <button
-                                      type="button"
-                                      className="pp-unified-more-btn"
-                                      onClick={() => setExpandedAllSpaceTasks((prev) => ({ ...prev, __unassigned__: false }))}
-                                    >
-                                      {tr("收起多余任务", "Show fewer")}
-                                    </button>
-                                  )}
+                                  {unassignedBucket.active.map(renderUnifiedMatterItem)}
                                 </div>
                               )}
                               {unassignedBucket.waiting.length > 0 && (
