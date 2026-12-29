@@ -15,10 +15,10 @@ export interface OverlayNodeLike {
 }
 
 export const BROWSER_OVERLAY_SELECTOR =
-  'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .pp-org-popover';
+  'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], .pp-org-popover, .pp-ws-collapse-hint';
 
 export const BROWSER_OVERLAY_WATCH_SELECTOR =
-  'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .pp-org-popover';
+  'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .pp-org-popover, .pp-ws-collapse-hint';
 
 export function rectsIntersect(a: RectLike, b: RectLike): boolean {
   if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
