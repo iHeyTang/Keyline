@@ -1,8 +1,9 @@
 import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
 import {
+  codeBuddySessionFingerprint,
   inspectCodeBuddy,
   logoutCodeBuddy,
-  readLocalCodeBuddyAuthStatus,
+  readLocalCodeBuddySession,
   signInCodeBuddy,
   type CodeBuddySite,
 } from "./codebuddy-control.ts";
@@ -280,6 +281,7 @@ export class RuntimeLifecycleService {
   private readonly updateCache = new Map<string, { info: RuntimeUpdateInfo; sourceKey?: string }>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
   private readonly authInFlight = new Map<string, { providerId: string; promise: Promise<RuntimeAuthStateInfo> }>();
+  private readonly runtimeAuthInvalidations = new Map<string, { fingerprint?: string; detail: string; invalidatedAt: number }>();
   private authCacheEpoch = 0;
   private readonly authProviderEpoch = new Map<string, number>();
   private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
@@ -461,9 +463,48 @@ export class RuntimeLifecycleService {
     this.bumpAuthEpoch(providerId);
     if (providerId) {
       this.authCache.delete(providerId);
+      this.runtimeAuthInvalidations.delete(providerId);
     } else {
       this.authCache.clear();
+      this.runtimeAuthInvalidations.clear();
     }
+  }
+
+  hasRuntimeAuthInvalidation(providerId: string): boolean {
+    return this.runtimeAuthInvalidations.has(providerId);
+  }
+
+  /**
+   * Synchronizes a live server-side authentication rejection (e.g. HTTP 401 / revoked session)
+   * into Keyline's auth status cache so local session files with future `expiresAt` timestamps
+   * do not keep reporting the provider as signed in.
+   */
+  reportRuntimeAuthFailure(provider: RuntimeProviderRecord, detail = "登录已失效，请重新授权"): boolean {
+    const now = Date.now();
+    const entry = findRuntimeCatalogEntry(provider);
+    const slotMeta = getProviderSlotMeta(provider);
+    const resolvedDetail = detail.trim() || "登录已失效，请重新授权";
+    const preset = provider.preset ?? entry?.preset;
+
+    if (preset === "codebuddy") {
+      const local = readLocalCodeBuddySession(extendedEnv(slotMeta.env));
+      const fingerprint = codeBuddySessionFingerprint(local);
+      this.runtimeAuthInvalidations.set(provider.id, {
+        ...(fingerprint ? { fingerprint } : {}),
+        detail: resolvedDetail,
+        invalidatedAt: now,
+      });
+    }
+
+    this.setAuthCache(provider.id, {
+      providerId: provider.id,
+      preset,
+      status: "unauthenticated",
+      detail: resolvedDetail,
+      checkedAt: now,
+    });
+    this.onProviderUpdated?.();
+    return true;
   }
 
   async checkAuthStatus(provider: RuntimeProviderRecord, force = false): Promise<RuntimeAuthStateInfo> {
@@ -489,7 +530,36 @@ export class RuntimeLifecycleService {
     }
 
     if (provider.available && provider.command && entry?.preset === "codebuddy") {
-      const localStatus = readLocalCodeBuddyAuthStatus(extendedEnv(providerExtraEnv));
+      const local = readLocalCodeBuddySession(extendedEnv(providerExtraEnv));
+      const invalidation = this.runtimeAuthInvalidations.get(provider.id);
+      if (invalidation) {
+        const fingerprint = codeBuddySessionFingerprint(local);
+        const stillSameRevokedCredential = Boolean(
+          invalidation.fingerprint
+          && fingerprint
+          && fingerprint === invalidation.fingerprint
+          && (local.kind === "api_key" || (local.kind === "session" && local.session.authenticated)),
+        );
+        if (stillSameRevokedCredential) {
+          const info: RuntimeAuthStateInfo = {
+            providerId: provider.id,
+            preset: entry.preset,
+            status: "unauthenticated",
+            detail: invalidation.detail,
+            checkedAt: now,
+          };
+          this.authCache.set(provider.id, info);
+          return info;
+        }
+        this.runtimeAuthInvalidations.delete(provider.id);
+      }
+      const localStatus = local.kind === "api_key"
+        ? "authenticated"
+        : local.kind === "logged_out"
+          ? "unauthenticated"
+          : local.kind === "session"
+            ? (local.session.authenticated ? "authenticated" : "unauthenticated")
+            : undefined;
       if (localStatus) {
         const info: RuntimeAuthStateInfo = {
           providerId: provider.id,
@@ -1101,6 +1171,7 @@ export class RuntimeLifecycleService {
 
     if (preset === "codebuddy") {
       await logoutCodeBuddy(executable, extendedEnv(extraEnv));
+      this.runtimeAuthInvalidations.delete(targetProviderId);
       this.setAuthCache(targetProviderId, {
         providerId: targetProviderId,
         preset,
@@ -1248,16 +1319,18 @@ export class RuntimeLifecycleService {
 
     if (preset === "codebuddy") {
       const controller = new AbortController();
+      const effectiveReauth = reauth || this.runtimeAuthInvalidations.has(targetProviderId);
       record.opensBrowser = true;
       this.loginJobs.set(jobId, { record, controller });
       void signInCodeBuddy(executable, extendedEnv(loginExtraEnv), {
-        site: codeBuddySite, signal: controller.signal, reauth,
+        site: codeBuddySite, signal: controller.signal, reauth: effectiveReauth,
         onUrl: url => { if (record.status === "running") record.authUrl = url; },
       }).then(() => {
         if (record.status !== "running") return;
         record.status = "succeeded";
         record.finishedAt = Date.now();
         delete record.authUrl;
+        this.runtimeAuthInvalidations.delete(record.providerId);
         this.setAuthCache(record.providerId, {
           providerId: record.providerId, preset, status: "authenticated", checkedAt: Date.now(),
         });
@@ -1470,5 +1543,6 @@ export class RuntimeLifecycleService {
     this.installJobs.clear();
     this.loginJobs.clear();
     this.authInFlight.clear();
+    this.runtimeAuthInvalidations.clear();
   }
 }

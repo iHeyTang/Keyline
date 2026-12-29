@@ -1825,6 +1825,9 @@ export default function AgentRuntimeSettings({
             if (provider.available && quota?.accountLabel) {
               subtitleParts.push(quota.accountLabel);
             }
+            if (isUnauthenticated && authInfo?.detail) {
+              subtitleParts.push(authInfo.detail);
+            }
             const showPlanBadge = Boolean(provider.available && shouldShowPlanBadge(quota?.planLabel, displayTitle));
 
             return (
@@ -1857,7 +1860,9 @@ export default function AgentRuntimeSettings({
                           <span className="rt-badge" data-tone="muted">{tr("未检测到", "Not Found")}</span>
                         )}
                         {isUnauthenticated && (
-                          <span className="rt-badge" data-tone="warn">{tr("待登录", "Sign In Needed")}</span>
+                          <span className="rt-badge" data-tone="warn" title={authInfo?.detail || undefined}>
+                            {tr("待登录", "Sign In Needed")}
+                          </span>
                         )}
                         {hasUpdate && updateInfo?.latestVersion && (
                           <span className="rt-badge" data-tone="update">

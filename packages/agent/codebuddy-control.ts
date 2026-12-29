@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,11 @@ export interface LocalCodeBuddyAccountInfo {
   enterpriseId?: string;
   enterpriseName?: string;
   domain?: string;
+  sessionState?: string;
+  lastRefreshTime?: number;
+  expiresAt?: number;
+  /** Short non-reversible digest of the persisted credential so callers can detect session rotation without keeping raw tokens. */
+  credentialDigest?: string;
   accessToken?: string;
   tokenEncrypted: boolean;
   accessExpired: boolean;
@@ -154,6 +160,37 @@ function isEncryptedFieldWrapper(value: unknown): boolean {
   return true;
 }
 
+function digestCredentialMaterial(value: unknown): string | undefined {
+  let raw: string | undefined;
+  if (typeof value === "string" && value.trim()) {
+    raw = value.trim();
+  } else if (isEncryptedFieldWrapper(value)) {
+    raw = `enc:${String((value as Record<string, unknown>).envelope).trim()}`;
+  }
+  if (!raw) return undefined;
+  return createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
+/**
+ * Returns a stable, non-secret fingerprint for a local CodeBuddy / WorkBuddy session
+ * so runtime auth invalidation stays bound to the specific revoked credential and
+ * automatically clears as soon as the user re-authenticates or the CLI rotates tokens.
+ */
+export function codeBuddySessionFingerprint(local: LocalCodeBuddySession): string | undefined {
+  if (local.kind === "api_key") return `api_key:${local.source}`;
+  if (local.kind !== "session") return undefined;
+  const s = local.session;
+  return [
+    "session",
+    s.uid ?? "",
+    s.sessionState ?? "",
+    s.lastRefreshTime ?? "",
+    s.expiresAt ?? "",
+    s.domain ?? "",
+    s.credentialDigest ?? "",
+  ].join("|");
+}
+
 function hasUsableCredentialValue(value: unknown): boolean {
   return (typeof value === "string" && value.trim().length > 0) || isEncryptedFieldWrapper(value);
 }
@@ -211,6 +248,14 @@ export function readLocalCodeBuddySession(
     const enterpriseId = readNonEmptyString(account.enterpriseId ?? account.enterprise_id);
     const enterpriseName = readNonEmptyString(account.enterpriseName ?? account.enterprise_name);
     const domain = readNonEmptyString(auth.domain);
+    const sessionState = readNonEmptyString(auth.sessionState ?? auth.session_state);
+    const lastRefreshTime = typeof auth.lastRefreshTime === "number" && Number.isFinite(auth.lastRefreshTime)
+      ? auth.lastRefreshTime
+      : undefined;
+    const expiresAt = typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt)
+      ? auth.expiresAt
+      : undefined;
+    const credentialDigest = digestCredentialMaterial(auth.accessToken);
 
     return {
       kind: "session",
@@ -223,6 +268,10 @@ export function readLocalCodeBuddySession(
         ...(enterpriseId ? { enterpriseId } : {}),
         ...(enterpriseName ? { enterpriseName } : {}),
         ...(domain ? { domain } : {}),
+        ...(sessionState ? { sessionState } : {}),
+        ...(lastRefreshTime !== undefined ? { lastRefreshTime } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(credentialDigest ? { credentialDigest } : {}),
         ...(accessToken ? { accessToken } : {}),
         tokenEncrypted,
         accessExpired,

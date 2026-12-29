@@ -4,6 +4,7 @@ import { detectRateLimitFromErrorText, type RuntimeQuickHealth } from "./runtime
 const MODEL_OR_EXECUTOR_UNAVAILABLE_RE = /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b|模型表未就绪|执行器初始化失败|模型不可用/i;
 const AUTH_OR_UNAVAILABLE_RE = /\b(?:401|403|503|529|enoent|not found|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired|overloaded|service unavailable|failed to construct executor|unknown model(?:\s+(?:key|id))?)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用|过载|模型表未就绪|执行器初始化失败|模型不可用/i;
 const PROVIDER_WIDE_ERROR_RE = /\b(?:401|403|enoent|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用/i;
+const RUNTIME_AUTH_FAILURE_RE = /(?:(?:http(?:\/[\d.]+)?|status(?:[_ ]?code)?|error|code)\s*[:=#]?\s*401\b|^\s*401\b|\b401\s+(?:unauthorized|unauthenticated|authentication))|\b(?:unauthorized|unauthenticated|invalid[_ ]?token|invalid[_ ]?api[_ ]?key|invalid_grant|refresh_token_reused|authentication(?:[_ ]?error| required| failed)|token(?: has)? expired|session has been revoked|session expired|not logged in|login required)\b|please\s+use\s+\/login|未登录|登录已失效|登录已过期|授权已失效|会话已撤销|认证失败/i;
 
 export function lockedRuntimePauseError(detail: string): string {
   return `${LOCKED_RUNTIME_PAUSE_PREFIX}${detail}`;
@@ -35,6 +36,12 @@ export function isFailoverEligibleError(errorText?: string | null): boolean {
 export function isProviderWideFailoverError(errorText?: string | null): boolean {
   if (!errorText || !errorText.trim()) return false;
   return PROVIDER_WIDE_ERROR_RE.test(errorText);
+}
+
+/** True when a runtime run failed specifically due to expired, revoked, or rejected authentication (e.g. HTTP 401). */
+export function isRuntimeAuthFailureError(errorText?: string | null): boolean {
+  if (!errorText || !errorText.trim()) return false;
+  return RUNTIME_AUTH_FAILURE_RE.test(errorText);
 }
 
 export function formatFailoverTargetLabel(providerName: string, model?: string): string {
