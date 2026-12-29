@@ -81,6 +81,13 @@ export interface RuntimeQuotaServiceOptions {
   getKeylineQuota?: () => Promise<Omit<RuntimeQuotaSnapshot, "localUsage">>;
   getLocalUsageByProvider: (now?: number) => Record<string, RuntimeLocalUsageSummary>;
   getAuthState?: (provider: RuntimeProviderRecord) => Promise<RuntimeAuthStateInfo | undefined> | RuntimeAuthStateInfo | undefined;
+  onAuthFailure?: (provider: RuntimeProviderRecord, detail?: string) => void;
+  /**
+   * Opt-in toggle for WorkBuddy / CodeBuddy live remote billing probes.
+   * Paused by default as a clean A/B baseline while isolating server-side session revocations;
+   * can also be enabled via `KEYLINE_ENABLE_CODEBUDDY_LIVE_QUOTA=1`.
+   */
+  enableCodeBuddyQuota?: boolean;
   loadPersistedState?: () => PersistedRuntimeQuotaState | null;
   savePersistedState?: (state: PersistedRuntimeQuotaState) => void;
   codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
@@ -1845,10 +1852,12 @@ export class RuntimeQuotaService {
   private readonly getLocalUsageByProvider: (now?: number) => Record<string, RuntimeLocalUsageSummary>;
   private readonly getKeylineQuota?: RuntimeQuotaServiceOptions["getKeylineQuota"];
   private readonly getAuthState?: (provider: RuntimeProviderRecord) => Promise<RuntimeAuthStateInfo | undefined> | RuntimeAuthStateInfo | undefined;
+  private readonly onAuthFailure?: RuntimeQuotaServiceOptions["onAuthFailure"];
   private readonly savePersistedState?: (state: PersistedRuntimeQuotaState) => void;
   private readonly codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
   private readonly claudeProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
   private readonly agyProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ code: number | null; stdout: string; stderr: string } | null>;
+  private readonly enableCodeBuddyQuota: boolean;
   private readonly codebuddyProbeOverride?: RuntimeQuotaServiceOptions["codebuddyProbeOverride"];
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly homeDir: string;
@@ -1861,13 +1870,16 @@ export class RuntimeQuotaService {
   constructor(options: RuntimeQuotaServiceOptions) {
     this.getLocalUsageByProvider = options.getLocalUsageByProvider;
     this.getAuthState = options.getAuthState;
+    this.onAuthFailure = options.onAuthFailure;
     this.getKeylineQuota = options.getKeylineQuota;
     this.savePersistedState = options.savePersistedState;
     this.codexProbeOverride = options.codexProbeOverride;
     this.claudeProbeOverride = options.claudeProbeOverride;
     this.agyProbeOverride = options.agyProbeOverride;
-    this.codebuddyProbeOverride = options.codebuddyProbeOverride;
     this.baseEnv = options.env ?? process.env;
+    this.enableCodeBuddyQuota = options.enableCodeBuddyQuota
+      ?? (this.baseEnv.KEYLINE_ENABLE_CODEBUDDY_LIVE_QUOTA === "1");
+    this.codebuddyProbeOverride = options.codebuddyProbeOverride;
     this.homeDir = options.homeDir ?? homedir();
     this.nowFn = options.nowFn ?? (() => Date.now());
 
@@ -2157,10 +2169,8 @@ export class RuntimeQuotaService {
     if (provider.id === KEYLINE_RUNTIME_ID && this.getKeylineQuota) {
       return this.hydrateSnapshot({ ...await this.getKeylineQuota(), localUsage }, localUsageMap, now);
     }
-    const providerExtraEnv = extractProviderExtraEnv(provider);
-    const providerEnv = extractProviderEnv(provider, this.baseEnv);
-
-    if (!provider.available) {
+    const codeBuddyQuotaPaused = preset === "codebuddy" && !this.enableCodeBuddyQuota;
+    if (!provider.available || codeBuddyQuotaPaused) {
       return this.hydrateSnapshot({
         providerId: provider.id,
         ...(preset ? { preset } : {}),
@@ -2169,10 +2179,13 @@ export class RuntimeQuotaService {
         billingMode: "unknown",
         windows: [],
         ...(usagePageUrl ? { usagePageUrl } : {}),
+        ...(provider.available && codeBuddyQuotaPaused ? { note: "WorkBuddy 实时额度检测已暂停" } : {}),
         localUsage,
         checkedAt: now,
       }, localUsageMap, now);
     }
+    const providerExtraEnv = extractProviderExtraEnv(provider);
+    const providerEnv = extractProviderEnv(provider, this.baseEnv);
 
     // L1: Codex CLI via official `codex app-server` JSON-RPC
     if (preset === "codex") {
@@ -2444,6 +2457,13 @@ export class RuntimeQuotaService {
         probeResult = await this.codebuddyProbeOverride(provider, session, billingEndpoint).catch(() => null);
       } else {
         probeResult = await probeCodeBuddyBilling(session, billingEndpoint, CODEBUDDY_BILLING_TIMEOUT_MS).catch(() => null);
+      }
+      if (probeResult?.ok === false && probeResult.reason === "unauthorized") {
+        try {
+          this.onAuthFailure?.(provider, "WorkBuddy 登录会话已过期，请重新登录");
+        } catch {
+          // Non-fatal auth invalidation sync error
+        }
       }
       const parsed = parseCodeBuddyQuotaPayload(
         probeResult ?? { ok: false, reason: "network_error" },

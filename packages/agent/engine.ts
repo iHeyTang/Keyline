@@ -1220,6 +1220,10 @@ export class AgentEngine {
       getKeylineQuota: () => this.keylineAI.quota(),
       getLocalUsageByProvider: (now) => store.workspace.listUsageSummaryByProvider(now),
       getAuthState: (provider) => this.runtimeLifecycle.checkAuthStatus(provider, false),
+      onAuthFailure: (provider, detail) => {
+        this.evictRuntimeProviderProcesses(provider.id);
+        this.runtimeLifecycle.reportRuntimeAuthFailure(provider, detail ?? "登录已失效，请重新授权");
+      },
       loadPersistedState: () => store.workspace.getWorkspaceSettingJson<PersistedRuntimeQuotaState>(RUNTIME_QUOTA_CACHE_SETTING_KEY),
       savePersistedState: (state) => store.workspace.setWorkspaceSettingJson(RUNTIME_QUOTA_CACHE_SETTING_KEY, state),
     });
