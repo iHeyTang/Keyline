@@ -153,7 +153,6 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
     : engineName;
   const returnName = compactEngineName(returnToProvider);
   const headline = plannedSubtask ? (title?.trim() || tr("后台子任务", "Background subtask")) : engineHeadline;
-  const assignee = plannedSubtask ? agent?.name : undefined;
 
   const previewLine = useMemo(() => {
     const bodyExcerpt = bodyText ? extractReadableSummary(bodyText, 88) : "";
@@ -214,16 +213,14 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
           aria-expanded={expanded}
           onClick={() => setManualExpanded((prev) => (prev === null ? !expanded : !prev))}
         >
-          {provider && (
+          {!plannedSubtask && provider && (
             <span className="pp-subagent-engine-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={provider} size={13} />
             </span>
           )}
           <span className="pp-subagent-engine-name" title={plannedSubtask ? headline : undefined}>{headline}</span>
-          {plannedSubtask ? (
-            assignee && <span className="pp-subagent-preview" title={assignee}>{assignee}</span>
-          ) : (
-            !expanded && previewLine && <span className="pp-subagent-preview" title={previewLine}>{previewLine}</span>
+          {!plannedSubtask && !expanded && previewLine && (
+            <span className="pp-subagent-preview" title={previewLine}>{previewLine}</span>
           )}
           <span className="pp-subagent-status" data-tone={statusTone}>
             <span className="pp-subagent-status-dot" data-running={(plannedSubtask ? status === "running" : isActive) || undefined} aria-hidden="true" />
@@ -244,7 +241,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
             <path d="m4.5 3 3 3-3 3" />
           </svg>
         </button>
-        {matterRun && (
+        {matterRun && (!plannedSubtask || expanded) && (
           <div className="pp-subagent-details-anchor" title={compactTokenLabel ? tr("本轮详情（共 {t}）", "Turn details ({t})", { t: compactTokenLabel }) : tr("本轮详情", "Turn details")}>
             <TurnDetailsButton
               matterRun={matterRun}

@@ -3321,6 +3321,29 @@
   border-color: color-mix(in srgb, var(--keyline-danger, #dc2626) 35%, var(--pp-hairline));
 }
 
+.pp-subagent-card[data-planned-subtask="true"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.pp-subagent-card[data-planned-subtask="true"] .pp-subagent-head-row {
+  padding-inline-end: 0;
+}
+
+.pp-subagent-card[data-planned-subtask="true"] .pp-subagent-toggle {
+  min-height: 28px;
+  padding: 4px 3px;
+  border-radius: 4px;
+}
+
+.pp-subagent-card[data-planned-subtask="true"] .pp-subagent-body {
+  border: 0;
+  background: transparent;
+  padding: 3px 3px 8px;
+}
+
 .pp-subagent-head-row {
   display: flex;
   align-items: center;
@@ -3366,6 +3389,7 @@
 }
 
 .pp-subagent-card[data-planned-subtask="true"] .pp-subagent-engine-name {
+  font-weight: 500;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;

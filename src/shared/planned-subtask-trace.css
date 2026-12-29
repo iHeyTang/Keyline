@@ -26,8 +26,7 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 4px;
-  margin-inline-start: 10px;
+  margin-inline-start: 6px;
   padding-inline-start: 8px;
   border-inline-start: 1px solid var(--pp-hairline, var(--m-hairline-strong));
 }

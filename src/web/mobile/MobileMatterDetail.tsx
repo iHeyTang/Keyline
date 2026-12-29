@@ -286,7 +286,7 @@ function MobileCrossEngineStepRow({
   statusNote: string;
   durationLabel?: string;
   summaryExcerpt?: string;
-  plannedSubtask?: { title: string; assignee?: string; instructions?: string };
+  plannedSubtask?: { title: string; instructions?: string };
   isActive: boolean;
   isIncomplete: boolean;
   status?: BackgroundTask["status"];
@@ -337,16 +337,14 @@ function MobileCrossEngineStepRow({
         aria-expanded={expanded}
         onClick={() => setManualOpen((prev) => (prev === null ? !expanded : !prev))}
       >
-        {provider && (
+        {!plannedSubtask && provider && (
           <span className="m-cross-engine-icon" aria-hidden="true">
             <RuntimeEngineIcon provider={toRuntimeIconSource(provider)} size={12} />
           </span>
         )}
         <span className="m-cross-engine-name" title={plannedSubtask ? headline : undefined}>{headline}</span>
-        {plannedSubtask ? (
-          plannedSubtask.assignee && <span className="m-cross-engine-excerpt">{plannedSubtask.assignee}</span>
-        ) : (
-          !expanded && summaryExcerpt && <span className="m-cross-engine-excerpt">{summaryExcerpt}</span>
+        {!plannedSubtask && !expanded && summaryExcerpt && (
+          <span className="m-cross-engine-excerpt">{summaryExcerpt}</span>
         )}
         <span className="m-cross-engine-status" data-tone={tone}>
           {(plannedSubtask ? status === "running" : isActive) && <span className="m-autowork-dot" aria-hidden="true" />}
@@ -1985,7 +1983,6 @@ export function MobileMatterThread({
                 engineHeadline={turnRuntimeBadge || tr("任务步骤", "Task step")}
                 plannedSubtask={presentation.plannedSubtask ? {
                   title: normalizedItemTitle || tr("后台子任务", "Background subtask"),
-                  assignee: fromAgent?.name,
                   instructions: presentation.plannedSubtask.instructions,
                 } : undefined}
                 statusNote={statusNote}
