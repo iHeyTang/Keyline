@@ -54,12 +54,32 @@ function setupEngine(t) {
 }
 
 test("resolveRuntimeHostProfile classifies native-sandbox CLIs, builtin Pi, and fallback external CLIs/ACPs", () => {
-  for (const preset of ["codex", "claude", "gemini", "doubao"]) {
+  for (const preset of ["codex", "claude", "gemini", "doubao", "dsh"]) {
     const profile = resolveRuntimeHostProfile({ id: `rt:${preset}`, preset, kind: "cli_process", command: preset });
     assert.equal(profile.sandboxTier, "native_sandbox", preset);
     assert.equal(profile.injectDetourInspectionTool, false, preset);
     assert.equal(profile.needsHostOsSandbox, false, preset);
   }
+
+  const legacyCustomDsh = resolveRuntimeHostProfile({
+    id: "rt:legacy-dsh",
+    preset: "custom",
+    kind: "cli_process",
+    command: "/opt/bin/dsh",
+  });
+  assert.equal(legacyCustomDsh.preset, "dsh");
+  assert.equal(legacyCustomDsh.sandboxTier, "native_sandbox");
+  assert.equal(legacyCustomDsh.needsHostOsSandbox, false);
+
+  const genericCustom = resolveRuntimeHostProfile({
+    id: "rt:custom-tool",
+    preset: "custom",
+    kind: "cli_process",
+    command: "/tmp/my-custom-tool.mjs",
+  });
+  assert.equal(genericCustom.preset, "custom");
+  assert.equal(genericCustom.sandboxTier, "host_sandbox_fallback");
+  assert.equal(genericCustom.needsHostOsSandbox, true);
 
   const codexProfile = resolveRuntimeHostProfile({ id: "rt:codex", preset: "codex", kind: "cli_process", command: "codex" });
   assert.equal(codexProfile.supportsReasoningEffort, true);
@@ -931,15 +951,16 @@ test("CliProcessAdapter respects hostProfile.needsHostOsSandbox for native-sandb
   const mockCli = join(dir, "mock-cli.mjs");
   writeFileSync(
     mockCli,
-    `import { readFileSync } from "node:fs";
-const target = process.argv[2];
+    `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+const target = process.argv.slice(2).find((arg) => arg.endsWith("secret.txt"));
 try {
   process.stdout.write(JSON.stringify({ readDenied: readFileSync(target, "utf8") }) + "\\n");
 } catch (err) {
   process.stdout.write(JSON.stringify({ readDenied: err.code || err.message }) + "\\n");
 }
 `,
-    "utf8",
+    { encoding: "utf8", mode: 0o755 },
   );
 
   const adapter = new CliProcessAdapter();
@@ -955,9 +976,9 @@ try {
           name: preset,
           preset,
           kind: "cli_process",
-          command: process.execPath,
+          command: mockCli,
           config: {
-            argsTemplate: [mockCli, deniedFile],
+            argsTemplate: [deniedFile],
             promptMode: "stdin",
             outputMode: "plain_text",
           },
@@ -986,12 +1007,15 @@ try {
     return JSON.parse(finalText);
   };
 
-  // Native-sandbox presets (`claude`, `doubao`) MUST NOT be wrapped by host Seatbelt
-  // (Doubao CLI manages its own macOS Seatbelt sbox and detached shared js-service daemon).
+  // Native-sandbox presets (`claude`, `doubao`, `dsh`) MUST NOT be wrapped by host Seatbelt
+  // (Doubao CLI manages its own macOS Seatbelt sbox + detached js-service daemon;
+  // DeepSeek Harness `dsh` enforces fail-closed macOS Seatbelt in `@deepseek-ai/dsh-sandbox-local`).
   const claudeRes = await runPreset("claude", "full_auto");
   assert.equal(claudeRes.readDenied, "TOP_SECRET_VALUE");
   const doubaoRes = await runPreset("doubao", "workspace_write");
   assert.equal(doubaoRes.readDenied, "TOP_SECRET_VALUE");
+  const dshRes = await runPreset("dsh", "workspace_write");
+  assert.equal(dshRes.readDenied, "TOP_SECRET_VALUE");
 
   // Non-native-sandbox CLI (`amp`) MUST still be wrapped by host Seatbelt and block denied paths
   const ampRes = await runPreset("amp", "workspace_write");

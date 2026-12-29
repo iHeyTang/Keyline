@@ -3120,6 +3120,7 @@ export function resolveRuntimeSandboxStateDirs(
     join(home, ".qoder"),
     join(home, ".cursor"),
     join(home, ".dsh"),
+    join(home, "DSH"),
     join(home, ".amp"),
     join(home, ".factory"),
     join(home, ".pi"),
@@ -3143,6 +3144,10 @@ export function resolveRuntimeSandboxStateDirs(
     dirs.add(join(home, "Library", "Application Support", "Block", "goose"));
     dirs.add(join(home, "Library", "Application Support", "Trae"));
     dirs.add(join(home, "Library", "Application Support", "DeepSeek"));
+    dirs.add(join(home, "Library", "Application Support", "@deepseek-ai"));
+    dirs.add(join(home, "Library", "Application Support", "DeepSeek Harness"));
+    dirs.add(join(home, "Library", "Logs", "DeepSeek Harness"));
+    dirs.add(join(home, "Library", "Caches", "com.deepseek.dsh"));
   }
   const envOverrides = [
     extraEnv?.GEMINI_CLI_HOME?.trim() ? join(extraEnv.GEMINI_CLI_HOME.trim(), ".gemini") : undefined,
