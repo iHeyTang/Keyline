@@ -4218,7 +4218,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 240px;
+  max-width: min(240px, 100%);
   height: 19px;
   padding: 0 6px;
   border-radius: 5px;
@@ -4226,14 +4226,18 @@
   font-family: var(--keyline-font-sans);
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
-  line-height: 1;
+  line-height: 1.45;
   color: var(--keyline-text-secondary);
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.pp-autowork-engine-pill > svg {
+  flex: none;
+}
+
 .pp-autowork-engine-pill > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4241,9 +4245,8 @@
 
 .pp-autowork-step-tag {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  max-width: 300px;
+  display: inline-block;
+  max-width: min(300px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4256,12 +4259,22 @@
 
 .pp-autowork-step-tag-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
   border: 0;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 5px;
   background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-autowork-step-tag-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pp-autowork-step-tag-btn:hover,
