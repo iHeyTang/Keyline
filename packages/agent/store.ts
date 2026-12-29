@@ -2340,7 +2340,7 @@ export class AgentStore {
       WHERE r.status != 'running'
         AND (
           te.status = 'running'
-          OR (te.output LIKE '%"__keylineSubagent":1%' AND te.output LIKE '%"status":"running"%')
+          OR (te.output LIKE '%"__keylineSubagent"%' AND te.output LIKE '%"status"%' AND te.output LIKE '%running%')
         )
     `).all() as unknown as {
       runId: string;
@@ -2353,11 +2353,30 @@ export class AgentStore {
     }[];
     if (orphanRows.length === 0) return;
 
+    const UNKNOWN_RESULT_ERROR = "执行结果未知。";
+    const SUBAGENT_INTERRUPTED_ERROR = "应用或后台服务已重启，后台子代理已中断。";
+    const pickSubagentError = (...candidates: (string | null | undefined)[]) => {
+      for (const candidate of candidates) {
+        const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+        if (trimmed && trimmed !== UNKNOWN_RESULT_ERROR) return trimmed;
+      }
+      return SUBAGENT_INTERRUPTED_ERROR;
+    };
+
     const now = Date.now();
     const touchedRunIds = new Set<string>();
     this.transaction(() => {
-      const updateWithOutput = this.db.prepare(
-        "UPDATE tool_executions SET status = 'failed', error = CASE WHEN error IS NULL OR error = '执行结果未知。' THEN ? ELSE error END, output = ? WHERE run_id = ? AND id = ?",
+      const updateFailedWithOutput = this.db.prepare(
+        "UPDATE tool_executions SET status = 'failed', error = ?, output = ? WHERE run_id = ? AND id = ?",
+      );
+      const updateFailedKeepOutput = this.db.prepare(
+        "UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND id = ? AND status = 'running'",
+      );
+      const updateCompletedWithOutput = this.db.prepare(
+        "UPDATE tool_executions SET status = 'completed', error = NULL, output = ? WHERE run_id = ? AND id = ? AND status = 'running'",
+      );
+      const updateCompletedPlain = this.db.prepare(
+        "UPDATE tool_executions SET status = 'completed', error = NULL WHERE run_id = ? AND id = ? AND status = 'running'",
       );
       const updatePlain = this.db.prepare(
         "UPDATE tool_executions SET status = 'failed', error = COALESCE(error, ?) WHERE run_id = ? AND id = ? AND status = 'running'",
@@ -2365,9 +2384,8 @@ export class AgentStore {
       for (const row of orphanRows) {
         if (protectedRunIds.has(row.runId)) continue;
         if (isSubagentToolName(row.name)) {
-          const fallbackError = "应用或后台服务已重启，后台子代理已中断。";
           const payload = parseSubagentProgressPayload(row.output);
-          if (payload && (row.status === "running" || payload.status === "running")) {
+          if (payload && payload.status === "running") {
             let maxStepTs = payload.startedAt;
             for (const step of payload.steps) {
               const ts = step.finishedAt ?? step.startedAt;
@@ -2376,12 +2394,13 @@ export class AgentStore {
             const finishedAt = (typeof row.runUpdatedAt === "number" && Number.isFinite(row.runUpdatedAt) && row.runUpdatedAt >= maxStepTs)
               ? row.runUpdatedAt
               : Math.max(maxStepTs, now);
+            const resolvedError = pickSubagentError(payload.error, row.error);
             const patchedPayload = {
               ...payload,
               status: "failed" as const,
               finishedAt,
               durationMs: Math.max(0, finishedAt - payload.startedAt),
-              error: payload.error || row.error || fallbackError,
+              error: resolvedError,
               steps: payload.steps.map((step) => (
                 step.status === "running"
                   ? { ...step, status: "failed" as const, finishedAt }
@@ -2389,14 +2408,75 @@ export class AgentStore {
               )),
             };
             delete patchedPayload.activeLabel;
-            updateWithOutput.run(fallbackError, JSON.stringify(patchedPayload), row.runId, row.id);
+            updateFailedWithOutput.run(resolvedError, JSON.stringify(patchedPayload), row.runId, row.id);
+            touchedRunIds.add(row.runId);
+          } else if (payload && row.status === "running") {
+            // SQL status lagged behind an already-terminal structured payload; preserve its terminal state.
+            if (payload.status === "completed") {
+              const needsCleanup = Boolean(payload.activeLabel) || payload.steps.some((step) => step.status === "running");
+              if (needsCleanup) {
+                let maxStepTs = payload.finishedAt ?? payload.startedAt;
+                for (const step of payload.steps) {
+                  const ts = step.finishedAt ?? step.startedAt;
+                  if (Number.isFinite(ts) && ts > maxStepTs) maxStepTs = ts;
+                }
+                const finishedAt = typeof payload.finishedAt === "number" && Number.isFinite(payload.finishedAt)
+                  ? payload.finishedAt
+                  : maxStepTs;
+                const patchedPayload = {
+                  ...payload,
+                  finishedAt,
+                  durationMs: payload.durationMs > 0 ? payload.durationMs : Math.max(0, finishedAt - payload.startedAt),
+                  steps: payload.steps.map((step) => (
+                    step.status === "running"
+                      ? { ...step, status: "completed" as const, finishedAt }
+                      : step
+                  )),
+                };
+                delete patchedPayload.activeLabel;
+                updateCompletedWithOutput.run(JSON.stringify(patchedPayload), row.runId, row.id);
+              } else {
+                updateCompletedPlain.run(row.runId, row.id);
+              }
+            } else {
+              const resolvedError = pickSubagentError(payload.error, row.error);
+              const needsPatch =
+                payload.error !== resolvedError
+                || Boolean(payload.activeLabel)
+                || payload.steps.some((step) => step.status === "running");
+              if (needsPatch) {
+                let maxStepTs = payload.finishedAt ?? payload.startedAt;
+                for (const step of payload.steps) {
+                  const ts = step.finishedAt ?? step.startedAt;
+                  if (Number.isFinite(ts) && ts > maxStepTs) maxStepTs = ts;
+                }
+                const finishedAt = typeof payload.finishedAt === "number" && Number.isFinite(payload.finishedAt)
+                  ? payload.finishedAt
+                  : Math.max(maxStepTs, now);
+                const patchedPayload = {
+                  ...payload,
+                  finishedAt,
+                  durationMs: payload.durationMs > 0 ? payload.durationMs : Math.max(0, finishedAt - payload.startedAt),
+                  error: resolvedError,
+                  steps: payload.steps.map((step) => (
+                    step.status === "running"
+                      ? { ...step, status: "failed" as const, finishedAt }
+                      : step
+                  )),
+                };
+                delete patchedPayload.activeLabel;
+                updateFailedWithOutput.run(resolvedError, JSON.stringify(patchedPayload), row.runId, row.id);
+              } else {
+                updateFailedKeepOutput.run(resolvedError, row.runId, row.id);
+              }
+            }
             touchedRunIds.add(row.runId);
           } else if (row.status === "running") {
-            updatePlain.run(fallbackError, row.runId, row.id);
+            updateFailedKeepOutput.run(pickSubagentError(row.error), row.runId, row.id);
             touchedRunIds.add(row.runId);
           }
         } else if (row.status === "running") {
-          updatePlain.run("执行结果未知。", row.runId, row.id);
+          updatePlain.run(UNKNOWN_RESULT_ERROR, row.runId, row.id);
           touchedRunIds.add(row.runId);
         }
       }
@@ -6574,10 +6654,21 @@ export class AgentStore {
       if (status === "completed") {
         // Dispatched async/detached subagents continue running independently after the parent
         // turn completes, so mark their dispatch row completed instead of failing it.
-        this.db.prepare(`UPDATE tool_executions SET status = 'completed'
-          WHERE run_id = ? AND status = 'running'
-            AND output LIKE '%"__keylineSubagent":1%'
-            AND (output LIKE '%"asyncMode":"async"%' OR output LIKE '%"asyncMode":"detached"%')`).run(runId);
+        const runningSubagentRows = this.db.prepare(
+          "SELECT id, name, output FROM tool_executions WHERE run_id = ? AND status = 'running'",
+        ).all(runId) as unknown as { id: string; name: string; output: string | null }[];
+        if (runningSubagentRows.length > 0) {
+          const markSubagentCompleted = this.db.prepare(
+            "UPDATE tool_executions SET status = 'completed' WHERE run_id = ? AND id = ? AND status = 'running'",
+          );
+          for (const candidate of runningSubagentRows) {
+            if (!isSubagentToolName(candidate.name)) continue;
+            const payload = parseSubagentProgressPayload(candidate.output);
+            if (payload && (payload.asyncMode === "async" || payload.asyncMode === "detached")) {
+              markSubagentCompleted.run(runId, candidate.id);
+            }
+          }
+        }
       }
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);

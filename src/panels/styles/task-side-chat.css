@@ -247,6 +247,10 @@
   margin: 0;
 }
 
+.pp-sidechat-pane .pp-async-cmd-drawer {
+  max-height: min(320px, 34vh);
+}
+
 .pp-sidechat-composer-shell {
   flex: none;
   width: 100%;
