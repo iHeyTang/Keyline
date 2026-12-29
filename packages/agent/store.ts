@@ -4055,6 +4055,7 @@ export class AgentStore {
           : "");
       const isIndependentReview = isReviewTurn && !matchedReview
         && usesTemporaryMatterSession(sub.taskKind, reviewRequestId, sub.executionSafetyMode);
+      const plannedSourceTaskId = plannedDispatchSourceByTaskId.get(sub.id);
       const relayMeta = triggerRelay?.mail.metadata;
       const relayIntent = typeof relayMeta?.relayIntent === "string" ? relayMeta.relayIntent : undefined;
       const relayContextMode = relayMeta?.contextMode === "clean" || relayMeta?.contextMode === "continue"
@@ -4082,7 +4083,11 @@ export class AgentStore {
         ...(subArts.length ? { artifactIds: subArts } : {}),
         metadata: {
           taskKind: sub.taskKind,
-          ...(subRequestId.startsWith("plan:") ? { plannedSubtask: true, subtaskInstructions: sub.text } : {}),
+          ...(subRequestId.startsWith("plan:") ? {
+            plannedSubtask: true,
+            subtaskInstructions: sub.text,
+            ...(plannedSourceTaskId ? { plannedSourceTaskId } : {}),
+          } : {}),
           status: sub.status,
           createdAt: sub.createdAt,
           displayAt,

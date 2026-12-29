@@ -87,6 +87,8 @@ export interface AutonomousWorkStepRowProps {
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
   turnInputAttachmentsByTaskId: ReadonlyMap<string, Artifact[]>;
+  plannedSubtasks?: ReactNode;
+  revealPlannedSubtasks?: boolean;
   buildRunForRound: (summary: MatterRunSummary, segment?: MatterRunTraceSegment) => Run;
   formatThreadTime: (at: number) => string;
   isSidebarArtifactActive: (artifactId: string) => boolean;
@@ -515,6 +517,8 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   artifactsById,
   turnInputAttachmentsByTaskId,
   buildRunForRound,
+  plannedSubtasks,
+  revealPlannedSubtasks,
   formatThreadTime,
   isSidebarArtifactActive,
   renderInlineMatterDocs,
@@ -884,6 +888,8 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
             {roundRun ? (
               <RunExecutionTrace
                 run={roundRun}
+                plannedSubtasks={plannedSubtasks}
+                revealPlannedSubtasks={revealPlannedSubtasks}
                 matterTaskId={matterId}
                 cliLogs={roundLogs}
                 approvals={roundApprovals}

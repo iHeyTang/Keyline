@@ -754,6 +754,33 @@ test("downgrades internal workflow mails to system_notice, deduplicates reviews,
   assert.equal(formatApprovalDecisionOutcome({ actionKind: "destructive_command", status: "expired" }).label, "授权已失效");
 });
 
+test("attaches all scheduled children to their originating trace, with one compact fallback for history", () => {
+  const children = ["a", "b", "c"].map((taskId, index) => ({
+    kind: "subtask_event", id: "child:" + taskId, taskId, subKind: "completed",
+    at: 2_400 + index * 500, title: taskId, body: "Completed", fromAgentId: "agent:dev",
+    metadata: { plannedSubtask: true, createdAt: 1_400 + index },
+  }));
+  const dispatches = children.map((child, index) => ({
+    kind: "mail", id: "dispatch:" + child.taskId, taskId: child.taskId, subKind: "delegate",
+    at: 1_400 + index, title: child.title, body: "Instructions", fromAgentId: "agent:dev",
+    metadata: { stepKey: child.taskId },
+  }));
+  const matter = makeMatter();
+  const rootRunSummary = {
+    runId: "r1", taskId: matter.task.id, agentId: "agent:dev",
+    status: "completed", startedAt: 1_010, updatedAt: 2_000, tools: [],
+  };
+  const withOrigin = buildMatterThreadModel({ matter, timeline: [...dispatches, ...children], rootRunSummary });
+  assert.deepEqual(withOrigin.plannedSubtasksByEntryId.get("root-report")?.children.map(({ entry }) => entry.id),
+    children.map(({ id }) => id));
+  assert.deepEqual([...withOrigin.foldedPlannedSubtaskEntryIds], children.map(({ id }) => id));
+  assert.equal(withOrigin.plannedSubtasksByEntryId.get("root-report")?.fallback, false);
+  const historyPage = buildMatterThreadModel({ matter, timeline: children, includeRoot: false });
+  assert.equal(historyPage.plannedSubtasksByEntryId.size, 1);
+  assert.equal(historyPage.plannedSubtasksByEntryId.get("child:a")?.fallback, true);
+  assert.deepEqual([...historyPage.foldedPlannedSubtaskEntryIds], ["child:b", "child:c"]);
+});
+
 test("hasSubsequentConversationAfter detects superseded interrupted turns while preserving retry on the latest turn", () => {
   const entries = [
     {

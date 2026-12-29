@@ -41,6 +41,8 @@ export interface CrossEngineSubagentCardProps {
   status: BackgroundTask["status"];
   title?: string;
   plannedSubtask?: { instructions?: string };
+  plannedSubtasks?: ReactNode;
+  revealPlannedSubtasks?: boolean;
   bodyText: string;
   rawCopyText?: string;
   errorText?: string;
@@ -83,6 +85,8 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
   status,
   title,
   plannedSubtask,
+  plannedSubtasks,
+  revealPlannedSubtasks,
   bodyText,
   rawCopyText,
   errorText,
@@ -125,7 +129,7 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
 
   // Auto-expanded while running or errored; auto-collapsed into a single-line summary once returned.
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpanded ?? (plannedSubtask ? false : isActive || isIncompleteTerminal);
+  const expanded = manualExpanded ?? (revealPlannedSubtasks || (!plannedSubtask && (isActive || isIncompleteTerminal)));
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -262,6 +266,8 @@ export const CrossEngineSubagentCard = memo(function CrossEngineSubagentCard({
           {run && (
             <RunExecutionTrace
               run={run}
+              plannedSubtasks={plannedSubtasks}
+              revealPlannedSubtasks={revealPlannedSubtasks}
               matterTaskId={matterTaskId}
               cliLogs={cliLogs}
               approvals={approvals}

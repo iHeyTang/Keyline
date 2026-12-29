@@ -85,6 +85,8 @@ export interface RunExecutionTraceProps {
    * on a single header row, with any expanded step rail directly beneath.
    */
   headerLeading?: ReactNode;
+  plannedSubtasks?: ReactNode;
+  revealPlannedSubtasks?: boolean;
   onPreviewArtifact?: (artifact: AgentArtifactFile) => void;
   onPreviewToolImage?: (target: ToolImageTarget) => void;
   /** Resolved in-run permission/capability/secret approvals folded chronologically into this trace. */
@@ -1476,6 +1478,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   showDiagnostics = false,
   disableLogStepFallback = false,
   headerLeading,
+  plannedSubtasks,
+  revealPlannedSubtasks,
   onPreviewArtifact,
   onPreviewToolImage,
   approvals,
@@ -1664,8 +1668,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
 
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
   const hasAccessibleRawLogs = !isPriorSegment && trace.hasRawLogs && Boolean(onLoadLogs || (cliLogs !== undefined && cliLogs.length > 0));
-  const canExpand = canLoadTrace || visibleSteps.length > 0 || hasAccessibleRawLogs;
-  const showTraceTrigger = showLiveWorking
+  const canExpand = canLoadTrace || visibleSteps.length > 0 || hasAccessibleRawLogs || Boolean(plannedSubtasks);
+  const showTraceTrigger = showLiveWorking || Boolean(plannedSubtasks)
     || (canExpand && (showAnsweringPulse || (!running && (canLoadTrace || meaningful || hasAccessibleRawLogs))));
   const usageLabel = useMemo(() => {
     const u = run.usage;
@@ -1699,6 +1703,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
         : (liveDeferredActiveSummary
             ?? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr })))
     : "";
+  useEffect(() => {
+    if (revealPlannedSubtasks) setManualOpen(true);
+  }, [revealPlannedSubtasks, run.id]);
   const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];
 
@@ -1761,6 +1768,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
           ))}
         </ol>
       )}
+
+      {plannedSubtasks}
 
       {hasAccessibleRawLogs && (
         <div className="pp-trace-diag">

@@ -106,6 +106,7 @@ import { MobileLearningReceiptRow } from "./MobileLearningReceiptRow.tsx";
 import { MobileMatterOverviewLedger } from "./MobileMatterOverview.tsx";
 import { MobileReviewVerdictBox } from "./MobileMatterReviewControls.tsx";
 import { formatCompactModelLabel } from "../../shared/runtime-inheritance.ts";
+import { PlannedSubtaskTraceGroup } from "../../shared/PlannedSubtaskTraceGroup.tsx";
 import { MobileParallelCollabRow } from "./MobileParallelCollabRow.tsx";
 import {
   getMobileDocStatusMeta,
@@ -1023,7 +1024,8 @@ export function MobileMatterThread({
   const isRootInterrupted = rootStatus === "interrupted";
   const isRootIncompleteTerminal = isRootFailed || isRootStopped || isRootInterrupted;
 
-  const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => ({
+  const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string, plannedSubtasks?: ReactNode) => ({
+    plannedSubtasks,
     runId: run?.runId,
     scope: { taskId },
     count: segment?.traceCount !== undefined ? segment.traceCount : run?.traceCount,
@@ -1267,7 +1269,8 @@ export function MobileMatterThread({
         />
       )}
 
-      {interleavedItems.map((threadItem) => {
+      {interleavedItems.map(function renderThreadItem(threadItem, indexOrNested: number | true): ReactNode {
+        const nestedPlannedStep = indexOrNested === true;
         if (threadItem.kind === "receipt") {
           return (
             <MobileThreadReceiptRow
@@ -1286,6 +1289,24 @@ export function MobileMatterThread({
 
         const { entry, entryIndex } = threadItem;
         const entries = allEntries;
+        if (!nestedPlannedStep && threadModel?.foldedPlannedSubtaskEntryIds?.has(entry.id)) return null;
+        const renderPlannedGroup = (anchorId?: string) => {
+          const group = anchorId ? threadModel?.plannedSubtasksByEntryId?.get(anchorId) : undefined;
+          if (!group || nestedPlannedStep) return undefined;
+          return (
+            <PlannedSubtaskTraceGroup
+              key={anchorId}
+              group={group}
+              renderChild={({ entry: child, entryIndex: index }) =>
+                renderThreadItem({ kind: "entry", entry: child, entryIndex: index }, true)}
+            />
+          );
+        };
+        if (!nestedPlannedStep && threadModel?.plannedSubtasksByEntryId?.get(entry.id)?.fallback) {
+          return <div key={entry.id} className="m-run-segment-row">{renderPlannedGroup(entry.id)}</div>;
+        }
+        const traceWithPlannedSubtasks = (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) =>
+          executionTrace(run, segment, entryId, renderPlannedGroup(entryId));
 
         if (autonomousWork.foldedEntryIds.has(entry.id) || collabWork.foldedEntryIds.has(entry.id)) {
           return null;
@@ -1308,7 +1329,7 @@ export function MobileMatterThread({
               pendingDecisions={pendingDecisions}
               entries={entries}
               workstationOnline={store.workstationOnline}
-              executionTrace={executionTrace}
+              executionTrace={traceWithPlannedSubtasks}
               renderArtifactChips={renderArtifactChips}
               renderInlineDocs={renderInlineDocs}
               renderWikiReceiptsList={renderWikiReceiptsList}
@@ -1337,7 +1358,7 @@ export function MobileMatterThread({
               hasSubsequent={hasSubsequentConversationAfter(entries, entryIndex)}
               interactionState={interactionState}
               workstationOnline={store.workstationOnline}
-              executionTrace={executionTrace}
+              executionTrace={traceWithPlannedSubtasks}
               renderArtifactChips={renderArtifactChips}
               renderInlineDocs={renderInlineDocs}
               renderWikiReceiptsList={renderWikiReceiptsList}
@@ -1410,7 +1431,7 @@ export function MobileMatterThread({
               )}
               fallbackSubtitle={rootRuntimeBadge || rootActor?.name}
               time={formatMobileTime(entry.at)}
-              trace={executionTrace(rootRun, entry.runSegment, entry.id)}
+              trace={traceWithPlannedSubtasks(rootRun, entry.runSegment, entry.id)}
             >
               <MobileMarkdown
                 text={matter.task.result.text}
@@ -1500,7 +1521,7 @@ export function MobileMatterThread({
               author={<MobileAvatarWithEngine agent={rootActor} provider={interimProv} runtimeBadge={interimBadge} />}
               fallbackSubtitle={interimBadge || rootActor?.name}
               time={isRootActive || isRunning ? "" : sidebarStatusLabel}
-              trace={executionTrace(rootRun, entry.runSegment, entry.id)}
+              trace={traceWithPlannedSubtasks(rootRun, entry.runSegment, entry.id)}
             >
               {(rootPlan || rootActiveSubagents.length > 0) && (
                 <MobileExecutionPlanRail
@@ -1545,7 +1566,7 @@ export function MobileMatterThread({
               author={<MobileAvatarWithEngine agent={rootActor} provider={termProv} />}
               fallbackSubtitle={rootActor?.name}
               time={formatMobileTime(entry.at)}
-              trace={executionTrace(rootRun, entry.runSegment, entry.id)}
+              trace={traceWithPlannedSubtasks(rootRun, entry.runSegment, entry.id)}
             >
               <MobileRecoveryCard
                 status={isRootFailed ? "failed" : isRootInterrupted ? "interrupted" : "stopped"}
@@ -1565,7 +1586,7 @@ export function MobileMatterThread({
         if (entry.kind === "run_segment") {
           return (
             <div key={entry.id} className="m-run-segment-row" data-stream-role="notice">
-              <MobileExecutionTrace key={entry.id} {...executionTrace(entry.runSummary, entry.segment, entry.id)} />
+              <MobileExecutionTrace key={entry.id} {...traceWithPlannedSubtasks(entry.runSummary, entry.segment, entry.id)} />
             </div>
           );
         }
@@ -1714,7 +1735,7 @@ export function MobileMatterThread({
                   availableProviders={store.providers}
                   currentProviderId={followupProvId ?? owner?.runtimeProviderId}
                   onRetryWithProvider={onRetryWithProvider}
-                  traceProps={executionTrace(followupRun, entry.runSegment, entry.id)}
+                  traceProps={traceWithPlannedSubtasks(followupRun, entry.runSegment, entry.id)}
                   body={item.body ?? ""}
                   superseded={hasSubsequent}
                   artifactsNode={renderArtifactChips(attachedArts)}
@@ -1759,7 +1780,7 @@ export function MobileMatterThread({
                 )}
                 fallbackSubtitle={followupRuntimeBadge || (!showFollowupAuthorName ? authorName : undefined)}
                 time={isFollowupActive ? "" : formatMobileTime(followupDisplayAt)}
-                trace={executionTrace(followupRun, entry.runSegment, entry.id)}
+                trace={traceWithPlannedSubtasks(followupRun, entry.runSegment, entry.id)}
               >
                 {(followupPlan || followupSubagents.length > 0) && (
                   <MobileExecutionPlanRail
@@ -1976,7 +1997,7 @@ export function MobileMatterThread({
                 error={turnError}
                 canRetry={Boolean(item.taskId) && store.workstationOnline && Boolean(onRetryTask)}
                 onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
-                traceProps={executionTrace(linkedRun, entry.runSegment, entry.id)}
+                traceProps={traceWithPlannedSubtasks(linkedRun, entry.runSegment, entry.id)}
                 body={bodyText}
                 superseded={hasSubsequentConversationAfter(entries, entryIndex)}
                 artifactsNode={renderArtifactChips(attachedArts)}
@@ -2004,7 +2025,7 @@ export function MobileMatterThread({
               )}
               fallbackSubtitle={turnRuntimeBadge || (!showTurnAuthorName ? fromAgent?.name : undefined)}
               time={isTurnActive ? "" : formatMobileTime(turnDisplayAt)}
-              trace={executionTrace(linkedRun, entry.runSegment, entry.id)}
+              trace={traceWithPlannedSubtasks(linkedRun, entry.runSegment, entry.id)}
             >
               {showItemTitle && <div className="m-thread-item-title">{normalizedItemTitle}</div>}
               {bodyText ? (

@@ -187,7 +187,8 @@ import {
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryGap, ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { VirtualThread } from "./VirtualThread";
-import { matterThreadRows } from "./matter-thread-rows";
+import { matterThreadRows, type MatterThreadRow } from "./matter-thread-rows";
+import { PlannedSubtaskTraceGroup } from "../shared/PlannedSubtaskTraceGroup";
 import { useMatterHistory } from "./use-matter-history";
 import { mergeNavigationTurns } from "./matter-history";
 import { prepareMatterTurns } from "./matter-turn-navigation";
@@ -2484,20 +2485,32 @@ export const MatterXrayView = memo(function MatterXrayView({
     () => {
       if (!matterTurns || !matterId) return [];
       const rows = matterThreadRows(
-        interleavedThreadItems,
+        interleavedThreadItems.filter((item) => item.kind !== "entry"
+          || !threadModel?.foldedPlannedSubtaskEntryIds.has(item.entry.id)),
         matterTurns.presentations,
         matterId,
         includeRootTurn,
         autonomousWork,
         collapsedAutonomousChainSet,
       );
+      for (const row of rows) {
+        if (row.item.kind !== "entry") continue;
+        const planned = threadModel?.plannedSubtasksByEntryId.get(row.item.entry.id);
+        if (!planned) continue;
+        row.foldedTaskIds = [...(row.foldedTaskIds ?? []), ...planned.children.flatMap(({ entry }) => entry.item.taskId ? [entry.item.taskId] : [])];
+        row.absorbsKeys = [...(row.absorbsKeys ?? []), ...planned.children.filter(({ entry }) => entry.id !== row.key).map(({ entry }) => entry.id)];
+        if (planned.fallback) {
+          row.spaceBefore = false;
+          row.estimate = 40;
+        }
+      }
       if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
       return rows.filter((row) => {
         if (row.autonomousStep) return true;
         if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
         const entry = row.item.entry;
         const ev = entry.item;
-        if (ev.kind !== "subtask_event") return true;
+        if (ev.kind !== "subtask_event" || threadModel?.plannedSubtasksByEntryId.has(entry.id)) return true;
         const presentation = matterTurns.presentations.get(entry.id);
         if (!presentation || presentation.kind !== "agent_message" || presentation.turnKind === "review") return true;
         const turnStatus = presentation.taskStatus;
@@ -2509,6 +2522,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     },
     [
       interleavedThreadItems,
+      threadModel,
       matterTurns,
       matterId,
       includeRootTurn,
@@ -2623,9 +2637,18 @@ export const MatterXrayView = memo(function MatterXrayView({
     const seen = new Set<string>();
     for (const row of threadRows) {
       const info = resolveRowShareMessageId(row);
-      if (!info || seen.has(info.msgId)) continue;
-      seen.add(info.msgId);
-      items.push(info);
+      if (info && !seen.has(info.msgId)) {
+        seen.add(info.msgId);
+        items.push(info);
+      }
+      if (row.item.kind !== "entry") continue;
+      const group = threadModel?.plannedSubtasksByEntryId.get(row.item.entry.id);
+      for (const child of group?.children ?? []) {
+        const childId = `msg:${child.entry.item.id}`;
+        if (seen.has(childId)) continue;
+        seen.add(childId);
+        items.push({ msgId: childId, isUser: false });
+      }
     }
     const allIds = items.map((x) => x.msgId);
     let lastUserIdx = -1;
@@ -2639,7 +2662,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       ? items.slice(lastUserIdx).map((x) => x.msgId)
       : allIds.slice(-2);
     return { allShareMsgIds: allIds, latestShareMsgIds: latestIds };
-  }, [threadRows, resolveRowShareMessageId]);
+  }, [threadRows, threadModel, resolveRowShareMessageId]);
 
   const shareSelectedIdSet = useMemo(() => new Set(shareSelectedIds), [shareSelectedIds]);
   const validShareSelectedCount = useMemo(
@@ -4127,7 +4150,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             historyLimited={xray.historyLimited}
           />}
           <VirtualThread key={`thread:${matter.task.id}`} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
-          {(row) => {
+          {function renderThreadRow(row: MatterThreadRow, nestedPlannedStep = false): ReactNode {
             const shareRowInfo = shareSelectMode ? resolveRowShareMessageId(row) : null;
             const wrapShareSelectable = (node: ReactNode): ReactNode => {
               if (!shareRowInfo || !node) return node;
@@ -4214,6 +4237,26 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             }
             const { entry, entryIndex } = threadItem;
+            const renderPlannedGroup = (anchorId: string) => {
+              const group = threadModel.plannedSubtasksByEntryId.get(anchorId);
+              if (!group || nestedPlannedStep) return undefined;
+              return (
+                <PlannedSubtaskTraceGroup
+                  key={anchorId}
+                  group={group}
+                  reveal={shareSelectMode || group.children.some(({ entry }) => entry.item.taskId === highlightedTurnTaskId)}
+                  renderChild={({ entry: child, entryIndex: childIndex }) => renderThreadRow({
+                    key: child.id, estimate: 40, item: { kind: "entry", entry: child, entryIndex: childIndex },
+                  }, true)}
+                />
+              );
+            };
+            const plannedGroup = renderPlannedGroup(entry.id);
+            if (!nestedPlannedStep && threadModel.plannedSubtasksByEntryId.get(entry.id)?.fallback) return plannedGroup;
+            const revealPlannedGroup = Boolean(plannedGroup && (
+              shareSelectMode || threadModel.plannedSubtasksByEntryId.get(entry.id)?.children
+                .some(({ entry }) => entry.item.taskId === highlightedTurnTaskId)
+            ));
             if (autonomousWork.foldedTriggerEntryIds.has(entry.id)) {
               return null;
             }
@@ -4223,6 +4266,9 @@ export const MatterXrayView = memo(function MatterXrayView({
               const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
               if (isCollapsed && role !== "tail" && role !== "single") return null;
               const groupAgent = agentsById.get(group.agentId) ?? owner;
+              const collapsedPlannedGroups = isCollapsed
+                ? group.rounds.map((round) => renderPlannedGroup(round.entry.id)).filter(Boolean)
+                : [];
               return wrapShareSelectable(
                 <AutonomousWorkStepRow
                   key={entry.id}
@@ -4254,6 +4300,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   artifactsById={artifactsById}
                   turnInputAttachmentsByTaskId={turnInputAttachmentsByTaskId}
                   buildRunForRound={matterRunSummaryToRun}
+                  plannedSubtasks={collapsedPlannedGroups.length ? collapsedPlannedGroups : plannedGroup}
+                  revealPlannedSubtasks={revealPlannedGroup || (shareSelectMode && collapsedPlannedGroups.length > 0)}
                   formatThreadTime={formatThreadTime}
                   isSidebarArtifactActive={isSidebarArtifactActive}
                   renderInlineMatterDocs={renderInlineMatterDocs}
@@ -4303,6 +4351,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 >
                   <RunExecutionTrace
                     run={segRun}
+                    plannedSubtasks={plannedGroup}
+                    revealPlannedSubtasks={revealPlannedGroup}
                     matterTaskId={matterId}
                     approvals={segApprovals}
                     hasVisibleReply
@@ -4337,6 +4387,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      plannedSubtasks={plannedGroup}
+                      revealPlannedSubtasks={revealPlannedGroup}
                       matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
@@ -4451,6 +4503,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      plannedSubtasks={plannedGroup}
+                      revealPlannedSubtasks={revealPlannedGroup}
                       matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
@@ -4549,6 +4603,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      plannedSubtasks={plannedGroup}
+                      revealPlannedSubtasks={revealPlannedGroup}
                       matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
@@ -4879,6 +4935,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                     finishedAt={followupRunSummary?.finishedAt ?? followupDisplayAt}
                     matterRun={followupRunSummary}
                     run={followupRun}
+                    plannedSubtasks={plannedGroup}
+                    revealPlannedSubtasks={revealPlannedGroup}
                     matterTaskId={matterId}
                     cliLogs={followupLogs}
                     approvals={followupEntryApprovals}
@@ -4963,6 +5021,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {followupRun ? (
                     <RunExecutionTrace
                       run={followupRun}
+                      plannedSubtasks={plannedGroup}
+                      revealPlannedSubtasks={revealPlannedGroup}
                       matterTaskId={matterId}
                       cliLogs={followupLogs}
                       approvals={followupEntryApprovals}
