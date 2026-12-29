@@ -1562,25 +1562,6 @@
   pointer-events: none;
 }
 
-.pp-unified-more-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 4px 4px 4px 5px;
-  border-radius: 6px;
-  color: var(--pp-ink-faint);
-  font-family: var(--keyline-font-sans);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.pp-unified-more-btn:hover {
-  background: var(--pp-nav-hover-bg);
-  color: var(--keyline-text-primary);
-}
-
 .pp-unified-archived-restore {
   display: flex;
   align-items: center;
