@@ -286,6 +286,7 @@ import {
   StagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
 } from "./StagedUpdateBanner";
+import { SpacePeerActiveBanner } from "./SpacePeerActiveBanner";
 import { useStartupAppUpdate } from "../app/StartupUpdateNotice";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { createWorkbenchNavigation, defaultTaskSidebar, navigateWorkbench, type ToolView } from "./workbench-navigation";
@@ -555,6 +556,7 @@ export function AgentWorkspaceWindow({
   const [locallyHiddenRecoveryId, setLocallyHiddenRecoveryId] = useState<string | null>(null);
   const [liveUpdateState, setLiveUpdateState] = useState<UpdateStateSnapshot | null>(null);
   const [updateBannerBusy, setUpdateBannerBusy] = useState<"drain" | "apply" | "dismiss" | null>(null);
+  const [spacePeerStopBusy, setSpacePeerStopBusy] = useState(false);
   const openTasksNavRef = useRef<() => void>(() => {});
   const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
   const openExternalMessagesNavRef = useRef<() => void>(() => {});
@@ -5137,6 +5139,22 @@ export function AgentWorkspaceWindow({
     }
   }, [showDotWhisper, tr, updateBannerBusy]);
 
+  const handleEmergencyStopSpacePeer = useCallback(async (spaceKey?: string) => {
+    if (spacePeerStopBusy) return;
+    setSpacePeerStopBusy(true);
+    try {
+      await workspaceRpc("space_peer_emergency_stop", {
+        ...(spaceKey ? { spaceKey } : {}),
+        disableRemoteExec: true,
+      });
+      await loadBundle(channelId, activeOrgId ?? undefined, { silent: true });
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setSpacePeerStopBusy(false);
+    }
+  }, [activeOrgId, channelId, loadBundle, spacePeerStopBusy]);
+
   const handleDismissStagedUpdate = useCallback(async () => {
     if (updateBannerBusy) return;
     setUpdateBannerBusy("dismiss");
@@ -8799,6 +8817,11 @@ export function AgentWorkspaceWindow({
           </header>
 
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
+          <SpacePeerActiveBanner
+            calls={bundle?.snapshot.activeSpacePeerCalls ?? bundle?.activeSpacePeerCalls ?? []}
+            busy={spacePeerStopBusy}
+            onEmergencyStop={(spaceKey) => { void handleEmergencyStopSpacePeer(spaceKey); }}
+          />
           <main className="pp-main" data-tauri-drag-region={isWorkspaceLoading ? "" : undefined}>
             <DeskHeaderProvider slot={headerSlotEl}>
               <ToolWorkbenchProvider orgId={activeOrgId} transfer={workbenchTransfer}>

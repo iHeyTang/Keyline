@@ -920,9 +920,155 @@ export interface SpacePeerNodeSummary {
   isCurrentDevice?: boolean;
   allowRemoteExec: boolean;
   hasLocalCwd: boolean;
+  publicKey?: string;
+  publicKeyFingerprint?: string;
+  activePeerCalls?: number;
+  queuedPeerJobs?: number;
   engines?: string[];
   toolchains?: string[];
   lastSeenAt?: number;
+}
+
+export interface TaskTargetNodeSpec {
+  nodeId?: string;
+  os?: "darwin" | "win32" | "linux";
+  arch?: string;
+  toolchains?: string[];
+  requireRemoteExec?: boolean;
+  queueIfOffline?: boolean;
+}
+
+export interface ActiveSpacePeerCall {
+  callId: string;
+  callerDeviceId: string;
+  callerDeviceName: string;
+  spaceKey: string;
+  spaceName: string;
+  method: string;
+  summary: string;
+  startedAt: number;
+}
+
+export type SpacePeerAuditVerdict =
+  | "allowed"
+  | "approved"
+  | "denied_auth"
+  | "denied_signature"
+  | "denied_policy"
+  | "denied_path"
+  | "denied_approval"
+  | "aborted"
+  | "error";
+
+export interface SpacePeerAuditLogRecord {
+  id: string;
+  callerDeviceId: string;
+  callerDeviceName: string;
+  spaceKey: string;
+  rootTaskId?: string;
+  method: string;
+  summary: string;
+  verdict: SpacePeerAuditVerdict;
+  exitCode?: number | null;
+  durationMs?: number | null;
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export type SpacePeerQueueStatus =
+  | "queued"
+  | "dispatching"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "expired";
+
+export interface SpacePeerQueuedJob {
+  id: string;
+  orgId?: string;
+  projectId?: string;
+  spaceKey: string;
+  rootTaskId?: string;
+  taskId?: string;
+  channelId?: string;
+  idempotencyKey?: string;
+  targetDeviceId?: string;
+  targetCondition?: TaskTargetNodeSpec;
+  method: string;
+  payload: Record<string, unknown>;
+  status: SpacePeerQueueStatus;
+  attempts: number;
+  maxAttempts: number;
+  expiresAt: number;
+  dispatchedDeviceId?: string;
+  result?: Record<string, unknown>;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
+export interface SpacePeerQueuedJobInput {
+  orgId?: string;
+  projectId?: string;
+  spaceKey: string;
+  rootTaskId?: string;
+  taskId?: string;
+  channelId?: string;
+  idempotencyKey?: string;
+  targetDeviceId?: string;
+  targetCondition?: TaskTargetNodeSpec;
+  method: string;
+  payload: Record<string, unknown>;
+  maxAttempts?: number;
+  ttlMs?: number;
+}
+
+export interface SpacePeerExecResult {
+  ok: boolean;
+  nodeId: string;
+  nodeName: string;
+  os: string;
+  spaceKey: string;
+  relCwd: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  truncated?: boolean;
+  redactedCount: number;
+  status: "completed" | "failed" | "running" | "timed_out" | "aborted" | "queued";
+  jobId?: string;
+  queueJobId?: string;
+}
+
+export interface SpacePeerReadResult {
+  ok: boolean;
+  nodeId: string;
+  spaceKey: string;
+  relPath: string;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  content: string;
+  truncated?: boolean;
+  redactedCount: number;
+}
+
+export interface SpacePeerCaptureResult {
+  ok: boolean;
+  nodeId: string;
+  spaceKey: string;
+  kind: "file" | "browser_screenshot";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  dataBase64?: string;
+  artifactId?: string;
+  relPath?: string;
+  redactedCount?: number;
 }
 
 export type ProjectWikiEntrySource = "wiki" | "repo_agents" | "reference";
@@ -2628,6 +2774,7 @@ export interface Snapshot {
   anchorTopicId?: string;
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
+  activeSpacePeerCalls?: ActiveSpacePeerCall[];
 }
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
@@ -2744,6 +2891,8 @@ export interface BackgroundTask {
   runtimeProviderId?: string;
   /** Optional per-task model ID override (paired with runtimeProviderId or Space/Partner default engine). */
   runtimeModel?: string;
+  /** Optional Phase 3 target node routing requirement for multi-device space orchestration. */
+  targetNode?: TaskTargetNodeSpec;
   /** Structured metadata explaining why this task/turn selected its runtime engine & model. */
   runtimeRoutingMeta?: RuntimeRoutingMeta;
   reviewRound?: number;

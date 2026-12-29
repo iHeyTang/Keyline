@@ -543,6 +543,7 @@ export async function handleTeamMcpTool(
           assigneeAgentId: string;
           runtimeProviderId?: string;
           runtimeModel?: string;
+          targetNode?: import("../protocol.ts").TaskTargetNodeSpec;
           dependsOn: string[];
         }[] = [];
 
@@ -558,6 +559,24 @@ export async function handleTeamMcpTool(
           const rawReviewerAgentId = typeof step.reviewerAgentId === "string" && step.reviewerAgentId.trim()
             ? step.reviewerAgentId.trim() : undefined;
           const reviewerAgentId = rawReviewerAgentId && ws.findAgent(rawReviewerAgentId) ? rawReviewerAgentId : undefined;
+          const rawTargetNode = step.targetNode && typeof step.targetNode === "object" && !Array.isArray(step.targetNode)
+            ? (step.targetNode as Record<string, unknown>)
+            : undefined;
+          const targetNode: import("../protocol.ts").TaskTargetNodeSpec | undefined = rawTargetNode
+            ? (() => {
+                const spec: import("../protocol.ts").TaskTargetNodeSpec = {};
+                if (typeof rawTargetNode.nodeId === "string" && rawTargetNode.nodeId.trim()) spec.nodeId = rawTargetNode.nodeId.trim();
+                if (rawTargetNode.os === "darwin" || rawTargetNode.os === "win32" || rawTargetNode.os === "linux") spec.os = rawTargetNode.os;
+                if (typeof rawTargetNode.arch === "string" && rawTargetNode.arch.trim()) spec.arch = rawTargetNode.arch.trim();
+                if (Array.isArray(rawTargetNode.toolchains)) {
+                  const tc = rawTargetNode.toolchains.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim());
+                  if (tc.length) spec.toolchains = tc;
+                }
+                if (typeof rawTargetNode.requireRemoteExec === "boolean") spec.requireRemoteExec = rawTargetNode.requireRemoteExec;
+                if (typeof rawTargetNode.queueIfOffline === "boolean") spec.queueIfOffline = rawTargetNode.queueIfOffline;
+                return Object.keys(spec).length > 0 ? spec : undefined;
+              })()
+            : undefined;
           // Locked primary model: task_plan_steps no longer switches main-line execution engines.
           // Steps inherit the Matter's locked primary model; cross-engine help uses run_engine_subagent.
           const sub = ctx.store.createBackgroundTask({
@@ -572,6 +591,7 @@ export async function handleTeamMcpTool(
             taskKind: "subtask",
             workspaceMode: matter.workspacePath ? (matter.workspaceMode ?? "shared") : "shared",
             ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
+            ...(targetNode ? { targetNode } : {}),
             maxReviewRounds: channel.guardrails.maxReviewRounds,
             priority: typeof step.priority === "number" ? step.priority : 0,
           });
@@ -595,6 +615,7 @@ export async function handleTeamMcpTool(
             taskId: sub.id,
             title,
             assigneeAgentId,
+            ...(targetNode ? { targetNode } : {}),
             dependsOn: [],
           });
         }

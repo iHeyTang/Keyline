@@ -1173,4 +1173,66 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 41,
+    name: "0041_space_peer_execution_and_queue",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS space_peer_audit_logs (
+          id TEXT PRIMARY KEY,
+          caller_device_id TEXT NOT NULL,
+          caller_device_name TEXT NOT NULL DEFAULT '',
+          space_key TEXT NOT NULL,
+          root_task_id TEXT NOT NULL DEFAULT '',
+          method TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          verdict TEXT NOT NULL,
+          exit_code INTEGER,
+          duration_ms INTEGER,
+          error_message TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS idx_space_peer_audit_space_created
+          ON space_peer_audit_logs(space_key, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS space_peer_job_queue (
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL DEFAULT '',
+          project_id TEXT NOT NULL DEFAULT '',
+          space_key TEXT NOT NULL,
+          root_task_id TEXT NOT NULL DEFAULT '',
+          task_id TEXT NOT NULL DEFAULT '',
+          channel_id TEXT NOT NULL DEFAULT '',
+          idempotency_key TEXT NOT NULL DEFAULT '',
+          target_device_id TEXT NOT NULL DEFAULT '',
+          target_condition_json TEXT NOT NULL DEFAULT '{}',
+          method TEXT NOT NULL,
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'queued',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 3,
+          expires_at INTEGER NOT NULL,
+          dispatched_device_id TEXT NOT NULL DEFAULT '',
+          result_json TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          completed_at INTEGER
+        ) STRICT;
+
+        CREATE INDEX IF NOT EXISTS idx_space_peer_queue_status
+          ON space_peer_job_queue(status, space_key, created_at ASC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_space_peer_queue_idempotency
+          ON space_peer_job_queue(space_key, idempotency_key)
+          WHERE idempotency_key != '';
+      `);
+
+      const bgCols = db.prepare("PRAGMA table_info(background_tasks)").all() as Array<{ name: string }>;
+      if (bgCols.length > 0 && !bgCols.some((c) => c.name === "target_node_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN target_node_json TEXT;");
+      }
+    },
+  },
 ];

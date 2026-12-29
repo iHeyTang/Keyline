@@ -187,3 +187,50 @@ export function summarizeToolchainTags(
     overflow: Math.max(0, clean.length - limit),
   };
 }
+
+export function canToggleLocalRemoteExec(localCwd: string): boolean {
+  return localCwd.trim().length > 0;
+}
+
+export function formatPeerQueueStatusLabel(status: string): string {
+  switch (status) {
+    case "queued":
+      return tr("等待上线", "Queued");
+    case "dispatching":
+    case "running":
+      return tr("执行中", "Running");
+    case "completed":
+      return tr("已完成", "Completed");
+    case "failed":
+      return tr("失败", "Failed");
+    case "cancelled":
+      return tr("已取消", "Cancelled");
+    case "expired":
+      return tr("已过期", "Expired");
+    default:
+      return status;
+  }
+}
+
+export function formatPeerAuditVerdictLabel(verdict: string): string {
+  switch (verdict) {
+    case "allowed":
+      return tr("已放行", "Allowed");
+    case "approved":
+      return tr("已审批", "Approved");
+    case "denied_signature":
+      return tr("验签拦截", "Bad signature");
+    case "denied_auth":
+      return tr("未授权", "Unauthorized");
+    case "denied_path":
+      return tr("越界拦截", "Path blocked");
+    case "denied_policy":
+      return tr("策略拦截", "Policy blocked");
+    case "denied_approval":
+      return tr("审批拒绝", "Rejected");
+    case "aborted":
+      return tr("已熔断", "Aborted");
+    default:
+      return tr("异常", "Error");
+  }
+}

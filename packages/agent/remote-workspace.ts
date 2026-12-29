@@ -4,7 +4,7 @@ import { decodeUpload } from "./store.ts";
 
 // This bridge is for the selected computer's workspace. Adding an engine or
 // native command must never implicitly expose it to another device.
-const WORKSPACE_METHODS = new Set([
+export const WORKSPACE_METHODS = new Set([
   "channel_workspace_bundle", "snapshot", "history_anchor", "run_trace", "run_logs", "tool_output",
   "send", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
@@ -57,6 +57,19 @@ export const HEADLESS_ADMIN_METHODS = new Set([
   "connectors_list", "connector_endpoint_upsert", "connector_endpoint_delete", "connector_endpoint_toggle",
   "workspace_fs_places", "workspace_file_write", "workspace_fs_create", "workspace_fs_rename",
   "audit_trail_list", "app_diagnostics_export",
+]);
+
+// Strictly isolated allowlist for same-space peer-to-peer collaborative execution.
+// Physically separated from WORKSPACE_METHODS and HEADLESS_ADMIN_METHODS; every
+// call MUST pass Ed25519 end-to-end verification, bound-space allowRemoteExec gate,
+// realpath subtree confinement, local command inspection/approval, and redaction.
+export const SPACE_PEER_EXEC_METHODS = new Set([
+  "space_peer_list",
+  "space_peer_exec",
+  "space_peer_read",
+  "space_peer_capture",
+  "space_peer_job_status",
+  "space_peer_job_cancel",
 ]);
 
 // Preserve structured page cursors and explicit null/false values. Queued

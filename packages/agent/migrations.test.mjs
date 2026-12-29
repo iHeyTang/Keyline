@@ -1432,3 +1432,71 @@ test("v40 upgrade adds space_key and skill_ids_json to task_projects, creates sp
     unregisterReopenedCleanup();
   }
 });
+
+test("v40 -> v41 migration adds space_peer_audit_logs, space_peer_job_queue, and background_tasks.target_node_json cleanly", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v40-v41-");
+
+  const before = new AgentStore(dir);
+  const unregisterBefore = onCleanup(() => before.close());
+  before.db.exec(`
+    DROP TABLE IF EXISTS space_peer_audit_logs;
+    DROP TABLE IF EXISTS space_peer_job_queue;
+    ALTER TABLE background_tasks DROP COLUMN target_node_json;
+    DELETE FROM schema_migrations WHERE version > 40;
+    UPDATE schema_meta SET value = '40' WHERE key = 'schema_version';
+    PRAGMA user_version = 40;
+  `);
+  before.close();
+  unregisterBefore();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgraded = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 41).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    const audit = upgraded.workspace.recordSpacePeerAuditLog({
+      callerDeviceId: "dev-mac-01",
+      callerDeviceName: "Mac Studio",
+      spaceKey: "keyline",
+      method: "space_peer_exec",
+      summary: "npm test",
+      verdict: "allowed",
+      exitCode: 0,
+      durationMs: 120,
+    });
+    assert.equal(upgraded.workspace.listSpacePeerAuditLogs("keyline").length, 1);
+    assert.equal(audit.verdict, "allowed");
+
+    const { job, deduplicated } = upgraded.workspace.enqueueSpacePeerJob({
+      spaceKey: "keyline",
+      idempotencyKey: "win-build-1",
+      targetCondition: { os: "win32", toolchains: ["rust"] },
+      method: "space_peer_exec",
+      payload: { command: "cargo test" },
+    });
+    assert.equal(deduplicated, false);
+    const dup = upgraded.workspace.enqueueSpacePeerJob({
+      spaceKey: "keyline",
+      idempotencyKey: "win-build-1",
+      method: "space_peer_exec",
+      payload: { command: "cargo test" },
+    });
+    assert.equal(dup.deduplicated, true);
+    assert.equal(dup.job.id, job.id);
+
+    const task = upgraded.createBackgroundTask({
+      requestId: "plan:v41-target-node",
+      title: "Win 回归",
+      text: "在 Windows 节点运行回归",
+      targetNode: { os: "win32", toolchains: ["node", "rust"], queueIfOffline: true },
+    });
+    assert.deepEqual(task.targetNode, { os: "win32", toolchains: ["node", "rust"], queueIfOffline: true });
+  } finally {
+    upgraded.close();
+    unregisterUpgraded();
+  }
+});

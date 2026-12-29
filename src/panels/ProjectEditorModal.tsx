@@ -3,12 +3,15 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import {
   normalizeReasoningEffort,
+  type ActiveSpacePeerCall,
   type AgentProfile,
   type ExternalChannelLink,
   type ReasoningEffortLevel,
   type RuntimeProviderRecord,
   type SpaceDeviceBinding,
+  type SpacePeerAuditLogRecord,
   type SpacePeerNodeSummary,
+  type SpacePeerQueuedJob,
   type TaskProject,
   type TaskProjectInput,
 } from "../../packages/agent/protocol.ts";
@@ -20,7 +23,10 @@ import { isExternalRuntimeProvider } from "./runtime-provider-picker";
 import {
   DEFAULT_PROJECT_COLOR,
   PROJECT_COLORS,
+  canToggleLocalRemoteExec,
+  formatPeerAuditVerdictLabel,
   formatPeerNodeOsLabel,
+  formatPeerQueueStatusLabel,
   hasMultiDeviceSpacePeers,
   isPresetProjectColor,
   isProjectDeleteNameMatched,
@@ -96,6 +102,13 @@ export function ProjectEditorModal({
   const [sharedCustomSkills, setSharedCustomSkills] = useState<Array<{ id: string; name: string; description: string; enabled: boolean }>>([]);
   const [spaceLocalSkills, setSpaceLocalSkills] = useState<Array<{ id: string; name: string; description: string; fileCount: number }>>([]);
   const [peerNodes, setPeerNodes] = useState<SpacePeerNodeSummary[]>([]);
+  const [allowRemoteExec, setAllowRemoteExec] = useState(false);
+  const [remoteExecBusy, setRemoteExecBusy] = useState(false);
+  const [resetKeyDeviceId, setResetKeyDeviceId] = useState<string | null>(null);
+  const [peerQueuedJobs, setPeerQueuedJobs] = useState<SpacePeerQueuedJob[]>([]);
+  const [peerAuditLogs, setPeerAuditLogs] = useState<SpacePeerAuditLogRecord[]>([]);
+  const [activePeerCalls, setActivePeerCalls] = useState<ActiveSpacePeerCall[]>([]);
+  const [showPeerAuditLogs, setShowPeerAuditLogs] = useState(false);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeModel, setRuntimeModel] = useState("");
   const [runtimeReasoningEffort, setRuntimeReasoningEffort] = useState<ReasoningEffortLevel | "">("");
@@ -169,6 +182,11 @@ export function ProjectEditorModal({
       setSkillIds([]);
       setSpaceLocalSkills([]);
       setPeerNodes([]);
+      setAllowRemoteExec(false);
+      setPeerQueuedJobs([]);
+      setPeerAuditLogs([]);
+      setActivePeerCalls([]);
+      setShowPeerAuditLogs(false);
       setRuntimeProviderId("");
       setRuntimeModel("");
       setRuntimeReasoningEffort("");
@@ -207,6 +225,9 @@ export function ProjectEditorModal({
             localBinding: SpaceDeviceBinding | null;
             peerNodes: SpacePeerNodeSummary[];
             spaceLocalSkills: Array<{ id: string; name: string; description: string; fileCount: number }>;
+            auditLogs?: SpacePeerAuditLogRecord[];
+            queuedJobs?: SpacePeerQueuedJob[];
+            activePeerCalls?: ActiveSpacePeerCall[];
           }>("agent_workspace_rpc", {
             method: "space_device_bindings_get",
             args: { projectId: project.id },
@@ -234,7 +255,11 @@ export function ProjectEditorModal({
       if (spaceBindingInfo) {
         setPeerNodes(Array.isArray(spaceBindingInfo.peerNodes) ? spaceBindingInfo.peerNodes : []);
         setSpaceLocalSkills(Array.isArray(spaceBindingInfo.spaceLocalSkills) ? spaceBindingInfo.spaceLocalSkills : []);
+        setPeerAuditLogs(Array.isArray(spaceBindingInfo.auditLogs) ? spaceBindingInfo.auditLogs : []);
+        setPeerQueuedJobs(Array.isArray(spaceBindingInfo.queuedJobs) ? spaceBindingInfo.queuedJobs : []);
+        setActivePeerCalls(Array.isArray(spaceBindingInfo.activePeerCalls) ? spaceBindingInfo.activePeerCalls : []);
         if (spaceBindingInfo.localBinding) {
+          setAllowRemoteExec(Boolean(spaceBindingInfo.localBinding.allowRemoteExec));
           if (spaceBindingInfo.localBinding.localCwd !== undefined) {
             setDefaultCwd(spaceBindingInfo.localBinding.localCwd ?? "");
           }
@@ -244,10 +269,16 @@ export function ProjectEditorModal({
           if (spaceBindingInfo.localBinding.localReferencePaths !== undefined) {
             setReferencePathsText((spaceBindingInfo.localBinding.localReferencePaths ?? []).join("\n"));
           }
+        } else {
+          setAllowRemoteExec(false);
         }
       } else {
         setPeerNodes([]);
         setSpaceLocalSkills([]);
+        setAllowRemoteExec(false);
+        setPeerAuditLogs([]);
+        setPeerQueuedJobs([]);
+        setActivePeerCalls([]);
       }
     });
     return () => { cancelled = true; };
@@ -493,7 +524,76 @@ export function ProjectEditorModal({
     );
   };
 
-  const showPeerDevices = isEditing && hasMultiDeviceSpacePeers(peerNodes);
+  const showPeerDevices = isEditing && (
+    hasMultiDeviceSpacePeers(peerNodes)
+    || allowRemoteExec
+    || peerQueuedJobs.length > 0
+    || peerAuditLogs.length > 0
+    || activePeerCalls.length > 0
+  );
+
+  const handleToggleAllowRemoteExec = async (next: boolean) => {
+    if (!project?.id || remoteExecBusy) return;
+    if (next && !canToggleLocalRemoteExec(defaultCwd)) return;
+    setRemoteExecBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_device_binding_update",
+        args: {
+          projectId: project.id,
+          localCwd: defaultCwd.trim() || null,
+          allowRemoteExec: next,
+        },
+      });
+      setAllowRemoteExec(next);
+      setPeerNodes((prev) => prev.map((n) => (n.isCurrentDevice ? { ...n, allowRemoteExec: next } : n)));
+    } finally {
+      setRemoteExecBusy(false);
+    }
+  };
+
+  const handleSpaceEmergencyStop = async () => {
+    if (!project?.id || remoteExecBusy) return;
+    setRemoteExecBusy(true);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_emergency_stop",
+        args: { projectId: project.id, disableRemoteExec: true },
+      });
+      setAllowRemoteExec(false);
+      setActivePeerCalls([]);
+      setPeerNodes((prev) => prev.map((n) => (n.isCurrentDevice ? { ...n, allowRemoteExec: false } : n)));
+    } finally {
+      setRemoteExecBusy(false);
+    }
+  };
+
+  const handleCancelQueuedJob = async (jobId: string) => {
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_queue_cancel",
+        args: { jobId },
+      });
+      setPeerQueuedJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: "cancelled" } : j)));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResetTrustedPeerKey = async (deviceId: string) => {
+    if (!deviceId || resetKeyDeviceId) return;
+    setResetKeyDeviceId(deviceId);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "space_peer_reset_trusted_key",
+        args: { deviceId },
+      });
+    } catch {
+      // ignore
+    } finally {
+      setTimeout(() => setResetKeyDeviceId((cur) => (cur === deviceId ? null : cur)), 1_200);
+    }
+  };
 
   const renderSpaceRuntimeField = () => (
     externalProviders.length > 0 ? (
@@ -840,6 +940,51 @@ export function ProjectEditorModal({
           </div>
         )}
 
+        {isEditing && (
+          <div className="pp-space-remote-toggle-card">
+            <div className="pp-space-remote-toggle-row">
+              <div className="pp-space-remote-toggle-copy">
+                <span className="pp-space-remote-toggle-title">
+                  {tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                </span>
+                <span className="pp-space-remote-toggle-desc">
+                  {canToggleLocalRemoteExec(defaultCwd)
+                    ? tr(
+                        "仅限同账号可信设备在本空间目录内执行受控命令，经 Ed25519 端到端验签与高危审批，支持一键熔断。",
+                        "Restricted to your trusted same-account devices within this Space folder, with Ed25519 signing, approval gates, and instant kill switch.",
+                      )
+                    : tr(
+                        "请先为本机绑定工作目录，再开启本空间的跨设备协同授权。",
+                        "Bind a local working directory on this device before enabling remote execution.",
+                      )}
+                </span>
+              </div>
+              <Switch
+                checked={allowRemoteExec}
+                disabled={remoteExecBusy || (!allowRemoteExec && !canToggleLocalRemoteExec(defaultCwd))}
+                aria-label={tr("允许同空间可信设备远程协同执行", "Allow Same-Space Peer Remote Execution")}
+                onChange={(event) => { void handleToggleAllowRemoteExec(event.target.checked); }}
+              />
+            </div>
+            {activePeerCalls.length > 0 && (
+              <div className="pp-space-peer-inline-active">
+                <span className="pp-space-peer-active-pulse" aria-hidden="true" />
+                <span className="pp-space-peer-inline-active-text">
+                  {tr("当前有 {count} 个协同调用正在执行", "{count} remote peer call(s) running", { count: activePeerCalls.length })}
+                </span>
+                <button
+                  type="button"
+                  className="pp-space-peer-kill-btn pp-space-peer-kill-btn-sm"
+                  disabled={remoteExecBusy}
+                  onClick={() => { void handleSpaceEmergencyStop(); }}
+                >
+                  {tr("立即熔断", "Abort & Disable")}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {showPeerDevices && (
           <div className="pp-space-peers-card">
             <div className="pp-space-peers-head">
@@ -862,6 +1007,29 @@ export function ProjectEditorModal({
                         <span className="pp-space-peer-badge pp-space-peer-badge-self">{tr("本机", "This device")}</span>
                       )}
                       <span className="pp-space-peer-badge">{formatPeerNodeOsLabel(node.os)}</span>
+                      {node.allowRemoteExec && (
+                        <span className="pp-space-peer-badge pp-space-peer-badge-exec">
+                          {tr("已授权协同", "Remote Exec")}
+                        </span>
+                      )}
+                      {node.publicKeyFingerprint && (
+                        <span className="pp-space-peer-badge pp-space-peer-badge-mono" title={`Ed25519: ${node.publicKeyFingerprint}`}>
+                          {node.publicKeyFingerprint.slice(0, 8)}
+                        </span>
+                      )}
+                      {!node.isCurrentDevice && node.publicKeyFingerprint && (
+                        <button
+                          type="button"
+                          className="pp-space-peer-cancel-btn"
+                          title={tr("如该设备重装系统导致公钥变更，可点此重置 TOFU 信任记录", "Reset TOFU trusted key if this device was reinstalled")}
+                          disabled={resetKeyDeviceId === node.deviceId}
+                          onClick={() => { void handleResetTrustedPeerKey(node.deviceId); }}
+                        >
+                          {resetKeyDeviceId === node.deviceId
+                            ? tr("已重置", "Reset")
+                            : tr("重置公钥", "Reset Key")}
+                        </button>
+                      )}
                       <span className="pp-space-peer-status">
                         {node.online ? tr("在线", "Online") : tr("离线", "Offline")}
                         {node.hasLocalCwd ? ` · ${tr("已绑定目录", "Folder linked")}` : ""}
@@ -881,6 +1049,68 @@ export function ProjectEditorModal({
                 );
               })}
             </div>
+
+            {peerQueuedJobs.length > 0 && (
+              <div className="pp-space-peer-subsection">
+                <div className="pp-space-peer-subhead">
+                  <span>{tr("离线待执行队列", "Offline Peer Job Queue")}</span>
+                  <span className="pp-space-peers-count">{peerQueuedJobs.length}</span>
+                </div>
+                <div className="pp-space-peer-sublist">
+                  {peerQueuedJobs.slice(0, 6).map((job) => (
+                    <div key={job.id} className="pp-space-peer-queue-row">
+                      <div className="pp-space-peer-queue-main">
+                        <span className="pp-space-peer-badge" data-status={job.status}>
+                          {formatPeerQueueStatusLabel(job.status)}
+                        </span>
+                        <code className="pp-space-peer-queue-cmd">
+                          {typeof job.payload.command === "string" ? job.payload.command : job.method}
+                        </code>
+                      </div>
+                      {(job.status === "queued" || job.status === "dispatching" || job.status === "running") && (
+                        <button
+                          type="button"
+                          className="pp-space-peer-cancel-btn"
+                          onClick={() => { void handleCancelQueuedJob(job.id); }}
+                        >
+                          {tr("取消", "Cancel")}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {peerAuditLogs.length > 0 && (
+              <div className="pp-space-peer-subsection">
+                <button
+                  type="button"
+                  className="pp-space-peer-audit-toggle"
+                  aria-expanded={showPeerAuditLogs}
+                  onClick={() => setShowPeerAuditLogs((v) => !v)}
+                >
+                  <span>{tr("协同执行审计记录", "Peer Execution Audit Log")}</span>
+                  <span className="pp-space-peers-count">{peerAuditLogs.length}</span>
+                </button>
+                {showPeerAuditLogs && (
+                  <div className="pp-space-peer-sublist">
+                    {peerAuditLogs.slice(0, 10).map((log) => (
+                      <div key={log.id} className="pp-space-peer-audit-row">
+                        <span className="pp-space-peer-badge" data-verdict={log.verdict}>
+                          {formatPeerAuditVerdictLabel(log.verdict)}
+                        </span>
+                        <span className="pp-space-peer-audit-caller">{log.callerDeviceName || log.callerDeviceId}</span>
+                        <code className="pp-space-peer-queue-cmd">{log.summary || log.method}</code>
+                        {typeof log.exitCode === "number" && (
+                          <span className="pp-space-peer-status">exit {log.exitCode}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

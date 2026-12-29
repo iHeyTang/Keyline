@@ -1186,6 +1186,17 @@ export async function handleWorkspaceMcpTool(
         const contextUrls = Array.isArray(args.contextUrls)
           ? args.contextUrls.filter((v): v is string => typeof v === "string")
           : undefined;
+        const skillIds = Array.isArray(args.skillIds)
+          ? [...new Set(args.skillIds.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]
+          : undefined;
+        if (skillIds) {
+          const allSkillsById = new Map(ctx.store.skills.list().map((s) => [s.id, s]));
+          for (const sid of skillIds) {
+            if (!allSkillsById.has(sid)) {
+              throw new Error(`技能「${sid}」尚未在共享技能库中注册，请先调用 skill_upsert 创建。`);
+            }
+          }
+        }
         const saved = ws.upsertProject({
           ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
           ...(orgId ? { orgId } : {}),
@@ -1195,6 +1206,7 @@ export async function handleWorkspaceMcpTool(
           ...(defaultCwd !== undefined ? { defaultCwd } : {}),
           ...(wikiDir !== undefined ? { wikiDir } : {}),
           ...(contextUrls !== undefined ? { contextUrls } : {}),
+          ...(skillIds !== undefined ? { skillIds } : {}),
           ...(typeof args.icon === "string" && args.icon.trim() ? { icon: args.icon.trim() } : {}),
           ...(args.contextScopeMode === "self" || args.contextScopeMode === "linked" ? { contextScopeMode: args.contextScopeMode } : {}),
           ...(Array.isArray(args.linkedProjectIds) ? { linkedProjectIds: args.linkedProjectIds.filter((v): v is string => typeof v === "string") } : {}),
