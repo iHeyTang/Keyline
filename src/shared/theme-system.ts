@@ -46,108 +46,7 @@ export interface ThemeSettings {
   version: 1;
   appearanceMode: AppearanceMode;
   activeThemeId: string;
-  fontScale: number;
   customThemes: ThemeDefinition[];
-}
-
-export type FontScalePresetId = "compact" | "default" | "comfortable" | "large" | "xlarge";
-
-export interface FontScalePreset {
-  id: FontScalePresetId;
-  scale: number;
-  readonly label: string;
-  readonly shortLabel: string;
-  readonly description: string;
-}
-
-export const DEFAULT_FONT_SCALE = 1;
-export const MIN_FONT_SCALE = 0.85;
-export const MAX_FONT_SCALE = 1.4;
-export const FONT_SCALE_STEP = 0.05;
-
-export const BASE_FONT_SIZE_TOKENS = {
-  "--keyline-font-size-micro": 10,
-  "--keyline-font-size-caption": 11,
-  "--keyline-font-size-label": 12,
-  "--keyline-font-size-body": 13,
-  "--keyline-font-size-reading": 14,
-  "--keyline-font-size-subtitle": 15,
-  "--keyline-font-size-title": 16,
-  "--keyline-font-size-heading": 20,
-} as const;
-
-export const FONT_SCALE_PRESETS: readonly FontScalePreset[] = [
-  {
-    id: "compact",
-    scale: 0.9,
-    get label() { return tr("紧凑", "Compact"); },
-    get shortLabel() { return tr("紧凑", "Compact"); },
-    get description() { return tr("同屏呈现更多信息，适合高密度工作流。", "Fits more content on screen for dense workflows."); },
-  },
-  {
-    id: "default",
-    scale: 1,
-    get label() { return tr("标准", "Default"); },
-    get shortLabel() { return tr("标准", "Default"); },
-    get description() { return tr("默认平衡字号与界面密度。", "Balanced default typography and interface density."); },
-  },
-  {
-    id: "comfortable",
-    scale: 1.1,
-    get label() { return tr("偏大", "Comfortable"); },
-    get shortLabel() { return tr("偏大", "Comfort"); },
-    get description() { return tr("更宽松舒适的日常阅读字号。", "Slightly larger for relaxed everyday reading."); },
-  },
-  {
-    id: "large",
-    scale: 1.2,
-    get label() { return tr("大", "Large"); },
-    get shortLabel() { return tr("大", "Large"); },
-    get description() { return tr("清晰醒目，适合高分屏与长文阅读。", "Crisp and generous for high-DPI displays and long reading."); },
-  },
-  {
-    id: "xlarge",
-    scale: 1.3,
-    get label() { return tr("特大", "Extra Large"); },
-    get shortLabel() { return tr("特大", "XL"); },
-    get description() { return tr("最大化可读性与舒适阅读体验。", "Maximum legibility and comfortable reading."); },
-  },
-];
-
-export function normalizeFontScale(input: unknown): number {
-  const num = typeof input === "number"
-    ? input
-    : typeof input === "string" && input.trim() !== ""
-      ? Number(input)
-      : Number.NaN;
-  if (!Number.isFinite(num)) return DEFAULT_FONT_SCALE;
-  const clamped = Math.max(MIN_FONT_SCALE, Math.min(MAX_FONT_SCALE, num));
-  const snapped = Math.round(clamped / FONT_SCALE_STEP) * FONT_SCALE_STEP;
-  return Math.round(snapped * 100) / 100;
-}
-
-export function stepFontScale(current: number, deltaSteps: number): number {
-  const base = normalizeFontScale(current);
-  const steps = Number.isFinite(deltaSteps) ? Math.trunc(deltaSteps) : 0;
-  return normalizeFontScale(base + steps * FONT_SCALE_STEP);
-}
-
-export function formatFontScalePercent(scale: number): string {
-  return `${Math.round(normalizeFontScale(scale) * 100)}%`;
-}
-
-export function findFontScalePreset(scale: number): FontScalePreset | null {
-  const normalized = normalizeFontScale(scale);
-  return FONT_SCALE_PRESETS.find((preset) => Math.abs(preset.scale - normalized) < 0.001) ?? null;
-}
-
-export function formatFontScaleLabel(scale: number): string {
-  const normalized = normalizeFontScale(scale);
-  const preset = findFontScalePreset(normalized);
-  const pct = formatFontScalePercent(normalized);
-  return preset
-    ? `${preset.label} · ${pct}`
-    : `${tr("自定义", "Custom")} · ${pct}`;
 }
 
 export interface ThemeExportPackage {
@@ -410,7 +309,6 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   version: 1,
   appearanceMode: "system",
   activeThemeId: DEFAULT_THEME_ID,
-  fontScale: DEFAULT_FONT_SCALE,
   customThemes: [],
 };
 
@@ -744,7 +642,6 @@ export function normalizeThemeSettings(raw: unknown): ThemeSettings {
   }
   const rec = raw as Record<string, unknown>;
   const appearanceMode = normalizeAppearanceMode(rec.appearanceMode);
-  const fontScale = normalizeFontScale(rec.fontScale);
 
   const seenIds = new Set<string>(BUILTIN_THEME_IDS);
   const customThemes: ThemeDefinition[] = [];
@@ -770,7 +667,6 @@ export function normalizeThemeSettings(raw: unknown): ThemeSettings {
     version: 1,
     appearanceMode,
     activeThemeId: validId,
-    fontScale,
     customThemes,
   };
 }
@@ -916,43 +812,15 @@ export function parseImportedThemeJson(
   };
 }
 
-function roundScaledPx(px: number): string {
-  const rounded = Math.round(px * 100) / 100;
-  return `${rounded}px`;
-}
-
-function compileFontScaleVariables(fontScale: number): {
-  rootVars: Record<string, string>;
-  pluginVars: Record<string, string>;
-} {
-  const normalized = normalizeFontScale(fontScale);
-  if (Math.abs(normalized - DEFAULT_FONT_SCALE) < 0.001) {
-    return { rootVars: {}, pluginVars: {} };
-  }
-  const scaleStr = String(normalized);
-  const pluginVars: Record<string, string> = {
-    "--keyline-font-scale": scaleStr,
-  };
-  for (const [token, basePx] of Object.entries(BASE_FONT_SIZE_TOKENS)) {
-    pluginVars[token] = roundScaledPx(basePx * normalized);
-  }
-  return {
-    rootVars: { "--keyline-font-scale": scaleStr },
-    pluginVars,
-  };
-}
-
 /**
  * Compile all CSS custom properties for a theme in a specific resolved appearance.
  */
 export function compileThemeCssVariables(
   theme: ThemeDefinition,
   resolvedAppearance: ResolvedAppearance,
-  fontScale: number = DEFAULT_FONT_SCALE,
 ): CompiledTheme {
   const palette = resolvedAppearance === "dark" ? theme.dark : theme.light;
   const isDark = resolvedAppearance === "dark";
-  const fontVars = compileFontScaleVariables(fontScale);
 
   const isNativeClassic =
     theme.id === DEFAULT_THEME_ID
@@ -970,8 +838,8 @@ export function compileThemeCssVariables(
       resolvedAppearance,
       palette,
       isNativeClassic: true,
-      variables: fontVars.rootVars,
-      pluginVariables: fontVars.pluginVars,
+      variables: {},
+      pluginVariables: {},
       metaThemeColor: isDark ? "#1c1c1e" : "#ffffff",
     };
   }
@@ -1070,7 +938,7 @@ export function compileThemeCssVariables(
     statusVars["--keyline-status-info-bg"] = hexWithAlpha(palette.statusInfo, isDark ? 0.16 : 0.11);
   }
 
-  const basePluginVariables: Record<string, string> = {
+  const pluginVariables: Record<string, string> = {
     "--keyline-text-primary": palette.textPrimary,
     "--keyline-text-secondary": palette.textSecondary,
     "--keyline-surface-canvas": palette.canvas,
@@ -1093,14 +961,8 @@ export function compileThemeCssVariables(
     ...statusVars,
   };
 
-  const pluginVariables: Record<string, string> = {
-    ...basePluginVariables,
-    ...fontVars.pluginVars,
-  };
-
   const variables: Record<string, string> = {
-    ...basePluginVariables,
-    ...fontVars.rootVars,
+    ...pluginVariables,
 
     // Workspace & Command Desk (--pp-*)
     "--pp-window-bg": palette.canvas,
@@ -1200,6 +1062,5 @@ export const MANAGED_THEME_CSS_VARS: readonly string[] = Object.keys(
       },
     },
     "light",
-    1.1,
   ).variables,
-).filter((name) => !Object.prototype.hasOwnProperty.call(BASE_FONT_SIZE_TOKENS, name));
+);

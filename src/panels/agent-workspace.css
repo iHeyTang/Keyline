@@ -516,8 +516,8 @@
 }
 
 .agent-modal-select.keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
-  min-block-size: calc(30px * var(--keyline-font-scale, 1));
-  block-size: calc(30px * var(--keyline-font-scale, 1));
+  min-block-size: 30px;
+  block-size: 30px;
   padding: 0 30px 0 var(--keyline-space-10);
   border-radius: calc(var(--keyline-radius-control) - 1px);
   font-size: var(--keyline-font-size-body);

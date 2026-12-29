@@ -237,7 +237,7 @@ export function MobileMeTab({
         title={tr("确认退出登录？", "Sign Out of Keyline?")}
         onClose={() => setLogoutSheetOpen(false)}
       >
-        <p style={{ margin: 0, fontSize: "var(--keyline-font-size-reading, 14px)", color: "var(--m-text-2)", lineHeight: 1.5 }}>
+        <p style={{ margin: 0, fontSize: 14, color: "var(--m-text-2)", lineHeight: 1.5 }}>
           {tr(
             "退出后仅清除当前手机浏览器登录态，不会影响电脑端正在运行的任务。",
             "This only signs out your mobile browser session. Tasks on your desktop remain unaffected.",

@@ -440,7 +440,7 @@
 .a2ui-badge {
   display: inline-block;
   box-sizing: border-box;
-  min-height: calc(22px * var(--keyline-font-scale, 1));
+  height: 22px;
   line-height: 20px;
   vertical-align: middle;
   max-width: 100%;
