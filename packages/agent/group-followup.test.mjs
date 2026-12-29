@@ -3,7 +3,7 @@ import test from "node:test";
 import { compactGroupFollowup, coversGroupFollowupHistory, OWNER_FOLLOWUP_GUIDANCE } from "./group-followup.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { AgentStore } from "./store.ts";
-import { startRunForTask } from "./matter-self-organizing-collab-fixture.mjs";
+import { finishTaskWithReply, startRunForTask } from "./matter-self-organizing-collab-fixture.mjs";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function fixture(t, text = "原始要求，仅核查不修改。") {
@@ -17,7 +17,9 @@ function fixture(t, text = "原始要求，仅核查不修改。") {
     requestId: "initial", title: "核查进度", text, channelId,
     taskKind: "matter", assigneeAgentId: agentId, ownerAgentId: agentId,
   });
-  const orchestrator = new TeamOrchestrator(store, { onStateChange() {}, scheduleTick() {} });
+  const orchestrator = new TeamOrchestrator(store, {
+    onStateChange() {}, scheduleTick() {}, hasAvailableRuntime: () => true,
+  });
   const finish = (task, text) => {
     const run = startRunForTask(store, task, agentId, channelId);
     store.saveAssistant(run.id, run.assistantId, text);
@@ -30,8 +32,83 @@ function fixture(t, text = "原始要求，仅核查不修改。") {
     const requestId = store.background.getTaskRequestId(task.id);
     return { matter, task, requestId, agentId, mail, prompt: task.text };
   };
-  return { store, matter, finish, enqueue, owner };
+  return { store, matter, finish, enqueue, owner, orchestrator };
 }
+
+function synthesisFixture(t, { legacy = false } = {}) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { store, matter, finish, enqueue, owner, orchestrator } = fixture(t, "先完成首个后台步骤。");
+  const finishTurn = (task, reply) =>
+    finishTaskWithReply(store, orchestrator, task, owner.id, matter.channelId, reply);
+  const createSubtask = (title) => store.createBackgroundTask({
+    requestId: `plan:${matter.id}:${title}`, title, text: title, channelId: matter.channelId,
+    taskKind: "subtask", assigneeAgentId: owner.id, rootTaskId: matter.id, parentTaskId: matter.id,
+  });
+  const summaries = () => store.listFollowupsForMatter(matter.id)
+    .filter(task => store.background.getTaskRequestId(task.id)?.startsWith(`finalize:${matter.id}`));
+  const notices = () => store.workspace.listMatterRelayMail(matter.id)
+    .filter(mail => mail.metadata?.systemNotice === "finalizing");
+
+  finish(matter, "已启动首个后台步骤。");
+  const originalStep = createSubtask("首个后台步骤");
+  if (legacy) {
+    finish(originalStep, "首个步骤成果");
+    store.workspace.sendMail({
+      channelId: matter.channelId, taskId: matter.id, rootTaskId: matter.id, kind: "status",
+      subject: "进入最终汇总", body: "全部 1 项子步骤已完成。",
+      metadata: { systemNotice: "finalizing", waveId: matter.id, subtaskCount: 1 },
+    });
+    store.createBackgroundTask({
+      requestId: `finalize:${matter.id}`, title: "最终汇总交付", text: "首个步骤成果", channelId: matter.channelId,
+      taskKind: "followup", assigneeAgentId: owner.id, rootTaskId: matter.id, parentTaskId: matter.id,
+    });
+  } else {
+    finishTurn(originalStep, "首个步骤成果");
+  }
+  assert.equal(summaries().length, 1);
+  finishTurn(summaries()[0], "首轮交付");
+  assert.equal(summaries().length, 1);
+  assert.deepEqual(notices().map(mail => mail.metadata.synthesizedSubtaskIds), [legacy ? undefined : [originalStep.id]]);
+  return { store, matter, enqueue, finishTurn, createSubtask, summaries, notices, originalStep };
+}
+
+test("an ordinary follow-up does not summarize historical steps again", t => {
+  const { store, matter, enqueue, finishTurn, summaries, notices } = synthesisFixture(t);
+  t.mock.timers.tick(2_000);
+  const { task } = enqueue("首个步骤的结果是什么？");
+  finishTurn(task, "这是普通跟进的答复。");
+  assert.equal(summaries().length, 1);
+  assert.equal(notices().length, 1);
+  assert.equal(store.background.task(matter.id).matterPhase, "completed");
+  assert.equal(store.background.task(matter.id).bossSummary, "这是普通跟进的答复。");
+});
+
+test("a follow-up with a new subtask summarizes only its new result", t => {
+  const { store, matter, enqueue, finishTurn, createSubtask, summaries, notices, originalStep } = synthesisFixture(t);
+  // The old step is still within the wave's one-second dispatch tolerance.
+  t.mock.timers.tick(100);
+  const { task } = enqueue("请再完成一个后台步骤。");
+  const newStep = createSubtask("新增后台步骤");
+  finishTurn(newStep, "新增步骤成果");
+  assert.equal(summaries().length, 1, "wait for the active owner follow-up to finish");
+  finishTurn(task, "新增步骤已经返回结果。");
+
+  assert.equal(summaries().length, 2);
+  assert.match(summaries()[1].text, /新增步骤成果/);
+  assert.doesNotMatch(summaries()[1].text, /首个步骤成果/);
+  assert.deepEqual(notices().map(mail => mail.metadata.synthesizedSubtaskIds), [[originalStep.id], [newStep.id]]);
+  finishTurn(summaries()[1], "新增成果已交付。");
+  assert.equal(summaries().length, 2);
+  assert.equal(store.background.task(matter.id).matterPhase, "completed");
+});
+
+test("an ordinary follow-up does not replay a legacy summary without step IDs", t => {
+  const { enqueue, finishTurn, summaries, notices } = synthesisFixture(t, { legacy: true });
+  t.mock.timers.tick(2_000);
+  finishTurn(enqueue("请说明刚才的成果。").task, "已说明首轮成果。");
+  assert.equal(summaries().length, 1);
+  assert.equal(notices().length, 1);
+});
 
 test("group resume keeps the latest instruction, safety boundaries and durable cold-start prompt", t => {
   const { store, matter, finish, enqueue } = fixture(t);

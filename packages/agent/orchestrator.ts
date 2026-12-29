@@ -2379,9 +2379,8 @@ export class TeamOrchestrator {
     const waveFinalizePrefix = waveState.waveId === rootTaskId
       ? `finalize:${rootTaskId}`
       : `finalize:${rootTaskId}:${waveState.waveId}`;
-    const priorWaveFinalizingMails = waveMails.filter(
-      (m) => m.metadata?.systemNotice === "finalizing" && m.metadata?.waveId === waveState.waveId,
-    );
+    const finalizingMails = waveMails.filter((m) => m.metadata?.systemNotice === "finalizing");
+    const priorWaveFinalizingMails = finalizingMails.filter((m) => m.metadata?.waveId === waveState.waveId);
     const priorWaveFinalizeTasks = this.store.listFollowupsForMatter(rootTaskId, false).filter((f) => {
       const reqId = this.store.background.getTaskRequestId(f.id) ?? "";
       return reqId === waveFinalizePrefix || reqId.startsWith(`${waveFinalizePrefix}:r`);
@@ -2390,13 +2389,20 @@ export class TeamOrchestrator {
     const finalizeRequestId = convergenceRound === 1
       ? waveFinalizePrefix
       : `${waveFinalizePrefix}:r${convergenceRound}`;
+    // A new user turn starts a new convergence round, but must not make a
+    // subtask that was already included in a Matter summary eligible again.
     const alreadySynthesizedIds = new Set<string>();
-    for (const mail of priorWaveFinalizingMails) {
+    let lastLegacyFinalizingAt = 0;
+    for (const mail of finalizingMails) {
       const ids = mail.metadata?.synthesizedSubtaskIds;
-      if (Array.isArray(ids)) {
-        for (const id of ids) {
-          if (typeof id === "string" && id.trim()) alreadySynthesizedIds.add(id.trim());
-        }
+      if (!Array.isArray(ids)) {
+        // Legacy notices did not persist the step IDs. A result that finished
+        // after the notice can still be new even if the step was created earlier.
+        lastLegacyFinalizingAt = Math.max(lastLegacyFinalizingAt, mail.createdAt);
+        continue;
+      }
+      for (const id of ids) {
+        if (typeof id === "string" && id.trim()) alreadySynthesizedIds.add(id.trim());
       }
     }
 
@@ -2417,18 +2423,10 @@ export class TeamOrchestrator {
       })
       : plannedSubtasks.filter((s) => s.createdAt >= waveState.waveStartedAt - 1_000);
 
-    let synthesisSubtasks: BackgroundTask[];
-    if (convergenceRound === 1) {
-      synthesisSubtasks = wavePlannedSubtasks.length > 0 ? wavePlannedSubtasks : plannedSubtasks;
-    } else {
-      const candidatePool = wavePlannedSubtasks.length > 0 ? wavePlannedSubtasks : plannedSubtasks;
-      if (alreadySynthesizedIds.size > 0) {
-        synthesisSubtasks = candidatePool.filter((s) => !alreadySynthesizedIds.has(s.id));
-      } else {
-        const lastFinalizeCreatedAt = priorWaveFinalizeTasks.at(-1)?.createdAt ?? Number.MAX_SAFE_INTEGER;
-        synthesisSubtasks = candidatePool.filter((s) => s.createdAt > lastFinalizeCreatedAt);
-      }
-    }
+    const candidatePool = wavePlannedSubtasks.length > 0 ? wavePlannedSubtasks : plannedSubtasks;
+    const synthesisSubtasks = candidatePool.filter((s) =>
+      !alreadySynthesizedIds.has(s.id) && (s.finishedAt ?? s.createdAt) > lastLegacyFinalizingAt
+    );
 
     const isFanoutWave = synthesisSubtasks.length > 0
       && synthesisSubtasks.every((s) => isDirectMentionFanoutRequestId(this.store.background.getTaskRequestId(s.id)));
