@@ -879,8 +879,9 @@ function SubagentStepItem({
                 {showOutput && finalOutput?.trim() && (
                   <button
                     type="button"
-                    className="pp-trace-copy-btn"
-                    title={tr("复制输出", "Copy output")}
+                    className="pp-subagent-copy-btn"
+                    data-copied={copied || undefined}
+                    title={copied ? tr("已复制", "Copied") : tr("复制输出", "Copy output")}
                     onClick={handleCopy}
                   >
                     <CopyActionIcon copied={copied} />

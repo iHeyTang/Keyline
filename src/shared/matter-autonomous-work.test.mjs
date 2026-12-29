@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { buildMatterThreadModel } from "./matter-thread-order.ts";
 import { classifyMatterTimelineItem } from "./matter-thread-presentation.ts";
 import {
@@ -1157,4 +1158,45 @@ test("keeps multi-partner review handoff (different agents) outside the lead aut
   const { autoModel } = buildModel({ matter, timeline });
   assert.equal(autoModel.groups.length, 0);
   assert.equal(autoModel.foldedTriggerEntryIds.has("mail-peer-review"), false);
+});
+
+test("autonomous step engine pill and trigger tag avoid descender clipping and keep uniform pill height", () => {
+  const css = readFileSync(new URL("../panels/styles/desk-chat-and-matters.css", import.meta.url), "utf8");
+  const getBlock = (selectorRe) => css.match(selectorRe)?.[0] ?? "";
+
+  const enginePillBlock = getBlock(/\.pp-autowork-engine-pill\s*\{[^}]+\}/);
+  assert.ok(enginePillBlock, "expected .pp-autowork-engine-pill rule");
+  const engineLineHeightMatch = enginePillBlock.match(/line-height:\s*([0-9.]+)\s*;/);
+  assert.ok(engineLineHeightMatch, "expected unitless line-height on .pp-autowork-engine-pill");
+  const engineLineHeight = Number(engineLineHeightMatch[1]);
+  assert.ok(
+    engineLineHeight >= 1.35,
+    `expected .pp-autowork-engine-pill unitless line-height >= 1.35 to avoid clipping descenders (got ${engineLineHeight})`,
+  );
+  assert.match(enginePillBlock, /max-width:\s*min\(240px,\s*100%\)/);
+
+  const engineSvgBlock = getBlock(/\.pp-autowork-engine-pill > svg\s*\{[^}]+\}/);
+  assert.match(engineSvgBlock, /flex:\s*none;/);
+
+  const engineSpanBlock = getBlock(/\.pp-autowork-engine-pill > span\s*\{[^}]+\}/);
+  assert.match(engineSpanBlock, /min-width:\s*0;/);
+  assert.match(engineSpanBlock, /overflow:\s*hidden;/);
+  assert.match(engineSpanBlock, /text-overflow:\s*ellipsis;/);
+  assert.match(engineSpanBlock, /white-space:\s*nowrap;/);
+
+  const stepTagBlock = getBlock(/\.pp-autowork-step-tag\s*\{[^}]+\}/);
+  assert.ok(stepTagBlock, "expected .pp-autowork-step-tag rule");
+  assert.match(stepTagBlock, /display:\s*inline-block;/);
+  assert.match(stepTagBlock, /max-width:\s*min\(300px,\s*100%\)/);
+
+  const stepTagBtnBlock = getBlock(/\.pp-autowork-step-tag-btn\s*\{[^}]+\}/);
+  assert.ok(stepTagBtnBlock, "expected .pp-autowork-step-tag-btn rule");
+  assert.match(stepTagBtnBlock, /display:\s*inline-flex;/);
+  assert.match(stepTagBtnBlock, /height:\s*19px;/);
+
+  const stepTagBtnSpanBlock = getBlock(/\.pp-autowork-step-tag-btn > span\s*\{[^}]+\}/);
+  assert.match(stepTagBtnSpanBlock, /min-width:\s*0;/);
+  assert.match(stepTagBtnSpanBlock, /overflow:\s*hidden;/);
+  assert.match(stepTagBtnSpanBlock, /text-overflow:\s*ellipsis;/);
+  assert.match(stepTagBtnSpanBlock, /white-space:\s*nowrap;/);
 });
