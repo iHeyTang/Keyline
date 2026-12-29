@@ -10,6 +10,7 @@ import {
   resolveSidebarTransitionOnMatterSwitch,
   resolveStageContextProject,
 } from "./desk-header-actions.ts";
+import { resolveObservedBorderBoxWidth } from "./pane-layout.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -497,4 +498,61 @@ test("header overlap guardrails clip horizontal overflow safely without clipping
   assert.doesNotMatch(xraySrc, /handleToggleSubtasksOverview/);
   assert.equal((xraySrc.match(/subtaskProgress\.headerChipLabel/g) ?? []).length, 1);
   assert.match(actionBarSrc, /className="pp-header-menu-summary"/);
+});
+
+test("header compact mode reaches a stable fixed point across critical widths without padding-driven oscillation", () => {
+  const taskHeader = {
+    sideOpen: true,
+    hasLeadingControl: true,
+    hasProjectCrumb: true,
+    hasStatusPill: true,
+    memberCount: 1,
+    hasLedgerChip: false,
+    pluginBadgeCount: 0,
+    pluginActionCount: 0,
+    hasShareButton: true,
+    hasWikiButton: false,
+  };
+
+  // Sweep around the wide <-> medium threshold (626px) and verify that even if padding-right
+  // were to change (10px vs 8px), border-box observation keeps resolveMatterHeaderLayout invariant.
+  for (let borderBoxWidth = 615; borderBoxWidth <= 645; borderBoxWidth += 1) {
+    const initialWidth = resolveObservedBorderBoxWidth(
+      { borderBoxSize: [{ inlineSize: borderBoxWidth }], contentRect: { width: borderBoxWidth - 10 } },
+      { getBoundingClientRect: () => ({ width: borderBoxWidth }) },
+    );
+    const firstPlan = resolveMatterHeaderLayout({ ...taskHeader, mainHeadWidth: initialWidth });
+
+    const nextPaddingRight = firstPlan.compact ? 8 : 10;
+    const afterTransitionWidth = resolveObservedBorderBoxWidth(
+      {
+        borderBoxSize: [{ inlineSize: borderBoxWidth }],
+        contentRect: { width: borderBoxWidth - nextPaddingRight },
+      },
+      { getBoundingClientRect: () => ({ width: borderBoxWidth }) },
+    );
+    const secondPlan = resolveMatterHeaderLayout({ ...taskHeader, mainHeadWidth: afterTransitionWidth });
+
+    assert.equal(afterTransitionWidth, borderBoxWidth);
+    assert.deepEqual(
+      secondPlan,
+      firstPlan,
+      `header layout oscillated at borderBoxWidth=${borderBoxWidth}`,
+    );
+  }
+
+  // Exact boundary check for the reproduced task header.
+  assert.equal(resolveMatterHeaderLayout({ ...taskHeader, mainHeadWidth: 625 }).compact, true);
+  assert.equal(resolveMatterHeaderLayout({ ...taskHeader, mainHeadWidth: 626 }).compact, false);
+
+  // Side-closed header (padding-right: 46px) must not double-subtract rightInset via contentRect.
+  const closedBorderWidth = resolveObservedBorderBoxWidth(
+    { borderBoxSize: [{ inlineSize: 662 }], contentRect: { width: 616 } },
+    { getBoundingClientRect: () => ({ width: 662 }) },
+  );
+  assert.equal(closedBorderWidth, 662);
+  assert.equal(
+    resolveMatterHeaderLayout({ ...taskHeader, sideOpen: false, mainHeadWidth: closedBorderWidth }).compact,
+    false,
+  );
 });
