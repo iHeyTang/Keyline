@@ -345,6 +345,7 @@ import {
   runtimeEngineKey,
   getRuntimeMultiSlotSpec,
 } from "./runtime-catalog.ts";
+import { patchRuntimeFailoverRules } from "./runtime-failover-policy.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
   readAgentReasoningEffort,
@@ -2211,6 +2212,8 @@ export class AgentEngine {
       getPartnerCapabilities: (agents) => this.getPartnerCapabilities(agents),
       listRuntimeModels: (providerId, refresh) => this.listRuntimeModels(providerId, refresh),
       getRuntimeQuickHealth: (provider) => this.runtimeQuota.getQuickHealth(provider),
+      getRuntimeFailover: (input) => this.getRuntimeFailover(input.engineKey, input),
+      configureRuntimeFailover: (input, confirmMeteredChange) => this.configureRuntimeFailover(input, confirmMeteredChange),
       onExecuteGroupRelay: async (params) => {
         const result = await this.connectors.executeGroupRelay(params);
         for (const [, meta] of this.externalRunMeta) {
@@ -12055,6 +12058,105 @@ export class AgentEngine {
     this.runtimeQuota.clearRateLimitAlert(providerId);
     this.clearQuickRuntimeHealthForProvider(providerId);
     return this.getRuntimePoolState();
+  }
+
+  private getRuntimeFailover(inputKey: unknown, input: Record<string, unknown> = {}) {
+    const engineKey = validation(inputKey, "主引擎标识", 144);
+    const allProviders = this.listExternalProviders();
+    const providers = allProviders.filter((provider) => runtimeEngineKey(provider) === engineKey);
+    const primary = providers.find(isPrimaryCatalogProvider) ?? providers[0];
+    if (!primary) throw new Error("找不到主执行引擎。");
+    if (input.verify !== undefined && typeof input.verify !== "boolean") {
+      throw new Error("verify 必须是布尔值。");
+    }
+    const poolSettings = this.readRuntimePoolSettings();
+    const rules = getEngineFailoverRules(poolSettings.failoverByEngine?.[engineKey], engineKey);
+    const primaryModel = input.model !== undefined
+      ? validation(input.model, "模型标识", 160)
+      : (typeof primary.config?.model === "string" && primary.config.model.trim())
+        || this.knownDefaultModelByProviderId.get(primary.id);
+    const getHealth = (provider: RuntimeProviderRecord, model?: string) =>
+      this.runtimeQuota.getQuickHealth(provider, undefined, model);
+    const quotaReadable = providers.some((provider) => {
+      const health = getHealth(provider, primaryModel || undefined);
+      const used = health.quotaRoutingUsedPercent === undefined ? health.maxUsedPercent : health.quotaRoutingUsedPercent;
+      return typeof used === "number" && Number.isFinite(used);
+    });
+    const result = { engineKey, engineName: primary.name, quotaReadable, rules };
+    if (input.verify !== true) return result;
+
+    const model = primaryModel || undefined;
+    const plan = this.runtimePool.resolveEngineProviderChain({
+      primaryProviderId: primary.id,
+      primaryModel: model,
+      allProviders,
+      poolSettings,
+      getHealth,
+      advanceCursor: false,
+    });
+    const rule = matchFailoverRule(poolSettings.failoverByEngine?.[engineKey], model, engineKey);
+    const formatTarget = (target: RuntimeExecutionTarget) => ({
+      providerId: target.provider.id,
+      engineName: target.provider.name,
+      engineKey: runtimeEngineKey(target.provider),
+      model: target.model || (typeof target.provider.config?.model === "string" && target.provider.config.model.trim())
+        || this.knownDefaultModelByProviderId.get(target.provider.id) || undefined,
+      isBackup: Boolean(target.isBackup),
+    });
+    return {
+      ...result,
+      verification: {
+        mode: "cached_health_simulation",
+        primary: formatTarget({ provider: primary, model }),
+        matchedRuleId: rule?.id ?? null,
+        next: plan.targets?.[0] ? formatTarget(plan.targets[0]) : null,
+        ...(plan.preflightSwitch ? { reason: plan.preflightSwitch.reason } : {}),
+      },
+    };
+  }
+
+  private async configureRuntimeFailover(
+    input: Record<string, unknown>,
+    confirmMeteredChange: (change: { engineName: string; targets: string[]; reservePercent: number }) => Promise<void>,
+  ) {
+    const current = this.getRuntimeFailover(input.engineKey);
+    const { engineKey, engineName } = current;
+    const next = patchRuntimeFailoverRules(current.rules, engineKey, input);
+    const changed = JSON.stringify(next.rules) !== JSON.stringify(current.rules);
+    if (!changed) return { status: "unchanged", ...current };
+
+    const collectMeteredTargets = () => {
+      const backupProviders = this.listExternalProviders().filter(isEngineBackupSlot);
+      const targets = new Set<string>();
+      for (const backup of next.rule?.backups ?? []) {
+        const candidates = backupProviders.filter((provider) => runtimeEngineKey(provider) === backup.engineKey);
+        if (!candidates.length) throw new Error("备用名单包含已移除或停用的执行引擎。");
+        for (const provider of candidates) {
+          const { authMode } = getProviderSlotMeta(provider);
+          if (provider.id === KEYLINE_RUNTIME_ID || authMode === "api_key" || authMode === "custom_env") {
+            targets.add(formatFailoverTargetLabel(provider.name, backup.model));
+          }
+        }
+      }
+      return [...targets];
+    };
+    const meteredTargets = collectMeteredTargets();
+    if (input.preview === true) {
+      return { status: "preview", ...current, proposedRules: next.rules, meteredTargets };
+    }
+    if (meteredTargets.length) {
+      await confirmMeteredChange({
+        engineName,
+        targets: meteredTargets,
+        reservePercent: next.rule!.reservePercent,
+      });
+      if (JSON.stringify(this.getRuntimeFailover(engineKey).rules) !== JSON.stringify(current.rules)
+        || JSON.stringify(collectMeteredTargets()) !== JSON.stringify(meteredTargets)) {
+        throw new Error("等待确认期间备用规则已变化，请重新读取后再修改。");
+      }
+    }
+    this.updateRuntimePoolSettings({ engineKey, failoverPolicy: { rules: next.rules } });
+    return { status: "saved", ...this.getRuntimeFailover(engineKey) };
   }
 
   private updateRuntimePoolSettings(args: Record<string, unknown>) {
