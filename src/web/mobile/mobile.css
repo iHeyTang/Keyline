@@ -5980,18 +5980,23 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-subagent-step {
   box-sizing: border-box;
   width: 100%;
-  border-radius: 10px;
-  border: 1px solid var(--m-hairline-strong, rgb(0 0 0 / 10%));
-  background: var(--m-surface-subtle, rgb(0 0 0 / 2.5%));
-  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  padding: 0;
 }
 
-.m-subagent-step[data-status="running"] {
-  border-color: color-mix(in srgb, var(--m-accent, #007aff) 36%, var(--m-hairline-strong, transparent));
+.m-subagent-step .m-trace-row-btn,
+.m-subagent-step .m-trace-row-static {
+  align-items: flex-start;
 }
 
-.m-subagent-step[data-status="failed"] {
-  border-color: color-mix(in srgb, var(--m-danger, #dc2626) 36%, var(--m-hairline-strong, transparent));
+.m-subagent-step .m-trace-row-btn > .m-trace-glyph,
+.m-subagent-step .m-trace-row-static > .m-trace-glyph {
+  height: 18px;
+}
+
+.m-subagent-step .m-trace-row-right {
+  min-height: 18px;
 }
 
 .m-trace-tool-main.m-subagent-row-main,
@@ -6008,14 +6013,20 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-subagent-step .m-trace-tool-name {
   font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 550;
-  line-height: 1.4;
-  color: var(--m-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--m-text-2);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.m-subagent-step[data-open="true"] .m-trace-tool-name,
+.m-subagent-step[data-status="running"] .m-trace-tool-name {
+  color: var(--m-text);
+  font-weight: 450;
 }
 
 .m-subagent-live-action {
@@ -6027,10 +6038,16 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   max-width: 100%;
 }
 
-.m-subagent-body {
-  padding-top: 6px;
-  padding-inline-start: 20px;
-  border-top: 1px solid var(--m-hairline, rgb(0 0 0 / 7%));
+.m-trace-step-sub.m-subagent-body {
+  width: auto;
+  max-width: 100%;
+  margin: 1px 0 2px 0;
+  margin-inline-start: 7.5px;
+  padding: 2px 0;
+  padding-inline-start: 14.5px;
+  border-top: 0;
+  border-inline-start: 1px solid var(--m-hairline-strong);
+  background: transparent;
 }
 
 .m-subagent-steps {
@@ -6039,35 +6056,64 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  min-width: 0;
 }
 
 .m-subagent-subitem {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--m-text-2);
+  min-width: 0;
+}
+
+.m-subagent-subitem > :last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-subagent-subitem[data-status="running"] {
+  color: var(--m-text);
+}
+
+.m-subagent-subitem[data-status="failed"] {
+  color: var(--m-danger);
 }
 
 .m-subagent-submark {
   flex: none;
   font-size: 10px;
-  opacity: 0.72;
+  width: 11px;
+  text-align: center;
+  opacity: 0.55;
+}
+
+.m-subagent-subitem[data-status="running"] .m-subagent-submark {
+  color: var(--m-accent);
+  opacity: 1;
+}
+
+.m-subagent-subitem[data-status="failed"] .m-subagent-submark {
+  opacity: 0.9;
 }
 
 .m-subagent-output {
-  margin: 6px 0 0;
-  padding: 8px;
-  border-radius: 8px;
-  background: var(--m-code-bg, rgb(0 0 0 / 4%));
-  border: 0.5px solid var(--m-code-border, transparent);
-  color: var(--m-text);
-  font-size: 11.5px;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--m-text) 4.5%, transparent);
+  border: 0;
+  color: var(--m-text-2);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 240px;
+  max-height: 220px;
   overflow-y: auto;
 }
 

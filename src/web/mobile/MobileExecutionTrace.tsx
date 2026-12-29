@@ -434,7 +434,7 @@ function MobileTraceStepRow({
     };
     const head = (
       <>
-        <span className="m-trace-glyph" aria-hidden="true">↳</span>
+        <span className={`m-trace-glyph${isSubFailed ? " is-danger" : ""}`} aria-hidden="true">↳</span>
         <span className="m-trace-tool-main m-subagent-row-main">
           <span className="m-trace-tool-name">{step.title}</span>
           {activeAction && <span className="m-subagent-live-action">{activeAction}</span>}
@@ -448,7 +448,13 @@ function MobileTraceStepRow({
       </>
     );
     return (
-      <div className="m-trace-step m-subagent-step" data-kind="subagent" data-inline-glyph="true" data-status={progress?.status ?? step.status}>
+      <div
+        className="m-trace-step m-subagent-step"
+        data-kind="subagent"
+        data-inline-glyph="true"
+        data-status={progress?.status ?? step.status}
+        data-open={expanded || undefined}
+      >
         {canExpand ? (
           <button type="button" className="m-trace-row-btn" aria-expanded={expanded} onClick={handleToggle}>
             {head}
