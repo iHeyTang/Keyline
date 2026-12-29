@@ -30,6 +30,7 @@ import type {
   WorkspaceRootInfo,
 } from "../../packages/agent/protocol.ts";
 import { AgentArtifactPreview, FileTypeIcon, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { FileOpenMenuTrigger, useFileOpenApps } from "./FileOpenMenu";
 import { WorkspaceFileEditor, type WorkspaceFileDraft } from "./WorkspaceFileEditor";
 import type { WorkspaceFileTarget } from "./agent-image";
 import {
@@ -1227,7 +1228,7 @@ function ConversationFilesTabPane({
     }
   }, [isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey, isMac]);
 
-  const openInSystemApp = useCallback(async (relativePath: string) => {
+  const openInSystemApp = useCallback(async (relativePath: string, appPath?: string) => {
     try {
       await invoke("agent_workspace_open_file", {
         scope: isDesktopLocal && effectiveLocalDir ? "local" : scope,
@@ -1238,11 +1239,53 @@ function ConversationFilesTabPane({
         rootKey: isDesktopLocal ? "local" : (effectiveRootKey ?? null),
         rootPath: isDesktopLocal ? (effectiveLocalDir || null) : null,
         relativePath,
+        ...(appPath ? { appPath } : {}),
       });
     } catch (failure) {
       setError(errorText(failure, globalTr("无法使用系统应用打开该文件。", "Unable to open with system app.")));
     }
   }, [isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey]);
+
+  const contextMenuFileEntry = contextMenu?.entry && contextMenu.entry.kind !== "dir"
+    ? contextMenu.entry
+    : null;
+  const contextMenuCanOpenExternally = Boolean(
+    contextMenuFileEntry && canOpenArtifactExternally(contextMenuFileEntry.name),
+  );
+  const contextMenuWorkspaceHint = useMemo(() => (
+    contextMenuFileEntry
+      ? {
+          scope: isDesktopLocal && effectiveLocalDir ? "local" : scope,
+          agentId: isDesktopLocal ? null : (agentId ?? null),
+          taskId: isDesktopLocal ? null : (taskId ?? null),
+          orgId: null,
+          projectId: null,
+          rootKey: isDesktopLocal ? "local" : (effectiveRootKey ?? null),
+          rootPath: isDesktopLocal ? (effectiveLocalDir || null) : null,
+          relativePath: contextMenuFileEntry.relativePath,
+        }
+      : null
+  ), [contextMenuFileEntry, isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey]);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const contextOpenApps = useFileOpenApps({
+    fileName: contextMenuFileEntry?.name ?? "",
+    mimeType: contextMenuFileEntry?.mimeType ?? null,
+    workspaceHint: contextMenuWorkspaceHint,
+    enabled: Boolean(isTauri() && contextMenuCanOpenExternally),
+  });
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !contextMenuRef.current) return;
+    const rect = contextMenuRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    const clampedX = Math.max(8, Math.min(contextMenu.x, maxLeft));
+    const clampedY = Math.max(8, Math.min(contextMenu.y, maxTop));
+    if (clampedX !== contextMenu.x || clampedY !== contextMenu.y) {
+      setContextMenu((curr) => (curr ? { ...curr, x: clampedX, y: clampedY } : null));
+    }
+  }, [contextMenu, contextOpenApps.apps.length]);
 
   const saveArtifactQuick = useCallback(async (art: Artifact) => {
     setSavingArtifactId(art.id);
@@ -2675,6 +2718,18 @@ function ConversationFilesTabPane({
                       </span>
                     </button>
                     <div className="pp-ws-row-trail">
+                      {isTauri() && (
+                        <FileOpenMenuTrigger
+                          fileName={art.name}
+                          mimeType={art.mimeType}
+                          tooltipPlacement="down"
+                          preferUp={false}
+                          onOpenWithApp={(app) => invoke<void>("agent_artifact_open", { id: art.id, appPath: app.id })}
+                          onRevealInFileManager={() => invoke<void>("agent_artifact_reveal", { id: art.id })}
+                          onSaveCopy={() => saveArtifactQuick(art)}
+                          onError={setError}
+                        />
+                      )}
                       <Tooltip content={tr("保存文件", "Save file")} placement="down" renderAnchor={(props) => (
                         <button
                           {...props}
@@ -3174,6 +3229,7 @@ function ConversationFilesTabPane({
 
       {contextMenu && typeof document !== "undefined" && createPortal(
         <div
+          ref={contextMenuRef}
           className="kfe-context-menu"
           role="menu"
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
@@ -3251,9 +3307,44 @@ function ConversationFilesTabPane({
                 <span>{tr("复制路径", "Copy Path")}</span>
               </button>
               {canOpenArtifactExternally(contextMenu.entry.name) && (
-                <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void openInSystemApp(rel); }}>
-                  <span>{tr("用系统应用打开", "Open with System App")}</span>
-                </button>
+                <>
+                  {contextOpenApps.apps.length > 0 ? (
+                    <>
+                      <div className="kfe-context-sep" />
+                      <div className="kfe-context-label">{tr("打开方式", "Open With")}</div>
+                      {contextOpenApps.apps.slice(0, 6).map((app) => (
+                        <button
+                          key={app.id}
+                          type="button"
+                          role="menuitem"
+                          className="kfe-context-item kfe-context-app-item"
+                          onClick={() => {
+                            const rel = contextMenu.entry!.relativePath;
+                            setContextMenu(null);
+                            void openInSystemApp(rel, app.id);
+                          }}
+                        >
+                          <span className="kfe-context-app-main">
+                            {app.icon ? (
+                              <img className="kfe-context-app-icon" src={app.icon} alt="" draggable={false} />
+                            ) : (
+                              <span className="kfe-context-app-icon-fallback" aria-hidden="true" />
+                            )}
+                            <span className="kfe-context-app-name">{app.name}</span>
+                          </span>
+                          {app.isDefault && (
+                            <span className="kfe-context-app-tag">{tr("默认", "Default")}</span>
+                          )}
+                        </button>
+                      ))}
+                      <div className="kfe-context-sep" />
+                    </>
+                  ) : (
+                    <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void openInSystemApp(rel); }}>
+                      <span>{tr("用系统应用打开", "Open with System App")}</span>
+                    </button>
+                  )}
+                </>
               )}
               <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void revealInFinder(rel); }}>
                 <span>{revealInFileManagerLabel()}</span>

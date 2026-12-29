@@ -26,6 +26,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/platform/macos/autostart.m");
         println!("cargo:rerun-if-changed=src/platform/macos/video_poster.m");
         println!("cargo:rerun-if-changed=src/platform/macos/clipboard_files.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/open_with.m");
         println!("cargo:rerun-if-changed=src/platform/macos/island.m");
         cc::Build::new()
             .file("src/context/pointer_color.m")
@@ -42,6 +43,7 @@ fn main() {
             .file("src/platform/macos/autostart.m")
             .file("src/platform/macos/video_poster.m")
             .file("src/platform/macos/clipboard_files.m")
+            .file("src/platform/macos/open_with.m")
             .file("src/platform/macos/island.m")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=13.0")
@@ -58,6 +60,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=CoreMedia");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         println!("cargo:rustc-link-lib=framework=WebKit");
         println!("cargo:rustc-link-lib=framework=ServiceManagement");
         for framework in ["Foundation", "Security"] {

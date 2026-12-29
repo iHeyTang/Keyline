@@ -258,6 +258,9 @@ export class RemoteSession {
     if (cmd === "agent_send") return this.rpc<T>("send", record(payload.request ?? payload));
     if (Object.hasOwn(DIRECT_WORKSPACE_COMMAND_MAP, cmd)) return this.rpc<T>(DIRECT_WORKSPACE_COMMAND_MAP[cmd], payload);
     if (cmd === "agent_pick_files") return await pickBrowserFiles(Number(payload.limit) || 6) as T;
+    if (cmd === "agent_file_list_open_apps") {
+      return { apps: [], fileManagerIcon: null } as T;
+    }
     if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
       await downloadArtifactInBrowser(String(payload.id), this.rpc);
       return undefined as T;
