@@ -4438,7 +4438,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
               const showRootRecoveryCard = (isRootInterrupted || isRootFailed)
-                && !threadModel.hasFollowupAfterRoot
+                && (!threadModel.hasFollowupAfterRoot || matter.task.waitingMeta?.lockedRuntimeTaskId === matter.task.id)
                 && interactionState === "needs_review";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               return (
@@ -4471,7 +4471,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       error={matter.task.error}
                       onContinue={() => onRetryTask(matter.task.id)}
                       availableProviders={availableRetryProviders}
-                      currentProviderId={ownerProvider?.id}
+                      currentProviderId={rootRunSummary?.runtimeProviderId ?? matter.task.runtimeProviderId ?? ownerProvider?.id}
                       onRetryWithProvider={onRetryWithRuntime
                         ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
                         : undefined}
@@ -4532,7 +4532,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
               const showRootRecoveryCard = (isRootInterrupted || isRootFailed)
-                && !threadModel.hasFollowupAfterRoot
+                && (!threadModel.hasFollowupAfterRoot || matter.task.waitingMeta?.lockedRuntimeTaskId === matter.task.id)
                 && interactionState === "needs_review";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
               return wrapShareSelectable(
@@ -4642,7 +4642,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                       error={matter.task.error}
                       onContinue={() => onRetryTask(matter.task.id)}
                       availableProviders={availableRetryProviders}
-                      currentProviderId={ownerProvider?.id}
+                      currentProviderId={rootRunSummary?.runtimeProviderId ?? matter.task.runtimeProviderId ?? ownerProvider?.id}
                       onRetryWithProvider={onRetryWithRuntime
                         ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
                         : undefined}
@@ -4981,7 +4981,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {(() => {
                     const showFollowupRecoveryCard = (isFollowupInterrupted || isFollowupFailed)
                       && Boolean(ev.taskId)
-                      && !hasSubsequentConversation
+                      && (!hasSubsequentConversation || matter.task.waitingMeta?.lockedRuntimeTaskId === ev.taskId)
                       && interactionState === "needs_review";
                     const availableRetryProviders = runtimeProviders.filter((p) => p.available);
                     const singleCommands = !hasSubsequentConversation
@@ -5077,7 +5077,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             error={followupError}
                             onContinue={() => onRetryTask(ev.taskId!)}
                             availableProviders={availableRetryProviders}
-                            currentProviderId={ownerProvider?.id}
+                            currentProviderId={followupRunSummary?.runtimeProviderId ?? matter.task.runtimeProviderId ?? ownerProvider?.id}
                             onRetryWithProvider={onRetryWithRuntime
                               ? (providerId) => onRetryWithRuntime(matter.task.id, providerId)
                               : undefined}
@@ -6051,6 +6051,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <ComposerRuntimePicker
                     providers={runtimeProviders}
                     value={currentRuntimeValue}
+                    pinSelectedModel
                     space={currentSpace}
                     partner={owner ?? null}
                     scopeLabel={tr("当前任务", "Current task")}

@@ -42,6 +42,8 @@ export interface ComposerRuntimePickerProps {
   providers: readonly RuntimeProviderRecord[];
   /** Explicit task / draft override (blank fields inherit from Space or Partner default). */
   value?: RuntimeSelectionValue | null;
+  /** Keep a directly selected Matter model explicit, even if it matches the inherited model. */
+  pinSelectedModel?: boolean;
   /** Optional Space (project) default tier. */
   space?: Pick<TaskProject, "id" | "name" | "runtimeProviderId" | "runtimeOverride"> | null;
   /** Global Partner default tier. */
@@ -143,6 +145,7 @@ function ensureSelectedVisible(container: HTMLElement | null) {
 export function ComposerRuntimePicker({
   providers,
   value,
+  pinSelectedModel = false,
   space,
   partner,
   scopeLabel,
@@ -364,11 +367,11 @@ export function ComposerRuntimePicker({
     providerId: string;
     modelId: string;
     effort: ReasoningEffortLevel | "";
-  }) => {
+  }, keepExplicit = false) => {
     const matchesInherited = next.providerId === resolved.inheritedProviderId
       && next.modelId === resolved.inheritedModel
       && next.effort === resolved.inheritedReasoningEffort;
-    if (matchesInherited) {
+    if (matchesInherited && !keepExplicit) {
       if (onResetToDefault) {
         onResetToDefault();
       } else {
@@ -417,7 +420,7 @@ export function ComposerRuntimePicker({
       providerId: activeProvider.id,
       modelId: nextModelId,
       effort: clampedEffort,
-    });
+    }, pinSelectedModel && Boolean(nextModelId));
   };
 
   const handleSelectEffort = (nextEffort: ReasoningEffortLevel | "") => {

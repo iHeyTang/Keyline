@@ -1,9 +1,13 @@
-import { boundText, type RuntimeProviderRecord } from "./protocol.ts";
+import { boundText, LOCKED_RUNTIME_PAUSE_PREFIX, type RuntimeProviderRecord } from "./protocol.ts";
 import { detectRateLimitFromErrorText, type RuntimeQuickHealth } from "./runtime-quota.ts";
 
 const MODEL_OR_EXECUTOR_UNAVAILABLE_RE = /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b|模型表未就绪|执行器初始化失败|模型不可用/i;
 const AUTH_OR_UNAVAILABLE_RE = /\b(?:401|403|503|529|enoent|not found|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired|overloaded|service unavailable|failed to construct executor|unknown model(?:\s+(?:key|id))?)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用|过载|模型表未就绪|执行器初始化失败|模型不可用/i;
 const PROVIDER_WIDE_ERROR_RE = /\b(?:401|403|enoent|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用/i;
+
+export function lockedRuntimePauseError(detail: string): string {
+  return `${LOCKED_RUNTIME_PAUSE_PREFIX}${detail}`;
+}
 
 export interface FailoverSwitchInfo {
   fromProvider: RuntimeProviderRecord;

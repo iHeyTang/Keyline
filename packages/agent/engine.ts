@@ -361,6 +361,7 @@ import {
   formatFailoverTargetLabel,
   isFailoverEligibleError,
   isProviderWideFailoverError,
+  lockedRuntimePauseError,
   type FailoverSwitchInfo,
 } from "./runtime-failover.ts";
 import {
@@ -17250,6 +17251,7 @@ export class AgentEngine {
       let preflightSwitch: FailoverSwitchInfo | undefined;
       let effectiveAgent: AgentProfile = agent;
       let effectiveReasoningEffort: ReasoningEffortLevel | undefined;
+      let lockMatterRuntime = false;
       try {
         const taskReqId = this.store.background.getTaskRequestId(task.id);
         const freshContext = usesTemporaryMatterSession(task.taskKind, taskReqId, task.executionSafetyMode);
@@ -17261,12 +17263,28 @@ export class AgentEngine {
         const taskProject = resolvedProjectId
           ? this.store.workspace.findProject(resolvedProjectId)
           : undefined;
-        const explicitTaskProviderId = task.runtimeProviderId ?? rootTask?.runtimeProviderId;
-        const explicitTaskModel = task.runtimeModel
-          ?? (!task.runtimeProviderId || task.runtimeProviderId === rootTask?.runtimeProviderId
-            ? rootTask?.runtimeModel
-            : undefined);
-        const explicitTaskEffort = task.reasoningEffort ?? rootTask?.reasoningEffort;
+        const matter = rootTask ?? task;
+        const isMatterLead = matter.taskKind === "matter" && (task.id === matter.id
+          || (task.taskKind === "followup" && agent.id === matter.assigneeAgentId));
+        const isManualRetry = task.runtimeRoutingMeta?.source === "manual"
+          && task.runtimeRoutingMeta.reason === "reanswer";
+        // Older interactively-created matters may have a model override but no routing metadata.
+        const manualMatterModel = matter.runtimeRoutingMeta?.source === "manual"
+          ? Boolean(matter.runtimeModel?.trim() || matter.runtimeRoutingMeta.lockModel)
+          : Boolean(matter.runtimeModel?.trim() && !matter.runtimeRoutingMeta && !matter.scheduleId && !matter.automationSource);
+        lockMatterRuntime = Boolean(isMatterLead && (manualMatterModel || (isManualRetry && task.runtimeModel)));
+        const explicitTaskProviderId = lockMatterRuntime && !isManualRetry
+          ? matter.runtimeProviderId
+          : task.runtimeProviderId ?? rootTask?.runtimeProviderId;
+        const explicitTaskModel = lockMatterRuntime && !isManualRetry
+          ? matter.runtimeModel
+          : task.runtimeModel
+            ?? (!task.runtimeProviderId || task.runtimeProviderId === rootTask?.runtimeProviderId
+              ? rootTask?.runtimeModel
+              : undefined);
+        const explicitTaskEffort = lockMatterRuntime && !isManualRetry
+          ? matter.reasoningEffort
+          : task.reasoningEffort ?? rootTask?.reasoningEffort;
         const runtimeResolution = this.resolveEffectiveRuntimeAgent(agent, taskProject, {
           runtimeProviderId: explicitTaskProviderId,
           runtimeModel: explicitTaskModel,
@@ -17277,16 +17295,32 @@ export class AgentEngine {
         const targetProvider = effectiveAgent.runtimeProviderId
           ? this.store.workspace.findProvider(effectiveAgent.runtimeProviderId)
           : undefined;
-        const stickySession = freshContext
-          ? undefined
-          : this.findStickySessionForTarget(channelId, agent.id, taskSessionScope, targetProvider);
-        const resolved = this.resolveExternalProviderChain(effectiveAgent, runtimeResolution.overrideProviderId, {
-          stickyProviderId: stickySession?.runtimeProviderId,
-          advanceCursor: true,
-        });
-        providerChain = resolved.chain;
-        targetChain = resolved.targets;
-        preflightSwitch = resolved.preflightSwitch;
+        if (lockMatterRuntime) {
+          const model = typeof effectiveAgent.runtimeOverride?.model === "string"
+            ? effectiveAgent.runtimeOverride.model
+            : undefined;
+          const health = this.runtimeQuota.getQuickHealth(targetProvider, undefined, model);
+          if (!targetProvider || health.status === "unavailable" || health.status === "rate_limited") {
+            this.store.failQueuedBackgroundTask(task.id, lockedRuntimePauseError(
+              health.detail ?? describeFailoverReason(undefined, health),
+            ));
+            this.finishBackgroundTaskRun(task.id, "failed", "", Boolean(task.scheduleId));
+            continue;
+          }
+          providerChain = [targetProvider];
+          targetChain = [{ provider: targetProvider, ...(model ? { model } : {}) }];
+        } else {
+          const stickySession = freshContext
+            ? undefined
+            : this.findStickySessionForTarget(channelId, agent.id, taskSessionScope, targetProvider);
+          const resolved = this.resolveExternalProviderChain(effectiveAgent, runtimeResolution.overrideProviderId, {
+            stickyProviderId: stickySession?.runtimeProviderId,
+            advanceCursor: true,
+          });
+          providerChain = resolved.chain;
+          targetChain = resolved.targets;
+          preflightSwitch = resolved.preflightSwitch;
+        }
       } catch {
         // Leave queued until the partner is bound to an external CLI / ACP runtime.
         continue;
@@ -17317,6 +17351,7 @@ export class AgentEngine {
           providerChain,
           targetChain,
           preflightSwitch,
+          lockMatterRuntime,
         });
       } catch (error) {
         this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
@@ -19862,6 +19897,7 @@ export class AgentEngine {
       providerChain?: RuntimeProviderRecord[];
       targetChain?: RuntimeExecutionTarget[];
       preflightSwitch?: FailoverSwitchInfo;
+      lockMatterRuntime?: boolean;
       scheduleOutput?: ActiveRun["scheduleOutput"];
     },
   ) {
@@ -19898,6 +19934,7 @@ export class AgentEngine {
         failoverOptions?.providerChain ?? [provider],
         failoverOptions?.preflightSwitch,
         failoverOptions?.targetChain,
+        failoverOptions?.lockMatterRuntime,
       );
     });
     return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
@@ -19913,6 +19950,7 @@ export class AgentEngine {
     providerChain: RuntimeProviderRecord[] = [provider],
     preflightSwitch?: FailoverSwitchInfo,
     targetChain?: RuntimeExecutionTarget[],
+    lockMatterRuntime = false,
   ) {
     const runId = submission.id;
     const channel = this.store.workspace.getChannel(submission.channelId);
@@ -21858,6 +21896,10 @@ export class AgentEngine {
         partial = "";
         this.store.saveAssistant(runId, submission.assistantId, answer);
       }
+      const lockedRuntimeBlocked = lockMatterRuntime && status === "failed" && Boolean(
+        isFailoverEligibleError(failure) || (failure && /余额(?:不足|已用完)|额度(?:不足|耗尽|已用完)/.test(failure)),
+      );
+      if (lockedRuntimeBlocked && failure) failure = lockedRuntimePauseError(failure);
       const finalText = answer || partial;
       if (!replyRoot && (active.phase !== "answer" || partialDirty || partialFtsPending) && finalText) {
         partialDirty = false;
@@ -21901,7 +21943,7 @@ export class AgentEngine {
         this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
         this.asyncSubagents.cancelForRun(runId, "发起轮次已被手动停止");
         this.flushDeferredMatterAsyncWakeups(runId, { discard: true });
-      } else {
+      } else if (!lockedRuntimeBlocked) {
         flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
       }
       const hasActiveAsyncForRun = this.asyncCommands.listActiveRunRefs().some((job) => job.runId === runId)
@@ -21970,6 +22012,9 @@ export class AgentEngine {
         if (!isStaleSupersededRun) {
           this.finishBackgroundTaskRun(backgroundTaskId, status, finalText, Boolean(latestTask?.scheduleId), active.scheduleOutput);
         }
+      }
+      if (lockedRuntimeBlocked) {
+        flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
       }
       if (flushedDeferredWakeups) {
         this.tickBackground();

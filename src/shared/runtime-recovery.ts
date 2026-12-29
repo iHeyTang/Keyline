@@ -1,4 +1,6 @@
-import { CONTENT_FILTER_REASON, buildDirectChatInterruptedResumePrompt } from "../../packages/agent/protocol.ts";
+import {
+  CONTENT_FILTER_REASON, LOCKED_RUNTIME_PAUSE_PREFIX, buildDirectChatInterruptedResumePrompt, isLockedRuntimePauseError,
+} from "../../packages/agent/protocol.ts";
 import { AI_ACCOUNT_EMPTY, AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "../../packages/agent/service-entitlements.ts";
 import { tr } from "./i18n.ts";
 
@@ -34,6 +36,20 @@ export function classifyRuntimeAnomaly(
   rawError?: string | null,
 ): RuntimeAnomalyPresentation {
   const detail = (rawError ?? "").trim();
+
+  if (isLockedRuntimePauseError(detail)) {
+    return {
+      kind: "runtime_error",
+      severity: "warn",
+      pillTone: "warn",
+      pillDotState: "warn",
+      pillLabel: tr("主模型已锁定", "Primary Model Locked"),
+      title: tr("主模型不可用，本轮已暂停", "Primary Model Unavailable — Run Paused"),
+      description: tr("恢复主模型后重试，或手动选择其他执行引擎继续。", "Retry when the primary model is available, or manually select another runtime."),
+      primaryLabel: tr("重试当前模型", "Retry Current Model"),
+      technicalDetail: detail.slice(LOCKED_RUNTIME_PAUSE_PREFIX.length).trim() || undefined,
+    };
+  }
 
   if (status === "interrupted") {
     const hasCustomDetail = Boolean(detail) && !GENERIC_INTERRUPTED_ERROR_RE.test(detail);

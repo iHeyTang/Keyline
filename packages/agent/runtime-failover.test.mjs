@@ -70,6 +70,103 @@ async function openFailoverMcp(store, engine, agent, dir, overrides = {}) {
 }
 
 describe("runtime failover & retry-with-runtime", () => {
+  it("pauses explicitly selected Matter models without automatic failover and resumes only after user action", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-locked-model-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    const calls = [];
+    const provider = (name, available = true) => store.workspace.upsertProvider({
+      id: `rt:locked-${name}`, name, kind: "cli_process", preset: "custom",
+      command: process.execPath, available,
+    });
+    const main = provider("primary");
+    const backup = provider("backup");
+    const unavailable = provider("offline", false);
+    const agent = store.workspace.upsertAgent({ name: "锁定模型测试", runtimeProviderId: main.id, workspacePolicy: "shared" });
+    const task = (id) => store.backgroundDetail(id, false).task;
+    const waitFor = async (condition) => {
+      for (let i = 0; i < 300; i++) {
+        if (condition()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.fail("Matter did not reach the expected state");
+    };
+    const create = (runtime = {}) => engine.handle("matter_create", {
+      title: "核查主模型", text: "继续审核", ownerAgentId: agent.id, ...runtime,
+    }).task.id;
+    let primaryError = "";
+    engine.mcp.issueToken = async () => undefined;
+    engine.adapterFor = (target) => ({
+      async run(launch, emit) {
+        calls.push([target.id, launch.agent.runtimeOverride?.model]);
+        if (target.id === main.id && primaryError) {
+          emit({ type: "failed", error: primaryError, recoverable: false });
+        } else {
+          emit({ type: "completed", finalText: "审核结论已回传。" });
+        }
+      },
+    });
+    try {
+      for (const target of [main, unavailable]) {
+        await engine.handle("runtime_pool_settings_update", {
+          engineKey: runtimeEngineKey(target),
+          failoverPolicy: {
+            backupEngineKeys: [runtimeEngineKey(backup)],
+            backupModels: { [runtimeEngineKey(backup)]: "backup-model" },
+          },
+        });
+      }
+      const locked = { runtimeProviderId: main.id, runtimeModel: "locked-model" };
+      const scenarios = [
+        { error: "HTTP 401 unauthorized", runtime: locked, expectedCalls: [[main.id, "locked-model"]] },
+        { error: "HTTP 429 rate limit exceeded", runtime: locked, expectedCalls: [[main.id, "locked-model"]] },
+        { error: "", runtime: { ...locked, runtimeProviderId: unavailable.id }, expectedCalls: [] },
+      ];
+      for (const scenario of scenarios) {
+        primaryError = scenario.error;
+        const start = calls.length;
+        const id = create(scenario.runtime);
+        await waitFor(() => task(id).waitingMeta?.lockedRuntimeTaskId === id);
+        const paused = task(id);
+        assert.equal(paused.status, "failed");
+        assert.equal(paused.disposition, "needs_action");
+        assert.match(paused.error, /主模型已锁定/);
+        assert.deepEqual(calls.slice(start), scenario.expectedCalls);
+        const switches = store.db.prepare("SELECT 1 FROM events WHERE kind = 'runtime_failover' AND run_id = ?").all(paused.runId ?? "");
+        assert.equal(switches.length, 0);
+
+        const requestId = `async-subagent:${id}`;
+        engine.orchestrator.enqueueMatterInstruction(id, "Codex 只读审核已返回", [], {
+          requestId, triggerMeta: { triggerKind: "async_subagent_completed" }, deferTick: true,
+        });
+        const callback = store.findBackgroundRequest(requestId);
+        assert.equal(task(callback.id).status, "queued");
+        assert.equal(task(id).waitingMeta.lockedRuntimeTaskId, id);
+        assert.ok(!engine.orchestrator.selectRunnableTasks().some(({ task }) => task.id === callback.id));
+
+        // Choosing an engine in the recovery UI is a user-authorized new turn.
+        engine.runtimeQuota.clearRateLimitAlert(main.id, { model: "locked-model" });
+        primaryError = "";
+        engine.handle("matter_retry_with_runtime", { taskId: id, runtimeProviderId: backup.id, runtimeModel: "chosen-model" });
+        await waitFor(() => calls.slice(start).some(([id, model]) => id === backup.id && model === "chosen-model"));
+        await waitFor(() => engine.backgroundRuns.size === 0 && task(callback.id).status !== "queued");
+        assert.equal(task(id).waitingMeta, undefined);
+      }
+
+      // A Matter using inherited model settings still follows the existing backup policy.
+      primaryError = "HTTP 401 unauthorized";
+      const start = calls.length;
+      const unlockedId = create();
+      await waitFor(() => task(unlockedId).status === "completed");
+      assert.deepEqual(calls.slice(start).map(([id]) => id), [main.id, backup.id]);
+      assert.equal(task(unlockedId).waitingMeta, undefined);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("restricts configuration writes, preserves sibling rules, and protects metered backup edits", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-chat-failover-"));
     const store = new AgentStore(dir);

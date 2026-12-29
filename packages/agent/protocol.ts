@@ -128,12 +128,20 @@ export type MatterInteractionState =
 
 export interface MatterWaitingMeta {
   reason?: string;
+  /** Failed lead turn awaiting a user-selected retry or model change. */
+  lockedRuntimeTaskId?: string;
   waitForMatterIds?: string[];
   waitMode?: "any" | "all";
   wakeAt?: number;
   onWakeAction?: "notify_user" | "auto_resume";
   autoResumePrompt?: string;
   setAt: number;
+}
+
+export const LOCKED_RUNTIME_PAUSE_PREFIX = "主模型已锁定，当前轮次已暂停。";
+
+export function isLockedRuntimePauseError(error?: string | null): boolean {
+  return Boolean(error?.startsWith(LOCKED_RUNTIME_PAUSE_PREFIX));
 }
 
 export type MatterLedgerItemStatus =
@@ -2878,6 +2886,8 @@ export type RuntimeRoutingSource =
 
 export interface RuntimeRoutingMeta {
   source: RuntimeRoutingSource;
+  /** A user-selected recovery engine stays fixed even if it uses its default model. */
+  lockModel?: boolean;
   ruleId?: string;
   ruleCondition?: string;
   reason?: string;

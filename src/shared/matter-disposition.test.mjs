@@ -1120,6 +1120,12 @@ test("Matters waiting solely on active async subagents (without activeAsyncComma
 
   assert.equal(resolveMatterInteractionState(waitingOnSubagent, { hasActiveLeadTurn: false }), "in_progress");
   assert.equal(canMarkMatterComplete(resolveMatterInteractionState(waitingOnSubagent)), false);
+  assert.equal(resolveMatterInteractionState({
+    ...waitingOnSubagent,
+    disposition: "needs_action",
+    matterPhase: "interrupted",
+    task: { ...waitingOnSubagent.task, waitingMeta: { lockedRuntimeTaskId: waitingOnSubagent.task.id, setAt: 2_000 } },
+  }), "needs_review");
 
   const idleBetweenTurns = resolveMatterSidebarStatus(waitingOnSubagent, "执行中", { hasActiveLeadTurn: false });
   assert.equal(idleBetweenTurns.statusTone, "busy");

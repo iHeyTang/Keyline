@@ -1657,7 +1657,13 @@ export class BackgroundStore {
 
   queuedTasks(limit = 32) {
     const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      WHERE status = 'queued'
+        AND (COALESCE(task_kind, 'matter') NOT IN ('matter', 'followup', 'recovery') OR NOT EXISTS (
+          SELECT 1 FROM background_tasks AS root
+          WHERE root.id = COALESCE(background_tasks.root_task_id, background_tasks.id)
+            AND json_extract(root.waiting_meta_json, '$.lockedRuntimeTaskId') IS NOT NULL
+        ))
+      ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
       .all(limit) as unknown as (TaskRow & { attachments: string })[];
     return rows.map(({ attachments, ...task }) => ({
       task: taskFromRow(task),
