@@ -6,13 +6,16 @@ import {
   DeviceCapabilityProbe,
   evaluateSkillAvailability,
   formatReferenceOnlySkillAnnotation,
+  getDefaultPosixFallbackBinDirs,
   isBinaryAvailableOnPath,
 } from "./device-capabilities.ts";
 import { AgentEngine } from "./engine.ts";
+import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { piCapabilities } from "./pi-context.ts";
 import {
   discoverSpaceLocalSkills,
   parseSkill,
+  resolveEffectiveAgentSkills,
   resolveEffectiveRunSkills,
 } from "./skills.ts";
 import { AgentStore } from "./store.ts";
@@ -235,4 +238,223 @@ test("DeviceCapabilityProbe caches binary lookups, respects custom PATH, and hyd
   assert.ok(target);
   assert.equal(target.availability?.status, "reference_only");
   assert.deepEqual(target.availability?.missingBins, ["nonexistent-bin-9999"]);
+});
+
+test("isBinaryAvailableOnPath probes standard POSIX user fallback dirs when enabled while keeping explicit env isolated", (t) => {
+  if (process.platform === "win32") return;
+  const { dir } = createTemporaryDirectory(t, "keyline-posix-fallback-");
+  const fakeHome = join(dir, "home");
+  const userLocalBin = join(fakeHome, ".local", "bin");
+  mkdirSync(userLocalBin, { recursive: true });
+  const fakeTool = join(userLocalBin, "opscli-test-probe");
+  writeFileSync(fakeTool, "#!/bin/sh\necho ok\n");
+  chmodSync(fakeTool, 0o755);
+
+  const fallbackDirs = getDefaultPosixFallbackBinDirs(fakeHome);
+  assert.equal(fallbackDirs.includes("/opt/homebrew/bin"), true);
+  assert.equal(fallbackDirs.includes("/usr/local/bin"), true);
+  assert.equal(fallbackDirs.includes(userLocalBin), true);
+
+  // Explicit minimal PATH without fallback stays strictly isolated
+  assert.equal(
+    isBinaryAvailableOnPath("opscli-test-probe", {
+      platform: "darwin",
+      env: { PATH: "/usr/bin:/bin" },
+      homeDir: fakeHome,
+    }),
+    false,
+  );
+  // With fallback enabled (default on macOS/Linux GUI runtime when env is omitted), ~/.local/bin is found
+  assert.equal(
+    isBinaryAvailableOnPath("opscli-test-probe", {
+      platform: "darwin",
+      env: { PATH: "/usr/bin:/bin" },
+      includeDefaultPosixFallbackDirs: true,
+      homeDir: fakeHome,
+    }),
+    true,
+  );
+});
+
+test("Space-owned internal skills isolate via projectId, support skill_set_project / MCP / deleteProject unlink, and preserve ownership on replace", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-space-owned-skills-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const org = store.workspace.listOrganizations()[0]
+    ?? store.workspace.upsertOrganization({ name: "空间技能测试", activate: true });
+  const orgId = org.id;
+  const agent = store.workspace.listAgents(false, orgId)[0]
+    ?? store.workspace.upsertAgent({ orgId, name: "幕僚长" });
+  const channel = store.workspace.ensureAgentDirectChannel(agent);
+  const superun = store.workspace.upsertProject({ orgId, name: "superun", spaceKey: "superun" });
+  const mofli = store.workspace.upsertProject({ orgId, name: "mofli", spaceKey: "mofli" });
+
+  // Create one global skill and one space-owned skill directly inside superun
+  engine.handle("skill_import", {
+    markdown: "---\nname: global-helper\ndescription: Global skill\n---\nGlobal body.\n",
+    replace: true,
+  });
+  const owned = engine.handle("skill_import", {
+    markdown: "---\nname: superun-release\ndescription: Superun release workflow\n---\nRelease body.\n",
+    replace: true,
+    projectId: superun.id,
+  });
+  assert.equal(owned.projectId, superun.id);
+
+  // Updating instructions via replace=true WITHOUT projectId preserves space ownership
+  const replaced = engine.handle("skill_import", {
+    markdown: "---\nname: superun-release\ndescription: Updated release workflow\n---\nUpdated body.\n",
+    replace: true,
+  });
+  assert.equal(replaced.projectId, superun.id);
+
+  // Global partner baseline excludes space-owned skills
+  const partnerGlobal = resolveEffectiveAgentSkills(store.skills.list(), agent);
+  assert.equal(partnerGlobal.some((s) => s.id === "global-helper"), true);
+  assert.equal(partnerGlobal.some((s) => s.id === "superun-release"), false);
+
+  // Run resolution: superun sees it, mofli and global (no project) do NOT
+  const capSnap = {
+    os: "darwin",
+    arch: "arm64",
+    engines: ["rt:keyline"],
+    connectors: [],
+    binsCache: {},
+    toolchains: [],
+    probedAt: 1000,
+  };
+  const planSuperun = resolveEffectiveRunSkills({
+    allSkills: store.skills.list(),
+    agent,
+    project: superun,
+    allProjects: [superun, mofli],
+    capabilitySnapshot: capSnap,
+  });
+  const planMofli = resolveEffectiveRunSkills({
+    allSkills: store.skills.list(),
+    agent,
+    project: mofli,
+    allProjects: [superun, mofli],
+    capabilitySnapshot: capSnap,
+  });
+  const planGlobal = resolveEffectiveRunSkills({
+    allSkills: store.skills.list(),
+    agent,
+    project: null,
+    allProjects: [superun, mofli],
+    capabilitySnapshot: capSnap,
+  });
+  assert.equal(planSuperun.promptSkills.some((s) => s.id === "superun-release"), true);
+  assert.equal(planMofli.promptSkills.some((s) => s.id === "superun-release"), false);
+  assert.equal(planGlobal.promptSkills.some((s) => s.id === "superun-release"), false);
+
+  // Disabling a space-owned skill actually disables it inside its owning Space
+  engine.handle("skill_set_enabled", { id: "superun-release", enabled: false });
+  const planSuperunDisabled = resolveEffectiveRunSkills({
+    allSkills: store.skills.list(),
+    agent,
+    project: superun,
+    allProjects: [superun, mofli],
+    capabilitySnapshot: capSnap,
+  });
+  assert.equal(planSuperunDisabled.promptSkills.some((s) => s.id === "superun-release"), false);
+  engine.handle("skill_set_enabled", { id: "superun-release", enabled: true });
+
+  // Composer skills_list filters space-owned skills by draftProjectId
+  const composerSuperun = engine.handle("skills_list", {
+    forComposer: true,
+    agentId: agent.id,
+    channelId: channel.id,
+    draftProjectId: superun.id,
+  });
+  const composerMofli = engine.handle("skills_list", {
+    forComposer: true,
+    agentId: agent.id,
+    channelId: channel.id,
+    draftProjectId: mofli.id,
+  });
+  assert.equal(composerSuperun.some((s) => s.id === "superun-release"), true);
+  assert.equal(composerMofli.some((s) => s.id === "superun-release"), false);
+
+  // skill_set_project moves between spaces & back to global, and rejects builtins
+  const movedMofli = engine.handle("skill_set_project", { id: "superun-release", projectId: mofli.id });
+  assert.equal(movedMofli.projectId, mofli.id);
+  const movedGlobal = engine.handle("skill_set_project", { id: "superun-release", projectId: null });
+  assert.equal(movedGlobal.projectId, undefined);
+  assert.throws(() => engine.handle("skill_set_project", { id: "data-charts", projectId: mofli.id }), /内置技能/);
+
+  // MCP skill_manage(set_project) accepts spaceKey and null; skill_upsert supports projectId & marks sync dirty
+  let syncDirtyCount = 0;
+  const mcpCtx = {
+    store,
+    callbacks: {
+      requestApproval: async () => "approved",
+      onWorkspaceSyncDirty: () => { syncDirtyCount += 1; },
+    },
+    syncPartnerSkills: () => {},
+    skillTemplateVars: () => ({}),
+  };
+  const mcpGrantGlobal = {
+    agentId: agent.id,
+    agent,
+    channelId: channel.id,
+    externalTrustScope: "owner",
+  };
+  const mcpMoved = await handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantGlobal, "skill_manage", {
+    id: "superun-release",
+    action: "set_project",
+    projectId: "superun", // by spaceKey!
+  });
+  assert.equal(mcpMoved.skill.projectId, superun.id);
+  assert.equal(syncDirtyCount, 1);
+
+  const mcpUpserted = await handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantGlobal, "skill_upsert", {
+    id: "mofli-pet-qa",
+    name: "Mofli QA",
+    description: "Mofli pet testing",
+    instructions: "Run mofli QA steps.",
+    projectId: "mofli",
+  });
+  assert.equal(mcpUpserted.skill.projectId, mofli.id);
+  assert.equal(syncDirtyCount, 2);
+
+  // P1 #3 regression: MCP skill_list & skill_read enforce Space isolation across Global / sibling Spaces
+  const mcpGrantSuperun = { ...mcpGrantGlobal, projectId: superun.id };
+  const mcpGrantMofli = { ...mcpGrantGlobal, projectId: mofli.id };
+  const listInGlobal = await handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantGlobal, "skill_list", {});
+  const listInSuperun = await handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantSuperun, "skill_list", {});
+  assert.equal(listInGlobal.skills.some((s) => s.id === "superun-release"), false);
+  assert.equal(listInSuperun.skills.some((s) => s.id === "superun-release"), true);
+  assert.equal(listInSuperun.skills.some((s) => s.id === "mofli-pet-qa"), false);
+
+  await assert.rejects(
+    () => handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantGlobal, "skill_read", { id: "superun-release" }),
+    /其他空间专属技能/,
+  );
+  await assert.rejects(
+    () => handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantMofli, "skill_read", { id: "superun-release" }),
+    /其他空间专属技能/,
+  );
+  const readOwnSpace = await handleToolsAndSkillsMcpTool(mcpCtx, mcpGrantSuperun, "skill_read", { id: "superun-release" });
+  assert.equal(readOwnSpace.id, "superun-release");
+
+  // P1 #4 regression: Stale legacy project.skillIds on Space A MUST NOT bypass native projectId ownership of Space B
+  const staleMofli = { ...mofli, skillIds: ["superun-release"] };
+  const stalePlan = resolveEffectiveRunSkills({
+    allSkills: store.skills.list(),
+    agent,
+    project: staleMofli,
+    allProjects: [superun, staleMofli],
+    capabilitySnapshot: capSnap,
+  });
+  assert.equal(stalePlan.promptSkills.some((s) => s.id === "superun-release"), false);
+
+  // Deleting a Space safely unlinks its owned skills back to global without deleting them
+  const delRes = store.workspace.deleteProject(mofli.id);
+  assert.equal(delRes.deleted, true);
+  assert.equal(delRes.unlinkedSkills, 1);
+  assert.equal(store.skills.get("mofli-pet-qa")?.projectId, undefined);
 });

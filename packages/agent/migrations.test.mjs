@@ -1500,3 +1500,63 @@ test("v40 -> v41 migration adds space_peer_audit_logs, space_peer_job_queue, and
     unregisterUpgraded();
   }
 });
+
+test("v41 -> v42 migration adds agent_skills.project_id and backfills single-owner legacy project.skillIds cleanly", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v41-v42-");
+
+  const before = new AgentStore(dir);
+  const unregisterBefore = onCleanup(() => before.close());
+  const org = before.workspace.listOrganizations()[0]
+    ?? before.workspace.upsertOrganization({ name: "迁移测试工作区", activate: true });
+  const orgId = org.id;
+  const superun = before.workspace.upsertProject({
+    orgId,
+    name: "superun",
+    spaceKey: "superun",
+    skillIds: ["superun-dev", "shared-both"],
+  });
+  const mofli = before.workspace.upsertProject({
+    orgId,
+    name: "mofli",
+    spaceKey: "mofli",
+    skillIds: ["shared-both"],
+  });
+  before.skills.import("---\nname: superun-dev\ndescription: Superun dev\n---\nBody\n", true);
+  // Simulate legacy v41 pattern: globally toggled off (`enabled = 0`) while mounted in Space `skill_ids_json`
+  before.skills.setEnabled("superun-dev", false);
+  before.skills.import("---\nname: shared-both\ndescription: Shared\n---\nBody\n", true);
+  before.skills.import("---\nname: pure-global\ndescription: Global\n---\nBody\n", true);
+
+  before.db.exec(`
+    DROP INDEX IF EXISTS idx_agent_skills_project_id;
+    ALTER TABLE agent_skills DROP COLUMN project_id;
+    DELETE FROM schema_migrations WHERE version > 41;
+    UPDATE schema_meta SET value = '41' WHERE key = 'schema_version';
+    PRAGMA user_version = 41;
+  `);
+  before.close();
+  unregisterBefore();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgraded = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 42).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    // Single-owner legacy skill migrated onto agent_skills.project_id with enabled=1 and scrubbed from task_projects.skill_ids_json
+    assert.equal(upgraded.skills.get("superun-dev")?.projectId, superun.id);
+    assert.equal(upgraded.skills.get("superun-dev")?.enabled, true);
+    assert.deepEqual(upgraded.workspace.getProject(superun.id).skillIds, ["shared-both"]);
+    // Multi-owner skill stays global (projectId undefined) so neither space loses it
+    assert.equal(upgraded.skills.get("shared-both")?.projectId, undefined);
+    assert.deepEqual(upgraded.workspace.getProject(mofli.id).skillIds, ["shared-both"]);
+    // Unreferenced skill stays global
+    assert.equal(upgraded.skills.get("pure-global")?.projectId, undefined);
+  } finally {
+    upgraded.close();
+    unregisterUpgraded();
+  }
+});

@@ -8453,6 +8453,14 @@
   padding-bottom: 56px;
 }
 
+.pp-space-skills-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 18px;
+  padding-bottom: 56px;
+}
+
 .pp-shortcuts-filters {
   display: flex;
   align-items: center;

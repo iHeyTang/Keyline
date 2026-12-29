@@ -2441,6 +2441,7 @@ export class WorkspaceStore {
     unlinkedSignalFlows: number;
     unlinkedTools: number;
     unlinkedQuickActions: number;
+    unlinkedSkills: number;
   } {
     const cleanId = assertId(id, "项目标识");
     const existing = this.findProject(cleanId);
@@ -2453,6 +2454,7 @@ export class WorkspaceStore {
         unlinkedSignalFlows: 0,
         unlinkedTools: 0,
         unlinkedQuickActions: 0,
+        unlinkedSkills: 0,
       };
     }
     const now = Date.now();
@@ -2464,6 +2466,15 @@ export class WorkspaceStore {
     const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes)
       + Number(this.db.prepare("UPDATE github_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedQuickActions = Number(this.db.prepare("UPDATE quick_actions SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    let unlinkedSkills = 0;
+    if (hasTable("agent_skills")) {
+      const skillCols = this.db.prepare("PRAGMA table_info(agent_skills)").all() as Array<{ name: string }>;
+      if (skillCols.some((c) => c.name === "project_id")) {
+        unlinkedSkills = Number(
+          this.db.prepare("UPDATE agent_skills SET project_id = NULL WHERE project_id = ?").run(cleanId).changes,
+        );
+      }
+    }
 
     // Unlink deleted space from peer Signal Flow rules (both rule-level project_id and target_json.projectId)
     let unlinkedSignalFlows = 0;
@@ -2561,7 +2572,33 @@ export class WorkspaceStore {
       unlinkedSignalFlows,
       unlinkedTools: 0,
       unlinkedQuickActions,
+      unlinkedSkills,
     };
+  }
+
+  /**
+   * Removes a skill ID from any project's legacy `skill_ids_json` array so moving a skill
+   * via `agent_skills.project_id` is authoritative with no stale legacy override.
+   */
+  scrubLegacyProjectSkillId(skillId: string): number {
+    const cleanSkillId = skillId.trim();
+    if (!cleanSkillId) return 0;
+    const cols = this.db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "skill_ids_json")) return 0;
+    const rows = this.db.prepare("SELECT id, skill_ids_json FROM task_projects").all() as Array<{
+      id: string;
+      skill_ids_json: string | null;
+    }>;
+    const update = this.db.prepare("UPDATE task_projects SET skill_ids_json = ?, updated_at = ? WHERE id = ?");
+    const now = Date.now();
+    let changedCount = 0;
+    for (const row of rows) {
+      const ids = parseJson<string[]>(row.skill_ids_json ?? "[]", []);
+      if (!ids.includes(cleanSkillId)) continue;
+      update.run(JSON.stringify(ids.filter((id) => id !== cleanSkillId)), now, row.id);
+      changedCount += 1;
+    }
+    return changedCount;
   }
 
   // --- Runtime Providers ---
