@@ -643,6 +643,16 @@ function ShortcutsReferencePanel({
       renderKey: () => <KeyCombo combo={{ keys: [mod, ","] }} />,
     },
     {
+      id: "font-scale-step",
+      label: tr("增大 / 减小界面字号", "Increase / Decrease UI Font Size"),
+      renderKey: () => <KeyPair left={[mod, "+"]} right={[mod, "-"]} />,
+    },
+    {
+      id: "font-scale-reset",
+      label: tr("恢复标准界面字号", "Reset UI Font Size"),
+      renderKey: () => <KeyCombo combo={{ keys: [mod, "0"] }} />,
+    },
+    {
       id: "guide",
       label: tr("使用指南与快捷键", "User Guide & Hotkeys"),
       renderKey: () => <KeyCombo combo={{ keys: [mod, "/"] }} />,

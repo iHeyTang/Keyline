@@ -45,6 +45,7 @@ test("new and previous terms locate settings without changing the interface lang
     ["建议", "general", "proactive-help"], ["suggestions", "general", "proactive-help"],
     ["运行中", "general", "running-send"], ["排错日志", "general", "diagnostics"],
     ["检查更新", "general", "updates"], ["深色", "general", "appearance-mode"],
+    ["界面字号", "general", "font-size"], ["字号", "general", "font-size"], ["font size", "general", "font-size"],
     ["外观", "general", "appearance"], ["Appearance", "general", "appearance"],
     ["自定义主题", "general", "custom-theme"],
     ["时光机", "data", "backup-auto"],

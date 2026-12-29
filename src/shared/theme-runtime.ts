@@ -2,14 +2,18 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useSyncExternalStore } from "react";
 import {
+  BASE_FONT_SIZE_TOKENS,
+  DEFAULT_FONT_SCALE,
   DEFAULT_THEME_SETTINGS,
   MANAGED_THEME_CSS_VARS,
   THEME_SETTINGS_STORAGE_KEY,
   compileThemeCssVariables,
   findActiveTheme,
   listAllThemes,
+  normalizeFontScale,
   normalizeThemeSettings,
   resolveAppearance,
+  stepFontScale,
   type AppearanceMode,
   type CompiledTheme,
   type ResolvedAppearance,
@@ -42,13 +46,31 @@ export interface ThemeBridgePayload {
   cssVars: Record<string, string>;
 }
 
+export interface FontScaleShortcutEventDetail {
+  action: "increase" | "decrease" | "reset";
+  scale: number;
+  changed: boolean;
+}
+
 const WEB_THEME_CHANGED_EVENT = "keyline:theme-changed";
+export const FONT_SCALE_SHORTCUT_EVENT = "keyline:font-scale-shortcut";
+
+const FIXED_FONT_SCALE_WINDOWS = new Set([
+  "dynamic-island",
+  "desktop-pet",
+  "screenshot",
+  "pinned-shot",
+]);
 
 let persistedSettings: ThemeSettings = readLocalStorageThemeSettings();
 let previewSettingsState: ThemeSettings | null = null;
 let previewAppearanceOverride: ResolvedAppearance | null = null;
+let previewFontScaleOverride: number | null = null;
 let systemPrefersDark = readSystemPrefersDark();
 let initialized = false;
+let shortcutsInstalled = false;
+let saveGeneration = 0;
+let inFlightSaves = 0;
 let currentSnapshot: ThemeRuntimeSnapshot = buildSnapshot();
 
 const listeners = new Set<() => void>();
@@ -94,16 +116,22 @@ function writeLocalStorageThemeSettings(settings: ThemeSettings): void {
 }
 
 function buildSnapshot(): ThemeRuntimeSnapshot {
-  const effectiveSettings = previewSettingsState ?? persistedSettings;
+  const baseEffective = previewSettingsState ?? persistedSettings;
+  const effectiveFontScale = previewFontScaleOverride !== null
+    ? normalizeFontScale(previewFontScaleOverride)
+    : baseEffective.fontScale;
+  const effectiveSettings = effectiveFontScale === baseEffective.fontScale
+    ? baseEffective
+    : { ...baseEffective, fontScale: effectiveFontScale };
   const resolvedAppearance =
     previewAppearanceOverride
     ?? resolveAppearance(effectiveSettings.appearanceMode, systemPrefersDark);
   const activeTheme = findActiveTheme(effectiveSettings);
-  const compiled = compileThemeCssVariables(activeTheme, resolvedAppearance);
+  const compiled = compileThemeCssVariables(activeTheme, resolvedAppearance, effectiveSettings.fontScale);
   return {
     settings: persistedSettings,
     effectiveSettings,
-    isPreviewing: previewSettingsState !== null || previewAppearanceOverride !== null,
+    isPreviewing: previewSettingsState !== null || previewAppearanceOverride !== null || previewFontScaleOverride !== null,
     systemPrefersDark,
     resolvedAppearance,
     activeTheme,
@@ -171,10 +199,22 @@ export function applyCompiledThemeToDocument(
 
   root.setAttribute("data-keyline-theme", compiled.theme.id);
 
+  const isFixedFontWindow = FIXED_FONT_SCALE_WINDOWS.has(root.dataset.window ?? "");
+  const effectiveFontScale = isFixedFontWindow
+    ? DEFAULT_FONT_SCALE
+    : normalizeFontScale(effectiveSettings.fontScale);
+  if (Math.abs(effectiveFontScale - DEFAULT_FONT_SCALE) >= 0.001) {
+    root.setAttribute("data-keyline-font-scale", String(effectiveFontScale));
+  } else {
+    root.removeAttribute("data-keyline-font-scale");
+  }
+
   // Sync managed CSS variables cleanly with zero stale leftovers.
   const nextVars = compiled.variables;
   for (const name of MANAGED_THEME_CSS_VARS) {
-    const val = nextVars[name];
+    const val = name === "--keyline-font-scale" && isFixedFontWindow
+      ? undefined
+      : nextVars[name];
     if (val !== undefined) {
       if (root.style.getPropertyValue(name) !== val) {
         root.style.setProperty(name, val);
@@ -205,10 +245,23 @@ export function getThemeRuntimeSnapshot(): ThemeRuntimeSnapshot {
 
 export function getActiveThemeBridgePayload(): ThemeBridgePayload {
   const snap = currentSnapshot;
+  const isFixedFontWindow =
+    typeof document !== "undefined"
+    && FIXED_FONT_SCALE_WINDOWS.has(document.documentElement.dataset.window ?? "");
+  const cssVars: Record<string, string> = {};
+  for (const [key, val] of Object.entries(snap.compiled.pluginVariables)) {
+    if (
+      isFixedFontWindow
+      && (key === "--keyline-font-scale" || Object.prototype.hasOwnProperty.call(BASE_FONT_SIZE_TOKENS, key))
+    ) {
+      continue;
+    }
+    cssVars[key] = val;
+  }
   return {
     appearance: snap.resolvedAppearance,
     themeId: snap.compiled.theme.id,
-    cssVars: { ...snap.compiled.pluginVariables },
+    cssVars,
   };
 }
 
@@ -233,18 +286,33 @@ export function setThemePreview(
 }
 
 /**
+ * Preview unsaved UI font scale inside the current window without persisting.
+ * Pass `null` to cancel preview and restore persisted font scale.
+ */
+export function setFontScalePreview(scale: number | null): void {
+  previewFontScaleOverride = scale === null ? null : normalizeFontScale(scale);
+  commitSnapshot();
+}
+
+/**
  * Persist theme settings to Tauri backend (or Web localStorage shim) and broadcast to all windows.
  */
 export async function saveThemeSettings(next: ThemeSettings): Promise<ThemeSettings> {
   const normalized = normalizeThemeSettings(next);
+  const myGen = ++saveGeneration;
+  inFlightSaves += 1;
   persistedSettings = normalized;
   previewSettingsState = null;
   previewAppearanceOverride = null;
+  previewFontScaleOverride = null;
   writeLocalStorageThemeSettings(normalized);
   commitSnapshot();
 
   try {
     const saved = await invoke<unknown>("theme_settings_save", { settings: normalized });
+    if (myGen !== saveGeneration) {
+      return persistedSettings;
+    }
     if (saved && typeof saved === "object") {
       const reconciled = normalizeThemeSettings(saved);
       persistedSettings = reconciled;
@@ -253,6 +321,9 @@ export async function saveThemeSettings(next: ThemeSettings): Promise<ThemeSetti
       return reconciled;
     }
   } catch {
+    if (myGen !== saveGeneration) {
+      return persistedSettings;
+    }
     // Fallback gracefully in standalone/web contexts where Tauri command isn't registered
     if (typeof window !== "undefined") {
       try {
@@ -261,8 +332,10 @@ export async function saveThemeSettings(next: ThemeSettings): Promise<ThemeSetti
         // ignore
       }
     }
+  } finally {
+    inFlightSaves = Math.max(0, inFlightSaves - 1);
   }
-  return normalized;
+  return persistedSettings;
 }
 
 export function setAppearanceMode(mode: AppearanceMode): Promise<ThemeSettings> {
@@ -277,6 +350,100 @@ export function setActiveThemeId(themeId: string): Promise<ThemeSettings> {
     ...persistedSettings,
     activeThemeId: themeId,
   });
+}
+
+export function setFontScale(scale: number): Promise<ThemeSettings> {
+  return saveThemeSettings({
+    ...persistedSettings,
+    fontScale: normalizeFontScale(scale),
+  });
+}
+
+export function adjustFontScale(deltaSteps: number): Promise<ThemeSettings> {
+  const nextScale = stepFontScale(persistedSettings.fontScale, deltaSteps);
+  return setFontScale(nextScale);
+}
+
+export function resetFontScale(): Promise<ThemeSettings> {
+  return setFontScale(DEFAULT_FONT_SCALE);
+}
+
+function classifyFontScaleShortcut(event: KeyboardEvent, isMac: boolean): "increase" | "decrease" | "reset" | null {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) {
+    return null;
+  }
+  const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (!mod) return null;
+
+  if (
+    event.key === "+"
+    || event.key === "="
+    || event.code === "Equal"
+    || event.code === "NumpadAdd"
+  ) {
+    return "increase";
+  }
+  if (
+    !event.shiftKey
+    && (event.key === "-" || event.code === "Minus" || event.code === "NumpadSubtract")
+  ) {
+    return "decrease";
+  }
+  if (
+    !event.shiftKey
+    && (event.key === "0" || event.code === "Digit0" || event.code === "Numpad0")
+  ) {
+    return "reset";
+  }
+  return null;
+}
+
+/**
+ * Install Cmd/Ctrl + / - / 0 keyboard shortcuts to adjust UI font size cleanly.
+ * Automatically ignores fixed-geometry overlay windows and open native <dialog> modals.
+ */
+export function installFontScaleShortcuts(): () => void {
+  if (shortcutsInstalled || typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+  const windowLabel = document.documentElement.dataset.window ?? "";
+  if (FIXED_FONT_SCALE_WINDOWS.has(windowLabel)) {
+    return () => {};
+  }
+  shortcutsInstalled = true;
+  const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (FIXED_FONT_SCALE_WINDOWS.has(document.documentElement.dataset.window ?? "")) return;
+    if (document.querySelector("dialog[open]")) return;
+    const action = classifyFontScaleShortcut(event, isMac);
+    if (!action) return;
+
+    event.preventDefault();
+    const prevScale = persistedSettings.fontScale;
+    const nextScale =
+      action === "increase"
+        ? stepFontScale(prevScale, 1)
+        : action === "decrease"
+          ? stepFontScale(prevScale, -1)
+          : DEFAULT_FONT_SCALE;
+    const changed = Math.abs(nextScale - prevScale) >= 0.001;
+    if (changed) {
+      void setFontScale(nextScale);
+    }
+    try {
+      const detail: FontScaleShortcutEventDetail = { action, scale: nextScale, changed };
+      window.dispatchEvent(new CustomEvent(FONT_SCALE_SHORTCUT_EVENT, { detail }));
+    } catch {
+      // ignore CustomEvent errors
+    }
+  };
+
+  window.addEventListener("keydown", onKeyDown);
+  return () => {
+    shortcutsInstalled = false;
+    window.removeEventListener("keydown", onKeyDown);
+  };
 }
 
 /**
@@ -345,7 +512,7 @@ export function initThemeRuntime(): () => void {
     let unlisten: UnlistenFn | undefined;
     let active = true;
     void listen<unknown>("theme-settings-changed", (event) => {
-      if (!active || !event.payload || typeof event.payload !== "object") return;
+      if (!active || inFlightSaves > 0 || !event.payload || typeof event.payload !== "object") return;
       const incoming = normalizeThemeSettings(event.payload);
       persistedSettings = incoming;
       writeLocalStorageThemeSettings(incoming);
@@ -382,6 +549,22 @@ export function useThemeSettings() {
     return setActiveThemeId(themeId);
   }, []);
 
+  const updateFontScale = useCallback((scale: number) => {
+    return setFontScale(scale);
+  }, []);
+
+  const stepFontScaleAction = useCallback((deltaSteps: number) => {
+    return adjustFontScale(deltaSteps);
+  }, []);
+
+  const resetFontScaleAction = useCallback(() => {
+    return resetFontScale();
+  }, []);
+
+  const previewFontScaleAction = useCallback((scale: number | null) => {
+    setFontScalePreview(scale);
+  }, []);
+
   const updateSettings = useCallback((next: ThemeSettings) => {
     return saveThemeSettings(next);
   }, []);
@@ -395,8 +578,13 @@ export function useThemeSettings() {
 
   return {
     ...snapshot,
+    fontScale: snapshot.effectiveSettings.fontScale,
     setAppearanceMode: updateAppearanceMode,
     setActiveThemeId: updateActiveTheme,
+    setFontScale: updateFontScale,
+    adjustFontScale: stepFontScaleAction,
+    resetFontScale: resetFontScaleAction,
+    previewFontScale: previewFontScaleAction,
     saveSettings: updateSettings,
     previewSettings,
   };

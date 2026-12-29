@@ -489,6 +489,7 @@ export async function invoke<T = unknown>(
       version: 1,
       appearanceMode: "system",
       activeThemeId: "classic",
+      fontScale: 1,
       customThemes: [],
     } as T;
   }
@@ -496,7 +497,7 @@ export async function invoke<T = unknown>(
   if (cmd === "theme_settings_save") {
     const next = payload.settings && typeof payload.settings === "object"
       ? payload.settings
-      : { version: 1, appearanceMode: "system", activeThemeId: "classic", customThemes: [] };
+      : { version: 1, appearanceMode: "system", activeThemeId: "classic", fontScale: 1, customThemes: [] };
     try {
       window.localStorage.setItem("keyline:theme:v1", JSON.stringify(next));
       window.dispatchEvent(new CustomEvent("keyline:theme-changed", { detail: next }));
