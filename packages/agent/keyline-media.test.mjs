@@ -2856,6 +2856,8 @@ test("async video and music poll timeouts return retryable poll_unavailable with
   let musicCreates = 0;
   let videoMode = "stall_status_body";
   let musicMode = "stall_status_body";
+  let currentPollTimeoutMs = 150;
+  let onVideoStatusStall = null;
 
   const makeStallingStream = (signal) => new ReadableStream({
     start(controller) {
@@ -2892,6 +2894,7 @@ test("async video and music poll timeouts return retryable poll_unavailable with
       }
       if (url.pathname === "/v1/media/videos/vid-to-1") {
         if (videoMode === "stall_status_body") {
+          onVideoStatusStall?.();
           return new Response(makeStallingStream(init?.signal), { status: 200, headers: { "content-type": "application/json" } });
         }
         return Response.json({
@@ -2930,7 +2933,9 @@ test("async video and music poll timeouts return retryable poll_unavailable with
   const abortByRun = new Map();
   const bridge = new LocalMcpBridge(store, {
     mediaCloud: cloud,
-    mediaPollTimeoutMs: 70,
+    get mediaPollTimeoutMs() {
+      return currentPollTimeoutMs;
+    },
     getRunAbortSignal: (runId) => abortByRun.get(runId)?.signal,
     requestApproval: async () => "approved",
   });
@@ -3001,9 +3006,13 @@ test("async video and music poll timeouts return retryable poll_unavailable with
 
   // 3) User/run abort via getRunAbortSignal still surfaces cancellation (not poll_unavailable)
   videoMode = "stall_status_body";
+  currentPollTimeoutMs = 2_000;
   const runAc = new AbortController();
   abortByRun.set(run.id, runAc);
-  setTimeout(() => runAc.abort(new Error("user_cancelled_run")), 15);
+  onVideoStatusStall = () => {
+    onVideoStatusStall = null;
+    setTimeout(() => runAc.abort(new Error("user_cancelled_run")), 15);
+  };
   const cancelledPkt = await rawCall("keyline_get_media_job", { jobId: "vid-to-1", waitForCompletion: false });
   assert.ok(cancelledPkt.error, "Run cancellation must still throw abort error rather than poll_unavailable");
   abortByRun.delete(run.id);
@@ -3011,6 +3020,7 @@ test("async video and music poll timeouts return retryable poll_unavailable with
   // 4) Persisted jobs remained intact through all timeouts & cancel; same-params retries recover originals with ZERO duplicate creations
   videoMode = "ready";
   musicMode = "ready";
+  currentPollTimeoutMs = 5_000;
   const vidDone = JSON.parse((await rawCall("keyline_generate_video", {
     prompt: "星海延时", model: "seedance-2.6", durationSec: 5, waitForCompletion: true, waitSec: 5,
   })).result.content[0].text);
