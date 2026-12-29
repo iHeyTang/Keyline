@@ -1470,10 +1470,26 @@ export const TasksView = memo(function TasksView({
       onClick: () => handleSelectMatterItem(matter.task.id),
     } : undefined;
 
+    const isCompactTree = Boolean(opts?.compactTree);
+    const compactStatusId = isCompactTree ? `${previewIdPrefix}-${matter.task.id}-status` : undefined;
+    const titleDescribedBy = [compactStatusId, previewId].filter(Boolean).join(" ") || undefined;
+    const trailingSlot = isCompactTree && state !== "closed"
+      ? (
+        <span
+          className="pp-unified-task-status"
+          data-tone={sidebarStatus.iconTone}
+          title={hasMenu ? undefined : sidebarStatus.statusLabel}
+          aria-hidden="true"
+        >
+          <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+        </span>
+      )
+      : timestamp;
+
     return (
       <div
         key={matter.task.id}
-        className={opts?.compactTree ? "pp-task-rail-item pp-unified-tree-task keyline-tooltip-anchor" : "pp-task-rail-item keyline-tooltip-anchor"}
+        className={isCompactTree ? "pp-task-rail-item pp-unified-tree-task keyline-tooltip-anchor" : "pp-task-rail-item keyline-tooltip-anchor"}
         data-placement="right"
         role="group"
         aria-label={matter.task.title}
@@ -1504,9 +1520,11 @@ export const TasksView = memo(function TasksView({
           setRailPopup({ kind: "menu", matterId: matter.task.id, anchorPoint: { x: e.clientX, y: e.clientY } });
         }}
       >
-        <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph kind={sidebarStatus.iconKind} />
-        </span>
+        {!isCompactTree && (
+          <span className="pp-task-rail-glyph" aria-hidden="true">
+            <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+          </span>
+        )}
 
         <div className="pp-task-rail-copy">
           <div className="pp-task-rail-top">
@@ -1548,7 +1566,7 @@ export const TasksView = memo(function TasksView({
                 className="pp-task-rail-title"
                 role="button"
                 tabIndex={0}
-                aria-describedby={previewId}
+                aria-describedby={titleDescribedBy}
                 aria-current={isSelected || undefined}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -1575,35 +1593,40 @@ export const TasksView = memo(function TasksView({
                     : { kind: "menu", matterId: matter.task.id, anchorEl });
                 }}
               >
-                {timestamp}
+                {trailingSlot}
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                   <circle cx="3.5" cy="8" r="1.2" />
                   <circle cx="8" cy="8" r="1.2" />
                   <circle cx="12.5" cy="8" r="1.2" />
                 </svg>
               </button>
-            ) : timestamp)}
+            ) : trailingSlot)}
           </div>
-          <span className="pp-task-rail-sub">
-            {(matter as { sourceDeviceName?: string; sourceDeviceOffline?: boolean }).sourceDeviceName && (
-              <span
-                className="pp-task-rail-tag"
-                data-tone={(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline ? "muted" : "neutral"}
-                data-device-tag="true"
-              >
-                {(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline
-                  ? tr("{name} · 离线缓存", "{name} · Cached", {
-                      name: (matter as { sourceDeviceName?: string }).sourceDeviceName!,
-                    })
-                  : (matter as { sourceDeviceName?: string }).sourceDeviceName}
-              </span>
-            )}
-            {rowProject && <TaskProjectLabel project={rowProject} />}
-            {statusTag && (
-              <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
-            )}
-            <span className="pp-task-rail-meta-text">{subtitleText}</span>
-          </span>
+          {isCompactTree && compactStatusId && (
+            <span id={compactStatusId} className="pp-sr-only">{sidebarStatus.statusLabel}</span>
+          )}
+          {!isCompactTree && (
+            <span className="pp-task-rail-sub">
+              {(matter as { sourceDeviceName?: string; sourceDeviceOffline?: boolean }).sourceDeviceName && (
+                <span
+                  className="pp-task-rail-tag"
+                  data-tone={(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline ? "muted" : "neutral"}
+                  data-device-tag="true"
+                >
+                  {(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline
+                    ? tr("{name} · 离线缓存", "{name} · Cached", {
+                        name: (matter as { sourceDeviceName?: string }).sourceDeviceName!,
+                      })
+                    : (matter as { sourceDeviceName?: string }).sourceDeviceName}
+                </span>
+              )}
+              {rowProject && <TaskProjectLabel project={rowProject} />}
+              {statusTag && (
+                <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
+              )}
+              <span className="pp-task-rail-meta-text">{subtitleText}</span>
+            </span>
+          )}
         </div>
         {previewId && (
           <TaskRailPreview
@@ -1695,6 +1718,7 @@ export const TasksView = memo(function TasksView({
       mattersById,
       agentsById,
     });
+    const decisionLabel = tr("待确认", "Needs Decision");
     return (
       <div
         key={item.id}
@@ -1702,8 +1726,10 @@ export const TasksView = memo(function TasksView({
         role="button"
         tabIndex={0}
         aria-selected={isSelected}
+        aria-label={`${item.title} · ${decisionLabel} · ${source.fullLabel}`}
         data-selected={isSelected || undefined}
         data-unseen="true"
+        title={`${item.title} · ${source.fullLabel}`}
         onClick={() => handleSelectExternalItem(item.id)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
@@ -1713,19 +1739,16 @@ export const TasksView = memo(function TasksView({
           }
         }}
       >
-        <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph kind="decision" />
-        </span>
         <div className="pp-task-rail-copy">
           <div className="pp-task-rail-top">
             <span className="pp-task-rail-title">{item.title}</span>
-            <span className="pp-task-rail-time">{formatShortTime(item.updatedAt)}</span>
-          </div>
-          <div className="pp-task-rail-sub">
-            <span className="pp-task-rail-tag" data-tone="warn">
-              {tr("待确认", "Needs Decision")}
+            <span
+              className="pp-unified-task-status"
+              data-tone="warn"
+              aria-hidden="true"
+            >
+              <MatterStatusGlyph kind="decision" />
             </span>
-            <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
           </div>
         </div>
       </div>
