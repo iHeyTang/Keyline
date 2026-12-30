@@ -5,17 +5,21 @@ import type { MarketplaceCatalogItem } from "../../packages/agent/template-marke
 
 export type ResourceKind = "partner" | "playbook" | "skill" | "tool" | "plugin" | "automation";
 export type ResourceTarget = { kind: ResourceKind; id: string };
-export type ManagedResource = ResourceTarget & { name: string };
+export type ManagedResource = ResourceTarget & {
+  name: string;
+  enabled?: boolean;
+  version?: string;
+};
 
-type Named = { id: string; name: string };
-type Titled = { id: string; title: string };
+type Named = { id: string; name: string; enabled?: boolean; version?: string };
+type Titled = { id: string; title: string; enabled?: boolean; version?: string };
 export interface WorkspaceResources {
   partners: readonly Named[];
   playbooks: readonly Titled[];
   skills: readonly Named[];
   tools: readonly Titled[];
   automations: readonly Titled[];
-  plugins: readonly { slug: string; name: string }[];
+  plugins: readonly { slug: string; name: string; enabled?: boolean; version?: string }[];
 }
 
 const collections = {
@@ -29,6 +33,8 @@ export function resourcesFrom(items: WorkspaceResources): ManagedResource[] {
     kind: collections[key],
     id: "id" in item ? item.id : item.slug,
     name: "name" in item ? item.name : item.title,
+    ...(typeof item.enabled === "boolean" ? { enabled: item.enabled } : {}),
+    ...(typeof item.version === "string" && item.version ? { version: item.version } : {}),
   })));
 }
 

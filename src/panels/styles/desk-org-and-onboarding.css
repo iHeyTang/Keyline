@@ -3,69 +3,23 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Clean full-width borderless fill on Apple pearl sidebar) */
-.pp-sidebar-cta-wrap {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 10px 10px;
+/* Quiet Sidebar Collapse Toggle (sits inline on the top sidebar titlebar row in single-sidebar mode) */
+.pp-sidebar-collapse-toggle {
+  min-width: 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  -webkit-app-region: no-drag;
 }
 
-.pp-sidebar-new-task-btn {
-  appearance: none;
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 0;
-  background: var(--pp-sidebar-cta-bg);
-  box-shadow: none;
-  color: var(--keyline-text-primary);
-  font-size: 12.5px;
-  font-weight: var(--keyline-font-weight-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 110ms ease, transform 100ms ease;
-}
-
-.pp-sidebar-new-task-btn:hover {
-  background: var(--pp-sidebar-cta-hover);
-}
-
-.pp-sidebar-new-task-btn:active {
-  transform: scale(0.985);
-}
-
-.pp-sidebar-layout-toggle {
-  appearance: none;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 9px;
-  background: var(--pp-sidebar-cta-bg);
+.pp-sidebar-collapse-toggle[data-active="true"] {
+  background: transparent;
   color: var(--keyline-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease, transform 100ms ease;
 }
 
-.pp-sidebar-layout-toggle:hover {
-  background: var(--pp-sidebar-cta-hover);
+.pp-sidebar-collapse-toggle[data-active="true"]:hover {
+  background: var(--pp-nav-hover-bg);
   color: var(--keyline-text-primary);
-}
-
-.pp-sidebar-layout-toggle:active {
-  transform: scale(0.97);
 }
 
 /* Paperclip-Style Task Table Header & Airy Expandable Parent -> Child Tree */
@@ -1042,6 +996,17 @@
   color: var(--keyline-text-primary);
 }
 
+.pp-org-switcher-btn[data-attention="true"] {
+  color: var(--keyline-text-primary);
+  background: var(--pp-nav-hover-bg);
+  box-shadow: inset 0 0 0 1px var(--pp-hairline);
+}
+
+.pp-org-switcher-btn[data-attention="true"]:hover,
+.pp-org-switcher-btn[data-attention="true"][aria-expanded="true"] {
+  background: var(--pp-nav-hover-bg);
+}
+
 .pp-org-avatar {
   flex: none;
   width: 21px;
@@ -1065,11 +1030,60 @@
   white-space: nowrap;
 }
 
-.pp-org-switcher-btn[data-computer-switcher] + .pp-org-popover {
+.pp-org-switcher-btn[data-computer-switcher] + .pp-org-popover,
+.pp-org-switcher[data-variant="icon"] > .pp-org-popover {
   width: 260px;
   max-height: calc(100dvh - 112px);
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+
+.pp-org-switcher[data-placement="up"] .pp-org-switcher-btn[data-computer-switcher] + .pp-org-popover,
+.pp-org-switcher[data-placement="up"][data-variant="icon"] > .pp-org-popover {
+  max-height: calc(100dvh - 160px);
+}
+
+.pp-org-switcher[data-variant="icon"] {
+  flex: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pp-org-switcher[data-open="true"] .keyline-tooltip {
+  display: none !important;
+}
+
+.pp-org-switcher[data-variant="icon"] .pp-org-switcher-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  border-radius: 7px;
+  color: var(--pp-glass-ink-muted);
+}
+
+.pp-org-switcher[data-variant="icon"] .pp-org-switcher-device-icon {
+  flex: none;
+  opacity: 0.72;
+  transition: opacity 110ms ease;
+}
+
+.pp-org-switcher[data-variant="icon"] .pp-org-switcher-btn:hover .pp-org-switcher-device-icon,
+.pp-org-switcher[data-variant="icon"] .pp-org-switcher-btn[aria-expanded="true"] .pp-org-switcher-device-icon,
+.pp-org-switcher[data-variant="icon"] .pp-org-switcher-btn[data-attention="true"] .pp-org-switcher-device-icon {
+  opacity: 0.94;
+}
+
+.pp-org-switcher[data-variant="icon"] .kl-workstation-dot {
+  position: absolute;
+  right: 3.5px;
+  bottom: 3.5px;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px var(--pp-sidebar-bg);
 }
 
 .kl-workstation-dot,
@@ -1082,7 +1096,8 @@
 }
 
 .kl-workstation-dot[data-online="true"] { background: #26a269; }
-.kl-workstation-dot[data-expired="true"] { background: var(--keyline-status-warning, #f59e0b); }
+.kl-workstation-dot[data-expired="true"],
+.kl-workstation-dot[data-request="true"] { background: var(--keyline-status-warning, #f59e0b); }
 .kl-workstation-org { color: var(--keyline-text-secondary); font-weight: 400; }
 .kl-workstation-request { background: var(--keyline-status-warning, #d97706); }
 
@@ -1117,6 +1132,13 @@
   z-index: 60;
 }
 
+.pp-org-switcher[data-placement="up"] .pp-org-popover {
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 0;
+  animation-name: pp-popover-in-up;
+}
+
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-org-popover {
     background: #1f2025;
@@ -1133,6 +1155,17 @@
   from {
     opacity: 0;
     transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pp-popover-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -1326,7 +1359,7 @@
 }
 
 .pp-nav-item:disabled,
-.pp-sidebar-new-task-btn:disabled {
+.pp-nav-row-add:disabled {
   opacity: 0.42;
   cursor: default;
   pointer-events: none;

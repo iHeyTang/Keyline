@@ -13,7 +13,7 @@ import {
   type RuntimeProviderRecord,
 } from "./protocol.ts";
 import type { AgentRuntimeAdapter, RuntimeLaunchRequest } from "./runtime-adapter.ts";
-import { findRuntimeCatalogEntry } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, runtimeEngineKey } from "./runtime-catalog.ts";
 import type { McpRunGrant } from "./mcp/types.ts";
 import { formatAsyncCommandDuration } from "./async-command-manager.ts";
 import {
@@ -31,6 +31,8 @@ import {
   type RunEngineSubagentResult,
   type SubagentModelTier,
   type SubagentProgressTracker,
+  type SubagentRoutingMetadata,
+  type SubagentTaskKind,
 } from "./subagent-runner.ts";
 import { appendOutsideMarkdownFence, redactSensitiveSubagentText } from "./subagent-tiers.ts";
 
@@ -131,7 +133,9 @@ export interface StartOrWaitSubagentParams {
   resolvedAgent: AgentProfile;
   resolvedModel?: string;
   resolvedTier?: SubagentModelTier;
+  resolvedTaskKind?: SubagentTaskKind;
   resolvedReasoningEffort?: ReasoningEffortLevel;
+  routing?: SubagentRoutingMetadata;
   effectiveSafetyMode: ExecutionSafetyMode;
   adapter: AgentRuntimeAdapter;
   documents: MatterDocument[];
@@ -149,6 +153,15 @@ export interface StartOrWaitSubagentParams {
   }) => void;
   onSyncCompleted?: (result: RunEngineSubagentResult) => void;
   onAsyncCompleted?: (snapshot: AsyncSubagentJobSnapshot) => void;
+  onRunFinished?: (outcome: {
+    status: "completed" | "failed" | "timed_out" | "cancelled";
+    model?: string;
+    durationMs: number;
+    stepCount: number;
+    usage?: RunUsage;
+    outputChars: number;
+    error?: string;
+  }) => void;
 }
 
 const DEFAULT_MAX_CONCURRENT_PER_SCOPE = 4;
@@ -415,7 +428,9 @@ export class AsyncSubagentManager {
       resolvedAgent,
       resolvedModel,
       resolvedTier,
+      resolvedTaskKind,
       resolvedReasoningEffort,
+      routing,
       effectiveSafetyMode,
       adapter,
       documents,
@@ -428,6 +443,7 @@ export class AsyncSubagentManager {
       onRecordUsage,
       onSyncCompleted,
       onAsyncCompleted,
+      onRunFinished,
     } = params;
 
     const explicitAsync = input.async === true;
@@ -453,7 +469,7 @@ export class AsyncSubagentManager {
 
     const job: AsyncSubagentJobInternal = {
       jobId,
-      engine: input.engine,
+      engine: input.engine?.trim() || runtimeEngineKey(targetProvider),
       providerId: targetProvider.id,
       providerName,
       providerPreset: targetProvider.preset,
@@ -561,6 +577,19 @@ export class AsyncSubagentManager {
       const snapshot = this.toSnapshot(job);
       this.emitStateChanged(job, true);
       try {
+        onRunFinished?.({
+          status: snapshot.status === "running" ? "failed" : snapshot.status,
+          model: snapshot.model,
+          durationMs: snapshot.durationMs,
+          stepCount: snapshot.stepCount,
+          usage: snapshot.usage,
+          outputChars: snapshot.output?.length ?? 0,
+          error: snapshot.error,
+        });
+      } catch {
+        // Non-fatal telemetry error
+      }
+      try {
         onAsyncCompleted?.(snapshot);
       } catch {
         // Non-fatal callback error
@@ -587,6 +616,8 @@ export class AsyncSubagentManager {
         ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
         ...(job.model ? { model: job.model } : {}),
         ...(job.tier ? { tier: job.tier } : {}),
+        ...(resolvedTaskKind ? { taskKind: resolvedTaskKind } : {}),
+        ...(routing ? { routing } : {}),
         title: job.title,
         readOnly: job.readOnly,
         wakeOnComplete: true,
@@ -601,13 +632,56 @@ export class AsyncSubagentManager {
       && effectiveSyncWaitSec > 0
       && effectiveSyncWaitSec < timeoutSec;
 
+    const enrichSyncResult = (result: RunEngineSubagentResult): RunEngineSubagentResult => {
+      const stepCount = job.latestPayload?.steps.length ?? result.stepCount ?? 0;
+      const enriched: RunEngineSubagentResult = {
+        ...result,
+        ...(resolvedTaskKind ? { taskKind: resolvedTaskKind } : {}),
+        ...(routing ? { routing } : {}),
+        stepCount,
+      };
+      try {
+        onRunFinished?.({
+          status: "completed",
+          model: enriched.model,
+          durationMs: enriched.durationMs,
+          stepCount,
+          usage: enriched.usage,
+          outputChars: enriched.output.length,
+        });
+      } catch {
+        // Non-fatal telemetry error
+      }
+      return enriched;
+    };
+
+    const reportSyncFailure = (err: unknown) => {
+      const msg = errorMessage(err);
+      const isCancelled = Boolean(parentSignal?.aborted || requestSignal?.aborted || controller.signal.aborted);
+      const status = isCancelled ? "cancelled" : /已超时/.test(msg) ? "timed_out" : "failed";
+      try {
+        onRunFinished?.({
+          status,
+          model: job.model,
+          durationMs: Math.max(0, Date.now() - job.startedAt),
+          stepCount: job.latestPayload?.steps.length ?? 0,
+          outputChars: 0,
+          error: msg,
+        });
+      } catch {
+        // Non-fatal telemetry error
+      }
+    };
+
     if (!shouldAutoDetach) {
       const outcome = await runPromise;
       syncSettled = true;
       if (outcome.ok) {
-        onSyncCompleted?.(outcome.result);
-        return outcome.result;
+        const enriched = enrichSyncResult(outcome.result);
+        onSyncCompleted?.(enriched);
+        return enriched;
       }
+      reportSyncFailure(outcome.error);
       throw outcome.error;
     }
 
@@ -636,9 +710,11 @@ export class AsyncSubagentManager {
       const outcome = raceResult.kind === "settled" ? raceResult.outcome : settledOutcome!;
       syncSettled = true;
       if (outcome.ok) {
-        onSyncCompleted?.(outcome.result);
-        return outcome.result;
+        const enriched = enrichSyncResult(outcome.result);
+        onSyncCompleted?.(enriched);
+        return enriched;
       }
+      reportSyncFailure(outcome.error);
       throw outcome.error;
     }
 
@@ -646,9 +722,11 @@ export class AsyncSubagentManager {
       const outcome = await runPromise;
       syncSettled = true;
       if (outcome.ok) {
-        onSyncCompleted?.(outcome.result);
-        return outcome.result;
+        const enriched = enrichSyncResult(outcome.result);
+        onSyncCompleted?.(enriched);
+        return enriched;
       }
+      reportSyncFailure(outcome.error);
       throw outcome.error;
     }
 
@@ -687,6 +765,8 @@ export class AsyncSubagentManager {
       ...(job.providerPreset ? { providerPreset: job.providerPreset } : {}),
       ...(job.model ? { model: job.model } : {}),
       ...(job.tier ? { tier: job.tier } : {}),
+      ...(resolvedTaskKind ? { taskKind: resolvedTaskKind } : {}),
+      ...(routing ? { routing } : {}),
       title: job.title,
       readOnly: job.readOnly,
       wakeOnComplete: true,
@@ -713,8 +793,34 @@ export class AsyncSubagentManager {
     return this.listActiveSummaries({ rootTaskId }).filter((job) => job.wakeOnComplete);
   }
 
-  listActiveRunRefs(): Array<{ jobId: string; runId: string; agentId: string; channelId: string; wakeOnComplete: boolean }> {
-    const out: Array<{ jobId: string; runId: string; agentId: string; channelId: string; wakeOnComplete: boolean }> = [];
+  listActiveRunRefs(): Array<{
+    jobId: string;
+    runId: string;
+    agentId: string;
+    channelId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    title: string;
+    providerId: string;
+    providerName: string;
+    model?: string;
+    startedAt: number;
+    wakeOnComplete: boolean;
+  }> {
+    const out: Array<{
+      jobId: string;
+      runId: string;
+      agentId: string;
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      title: string;
+      providerId: string;
+      providerName: string;
+      model?: string;
+      startedAt: number;
+      wakeOnComplete: boolean;
+    }> = [];
     for (const job of this.jobs.values()) {
       if (job.status !== "running" || !job.isAsync) continue;
       out.push({
@@ -722,6 +828,13 @@ export class AsyncSubagentManager {
         runId: job.runId,
         agentId: job.agentId,
         channelId: job.channelId,
+        ...(job.taskId ? { taskId: job.taskId } : {}),
+        ...(job.rootTaskId ? { rootTaskId: job.rootTaskId } : {}),
+        title: job.title,
+        providerId: job.providerId,
+        providerName: job.providerName,
+        ...(job.model ? { model: job.model } : {}),
+        startedAt: job.startedAt,
         wakeOnComplete: job.wakeOnComplete,
       });
     }

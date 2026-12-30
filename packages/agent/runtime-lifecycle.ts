@@ -611,19 +611,6 @@ export class RuntimeLifecycleService {
     const slotMeta = getProviderSlotMeta(provider);
     const providerExtraEnv = slotMeta.env;
 
-    if (provider.available && (slotMeta.authMode === "api_key" || hasConfiguredApiKeyForEntry(entry, providerExtraEnv))) {
-      const hasAnyEnv = Object.keys(providerExtraEnv).length > 0;
-      const apiKeyState: RuntimeAuthStateInfo = {
-        providerId: provider.id,
-        preset: provider.preset,
-        status: hasAnyEnv ? "authenticated" : "unauthenticated",
-        detail: hasAnyEnv ? "API Key 已配置" : "尚未填写 API Key",
-        checkedAt: now,
-      };
-      this.authCache.set(provider.id, apiKeyState);
-      return apiKeyState;
-    }
-
     if (provider.available && provider.command && entry?.preset === "codebuddy") {
       const local = readLocalCodeBuddySession(extendedEnv(providerExtraEnv));
       const invalidation = this.runtimeAuthInvalidations.get(provider.id);
@@ -648,23 +635,39 @@ export class RuntimeLifecycleService {
         }
         this.deleteRuntimeAuthInvalidation(provider.id);
       }
-      const localStatus = local.kind === "api_key"
-        ? "authenticated"
-        : local.kind === "logged_out"
-          ? "unauthenticated"
-          : local.kind === "session"
-            ? (local.session.authenticated ? "authenticated" : "unauthenticated")
-            : undefined;
-      if (localStatus) {
+      if (local.kind === "api_key") {
         const info: RuntimeAuthStateInfo = {
           providerId: provider.id,
           preset: entry.preset,
-          status: localStatus,
+          status: "authenticated",
+          detail: local.source === "auth_token" ? "Auth Token 已配置" : "API Key 已配置",
           checkedAt: now,
         };
         this.authCache.set(provider.id, info);
         return info;
       }
+      const info: RuntimeAuthStateInfo = {
+        providerId: provider.id,
+        preset: entry.preset,
+        status: "unauthenticated",
+        detail: "请配置 WorkBuddy API Key 或 Auth Token",
+        checkedAt: now,
+      };
+      this.authCache.set(provider.id, info);
+      return info;
+    }
+
+    if (provider.available && (slotMeta.authMode === "api_key" || hasConfiguredApiKeyForEntry(entry, providerExtraEnv))) {
+      const hasAnyEnv = Object.keys(providerExtraEnv).length > 0;
+      const apiKeyState: RuntimeAuthStateInfo = {
+        providerId: provider.id,
+        preset: provider.preset,
+        status: hasAnyEnv ? "authenticated" : "unauthenticated",
+        detail: hasAnyEnv ? "API Key 已配置" : "尚未填写 API Key",
+        checkedAt: now,
+      };
+      this.authCache.set(provider.id, apiKeyState);
+      return apiKeyState;
     }
 
     const inFlightKey = JSON.stringify([

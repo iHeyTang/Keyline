@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  getCodeBuddyApiKeyPortalUrl,
+  parseCodeBuddyCredentialInput,
+  readCodeBuddySiteFromEnv,
+  type CodeBuddyCredentialEnvVar,
+  type CodeBuddySite,
+} from "../../packages/agent/codebuddy-auth-config.ts";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   RuntimePresetPoolPolicy,
@@ -134,10 +141,11 @@ export function RuntimeSlotEditorModal({
   onClose: () => void;
   onSaved: (saved: RuntimeProviderRecord, options?: { startLogin?: boolean }) => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const spec = useMemo(() => (target ? getRuntimeMultiSlotSpec(target.entry) : null), [target]);
   const hasOAuthIsolation = Boolean(spec?.oauthIsolation);
   const apiKeyPresets = spec?.apiKeyPresets ?? [];
+  const isCodeBuddy = target?.entry.preset === "codebuddy";
 
   const [authMode, setAuthMode] = useState<Exclude<RuntimeSlotAuthMode, "default">>("api_key");
   const [slotLabel, setSlotLabel] = useState("");
@@ -147,6 +155,7 @@ export function RuntimeSlotEditorModal({
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [apiKeyExistingPreview, setApiKeyExistingPreview] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
+  const [codeBuddySite, setCodeBuddySite] = useState<CodeBuddySite>(locale === "en-US" ? "external" : "internal");
   const [baseUrlInput, setBaseUrlInput] = useState("");
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const [modelInput, setModelInput] = useState("");
@@ -182,6 +191,7 @@ export function RuntimeSlotEditorModal({
       setApiKeyInput("");
       setApiKeyExistingPreview("");
       setBaseUrlInput("");
+      setCodeBuddySite(locale === "en-US" ? "external" : "internal");
       setEnvRows(defaultAuth === "custom_env" ? [{ key: "", value: "" }] : []);
       setModelInput("");
       setCommandInput("");
@@ -230,6 +240,10 @@ export function RuntimeSlotEditorModal({
         setApiKeyInput("");
         setApiKeyExistingPreview(curKey ? maskSecretPreview(curKey) : "");
         consumedKeys.add(chosenPreset.apiKeyEnvVar);
+        if (target.entry.preset === "codebuddy") {
+          setCodeBuddySite(readCodeBuddySiteFromEnv(env, locale === "en-US" ? "external" : "internal"));
+          consumedKeys.add("CODEBUDDY_INTERNET_ENVIRONMENT");
+        }
         if (chosenPreset.baseUrlEnvVar) {
           setBaseUrlInput(env[chosenPreset.baseUrlEnvVar] ?? "");
           consumedKeys.add(chosenPreset.baseUrlEnvVar);
@@ -240,6 +254,9 @@ export function RuntimeSlotEditorModal({
         setApiKeyInput("");
         setApiKeyExistingPreview("");
         setBaseUrlInput("");
+        if (target.entry.preset === "codebuddy") {
+          setCodeBuddySite(readCodeBuddySiteFromEnv(env, locale === "en-US" ? "external" : "internal"));
+        }
       }
 
       const remainingRows: EnvRow[] = Object.entries(env)
@@ -328,7 +345,22 @@ export function RuntimeSlotEditorModal({
             setSaving(false);
             return;
           }
-          env[currentPreset.apiKeyEnvVar] = cleanKey;
+          if (isCodeBuddy) {
+            const parsed = parseCodeBuddyCredentialInput(
+              cleanKey,
+              codeBuddySite,
+              currentPreset.apiKeyEnvVar as CodeBuddyCredentialEnvVar,
+            );
+            if (!parsed.ok) {
+              setFormError(parsed.error);
+              setSaving(false);
+              return;
+            }
+            env[parsed.envVar] = parsed.token;
+            env.CODEBUDDY_INTERNET_ENVIRONMENT = parsed.site;
+          } else {
+            env[currentPreset.apiKeyEnvVar] = cleanKey;
+          }
           if (currentPreset.baseUrlEnvVar && baseUrlInput.trim()) {
             env[currentPreset.baseUrlEnvVar] = baseUrlInput.trim();
           }
@@ -380,11 +412,34 @@ export function RuntimeSlotEditorModal({
           }
           if (clearApiKey && isPrimary) {
             envPatch[currentPreset.apiKeyEnvVar] = null;
+            if (isCodeBuddy) {
+              envPatch.CODEBUDDY_INTERNET_ENVIRONMENT = null;
+            }
           } else if (cleanKey) {
-            envPatch[currentPreset.apiKeyEnvVar] = cleanKey;
-            retainedKeys.add(currentPreset.apiKeyEnvVar);
+            if (isCodeBuddy) {
+              const parsed = parseCodeBuddyCredentialInput(
+                cleanKey,
+                codeBuddySite,
+                currentPreset.apiKeyEnvVar as CodeBuddyCredentialEnvVar,
+              );
+              if (!parsed.ok) {
+                setFormError(parsed.error);
+                setSaving(false);
+                return;
+              }
+              Object.assign(envPatch, parsed.envPatch);
+              retainedKeys.add(parsed.envVar);
+              retainedKeys.add("CODEBUDDY_INTERNET_ENVIRONMENT");
+            } else {
+              envPatch[currentPreset.apiKeyEnvVar] = cleanKey;
+              retainedKeys.add(currentPreset.apiKeyEnvVar);
+            }
           } else if (hasExistingForCurrent) {
             retainedKeys.add(currentPreset.apiKeyEnvVar);
+            if (isCodeBuddy) {
+              envPatch.CODEBUDDY_INTERNET_ENVIRONMENT = codeBuddySite;
+              retainedKeys.add("CODEBUDDY_INTERNET_ENVIRONMENT");
+            }
           }
 
           if (switchedPreset && initialPreset && (cleanKey || hasExistingForCurrent || clearApiKey)) {
@@ -453,11 +508,19 @@ export function RuntimeSlotEditorModal({
   };
 
   const isIsolatedOAuthSlot = isEdit ? existingRawAuth === "oauth_isolated" : authMode === "oauth_isolated";
-  const titleText = isEdit
-    ? (authMode === "api_key"
-      ? tr("修改 {name} API Key 与配置", "Edit {name} API Key & Settings", { name: target.entry.shortName })
-      : tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName }))
-    : tr("添加 {name} 槽位", "Add {name} Slot", { name: target.entry.shortName });
+  const isGuidedCodeBuddyPrimary = isEdit && isPrimary && isCodeBuddy && authMode === "api_key";
+  const parsedCodeBuddyPreview = isGuidedCodeBuddyPrimary && apiKeyInput.trim()
+    ? parseCodeBuddyCredentialInput(apiKeyInput, codeBuddySite)
+    : undefined;
+  const titleText = isGuidedCodeBuddyPrimary
+    ? (apiKeyExistingPreview
+      ? tr("管理 WorkBuddy 密钥", "Manage WorkBuddy Key")
+      : tr("连接 WorkBuddy", "Connect WorkBuddy"))
+    : isEdit
+      ? (authMode === "api_key"
+        ? tr("修改 {name} API Key 与配置", "Edit {name} API Key & Settings", { name: target.entry.shortName })
+        : tr("编辑 {name} 槽位", "Edit {name} Slot", { name: target.entry.shortName }))
+      : tr("添加 {name} 槽位", "Add {name} Slot", { name: target.entry.shortName });
 
   const roleChoices: Array<{ id: RuntimeSlotRole; label: string }> = isIsolatedOAuthSlot
     ? [
@@ -477,11 +540,13 @@ export function RuntimeSlotEditorModal({
 
   const primaryActionLabel = saving
     ? tr("保存中…", "Saving…")
-    : !isEdit && authMode === "oauth_isolated" && loginAfterCreate && target.entry.authSpec
-      ? tr("创建并登录", "Create & Sign In")
-      : isEdit
-        ? tr("保存更改", "Save Changes")
-        : tr("添加", "Add");
+    : isGuidedCodeBuddyPrimary && !apiKeyExistingPreview
+      ? tr("保存并启用", "Save & Enable")
+      : !isEdit && authMode === "oauth_isolated" && loginAfterCreate && target.entry.authSpec
+        ? tr("创建并登录", "Create & Sign In")
+        : isEdit
+          ? tr("保存更改", "Save Changes")
+          : tr("添加", "Add");
 
   const renderEnvEditorRows = () => (
     <div className="rt-slot-env-block">
@@ -546,13 +611,15 @@ export function RuntimeSlotEditorModal({
           <div className="rt-slot-hero-copy">
             <span className="rt-slot-hero-title">{titleText}</span>
             <span className="rt-slot-hero-sub">
-              {isEdit
-                ? (isIsolatedOAuthSlot
-                  ? tr("修改该独立 OAuth 槽位的显示名称、启停状态或模型覆盖（不参与自动轮换）。", "Update this isolated OAuth slot's alias, status, or model override (bind-only).")
-                  : tr("修改该槽位的显示名称、轮换角色或独立参数。", "Update slot label, rotation role, or isolated overrides."))
-                : isIsolatedOAuthSlot
-                  ? tr("创建独立隔离目录，仅用于按伙伴/项目单独绑定，不参与自动轮换。", "Creates an isolated directory strictly for per-partner binding without automatic rotation.")
-                  : tr("添加按量 API Key 或自定义凭据，支持主账号限流兜底与多密钥均衡。", "Add a pay-as-you-go API key or custom credential for compliant fallback or multi-key balancing.")}
+              {isGuidedCodeBuddyPrimary
+                ? tr("两步完成：去官网复制 API Key，粘贴到下方保存即可长期稳定使用。", "Two quick steps: copy your API Key from the official page, then paste and save below.")
+                : isEdit
+                  ? (isIsolatedOAuthSlot
+                    ? tr("修改该独立 OAuth 槽位的显示名称、启停状态或模型覆盖（不参与自动轮换）。", "Update this isolated OAuth slot's alias, status, or model override (bind-only).")
+                    : tr("修改该槽位的显示名称、轮换角色或独立参数。", "Update slot label, rotation role, or isolated overrides."))
+                  : isIsolatedOAuthSlot
+                    ? tr("创建独立隔离目录，仅用于按伙伴/项目单独绑定，不参与自动轮换。", "Creates an isolated directory strictly for per-partner binding without automatic rotation.")
+                    : tr("添加按量 API Key 或自定义凭据，支持主账号限流兜底与多密钥均衡。", "Add a pay-as-you-go API key or custom credential for compliant fallback or multi-key balancing.")}
             </span>
           </div>
         </div>
@@ -619,7 +686,118 @@ export function RuntimeSlotEditorModal({
           </div>
         )}
 
-        {/* Primary Inset Grouped Form Card */}
+        {/* Guided 2-step card for WorkBuddy primary API key setup */}
+        {isGuidedCodeBuddyPrimary ? (
+          <div className="rt-slot-group rt-cb-guided-card">
+            <div className="rt-cb-step">
+              <div className="rt-cb-step-head">
+                <div className="rt-cb-step-title">
+                  <span className="rt-cb-step-num">1</span>
+                  <span>{tr("前往官网复制 API Key", "Copy your API Key from WorkBuddy")}</span>
+                </div>
+                <div className="rt-slot-role-pills" role="radiogroup" aria-label={tr("账号站点", "Account site")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={codeBuddySite === "internal"}
+                    className="rt-slot-role-pill"
+                    data-active={codeBuddySite === "internal" || undefined}
+                    disabled={saving}
+                    onClick={() => setCodeBuddySite("internal")}
+                  >
+                    {tr("国内站", "China")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={codeBuddySite === "external"}
+                    className="rt-slot-role-pill"
+                    data-active={codeBuddySite === "external" || undefined}
+                    disabled={saving}
+                    onClick={() => setCodeBuddySite("external")}
+                  >
+                    {tr("国际站", "Global")}
+                  </button>
+                </div>
+              </div>
+              <div className="rt-cb-step-action-row">
+                <span className="rt-cb-step-desc">
+                  {codeBuddySite === "internal"
+                    ? tr("打开国内站（codebuddy.cn），新建并复制一条密钥", "Open China site (codebuddy.cn), create and copy a key")
+                    : tr("打开国际站（codebuddy.ai），新建并复制一条密钥", "Open Global site (codebuddy.ai), create and copy a key")}
+                </span>
+                <button
+                  type="button"
+                  className="rt-cb-portal-btn"
+                  disabled={saving}
+                  onClick={() => {
+                    void invoke("agent_runtime_open_url", {
+                      url: getCodeBuddyApiKeyPortalUrl(codeBuddySite),
+                    }).catch(() => setFormError(tr("无法打开浏览器。", "Couldn’t open your browser.")));
+                  }}
+                >
+                  {tr("前往官网获取 ↗", "Open Key Page ↗")}
+                </button>
+              </div>
+            </div>
+
+            <div className="rt-cb-step">
+              <div className="rt-cb-step-head">
+                <label className="rt-cb-step-title" htmlFor="rt-slot-apikey-input">
+                  <span className="rt-cb-step-num">2</span>
+                  <span>{tr("粘贴到下方", "Paste it below")}</span>
+                </label>
+                {apiKeyExistingPreview && !apiKeyInput.trim() && (
+                  <button
+                    type="button"
+                    className="rt-slot-role-pill"
+                    disabled={saving}
+                    onClick={() => setClearApiKey((prev) => !prev)}
+                  >
+                    {clearApiKey ? tr("撤销清除", "Undo") : tr("清除当前密钥", "Clear Key")}
+                  </button>
+                )}
+              </div>
+              <input
+                id="rt-slot-apikey-input"
+                type="password"
+                autoComplete="off"
+                autoFocus
+                className="rt-cb-key-input"
+                value={apiKeyInput}
+                placeholder={clearApiKey
+                  ? tr("保存后将清除当前密钥", "Current key will be cleared on save")
+                  : apiKeyExistingPreview
+                    ? tr("已配置（{preview}），粘贴新密钥可替换", "Configured ({preview}), paste a new key to replace", { preview: apiKeyExistingPreview })
+                    : tr("粘贴刚复制的 API Key", "Paste your API Key here")}
+                disabled={saving || clearApiKey}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setApiKeyInput(nextVal);
+                  if (clearApiKey) setClearApiKey(false);
+                  if (nextVal.trim()) {
+                    const detected = parseCodeBuddyCredentialInput(nextVal, codeBuddySite);
+                    if (detected.ok) {
+                      const nextIdx = apiKeyPresets.findIndex((p) => p.apiKeyEnvVar === detected.envVar);
+                      if (nextIdx >= 0 && nextIdx !== presetIdx) {
+                        setPresetIdx(nextIdx);
+                      }
+                    }
+                  }
+                }}
+              />
+              <p className="rt-cb-key-hint" data-valid={parsedCodeBuddyPreview?.ok ? "true" : undefined}>
+                {parsedCodeBuddyPreview?.ok
+                  ? tr("✓ 已识别密钥（{site}），点击右下角「{btn}」即可", "✓ Key recognized ({site}). Click \"{btn}\" to finish.", {
+                    site: codeBuddySite === "internal" ? tr("国内站", "China") : tr("国际站", "Global"),
+                    btn: apiKeyExistingPreview ? tr("保存更改", "Save Changes") : tr("保存并启用", "Save & Enable"),
+                  })
+                  : tr("直接粘贴即可，无需区分密钥类型，也无需手动配置环境变量。", "Just paste directly — credential type and site are configured automatically.")}
+              </p>
+            </div>
+          </div>
+        ) : (
+        /* Primary Inset Grouped Form Card */
         <div className="rt-slot-group">
           <div className="rt-slot-row">
             <label className="rt-slot-row-label" htmlFor="rt-slot-label-input">
@@ -692,6 +870,46 @@ export function RuntimeSlotEditorModal({
 
           {authMode === "api_key" && currentPreset && (
             <>
+              {isCodeBuddy && (
+                <div className="rt-slot-row">
+                  <span className="rt-slot-row-label">{tr("站点", "Site")}</span>
+                  <div className="rt-cb-inline-actions">
+                    <div className="rt-slot-role-pills">
+                      <button
+                        type="button"
+                        className="rt-slot-role-pill"
+                        data-active={codeBuddySite === "internal" || undefined}
+                        disabled={saving}
+                        onClick={() => setCodeBuddySite("internal")}
+                      >
+                        {tr("国内站", "China")}
+                      </button>
+                      <button
+                        type="button"
+                        className="rt-slot-role-pill"
+                        data-active={codeBuddySite === "external" || undefined}
+                        disabled={saving}
+                        onClick={() => setCodeBuddySite("external")}
+                      >
+                        {tr("国际站", "Global")}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="rt-cb-portal-btn"
+                      disabled={saving}
+                      onClick={() => {
+                        void invoke("agent_runtime_open_url", {
+                          url: getCodeBuddyApiKeyPortalUrl(codeBuddySite),
+                        }).catch(() => setFormError(tr("无法打开浏览器。", "Couldn’t open your browser.")));
+                      }}
+                    >
+                      {tr("获取密钥 ↗", "Get Key ↗")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {apiKeyPresets.length > 1 && (
                 <div className="rt-slot-row">
                   <span className="rt-slot-row-label">{tr("凭据类型", "Credential")}</span>
@@ -732,8 +950,18 @@ export function RuntimeSlotEditorModal({
                           : tr("粘贴专用密钥", "Paste dedicated key")}
                     disabled={saving || clearApiKey}
                     onChange={(e) => {
-                      setApiKeyInput(e.target.value);
+                      const nextVal = e.target.value;
+                      setApiKeyInput(nextVal);
                       if (clearApiKey) setClearApiKey(false);
+                      if (isCodeBuddy && nextVal.trim()) {
+                        const detected = parseCodeBuddyCredentialInput(nextVal, codeBuddySite);
+                        if (detected.ok) {
+                          const nextIdx = apiKeyPresets.findIndex((p) => p.apiKeyEnvVar === detected.envVar);
+                          if (nextIdx >= 0 && nextIdx !== presetIdx) {
+                            setPresetIdx(nextIdx);
+                          }
+                        }
+                      }
                     }}
                   />
                   <code className="rt-slot-env-badge">{currentPreset.apiKeyEnvVar}</code>
@@ -771,6 +999,7 @@ export function RuntimeSlotEditorModal({
             </>
           )}
         </div>
+        )}
 
         {/* Custom Env primary card */}
         {authMode === "custom_env" && (
@@ -836,6 +1065,63 @@ export function RuntimeSlotEditorModal({
 
           {showAdvanced && (
             <div className="rt-slot-group rt-slot-advanced-card">
+              {isGuidedCodeBuddyPrimary && (
+                <>
+                  <div className="rt-slot-row">
+                    <label className="rt-slot-row-label" htmlFor="rt-slot-label-input">
+                      {tr("备注名", "Alias")}
+                    </label>
+                    <input
+                      id="rt-slot-label-input"
+                      type="text"
+                      className="rt-slot-inline-input"
+                      value={slotLabel}
+                      placeholder={tr("可选，留空显示「默认账号」", "Optional, defaults to \"Default\"")}
+                      maxLength={60}
+                      disabled={saving}
+                      onChange={(e) => setSlotLabel(e.target.value)}
+                    />
+                  </div>
+                  <div className="rt-slot-row">
+                    <span className="rt-slot-row-label">{tr("轮换角色", "Pool Role")}</span>
+                    <div className="rt-slot-role-pills" role="radiogroup" aria-label={tr("轮换角色", "Pool role")}>
+                      {roleChoices.map((choice) => (
+                        <button
+                          key={choice.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={poolRole === choice.id}
+                          className="rt-slot-role-pill"
+                          data-active={poolRole === choice.id || undefined}
+                          disabled={saving}
+                          onClick={() => setPoolRole(choice.id)}
+                        >
+                          {choice.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {apiKeyPresets.length > 1 && (
+                    <div className="rt-slot-row">
+                      <span className="rt-slot-row-label">{tr("凭据类型", "Credential")}</span>
+                      <div className="rt-slot-role-pills">
+                        {apiKeyPresets.map((p, idx) => (
+                          <button
+                            key={p.apiKeyEnvVar}
+                            type="button"
+                            className="rt-slot-role-pill"
+                            data-active={idx === presetIdx || undefined}
+                            disabled={saving}
+                            onClick={() => handlePresetSwitch(idx)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="rt-slot-row">
                 <label className="rt-slot-row-label" htmlFor="rt-slot-model-input">
                   {tr("默认模型", "Model")}

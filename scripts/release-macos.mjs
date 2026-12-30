@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { assertNode22Baseline, sanitizeHostEnv } from "./release-preflight.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
@@ -37,11 +38,13 @@ function zipDigests(directory) {
 
 export async function releaseMacOS(args, {
   env = process.env,
+  nodeVersion = process.versions.node,
   run = execute,
   readGit = git,
   assets = "installer/macos/target",
   defaultOtaPublicKeyFile = join(homedir(), ".config", "keyline", "ota-public.hex"),
 } = {}) {
+  assertNode22Baseline(nodeVersion);
   const { values: { "build-only": buildOnly, "require-ota-key": requireOtaKey, commit } } = parseArgs({
     args,
     options: {
@@ -54,11 +57,11 @@ export async function releaseMacOS(args, {
     throw new Error("Expected --commit=<full commit SHA> for release, or --build-only for unsigned builds");
   }
 
-  // Pass signing inputs directly to the installer process, never through npm or Cargo.
-  // Never pass OTA private signing keys into build or installer subprocesses.
-  const build = Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^(APPLE_|TAURI_SIGNING_|KEYLINE_SIGNING_|KEYLINE_OTA_PRIVATE_KEY|KEYLINE_HOSTS_DEV$|TAURI_ENV_TARGET_TRIPLE$|TAURI_CONFIG$)/.test(name)));
-  let otaPublicKeyHex = (build.KEYLINE_OTA_PUBLIC_KEY_HEX || "").trim();
+  // Strip host-inherited npm_config_* and KEYLINE_* (plus signing/Tauri overrides) so
+  // nested npm/test/Cargo runs never inherit host agent tokens or npmrc overrides.
+  const build = Object.fromEntries(Object.entries(sanitizeHostEnv(env)).filter(([name]) =>
+    !/^(APPLE_|TAURI_SIGNING_|TAURI_ENV_TARGET_TRIPLE$|TAURI_CONFIG$)/.test(name)));
+  let otaPublicKeyHex = (env.KEYLINE_OTA_PUBLIC_KEY_HEX || "").trim();
   if (!otaPublicKeyHex && env.KEYLINE_OTA_PUBLIC_KEY_FILE) {
     otaPublicKeyHex = readFileSync(resolve(env.KEYLINE_OTA_PUBLIC_KEY_FILE), "utf8").trim();
   } else if (!otaPublicKeyHex && defaultOtaPublicKeyFile && existsSync(defaultOtaPublicKeyFile)) {
@@ -69,11 +72,10 @@ export async function releaseMacOS(args, {
       throw new Error("Invalid KEYLINE_OTA_PUBLIC_KEY_HEX: expected 64 hex characters");
     }
     build.KEYLINE_OTA_PUBLIC_KEY_HEX = otaPublicKeyHex.toLowerCase();
-    build.KEYLINE_OTA_KEY_ID = (build.KEYLINE_OTA_KEY_ID || "official-v1").trim() || "official-v1";
+    build.KEYLINE_OTA_KEY_ID = (env.KEYLINE_OTA_KEY_ID || "official-v1").trim() || "official-v1";
   } else if (requireOtaKey) {
     throw new Error("Missing KEYLINE_OTA_PUBLIC_KEY_HEX (required by --require-ota-key)");
   }
-  delete build.KEYLINE_OTA_PUBLIC_KEY_FILE;
   build.CARGO_TARGET_DIR = resolve(root, build.CARGO_TARGET_DIR || "src-tauri/target");
   const signing = { ...build };
   if (!buildOnly) {
@@ -105,7 +107,10 @@ export async function releaseMacOS(args, {
   await run("npm", ["run", "build"], build);
   await run(process.execPath, ["scripts/release-preflight.mjs", "--seal", ...targets], build);
   await run(process.execPath, ["scripts/run-tests.mjs", "all"], {
-    ...build, KEYLINE_DISABLE_CLI_BRIDGE: "1", KEYLINE_TEST_FILE_TIMEOUT_MS: build.KEYLINE_TEST_FILE_TIMEOUT_MS || "180000",
+    ...build,
+    KEYLINE_DISABLE_CLI_BRIDGE: "1",
+    KEYLINE_TEST_FILE_TIMEOUT_MS: env.KEYLINE_TEST_FILE_TIMEOUT_MS || "180000",
+    KEYLINE_TEST_CASE_TIMEOUT_MS: env.KEYLINE_TEST_CASE_TIMEOUT_MS || "60000",
   });
   for (const target of targets) {
     checkSource();

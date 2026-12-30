@@ -148,6 +148,7 @@ jobs:
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
           KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
+          KEYLINE_TEST_CASE_TIMEOUT_MS: "60000"
           NODE_COMPILE_CACHE: ${{ runner.temp }}/keyline-node-cache
 
       - name: Rust check (zero warnings)

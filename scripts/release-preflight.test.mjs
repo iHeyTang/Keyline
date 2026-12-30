@@ -6,9 +6,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { releaseTag } from "./release-preflight.mjs";
+import { assertNode22Baseline, releaseTag, sanitizeHostEnv } from "./release-preflight.mjs";
 
 const read = name => readFileSync(new URL("../" + name, import.meta.url), "utf8");
+
+test("release preflight enforces Node 22 baseline (>= 22.19.0) and strips host env vars", () => {
+  assert.equal(assertNode22Baseline("22.19.0"), "22.19.0");
+  assert.equal(assertNode22Baseline("v22.21.1"), "22.21.1");
+  assert.equal(assertNode22Baseline("22.23.5"), "22.23.5");
+  for (const bad of ["20.20.2", "22.0.0", "22.18.9", "23.0.0", "24.1.0", "26.14.0", "", "invalid"]) {
+    assert.throws(() => assertNode22Baseline(bad), /Node\.js 22\.x/);
+  }
+  const cleaned = sanitizeHostEnv({
+    PATH: "/usr/bin",
+    npm_config_userconfig: "/tmp/.npmrc",
+    NPM_CONFIG_REGISTRY: "https://registry.example",
+    KEYLINE_MCP_TOKEN: "secret",
+    KEYLINE_TASK_ID: "task-1",
+    KEYLINE_DISABLE_CLI_BRIDGE: "1",
+    KEYLINE_TEST_CASE_TIMEOUT_MS: "60000",
+  }, { allowKeyline: ["KEYLINE_DISABLE_CLI_BRIDGE", "KEYLINE_TEST_CASE_TIMEOUT_MS"] });
+  assert.deepEqual(cleaned, {
+    PATH: "/usr/bin",
+    KEYLINE_DISABLE_CLI_BRIDGE: "1",
+    KEYLINE_TEST_CASE_TIMEOUT_MS: "60000",
+  });
+});
 test("only increasing stable versions qualify for packaging", () => {
   assert.equal(releaseTag("0.4.2", "0.4.2"), "");
   assert.equal(releaseTag("0.4.9", "0.4.10"), "v0.4.10");

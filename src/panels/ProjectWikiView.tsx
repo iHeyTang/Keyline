@@ -19,7 +19,8 @@ import {
 import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { SidebarInlineBackButton } from "./ConversationSidebar";
-import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
 import { agentInternalLink, type WikiLinkHighlightDiff } from "./agent-links";
 import { loadWikiChangePreview, splitWikiFrontmatter, type WikiChangePreview } from "./project-wiki-diff-highlight";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
@@ -364,6 +365,7 @@ export function ProjectWikiView({
   revealRequest,
   onConsumeRevealRequest,
   onOpenLink,
+  onQuoteSelection,
   onBootstrapProject,
   onCreateTaskFromDoc,
   onProjectsChanged,
@@ -377,6 +379,7 @@ export function ProjectWikiView({
   revealRequest?: ProjectWikiRevealRequest | null;
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onCreateTaskFromDoc?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
@@ -443,6 +446,11 @@ export function ProjectWikiView({
   const shellRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLElement>(null);
   const readScrollRef = useRef<HTMLDivElement>(null);
+  const [readScrollEl, setReadScrollEl] = useState<HTMLDivElement | null>(null);
+  const bindReadScrollRef = useCallback((node: HTMLDivElement | null) => {
+    readScrollRef.current = node;
+    setReadScrollEl(node);
+  }, []);
   const scrolledChangeRef = useRef<WikiChangePreview | null>(null);
   const entryLoadIdRef = useRef(0);
   const inlineInputRef = useRef<HTMLInputElement>(null);
@@ -2322,6 +2330,8 @@ export function ProjectWikiView({
                   updatedAt: activeAsset.updatedAt,
                 }}
                 onOpenLink={handleMarkdownLink}
+                onQuoteSelection={onQuoteSelection}
+                scrollVisible={active}
               />
             </div>
           ) : docLoading && !doc ? (
@@ -2331,7 +2341,7 @@ export function ProjectWikiView({
           ) : !doc || effectiveViewMode === "read" ? (
             <div
               className="pw-read-scroll"
-              ref={readScrollRef}
+              ref={bindReadScrollRef}
               data-change-highlight={visibleChange && highlightedChange === visibleChange ? "" : undefined}
             >
               {visibleChange?.unavailable && (
@@ -2344,14 +2354,7 @@ export function ProjectWikiView({
                   ))}
                 </section>
               )}
-              {doc && <SelectionAnnotationRegion
-                buildLocator={(selectedText) => ({
-                  kind: "wiki",
-                  wikiPath: doc.relativePath,
-                  wikiTitle: doc.title || doc.relativePath,
-                  selectedText,
-                })}
-              >
+              {doc && (
                 <article className="pw-read-article">
                   <AgentMarkdown
                     text={renderedMarkdown}
@@ -2364,7 +2367,7 @@ export function ProjectWikiView({
                     {doc.updatedAt > 0 && <span>{tr("更新于 {time}", "Updated {time}", { time: formatUpdatedLabel(doc.updatedAt) })}</span>}
                   </footer>
                 </article>
-              </SelectionAnnotationRegion>}
+              )}
             </div>
           ) : effectiveViewMode === "edit" ? (
             <div className="pw-editor-wrap">
@@ -2395,7 +2398,7 @@ export function ProjectWikiView({
                   onKeyDown={handleEditorKeyDown}
                 />
               </div>
-              <div className="pw-read-scroll pw-split-pane pw-split-preview">
+              <div ref={bindReadScrollRef} className="pw-read-scroll pw-split-pane pw-split-preview">
                 <article className="pw-read-article">
                   <AgentMarkdown
                     text={renderedMarkdown}
@@ -2407,6 +2410,22 @@ export function ProjectWikiView({
             </div>
           )}
         </div>
+        <ConversationSelectionQuoteBar
+          container={readScrollEl}
+          disabled={!onQuoteSelection || !active || !doc || Boolean(activeAsset) || effectiveViewMode === "edit"}
+          primaryAction={{
+            label: tr("引用", "Quote"),
+            shortcutKey: "L",
+            onSelect: (quotedText) => {
+              if (!onQuoteSelection || !doc) return;
+              onQuoteSelection({
+                text: quotedText,
+                sourceLabel: doc.title || doc.relativePath,
+                includeSourceInPrompt: true,
+              });
+            },
+          }}
+        />
       </section>
       )}
 

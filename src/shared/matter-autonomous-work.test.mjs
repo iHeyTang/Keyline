@@ -46,6 +46,7 @@ function buildModel({
   matter,
   timeline = [],
   runsByTask = {},
+  executionPlansByChain,
   activeAsyncCommands = [],
   activeAsyncSubagents = [],
   activeWakeupWatches = [],
@@ -73,6 +74,7 @@ function buildModel({
     entries: threadModel.entries,
     presentations,
     runsByTask,
+    executionPlansByChain,
     activeAsyncCommands,
     activeAsyncSubagents,
     activeWakeupWatches,
@@ -883,6 +885,139 @@ test("surfaces command/watch labels, command previews, and unified ExecutionPlan
   assert.equal(histModel.groups[0].executionPlan?.steps.length, 2);
   const doneHeadline = buildAutonomousWorkHeadline(histModel.groups[0]);
   assert.match(doneHeadline.secondary ?? "", /完成 2\/2 步/);
+});
+
+test("isolates executionPlansByChain across separate user turn chains and never bleeds completed plans into a new running chain", () => {
+  const chain1Plan = {
+    revision: 2,
+    title: "第一轮计划",
+    chainStartTaskId: "root-1",
+    updatedByTaskId: "f-1-auto",
+    taskIds: ["root-1", "f-1-auto"],
+    updatedAt: 9_000,
+    steps: [
+      { id: "c1-s1", title: "改提示词并推 MR", status: "completed", startedAt: 1_000, finishedAt: 4_000, taskId: "root-1" },
+      { id: "c1-s2", title: "核验评审结论", status: "completed", startedAt: 5_000, finishedAt: 9_000, taskId: "f-1-auto" },
+    ],
+  };
+  const matter = makeMatter({
+    executionPlan: chain1Plan,
+  });
+  const timeline = [
+    {
+      id: "mail-c1-wake",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "异步监听命中",
+      body: "评审完成",
+      at: 5_000,
+      metadata: {
+        triggerKind: "async_wakeup_triggered",
+        followupTaskId: "f-1-auto",
+        asyncSourceTaskId: "root-1",
+      },
+    },
+    {
+      id: "followup:f-1-auto",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-1-auto",
+      fromAgentId: "agent-dev",
+      title: "第一轮收尾",
+      body: "第一轮已交付。",
+      at: 9_000,
+      metadata: { status: "completed", displayAt: 9_000 },
+    },
+    {
+      id: "mail-user-2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "用户补充",
+      body: "再帮我查下另一个问题",
+      at: 20_000,
+      metadata: { followupTaskId: "f-2-user" },
+    },
+    {
+      id: "followup:f-2-user",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2-user",
+      fromAgentId: "agent-dev",
+      title: "第二轮首轮",
+      body: "开始检查。",
+      at: 22_000,
+      metadata: { status: "completed", displayAt: 22_000 },
+    },
+    {
+      id: "mail-c2-wake",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "异步监听命中",
+      body: "后台日志就绪",
+      at: 25_000,
+      metadata: {
+        triggerKind: "async_wakeup_triggered",
+        followupTaskId: "f-2-auto",
+        asyncSourceTaskId: "f-2-user",
+      },
+    },
+    {
+      id: "followup:f-2-auto",
+      kind: "followup",
+      subKind: "followup_running",
+      taskId: "f-2-auto",
+      fromAgentId: "agent-dev",
+      title: "第二轮续跑",
+      body: "",
+      at: 26_000,
+      metadata: { status: "running", displayAt: 26_000 },
+    },
+  ];
+  const runsByTask = {
+    "root-1": { runId: "r-1", status: "completed", startedAt: 1_000, updatedAt: 4_000, finishedAt: 4_000, durationMs: 3_000, tools: [] },
+    "f-1-auto": { runId: "r-2", status: "completed", startedAt: 5_000, updatedAt: 9_000, finishedAt: 9_000, durationMs: 4_000, tools: [] },
+    "f-2-user": { runId: "r-3", status: "completed", startedAt: 20_500, updatedAt: 22_000, finishedAt: 22_000, durationMs: 1_500, tools: [] },
+    "f-2-auto": { runId: "r-4", status: "running", startedAt: 25_500, updatedAt: 30_000, durationMs: 4_500, tools: [] },
+  };
+
+  // Chain 2 is actively running without its own plan: must NOT inherit Chain 1's completed plan
+  const { autoModel: isolatedModel } = buildModel({
+    matter,
+    timeline,
+    runsByTask,
+    executionPlansByChain: { "root-1": chain1Plan },
+  });
+  assert.equal(isolatedModel.groups.length, 2);
+  assert.equal(isolatedModel.groups[0].executionPlan?.title, "第一轮计划");
+  assert.equal(isolatedModel.groups[1].phase, "running");
+  assert.equal(isolatedModel.groups[1].executionPlan, undefined, "new running chain must not inherit earlier chain's completed plan");
+
+  // Once Chain 2 creates its own plan, both chains retain and display their own independent plans
+  const chain2Plan = {
+    revision: 1,
+    title: "第二轮排查计划",
+    chainStartTaskId: "f-2-user",
+    updatedByTaskId: "f-2-auto",
+    taskIds: ["f-2-user", "f-2-auto"],
+    updatedAt: 29_000,
+    steps: [
+      { id: "c2-s1", title: "拉取错误日志", status: "in_progress", startedAt: 26_000, taskId: "f-2-auto" },
+    ],
+  };
+  const { autoModel: dualModel } = buildModel({
+    matter: makeMatter({ executionPlan: chain2Plan }),
+    timeline,
+    runsByTask,
+    executionPlansByChain: {
+      "root-1": chain1Plan,
+      "f-2-user": chain2Plan,
+    },
+  });
+  assert.equal(dualModel.groups[0].executionPlan?.title, "第一轮计划");
+  assert.equal(dualModel.groups[1].executionPlan?.title, "第二轮排查计划");
 });
 
 test("unifies same-partner cross-engine review handoff (without autoReturn) into one vertical timeline", () => {

@@ -7,13 +7,18 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ComputerIcon,
-  MicIcon,
   MobileBottomSheet,
   MobileNavBar,
   PaperclipIcon,
   SendArrowIcon,
 } from "./MobilePrimitives.tsx";
 import { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
+import {
+  MobileVoiceHoldOverlay,
+  MobileVoiceStatusBar,
+  MobileVoiceTriggerButton,
+  type HoldVoiceGestureZone,
+} from "./MobileVoiceControl.tsx";
 import { useMobileDraft } from "./mobile-draft.ts";
 import {
   findChiefOfStaffAgent,
@@ -113,28 +118,30 @@ function MobileNewTaskComposer({
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [selectedRuntimeProviderId, setSelectedRuntimeProviderId] = useState("");
+  const [holdVoice, setHoldVoice] = useState<{ active: boolean; zone: HoldVoiceGestureZone }>({
+    active: false,
+    zone: "transcribe",
+  });
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textRef = useRef(text);
+  const createTaskRef = useRef<((overrideText?: string) => Promise<void>) | null>(null);
   textRef.current = text;
 
   const voice = useMobileCloudVoice({
     getCurrentText: () => textRef.current,
+    getSelectionRange: () => {
+      const el = textareaRef.current;
+      if (!el || document.activeElement !== el) return null;
+      return { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length };
+    },
     onTextChange: (nextText) => edit({ text: nextText }),
     transcribeAudio: store.transcribeAudio,
     onNotice: (message, tone) => store.showToast(message, tone === "error" ? "error" : "info"),
-    onTranscribed: () => {
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus({ preventScroll: true });
-        const len = el.value.length;
-        try {
-          el.setSelectionRange(len, len);
-        } catch {
-          // ignore
-        }
-      });
+    onTranscribed: ({ mergedText, autoSend }) => {
+      if (autoSend) {
+        void createTaskRef.current?.(mergedText);
+      }
     },
     disabled: submitting,
   });
@@ -214,8 +221,8 @@ function MobileNewTaskComposer({
     }
   };
 
-  const handleCreate = async () => {
-    const cleanText = text.trim();
+  const handleCreate = async (overrideText?: string) => {
+    const cleanText = (overrideText ?? text).trim();
     if (!targetDevice || !targetDeviceOnline || !cleanText || submitting || uploading) return;
     setSubmitting(true);
     try {
@@ -244,6 +251,7 @@ function MobileNewTaskComposer({
       setSubmitting(false);
     }
   };
+  createTaskRef.current = handleCreate;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSend) {
@@ -522,37 +530,29 @@ function MobileNewTaskComposer({
         </div>
       )}
 
+      <MobileVoiceHoldOverlay
+        active={holdVoice.active}
+        zone={holdVoice.zone}
+        levels={voice.levels}
+        formattedDuration={voice.formattedDuration}
+        remainingSec={voice.remainingSec}
+        isNearLimit={voice.isNearLimit}
+        canAutoSend={Boolean(targetDevice && targetDeviceOnline && !submitting && !uploading)}
+      />
+
+      {voice.hasRetryableAudio && (
+        <div className="m-composer-voice-retry-banner is-compose">
+          <MobileVoiceStatusBar voice={voice} canAutoSend={Boolean(targetDevice && targetDeviceOnline)} />
+        </div>
+      )}
+
       <footer className={`m-compose-toolbar${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}>
-        {voice.isRecording ? (
-          <div className="m-composer-voice-bar" role="status" aria-live="polite">
-            <button
-              type="button"
-              className="m-voice-cancel-btn"
-              aria-label={tr("取消录音", "Cancel recording")}
-              onClick={voice.cancel}
-            >
-              ×
-            </button>
-            <div className="m-voice-status">
-              <span className="m-voice-dot" aria-hidden="true" />
-              <span className="m-voice-label">{tr("正在录音", "Recording")}</span>
-              <span className="m-voice-timer">{voice.formattedDuration}</span>
-            </div>
-            <button
-              type="button"
-              className="m-voice-confirm-btn"
-              aria-label={tr("结束并转文字", "Stop and transcribe")}
-              onClick={voice.stop}
-            >
-              <CheckIcon />
-              <span>{tr("转文字", "Transcribe")}</span>
-            </button>
-          </div>
-        ) : voice.isTranscribing ? (
-          <div className="m-composer-voice-bar is-transcribing" role="status" aria-live="polite">
-            <span className="m-spinner is-sm" />
-            <span className="m-voice-label">{tr("正在转写语音…", "Transcribing voice…")}</span>
-          </div>
+        {(voice.isRecording && !holdVoice.active) || voice.isTranscribing ? (
+          <MobileVoiceStatusBar
+            voice={voice}
+            canAutoSend={Boolean(targetDevice && targetDeviceOnline && !submitting && !uploading)}
+            sendLabel={tr("派发", "Send")}
+          />
         ) : (
           <>
             <div className="m-compose-toolbar-left">
@@ -599,17 +599,13 @@ function MobileNewTaskComposer({
             </div>
 
             <div className="m-compose-toolbar-right">
-              {voice.supported && (
-                <button
-                  type="button"
-                  className="m-compose-icon-btn m-compose-voice-btn"
-                  aria-label={tr("语音转文字", "Voice to text")}
-                  disabled={submitting || voice.isRequestingMic}
-                  onClick={() => { void voice.start(); }}
-                >
-                  {voice.isRequestingMic ? <span className="m-spinner is-sm" /> : <MicIcon />}
-                </button>
-              )}
+              <MobileVoiceTriggerButton
+                voice={voice}
+                disabled={submitting}
+                canAutoSend={Boolean(targetDevice && targetDeviceOnline && !submitting && !uploading)}
+                className="m-compose-icon-btn m-compose-voice-btn"
+                onHoldStateChange={setHoldVoice}
+              />
 
               <button
                 type="submit"

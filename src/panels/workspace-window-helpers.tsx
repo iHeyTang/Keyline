@@ -45,7 +45,7 @@ import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PLATFORM_LOGOS } from "../plugins/connector-catalog";
 
-export type DeskSection = "chat" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings";
+export type DeskSection = "lobby" | "chat" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings";
 
 export interface AgentWorkspaceProps {
   computerMenu?: WorkspaceComputerMenu;
@@ -114,6 +114,7 @@ export interface WorkspaceOpenTarget {
   internalUrl?: string;
   browserTabId?: string;
   draftText?: string;
+  replyTo?: import("../../packages/agent/protocol").MessageReference;
   toolHandoffId?: string;
   installContinuation?: import("../shared/install-continuation.ts").InstallContinuation;
   toolReturn?: boolean;
@@ -233,6 +234,7 @@ export function deriveTaskTitleFromText(raw: string): string {
 }
 
 export function normalizeSection(raw?: string | null): DeskSection {
+  if (raw === "lobby") return "lobby";
   if (raw === "inbox" || raw === "tasks") return "tasks";
   if (raw === "automations" || raw === "automation" || raw === "schedules") return "automations";
   if (raw === "marketplace" || raw === "market" || raw === "templates" || raw === "discover") return "marketplace";
@@ -341,6 +343,13 @@ export function ExternalOriginGlyph({ scopeKind }: { scopeKind: ExternalOriginSc
       </svg>
     );
   }
+  if (scopeKind === "quick_dispatch") {
+    return (
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M9.2 1.8 3.6 9h4.2l-1 5.2L12.4 7H8.2l1-5.2Z" />
+      </svg>
+    );
+  }
   if (scopeKind === "forum") {
     return (
       <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -357,6 +366,13 @@ export function ExternalOriginGlyph({ scopeKind }: { scopeKind: ExternalOriginSc
 
 export function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
   switch (kind) {
+    case "lobby":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M10 3.2c3.87 0 7 2.86 7 6.4 0 3.53-3.13 6.4-7 6.4-1.08 0-2.1-.22-3.01-.62L3.5 16.5l1.06-2.93A6.07 6.07 0 0 1 3 9.6c0-3.54 3.13-6.4 7-6.4Z" />
+          <path d="M7.5 9.6h.01M10 9.6h.01M12.5 9.6h.01" strokeWidth="2.1" />
+        </svg>
+      );
     case "chat":
       return (
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

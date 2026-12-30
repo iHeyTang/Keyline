@@ -1,0 +1,5 @@
+/* Optical vertical centering: @mofli/grove bloub/cat-mochi leaves room at the bottom for bounce/shadow,
+   so nudging down 7% centers the head visually inside circular and inline avatar slots. */
+.user-mofli-avatar {
+  transform: translateY(7%);
+}

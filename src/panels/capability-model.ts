@@ -133,20 +133,6 @@ export function singleFieldUpdate(name: string, original: unknown, value: string
   }
 }
 
-/** A callable action, web origin or connected account never creates a sidebar.
- * Only explicitly contributed resource views can be pinned by the user. */
-export function declaredViews(plugin: CapabilityPlugin) {
-  const entries = new Map<string,{id:string;title:string;slug:string}>();
-  for (const {view} of plugin.resources) {
-    if (view && !entries.has(view.id)) entries.set(view.id,{slug:plugin.slug,id:view.id,title:view.title});
-  }
-  return [...entries.values()];
-}
-
-export function viewKey(view:{slug:string;id:string}) {
-  return "keyline.resource-view." + JSON.stringify([view.slug,view.id]);
-}
-
 export type ManagedAccount = { endpointId: string } | { slug: string; accountId: string };
 
 export function accountSubscriptions(plugin: CapabilityPlugin, accountId: string) {

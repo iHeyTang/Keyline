@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { FIRST_USE_TOOLS, findRuntimeCatalogEntry, isRemovedRuntime } from "../../packages/agent/runtime-catalog.ts";
@@ -1468,6 +1468,8 @@ export function OrgSwitcher({
   onOpenChange,
   onSelectOrg,
   onWorkspaceSettings,
+  popoverPlacement = "down",
+  triggerVariant = "default",
 }: {
   computerMenu: WorkspaceComputerMenu;
   onManageComputers?: () => void;
@@ -1479,6 +1481,8 @@ export function OrgSwitcher({
   onOpenChange: (open: boolean) => void;
   onSelectOrg: (orgId: string) => void;
   onWorkspaceSettings: () => void;
+  popoverPlacement?: "down" | "up";
+  triggerVariant?: "default" | "icon";
 }) {
   const { tr } = useI18n();
   const [openError, setOpenError] = useState("");
@@ -1509,7 +1513,65 @@ export function OrgSwitcher({
     ? tr("全部设备", "All computers")
     : (computerMenu.shortName || computerLabel);
   const triggerOnline = isAll ? onlineCount > 0 : current?.online;
+  const isRemoteSelected = Boolean(current && !local);
+  const isAllOffline = isAll && onlineCount === 0 && computerMenu.options.length > 0;
+  const isCurrentOffline = Boolean(
+    current
+    && !current.online
+    && (!local || (computerMenu.localStatus !== "signed-out" && computerMenu.localStatus !== "local")),
+  );
+  const isAttentionState = isRemoteSelected || hasOtherRequests || expiredSignIn || isCurrentOffline || isAllOffline;
+  const triggerAriaLabel = [
+    computerLabel,
+    showWorkspaces && activeOrg?.name,
+    hasOtherRequests && tr("其他电脑有待审批请求", "Pending requests on other computers"),
+  ].filter(Boolean).join(" · ");
+  const isIconTrigger = triggerVariant === "icon";
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [upPopoverGeometry, setUpPopoverGeometry] = useState<{ maxHeight?: number; left?: number; width?: number } | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    if (!open || popoverPlacement !== "up") {
+      setUpPopoverGeometry(undefined);
+      return;
+    }
+    const measure = () => {
+      const triggerEl = wrapRef.current;
+      if (!triggerEl) return;
+      const rect = triggerEl.getBoundingClientRect();
+      const deskEl = triggerEl.closest(".pp-desk");
+      const topBoundary = deskEl ? Math.max(0, deskEl.getBoundingClientRect().top) : 0;
+      const available = Math.floor(rect.top - topBoundary - 16);
+      const next: { maxHeight?: number; left?: number; width?: number } = {
+        maxHeight: Math.max(80, available),
+      };
+      if (isIconTrigger) {
+        const popoverWidth = Math.min(260, Math.max(180, Math.floor(window.innerWidth - 20)));
+        const sidebarEl = triggerEl.closest(".pp-sidebar");
+        const minLeft = sidebarEl ? Math.max(10, Math.round(sidebarEl.getBoundingClientRect().left + 10)) : 10;
+        const maxLeft = Math.max(10, Math.floor(window.innerWidth - popoverWidth - 10));
+        const desiredLeft = Math.round(rect.right - popoverWidth);
+        const clampedLeft = Math.min(maxLeft, Math.max(minLeft, desiredLeft));
+        next.left = clampedLeft - Math.round(rect.left);
+        next.width = popoverWidth;
+      }
+      setUpPopoverGeometry(next);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && wrapRef.current) {
+      ro = new ResizeObserver(measure);
+      ro.observe(wrapRef.current);
+      const sidebarEl = wrapRef.current.closest(".pp-sidebar");
+      if (sidebarEl) ro.observe(sidebarEl);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [open, popoverPlacement, isIconTrigger]);
 
   useEffect(() => {
     if (!open) return;
@@ -1519,7 +1581,11 @@ export function OrgSwitcher({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onOpenChange(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onOpenChange(false);
+        triggerBtnRef.current?.focus();
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -1529,54 +1595,120 @@ export function OrgSwitcher({
     };
   }, [open, onOpenChange]);
 
+  const popoverStyle = popoverPlacement === "up" && upPopoverGeometry
+    ? {
+        ...(upPopoverGeometry.maxHeight ? { maxHeight: `${upPopoverGeometry.maxHeight}px` } : {}),
+        ...(upPopoverGeometry.left !== undefined ? { left: `${upPopoverGeometry.left}px` } : {}),
+        ...(upPopoverGeometry.width !== undefined ? { width: `${upPopoverGeometry.width}px` } : {}),
+      }
+    : undefined;
+
   return (
-    <div className="pp-org-switcher" ref={wrapRef}>
-      <button
-        type="button"
-        className="pp-org-switcher-btn"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-computer-switcher="true"
-        aria-label={[
-          computerLabel,
-          showWorkspaces && activeOrg?.name,
-          hasOtherRequests && tr("其他电脑有待审批请求", "Pending requests on other computers"),
-        ].filter(Boolean).join(" · ")}
-        title={computerLabel}
-        onClick={() => onOpenChange(!open)}
-      >
-        {(current || isAll) && (
-          <span
-            className="kl-workstation-dot"
-            data-online={triggerOnline}
-            data-expired={expiredSignIn || undefined}
-            aria-hidden="true"
-          />
-        )}
-        <span className="pp-org-switcher-name">
-          {triggerText}
-          {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
-        </span>
-        {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}
-        <svg
-          className="pp-org-switcher-chevron"
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+    <div
+      className="pp-org-switcher"
+      data-placement={popoverPlacement}
+      data-variant={isIconTrigger ? "icon" : undefined}
+      data-open={open || undefined}
+      ref={wrapRef}
+    >
+      {isIconTrigger ? (
+        <Tooltip
+          content={triggerAriaLabel}
+          placement={popoverPlacement === "up" ? "up" : "down"}
+          renderAnchor={(anchorProps) => (
+            <button
+              {...anchorProps}
+              ref={triggerBtnRef}
+              type="button"
+              className="pp-org-switcher-btn"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-computer-switcher="true"
+              data-remote={isRemoteSelected || undefined}
+              data-attention={isAttentionState || undefined}
+              aria-label={triggerAriaLabel}
+              onClick={() => onOpenChange(!open)}
+            >
+              <svg
+                className="pp-org-switcher-device-icon"
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2.5" y="3.5" width="19" height="13" rx="2.2" />
+                <path d="M8.5 20.5h7" />
+                <path d="M12 16.5v4" />
+              </svg>
+              {(current || isAll) && (
+                <span
+                  className="kl-workstation-dot"
+                  data-online={triggerOnline}
+                  data-expired={expiredSignIn || undefined}
+                  data-request={hasOtherRequests || undefined}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
+        />
+      ) : (
+        <button
+          ref={triggerBtnRef}
+          type="button"
+          className="pp-org-switcher-btn"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-computer-switcher="true"
+          data-remote={isRemoteSelected || undefined}
+          data-attention={isAttentionState || undefined}
+          aria-label={triggerAriaLabel}
+          title={computerLabel}
+          onClick={() => onOpenChange(!open)}
         >
-          <path d="m5 6.2 3-2.7 3 2.7" />
-          <path d="m5 9.8 3 2.7 3-2.7" />
-        </svg>
-      </button>
+          {(current || isAll) && (
+            <span
+              className="kl-workstation-dot"
+              data-online={triggerOnline}
+              data-expired={expiredSignIn || undefined}
+              aria-hidden="true"
+            />
+          )}
+          <span className="pp-org-switcher-name">
+            {triggerText}
+            {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
+          </span>
+          {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}
+          <svg
+            className="pp-org-switcher-chevron"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m5 6.2 3-2.7 3 2.7" />
+            <path d="m5 9.8 3 2.7 3-2.7" />
+          </svg>
+        </button>
+      )}
 
       {open && (
-        <div className="pp-org-popover" role="menu" aria-label={computerLabel}>
+        <div
+          className="pp-org-popover"
+          role="menu"
+          aria-label={computerLabel}
+          style={popoverStyle}
+        >
           <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />
           {signedOutLocal && onSignIn && (
             <>

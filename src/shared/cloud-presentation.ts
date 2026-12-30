@@ -54,8 +54,28 @@ export interface CloudUserView {
   id: string;
   email: string;
   displayName: string;
+  avatarUrl?: string;
   plan: string;
   region: string;
+}
+
+export function resolveCloudAvatarUrl(
+  serverUrl?: string | null,
+  avatarUrl?: string | null,
+): string | undefined {
+  const clean = typeof avatarUrl === "string" ? avatarUrl.trim() : "";
+  if (!clean) return undefined;
+  if (/^(?:https?:\/\/|data:image\/)/i.test(clean)) return clean;
+  if (clean.startsWith("/") && !clean.startsWith("//")) {
+    const base = typeof serverUrl === "string" ? serverUrl.trim() : "";
+    if (!base) return clean;
+    try {
+      return new URL(clean, base).toString();
+    } catch {
+      return clean;
+    }
+  }
+  return undefined;
 }
 
 export interface CloudDeviceEngineCap {
@@ -80,6 +100,8 @@ export interface CloudDeviceView {
     supportsWorkstation?: boolean;
     isWebClient?: boolean;
     appVersion?: string;
+    hostMode?: "desktop" | "headless";
+    remoteAdminEnabled?: boolean;
   };
   online: boolean;
   lastSeenAt: number;
@@ -125,6 +147,7 @@ export type CloudWsStatusView = "disconnected" | "connecting" | "connected" | "r
 export interface CloudStatusSnapshotView {
   workstationId?: string;
   supportsDeviceRemarks?: boolean;
+  supportsUserProfile?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
   freeRemoteAccess?: boolean;

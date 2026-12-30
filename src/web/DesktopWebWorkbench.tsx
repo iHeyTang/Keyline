@@ -5,6 +5,7 @@ import { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
 import { selectWebDraftScope } from "../panels/draft-cache";
 import { ALL_WORKSTATIONS_ID } from "../shared/workstation-presentation";
 import { consumeServicesLink, isServicesLink } from "./services-link";
+import { ensureWindowsCjkFont } from "../shared/windows-platform";
 import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
@@ -27,6 +28,7 @@ export function DesktopWebWorkbench({ userId, snapshot }: { userId: string; snap
   const [allowAutoOpen] = useState(() => !initialPage && !new URLSearchParams(window.location.search).has("invite"));
   const [ready, setReady] = useState(false);
   useLayoutEffect(() => {
+    void ensureWindowsCjkFont();
     selectWebDraftScope(userId, deviceId);
     consumeServicesLink();
     setReady(true);

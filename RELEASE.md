@@ -2,7 +2,15 @@
 
 ## 1. 固定发布提交
 
-在发布 PR 中同步递增桌面端、安装助手和客户端版本。macOS、Windows 两项必检都通过后，压缩合入 `main`，再将 `main` 合回 `dev`。以下命令在 Mac 上的干净、独立检出中执行。将 `PR` 设为已合并的发布 PR 编号，`NOTES` 设为发行说明文件路径。沿用[构建环境](README.md#环境要求)和[签名配置](installer/README.md#macos)，准备好 GitHub CLI。
+在发布 PR 中同步递增桌面端、安装助手和客户端版本。macOS、Windows 两项必检都通过后，压缩合入 `main`，再将 `main` 合回 `dev`。以下命令在 Mac 上的干净、独立检出中执行，且须使用与 CI 一致的 **Node.js 22.x（≥ 22.19.0）**（`release-preflight.mjs` 与 `release-macos.mjs` 会强校验基线，并自动剥离宿主透传的 `npm_config_*` 与 `KEYLINE_*`）。将 `PR` 设为已合并的发布 PR 编号，`NOTES` 设为发行说明文件路径。沿用[构建环境](README.md#环境要求)和[签名配置](installer/README.md#macos)，准备好 GitHub CLI。
+
+若本次改动涉及 `src-tauri/` 或 `installer/` 原生代码，提 PR / 合入 `main` 前先在本地执行一次原生前置门禁（自动完成分层边界校验、本机 Rust 检查与单测、macOS → Windows `x86_64-pc-windows-msvc` 零警告交叉检查及无头回归子集，避免推送后才在 Windows CI 或无头环境被打回；macOS 交叉检查需本机具备 `rustup target add x86_64-pc-windows-msvc`、`brew install llvm` 与 `cargo install cargo-xwin` 以编译 `ring` 的 Windows C 依赖）：
+
+```sh
+npm run check:native
+# 仅在 src-tauri/ 或 installer/ 有改动时执行：
+npm run check:native -- --changed-only --base origin/main
+```
 
 ```sh
 set -eu

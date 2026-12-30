@@ -733,8 +733,9 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(tsx, /di-wing-preview-pill/);
   assert.match(tsx, /di-hidden-shelf/);
   assert.match(tsx, /di-live-wave/);
-  assert.match(tsx, /<PartnerAvatar\s+agent=/);
-  assert.match(tsx, /di-status-pill/);
+  assert.doesNotMatch(tsx, /<PartnerAvatar\s+agent=/);
+  assert.doesNotMatch(tsx, /di-status-pill|di-live-status-row|di-roster-stack/);
+  assert.doesNotMatch(css, /\.di-status-pill|\.di-live-status-row|\.di-roster-/);
   assert.match(tsx, /di-quota-board/);
   assert.match(tsx, /di-qb-tile/);
   assert.match(tsx, /di-qb-stats/);

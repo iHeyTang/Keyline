@@ -6,6 +6,8 @@ import {
   isExecutionPlanSemanticallyEqual,
   isExecutionPlanToolName,
   mergeMatterExecutionPlan,
+  resolveActivePlanStepRouting,
+  resolvePlanStepForSubagent,
   summarizeExecutionPlanProgress,
 } from "./execution-plan.ts";
 import {
@@ -17,6 +19,7 @@ import {
 import { buildMcpToolsForGrant } from "./mcp/tool-catalog.ts";
 import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { workspaceUpdatePlan } from "./pi-code-tools.ts";
+import { PI_SUBAGENT_DESCRIPTOR } from "./pi-host-tools.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
@@ -115,7 +118,8 @@ test("mergeMatterExecutionPlan preserves timestamps across continuation rounds a
   assert.match(checkpoint, /\[进行中\] 归档校验/);
   assert.match(checkpoint, /\[待执行\] 上传 TestFlight/);
 
-  // Once all steps complete, checkpoint prompt block returns undefined (0 extra tokens)
+  // Even when all current steps are marked completed, keep injecting the plan while the chain
+  // is still waking up so the agent can dynamically append/adjust remaining steps until final delivery.
   const planDone = mergeMatterExecutionPlan(
     plan2,
     {
@@ -127,7 +131,10 @@ test("mergeMatterExecutionPlan preserves timestamps across continuation rounds a
     },
     { taskId: "t-follow-2", agentId: "agent-dev", now: 9_000 },
   );
-  assert.equal(formatExecutionPlanPromptBlock(planDone), undefined);
+  const doneCheckpoint = formatExecutionPlanPromptBlock(planDone);
+  assert.ok(doneCheckpoint, "continuing chain must still receive plan checkpoint even when existing steps are all completed");
+  assert.match(doneCheckpoint, /已有 3 步已全部标记完成，但本轮尚未最终交付/);
+  assert.match(doneCheckpoint, /追加或调整计划步骤/);
   const progress = summarizeExecutionPlanProgress(planDone);
   assert.equal(progress.completed, 3);
   assert.equal(progress.pending, 0);
@@ -300,7 +307,7 @@ test("AgentStore persists MatterExecutionPlan across restarts and populates page
   }
 });
 
-test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in readonly, resolves linkedDoc, and deduplicates revision bumps", async (t) => {
+test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in readonly, stays decoupled from docs, and deduplicates revision bumps", async (t) => {
   assert.equal(isExecutionPlanToolName("matter_plan_update"), true);
   assert.equal(isExecutionPlanToolName("mcp__keyline__matter_plan_update"), true);
   assert.equal(classifyKeylineNativeMcpPermission("mcp__keyline__matter_plan_update", "readonly").decision, "allow");
@@ -323,12 +330,12 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
     matterPhase: "running",
   }, 1_000);
 
-  const proposalDoc = store.workspace.upsertDocument({
+  store.workspace.upsertDocument({
     channelId: channel.id,
     rootTaskId: matter.id,
     docKey: "fde-release.md",
     title: "FDE 服务端正式发布方案",
-    kind: "plan",
+    kind: "doc",
     content: "# 发布方案\n\n1. 发布 glow\n2. 发布 agents\n3. 发布 center",
     authorType: "agent",
     authorAgentId: agent.id,
@@ -374,10 +381,9 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   const piNonCodeTools = buildMcpToolsForGrant(piNonCodeGrant, ctx);
   assert.ok(piNonCodeTools.some((tool) => tool.name === "matter_plan_update"));
 
-  // Invoke MCP handler with title + linkedDocKey + note + blocked/skipped statuses
+  // Invoke MCP handler with title + note (no document cross-linking)
   const res1 = await handleWorkspaceMcpTool(ctx, externalGrant, "matter_plan_update", {
     title: "FDE 服务端正式发布",
-    linkedDocKey: "fde-release.md",
     steps: [
       { title: "发布 glow", status: "completed", note: "4/4 Pod 就绪" },
       { title: "发布 agents", status: "in_progress" },
@@ -387,8 +393,7 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   assert.equal(res1.ok, true);
   assert.equal(res1.revision, 1);
   assert.equal(res1.title, "FDE 服务端正式发布");
-  assert.equal(res1.linkedDoc?.id, proposalDoc.id);
-  assert.equal(res1.linkedDoc?.docKey, "fde-release.md");
+  assert.equal("linkedDoc" in res1, false);
   assert.match(res1.summary, /已完成 1\/3/);
   assert.match(res1.summary, /当前：发布 agents/);
   assert.equal(matterChangedCount, 1);
@@ -396,7 +401,6 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   // Identical repeat call must not spuriously bump revision
   const resRepeat = await handleWorkspaceMcpTool(ctx, externalGrant, "matter_plan_update", {
     title: "FDE 服务端正式发布",
-    linkedDocKey: "fde-release.md",
     steps: [
       { title: "发布 glow", status: "completed", note: "4/4 Pod 就绪" },
       { title: "发布 agents", status: "in_progress" },
@@ -405,19 +409,17 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   });
   assert.equal(resRepeat.revision, 1, "semantic no-op update must not bump revision");
 
-  // Prompt checkpoint includes title, linked proposal reference, and matter_plan_update guidance
+  // Prompt checkpoint includes title and step progress guidance, without proposal-doc coupling
   const persisted = store.getMatterExecutionPlan(matter.id);
   assert.ok(persisted);
-  assert.equal(persisted.linkedDocId, proposalDoc.id);
-  assert.equal(persisted.linkedDocTitle, proposalDoc.title);
   assert.equal(isExecutionPlanSemanticallyEqual(persisted, persisted), true);
   const promptBlock = formatExecutionPlanPromptBlock(persisted);
   assert.ok(promptBlock);
-  assert.match(promptBlock, /当前执行计划「FDE 服务端正式发布」/);
-  assert.match(promptBlock, /关联方案文档：「FDE 服务端正式发布方案」（docKey: fde-release\.md/);
+  assert.match(promptBlock, /当前推进链计划「FDE 服务端正式发布」/);
+  assert.doesNotMatch(promptBlock, /关联方案文档/);
   assert.match(promptBlock, /matter_plan_update/);
 
-  // Follow-up execution turn confirming proposal automatically cross-links the prior proposal doc
+  // Follow-up turn starts a fresh step chain without auto-linking any document
   const followup = store.background.createTask({
     requestId: "mcp-plan-followup-1",
     title: "确认按方案执行",
@@ -428,7 +430,7 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
     rootTaskId: matter.id,
     taskKind: "followup",
   }, 5_000);
-  const autoLinked = store.recordMatterExecutionPlanFromTool(matter.id, {
+  const followupPlan = store.recordMatterExecutionPlanFromTool(matter.id, {
     toolName: "TodoWrite",
     input: JSON.stringify({
       todos: [
@@ -440,11 +442,10 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
     agentId: agent.id,
     now: 5_500,
   });
-  assert.ok(autoLinked);
-  assert.equal(autoLinked.chainStartTaskId, followup.id);
-  assert.equal(autoLinked.linkedDocId, proposalDoc.id, "follow-up execution turn confirming proposal auto-links prior proposal doc");
+  assert.ok(followupPlan);
+  assert.equal(followupPlan.chainStartTaskId, followup.id);
+  assert.equal("linkedDocId" in followupPlan, false);
 
-  // Unrelated follow-up turn without confirmation does NOT blindly auto-link an older draft proposal
   const unrelatedFollowup = store.background.createTask({
     requestId: "mcp-plan-followup-unrelated",
     title: "顺便核查日志",
@@ -468,7 +469,6 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
     now: 6_500,
   });
   assert.ok(unrelatedPlan);
-  assert.equal(unrelatedPlan.linkedDocId, undefined, "unrelated follow-up must not auto-link stale proposal doc");
 
   // Async continuation turn from `unrelatedFollowup` preserves task attribution even when steps are unchanged
   const asyncCont = store.background.createTask({
@@ -513,7 +513,50 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   assert.equal(contPlan.updatedByTaskId, asyncCont.id);
   assert.ok(contPlan.taskIds?.includes(asyncCont.id), "continuation turn must record its taskId even when steps stay identical");
 
-  // Stale async wakeup from older `followup` must NOT overwrite the newer `unrelatedFollowup` plan
+  // Multi-hop async continuation (`unrelatedFollowup` -> `asyncCont` -> `asyncContHop2`) stays in `unrelatedFollowup`'s chain
+  const asyncContHop2 = store.background.createTask({
+    requestId: "mcp-plan-async-cont-2",
+    title: "异步续跑二跳",
+    text: "监听命中",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "followup",
+  }, 7_800);
+  store.workspace.sendMail({
+    channelId: channel.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+    fromAgentId: agent.id,
+    toAgentId: agent.id,
+    kind: "boss_instruction",
+    subject: "监听命中",
+    body: "核验回调结果",
+    metadata: {
+      triggerKind: "async_wakeup_triggered",
+      followupTaskId: asyncContHop2.id,
+      asyncSourceTaskId: asyncCont.id,
+    },
+  }, 7_800);
+  const hop2Read = store.getMatterExecutionPlan(asyncContHop2.id);
+  assert.equal(hop2Read?.chainStartTaskId, unrelatedFollowup.id, "multi-hop continuation must resolve back to chain head");
+  assert.equal(hop2Read?.steps[0]?.title, "检索错误日志");
+
+  // Brand-new human followup without its own plan starts clean (no stale plan inherited from earlier chains)
+  const freshHumanTurn = store.background.createTask({
+    requestId: "mcp-plan-fresh-human",
+    title: "新一轮对话",
+    text: "换个问题问一下",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "followup",
+  }, 7_900);
+  assert.equal(store.getMatterExecutionPlan(freshHumanTurn.id), undefined, "fresh user turn must not inherit previous chain plan");
+
+  // Async wakeup from older `followup` updates ONLY `followup`'s own chain slot and never clobbers `unrelatedFollowup` or `matter`
   const staleWake = store.background.createTask({
     requestId: "mcp-plan-stale-wake",
     title: "旧轮异步唤醒",
@@ -542,16 +585,26 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   const afterStale = store.recordMatterExecutionPlanFromTool(matter.id, {
     toolName: "TodoWrite",
     input: JSON.stringify({
-      todos: [{ content: "旧轮步骤不应覆盖新链", status: "completed" }],
+      todos: [
+        { content: "发布 glow", status: "completed" },
+        { content: "发布 agents", status: "completed" },
+      ],
     }),
     taskId: staleWake.id,
     agentId: agent.id,
     now: 8_500,
   });
-  assert.equal(afterStale?.chainStartTaskId, unrelatedFollowup.id, "stale async wakeup must not clobber newer chain plan");
-  assert.equal(afterStale?.steps[0]?.title, "检索错误日志");
+  assert.equal(afterStale?.chainStartTaskId, followup.id, "older chain wakeup updates its own chain slot");
+  assert.equal(store.getMatterExecutionPlan(matter.id)?.title, "FDE 服务端正式发布", "root chain plan remains isolated");
+  assert.equal(store.getMatterExecutionPlan(unrelatedFollowup.id)?.chainStartTaskId, unrelatedFollowup.id, "newer chain plan remains untouched");
+  assert.equal(store.getMatterExecutionPlan(unrelatedFollowup.id)?.steps[0]?.title, "检索错误日志");
 
-  // Security boundaries: external non-owner grants are denied, cross-matter writes are rejected, and invalid doc links throw
+  const xray = store.getMatterXray(matter.id);
+  assert.equal(xray.executionPlansByChain?.[matter.id]?.title, "FDE 服务端正式发布");
+  assert.equal(xray.executionPlansByChain?.[followup.id]?.steps[1]?.status, "completed");
+  assert.equal(xray.executionPlansByChain?.[unrelatedFollowup.id]?.steps[0]?.title, "检索错误日志");
+
+  // Security boundaries: external non-owner grants are denied and cross-matter writes are rejected
   const nonOwnerGrant = { ...externalGrant, externalTrustScope: "external_participant" };
   assert.equal(
     buildMcpToolsForGrant(nonOwnerGrant, ctx).some((tool) => tool.name === "matter_plan_update"),
@@ -571,20 +624,14 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
     }),
     /无权修改其他任务的执行计划/,
   );
-  await assert.rejects(
-    () => handleWorkspaceMcpTool(ctx, externalGrant, "matter_plan_update", {
-      linkedDocKey: "non-existent.md",
-      steps: [{ title: "无效文档链接", status: "in_progress" }],
-    }),
-    /找不到可关联的任务文档/,
-  );
   const mcpDesc = externalTools.find((tool) => tool.name === "matter_plan_update");
   assert.notEqual(mcpDesc?.annotations?.readOnlyHint, true, "matter_plan_update must not claim readOnlyHint=true");
+  assert.equal("linkedDocKey" in (mcpDesc?.inputSchema?.properties ?? {}), false);
+  assert.equal("linkedDocId" in (mcpDesc?.inputSchema?.properties ?? {}), false);
 
-  // Upgraded Keyline AI workspaceUpdatePlan supports title, linkedDocKey, note, blocked & skipped
+  // Keyline AI workspaceUpdatePlan supports title, note, blocked & skipped without document coupling
   const hostedResult = workspaceUpdatePlan({
     title: "代码改造",
-    linkedDocKey: "fde-release.md",
     items: [
       { step: "修改后端", status: "completed", note: "单测全过" },
       { step: "更新前端", status: "blocked", note: "等待设计确认" },
@@ -593,11 +640,155 @@ test("matter_plan_update MCP tool exposes to external CLIs, auto-allows in reado
   });
   assert.equal(hostedResult.ok, true);
   assert.equal(hostedResult.title, "代码改造");
-  assert.equal(hostedResult.linkedDocKey, "fde-release.md");
+  assert.equal("linkedDocKey" in hostedResult, false);
   assert.equal(hostedResult.items[1].status, "blocked");
   assert.equal(hostedResult.items[2].status, "skipped");
   const extractedHosted = extractExecutionPlanFromTool("update_plan", undefined, JSON.stringify(hostedResult));
   assert.equal(extractedHosted?.title, "代码改造");
-  assert.equal(extractedHosted?.linkedDocKey, "fde-release.md");
   assert.equal(extractedHosted?.items[1].note, "等待设计确认");
+});
+
+test("matter_plan_update step routing metadata emits activeStepRouting, preserves tags across updates, and resolves subagent step defaults", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-plan-routing-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+
+  const agent = store.workspace.listAgents()[0];
+  assert.ok(agent);
+  const channel = store.workspace.listChannels()[0];
+  assert.ok(channel);
+  const matter = store.background.createTask({
+    requestId: "mcp-plan-routing-1",
+    channelId: channel.id,
+    orgId: agent.orgId,
+    assigneeAgentId: agent.id,
+    title: "计划阶段与子代理分档联动测试",
+    text: "实现并复核改造",
+    taskKind: "matter",
+    matterPhase: "running",
+  }, 1_000);
+  const ctx = {
+    store,
+    callbacks: {
+      onMatterChanged: () => {},
+      onTaskCreated: () => {},
+      onRunTriggered: () => {},
+    },
+  };
+  const grant = {
+    token: "tok-routing",
+    agentId: agent.id,
+    agent,
+    channelId: channel.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+  };
+
+  // 1) Active step marked execution="subagent" emits activeStepRouting with inferred tier
+  const r1 = await handleWorkspaceMcpTool(ctx, grant, "matter_plan_update", {
+    title: "混合难度改造",
+    steps: [
+      { title: "广度摸底现有实现", status: "in_progress", execution: "subagent", taskKind: "search_extract" },
+      { title: "核心编码实现", status: "pending", execution: "main" },
+      { title: "干净上下文独立复核", status: "pending", execution: "subagent", taskKind: "code_review", tier: "heavy" },
+    ],
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.steps[0].execution, "subagent");
+  assert.equal(r1.steps[0].taskKind, "search_extract");
+  assert.ok(r1.steps[0].id);
+  assert.ok(r1.activeStepRouting);
+  assert.equal(r1.activeStepRouting.stepId, r1.steps[0].id);
+  assert.equal(r1.activeStepRouting.taskKind, "search_extract");
+  assert.equal(r1.activeStepRouting.tier, "light");
+  assert.equal(r1.activeStepRouting.readOnly, true);
+
+  // Checkpoint prompt block appends compact [subagent · taskKind/tier] suffix
+  const persisted1 = store.getMatterExecutionPlan(matter.id);
+  const block1 = formatExecutionPlanPromptBlock(persisted1);
+  assert.ok(block1);
+  assert.match(block1, /广度摸底现有实现 \[subagent · search_extract\/light\]/);
+  assert.match(block1, /干净上下文独立复核 \[subagent · code_review\/heavy\]/);
+  assert.doesNotMatch(block1, /核心编码实现 \[subagent/);
+
+  // resolvePlanStepForSubagent binds sole in_progress step automatically & honors explicit planStepId
+  const autoBound = resolvePlanStepForSubagent(persisted1);
+  assert.equal(autoBound?.step.id, r1.steps[0].id);
+  assert.equal(autoBound?.explicit, false);
+  assert.equal(autoBound?.suggestedTaskKind, "search_extract");
+  assert.equal(autoBound?.suggestedTier, "light");
+
+  const explicitReviewBound = resolvePlanStepForSubagent(persisted1, r1.steps[2].id);
+  assert.equal(explicitReviewBound?.step.id, r1.steps[2].id);
+  assert.equal(explicitReviewBound?.explicit, true);
+  assert.equal(explicitReviewBound?.suggestedTaskKind, "code_review");
+  assert.equal(explicitReviewBound?.suggestedTier, "heavy");
+
+  // 2) Switching to main step omits activeStepRouting and preserves prior step annotations when omitted
+  const r2 = await handleWorkspaceMcpTool(ctx, grant, "matter_plan_update", {
+    steps: [
+      { title: "广度摸底现有实现", status: "completed" },
+      { title: "核心编码实现", status: "in_progress" },
+      { title: "干净上下文独立复核", status: "pending" },
+    ],
+  });
+  assert.equal(r2.activeStepRouting, undefined);
+  assert.equal(r2.steps[2].execution, "subagent");
+  assert.equal(r2.steps[2].taskKind, "code_review");
+  assert.equal(r2.steps[2].tier, "heavy");
+
+  // 3) Multiple concurrent in_progress steps do not guess implicitly in either helper
+  const multiPlan = mergeMatterExecutionPlan(
+    store.getMatterExecutionPlan(matter.id),
+    {
+      items: [
+        { title: "广度摸底现有实现", status: "in_progress", execution: "subagent", taskKind: "search_extract", tier: "heavy" },
+        { title: "干净上下文独立复核", status: "in_progress", execution: "subagent", taskKind: "code_review" },
+      ],
+    },
+    { taskId: matter.id, chainStartTaskId: matter.id },
+  );
+  assert.equal(resolvePlanStepForSubagent(multiPlan), undefined);
+  assert.equal(resolvePlanStepForSubagent(multiPlan, multiPlan.steps[1].id)?.suggestedTier, "heavy");
+  assert.equal(resolveActivePlanStepRouting(multiPlan), undefined);
+
+  // 3b) Re-declaring execution="subagent" without tier preserves existing custom tier
+  const preservedTierPlan = mergeMatterExecutionPlan(
+    multiPlan,
+    {
+      items: [
+        { title: "广度摸底现有实现", status: "in_progress", execution: "subagent" },
+        { title: "干净上下文独立复核", status: "pending" },
+      ],
+    },
+    { taskId: matter.id, chainStartTaskId: matter.id },
+  );
+  assert.equal(preservedTierPlan.steps[0].tier, "heavy");
+  assert.equal(resolveActivePlanStepRouting(preservedTierPlan)?.tier, "heavy");
+
+  // 3c) PI_SUBAGENT_DESCRIPTOR exposes planStepId for explicit binding
+  assert.ok("planStepId" in (PI_SUBAGENT_DESCRIPTOR.inputSchema.properties ?? {}));
+
+  // 4) Switching a step explicitly back to execution="main" clears stale tier
+  const revertedPlan = mergeMatterExecutionPlan(
+    multiPlan,
+    {
+      items: [
+        { title: "广度摸底现有实现", status: "completed" },
+        { title: "干净上下文独立复核", status: "in_progress", execution: "main" },
+      ],
+    },
+    { taskId: matter.id, chainStartTaskId: matter.id },
+  );
+  assert.equal(revertedPlan.steps[1].execution, "main");
+  assert.equal(revertedPlan.steps[1].tier, undefined);
+  assert.equal(resolveActivePlanStepRouting(revertedPlan), undefined);
+
+  // 5) Invalid execution enum fails cleanly
+  await assert.rejects(
+    () => handleWorkspaceMcpTool(ctx, grant, "matter_plan_update", {
+      steps: [{ title: "非法执行模式", status: "in_progress", execution: "worker" }],
+    }),
+    /execution 仅支持/,
+  );
 });

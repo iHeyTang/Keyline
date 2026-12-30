@@ -19,7 +19,17 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
-import { summarizeExecutionPlanProgress } from "../execution-plan.ts";
+import {
+  normalizeExecutionPlanStepExecution,
+  resolveActivePlanStepRouting,
+  summarizeExecutionPlanProgress,
+} from "../execution-plan.ts";
+import {
+  normalizeSubagentTaskKindArg,
+  normalizeSubagentTierArg,
+  type SubagentModelTier,
+  type SubagentTaskKind,
+} from "../subagent-tiers.ts";
 import { formatWorkingRoutinesPlainLanguage } from "../working-routines.ts";
 import {
   auditMemoryHealth,
@@ -146,6 +156,8 @@ import {
   MAX_KTOOL_ARCHIVE_BYTES,
   UNHANDLED_MCP_TOOL,
   buildToolCardSnippet,
+  assertScheduleAccessibleByGrant,
+  assertTaskReadableByGrant,
   formatToolImportApprovalReason,
   isGrantReadonly,
   McpToolDenial,
@@ -181,9 +193,7 @@ export async function handleWorkspaceMcpTool(
       case "artifact_list": {
         if (typeof args.taskId === "string" && args.taskId.trim()) {
           const detail = ctx.store.backgroundDetail(args.taskId.trim(), false);
-          if (detail.task.channelId && detail.task.channelId !== grant.channelId) {
-            throw new Error("不能跨频道读取产物。");
-          }
+          assertTaskReadableByGrant(ctx, grant, detail.task, "不能跨频道读取产物。");
           return { artifacts: detail.task.result?.artifacts ?? [] };
         }
         const rootId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
@@ -292,7 +302,7 @@ export async function handleWorkspaceMcpTool(
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim()
           ? args.rootTaskId.trim() : grant.rootTaskId;
         const rawKind = typeof args.kind === "string" ? args.kind : undefined;
-        const kind = rawKind === "plan" || rawKind === "review" || rawKind === "spec" || rawKind === "doc"
+        const kind = rawKind === "review" || rawKind === "spec" || rawKind === "doc"
           ? rawKind as MatterDocumentKind : undefined;
         const documents = ws.listDocuments({
           channelId: grant.channelId,
@@ -396,6 +406,9 @@ export async function handleWorkspaceMcpTool(
           title: string;
           status: "pending" | "in_progress" | "completed" | "blocked" | "skipped";
           note?: string;
+          execution?: "main" | "subagent";
+          taskKind?: SubagentTaskKind;
+          tier?: SubagentModelTier;
         }> = [];
         for (const raw of rawSteps) {
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -410,50 +423,31 @@ export async function handleWorkspaceMcpTool(
             throw new Error("每个步骤需提供有效 title 与 status（pending | in_progress | completed | blocked | skipped）。");
           }
           const note = typeof rec.note === "string" && rec.note.trim() ? rec.note.trim() : undefined;
+          let execution: "main" | "subagent" | undefined;
+          if (rec.execution !== undefined && rec.execution !== null && String(rec.execution).trim() !== "") {
+            execution = normalizeExecutionPlanStepExecution(rec.execution);
+            if (!execution) {
+              throw new Error('步骤字段 execution 仅支持 "main" 或 "subagent"。');
+            }
+          }
+          const taskKind = rec.taskKind !== undefined && rec.taskKind !== null && String(rec.taskKind).trim() !== ""
+            ? normalizeSubagentTaskKindArg(rec.taskKind)
+            : undefined;
+          const tier = rec.tier !== undefined && rec.tier !== null && String(rec.tier).trim() !== ""
+            ? normalizeSubagentTierArg(rec.tier)
+            : undefined;
           normalizedSteps.push({
             title: stepTitle,
             status: status as "pending" | "in_progress" | "completed" | "blocked" | "skipped",
             ...(note ? { note } : {}),
+            ...(execution ? { execution } : {}),
+            ...(taskKind ? { taskKind } : {}),
+            ...(tier && execution !== "main" ? { tier } : {}),
           });
-        }
-        const rawLinkedDocId = typeof args.linkedDocId === "string" && args.linkedDocId.trim()
-          ? args.linkedDocId.trim()
-          : undefined;
-        const rawLinkedDocKey = typeof args.linkedDocKey === "string" && args.linkedDocKey.trim()
-          ? args.linkedDocKey.trim()
-          : undefined;
-        let validatedDocId: string | undefined;
-        let validatedDocKey: string | undefined;
-        if (rawLinkedDocId || rawLinkedDocKey) {
-          const byId = rawLinkedDocId ? ws.findDocument(rawLinkedDocId) : undefined;
-          const byKey = rawLinkedDocKey
-            ? ws.findDocumentByScopeKey({ channelId: grant.channelId, rootTaskId: authorizedRootId }, rawLinkedDocKey)
-            : undefined;
-          const isAuthorizedDoc = (doc: MatterDocument | undefined) => Boolean(
-            doc
-            && doc.channelId === grant.channelId
-            && (!doc.rootTaskId || doc.rootTaskId === authorizedRootId),
-          );
-          if (rawLinkedDocId && !isAuthorizedDoc(byId)) {
-            throw new Error(`找不到可关联的任务文档：${rawLinkedDocId}`);
-          }
-          if (rawLinkedDocKey && !isAuthorizedDoc(byKey)) {
-            throw new Error(`找不到可关联的任务文档：${rawLinkedDocKey}`);
-          }
-          if (byId && byKey && byId.id !== byKey.id) {
-            throw new Error("linkedDocId 与 linkedDocKey 指向的不是同一份任务文档。");
-          }
-          const resolved = byId ?? byKey;
-          if (resolved) {
-            validatedDocId = resolved.id;
-            validatedDocKey = resolved.docKey;
-          }
         }
         const payload = {
           ...(typeof args.title === "string" && args.title.trim() ? { title: args.title.trim() } : {}),
           ...(typeof args.explanation === "string" && args.explanation.trim() ? { explanation: args.explanation.trim() } : {}),
-          ...(validatedDocId ? { linkedDocId: validatedDocId } : {}),
-          ...(validatedDocKey ? { linkedDocKey: validatedDocKey } : {}),
           steps: normalizedSteps,
         };
         const savedPlan = ctx.store.recordMatterExecutionPlanFromTool(authorizedRootId, {
@@ -465,10 +459,11 @@ export async function handleWorkspaceMcpTool(
           orgId: grant.agent?.orgId,
         });
         if (!savedPlan) {
-          throw new Error("无法保存执行计划，请确认任务存在且步骤非空。");
+          throw new Error("无法保存步骤进度，请确认任务存在且步骤非空。");
         }
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         const stats = summarizeExecutionPlanProgress(savedPlan);
+        const activeStepRouting = resolveActivePlanStepRouting(savedPlan);
         const summaryParts = [`已完成 ${stats.completed}/${stats.total}`];
         if (stats.activeStep) summaryParts.push(`当前：${stats.activeStep.title}`);
         if (stats.pending + stats.blocked > 0) summaryParts.push(`剩余 ${stats.pending + stats.blocked} 步`);
@@ -477,21 +472,16 @@ export async function handleWorkspaceMcpTool(
           revision: savedPlan.revision,
           ...(savedPlan.title ? { title: savedPlan.title } : {}),
           ...(savedPlan.explanation ? { explanation: savedPlan.explanation } : {}),
-          ...(savedPlan.linkedDocId
-            ? {
-                linkedDoc: {
-                  id: savedPlan.linkedDocId,
-                  docKey: savedPlan.linkedDocKey,
-                  title: savedPlan.linkedDocTitle,
-                  revision: savedPlan.linkedDocRevision,
-                },
-              }
-            : {}),
           steps: savedPlan.steps.map((s) => ({
+            id: s.id,
             title: s.title,
             status: s.status,
             ...(s.note ? { note: s.note } : {}),
+            ...(s.execution ? { execution: s.execution } : {}),
+            ...(s.taskKind ? { taskKind: s.taskKind } : {}),
+            ...(s.tier ? { tier: s.tier } : {}),
           })),
+          ...(activeStepRouting ? { activeStepRouting } : {}),
           summary: summaryParts.join("｜"),
         };
       }
@@ -541,6 +531,33 @@ export async function handleWorkspaceMcpTool(
         return ctx.callbacks.onEngineSubagentCancel(grant, {
           jobId,
           ...(reason ? { reason } : {}),
+        });
+      }
+
+      case "usage_analytics_summary": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner") {
+          throw new Error("当前信任域不允许查询全局用量与路由统计。");
+        }
+        if (!ctx.callbacks.onUsageAnalyticsSummary) {
+          throw new Error("当前运行环境暂不支持查询全局用量与路由统计。");
+        }
+        let days = 7;
+        if (args.days !== undefined) {
+          if (typeof args.days !== "number" || !Number.isFinite(args.days) || args.days < 1 || args.days > 365) {
+            throw new Error("参数 days 必须为 1 到 365 之间的有限数字。");
+          }
+          days = Math.round(args.days);
+        }
+        if (args.todayOnly !== undefined && typeof args.todayOnly !== "boolean") {
+          throw new Error("参数 todayOnly 必须为布尔值。");
+        }
+        if (args.includeSubagentRouting !== undefined && typeof args.includeSubagentRouting !== "boolean") {
+          throw new Error("参数 includeSubagentRouting 必须为布尔值。");
+        }
+        return ctx.callbacks.onUsageAnalyticsSummary({
+          days,
+          todayOnly: args.todayOnly === true,
+          includeSubagentRouting: args.includeSubagentRouting !== false,
         });
       }
 
@@ -1096,6 +1113,9 @@ export async function handleWorkspaceMcpTool(
         };
 
         const existingId = typeof args.scheduleId === "string" && args.scheduleId.trim() ? args.scheduleId.trim() : undefined;
+        if (existingId) {
+          assertScheduleAccessibleByGrant(ctx, grant, ctx.store.background.schedule(existingId));
+        }
         const saved = existingId
           ? (ctx.callbacks.updateSchedule?.(existingId, schedulePayload) ?? ctx.store.updateSchedule(existingId, schedulePayload))
           : ctx.store.createSchedule({ requestId: randomUUID(), ...schedulePayload });
@@ -1108,6 +1128,7 @@ export async function handleWorkspaceMcpTool(
         const action = String(args.action ?? "").trim();
         if (!scheduleId) throw new Error("请提供定时任务标识（scheduleId）。");
         const existing = ctx.store.background.schedule(scheduleId);
+        assertScheduleAccessibleByGrant(ctx, grant, existing);
         if (action === "enable" || action === "disable") {
           ctx.store.setScheduleEnabled(existing.id, action === "enable");
           ctx.callbacks.onMatterChanged?.(grant.channelId);

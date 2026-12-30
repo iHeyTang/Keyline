@@ -232,7 +232,7 @@ function createInProcessCloudTestServer() {
     if (req.method === "GET" && url.pathname === "/v1/auth/me") {
       return sendJson(200, {
         ok: true,
-        user: { id: "usr-1", email: "user@keyline.ai", displayName: "Keyline User", plan: "beta", region: "cn-hangzhou", latestSyncSeq: latestSeq },
+        user: { id: "usr-1", email: "user@keyline.ai", displayName: "Keyline User", plan: "beta", region: "cn-hangzhou", latestSyncSeq: 0 },
         regionRouting: { region: "cn-hangzhou", apiBaseUrl: baseUrl, wsUrl: `${baseUrl.replace(/^http/, "ws")}/v1/ws`, storageEndpoint: `${baseUrl}/v1/storage/local` },
       });
     }

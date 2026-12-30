@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { useI18n, tr } from "../shared/i18n";
 import type {
-  AgentProfile, Artifact, Channel, ExternalChannelLink, InboxItem, InboxItemKind, MatterDocument, MatterSummary, MatterXray,
+  AgentProfile, Artifact, Channel, ExternalChannelLink, InboxItem, InboxItemKind, MatterSummary, MatterXray,
 } from "../../packages/agent/protocol.ts";
 import { extractReadableSummary, stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
 import { formatDurationMs } from "../shared/matter-dag-layout";
@@ -27,7 +27,7 @@ import { browserLinkHref } from "./browser-links";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
-import { DocumentSidebar, formatRelativeDay } from "./DocumentSidebar";
+import { formatRelativeDay } from "./DocumentSidebar";
 import { DeskHeader } from "./DeskHeader";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
@@ -82,12 +82,6 @@ function getKindMeta(kind: InboxItemKind): {
         resolvedLabel: tr("已处理动作", "Action Handled"),
         tone: "warn",
       };
-    case "plan_review":
-      return {
-        pendingLabel: tr("待审方案", "Plan Review"),
-        resolvedLabel: tr("已审阅", "Reviewed"),
-        tone: "busy",
-      };
     case "matter_completed":
       return {
         pendingLabel: tr("待验收", "Pending Review"),
@@ -116,7 +110,6 @@ function summarizePendingKinds(items: InboxItem[]): string {
   let stagedActions = 0;
   let deliveries = 0;
   for (const item of items) {
-    if (item.kind === "plan_review") continue;
     if (item.kind === "decision") decisions += 1;
     else if (item.kind === "staged_action") stagedActions += 1;
     else deliveries += 1;
@@ -225,10 +218,7 @@ export function InboxView({
     [agentsById, channelsById, externalChannelLinksById, mattersById, locale],
   );
 
-  const visiblePendingItems = useMemo(
-    () => pendingItems.filter((i) => i.kind !== "plan_review"),
-    [pendingItems],
-  );
+  const visiblePendingItems = pendingItems;
 
   useEffect(() => {
     if (filter !== "history") {
@@ -250,9 +240,8 @@ export function InboxView({
   }, [filter, visiblePendingItems]);
 
   const tabItems = useMemo(() => {
-    const visible = allItems.filter((i) => i.kind !== "plan_review");
-    if (filter === "history") return visible.filter((i) => i.status === "resolved");
-    return visible.filter((i) => i.status === "pending");
+    if (filter === "history") return allItems.filter((i) => i.status === "resolved");
+    return allItems.filter((i) => i.status === "pending");
   }, [allItems, filter]);
 
   const filteredItems = useMemo(() => {
@@ -591,11 +580,9 @@ export function InboxView({
 
                   const groupBadgeText = group.decisionCount === group.items.length
                     ? t("待拍板", "Needs Decision")
-                    : group.planReviewCount === group.items.length
-                      ? t("待审方案", "Plan Review")
-                      : group.deliveryCount === group.items.length
-                        ? t("待验收", "Pending Review")
-                        : t("待处理", "Pending");
+                    : group.deliveryCount === group.items.length
+                      ? t("待验收", "Pending Review")
+                      : t("待处理", "Pending");
                   const rowTitle = source.name || agent?.name || source.fullLabel;
                   const sourceTypeTag = source.typeLabel;
                   const visiblePreviews = group.items.slice(0, 2);
@@ -754,7 +741,6 @@ export function InboxView({
             const groupSource = selectedGroup.source;
             const leadItem = selectedGroup.items[0]!;
             const decisionItems = selectedGroup.items.filter((i) => i.kind === "decision" && i.approval);
-            const planItems = selectedGroup.items.filter((i) => i.kind === "plan_review" && i.document);
             const deliveryItems = selectedGroup.items.filter((i) => i.kind === "matter_completed" && i.matter);
 
             return (
@@ -766,13 +752,6 @@ export function InboxView({
                         <span className="pp-inbox-kind-pill" data-tone="warn">
                           {t("{count} 项待拍板", selectedGroup.decisionCount === 1 ? "1 Needs Decision" : "{count} Need Decision", {
                             count: selectedGroup.decisionCount,
-                          })}
-                        </span>
-                      )}
-                      {selectedGroup.planReviewCount > 0 && (
-                        <span className="pp-inbox-kind-pill" data-tone="busy">
-                          {t("{count} 份待审方案", selectedGroup.planReviewCount === 1 ? "1 Plan Review" : "{count} Plan Reviews", {
-                            count: selectedGroup.planReviewCount,
                           })}
                         </span>
                       )}
@@ -848,45 +827,6 @@ export function InboxView({
                               agent={apAgent}
                               contextTitle={groupSource.kind === "task" ? groupSource.name : undefined}
                               onResolve={(id, status, chosenOptionId, note, extra) => onResolveApproval(id, status, chosenOptionId, note, extra)}
-                              onOpenLink={onOpenLink}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {planItems.length > 0 && (
-                    <div className="pp-inbox-group-stack" aria-label={t("同会话待审方案", "Plans pending review in this conversation")}>
-                      {planItems.map((item) => {
-                        const doc = item.document!;
-                        const itemSource = resolveSource(item);
-                        return (
-                          <div key={item.id} className="pp-inbox-group-plan-card">
-                            <div className="pp-inbox-group-plan-head">
-                              <span className="pp-inbox-kind-pill" data-tone="busy">{t("待审方案", "Plan Review")}</span>
-                              <span className="pp-inbox-group-plan-title">{doc.title}</span>
-                              {itemSource.target && (
-                                <button
-                                  type="button"
-                                  className="pp-text-link pp-inbox-group-card-locate"
-                                  onClick={() => handleJumpToSource(item, itemSource)}
-                                >
-                                  {t("原地查看方案 →", "View plan in context →")}
-                                </button>
-                              )}
-                            </div>
-                            <DocumentSidebar
-                              documents={[doc]}
-                              activeDocId={doc.id}
-                              agentsById={agentsById}
-                              defaultChannelId={item.channelId}
-                              defaultRootTaskId={item.rootTaskId}
-                              embedded
-                              onSelectDoc={() => {}}
-                              onDocumentChanged={async (_doc: MatterDocument) => {
-                                await onRefresh();
-                              }}
                               onOpenLink={onOpenLink}
                             />
                           </div>
@@ -1003,62 +943,6 @@ export function InboxView({
                     onChanged={() => { void onRefresh(); }}
                   />
                 </div>
-              </div>
-            );
-          })() : selected.kind === "plan_review" && selected.document ? (() => {
-            const planAgent = selected.agentId ? agentsById.get(selected.agentId) : undefined;
-            const isPendingPlan = selected.status === "pending";
-            return (
-              <div className="pp-inbox-doc-embed">
-                {selectedSource && (
-                  <div className="pp-inbox-source-bar">
-                    <div className="pp-inbox-source-bar-left">
-                      <span
-                        className="pp-inbox-kind-pill"
-                        data-tone={isPendingPlan ? "busy" : "muted"}
-                      >
-                        {isPendingPlan ? t("待审方案", "Plan Review") : t("已审阅", "Reviewed")}
-                      </span>
-                      {planAgent && (
-                        <span className="pp-inbox-meta-actor">
-                          <PartnerAvatar agent={planAgent} size="xs" fallbackLabel={planAgent.name.slice(0, 1)} />
-                          <span>{planAgent.name}</span>
-                        </span>
-                      )}
-                      <span
-                        className="pp-inbox-source-chip"
-                        data-kind={selectedSource.kind}
-                        title={t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}
-                      >
-                        <InboxSourceIcon kind={selectedSource.kind} />
-                        <span>{t("来源：{source}", "Source: {source}", { source: selectedSource.fullLabel })}</span>
-                      </span>
-                    </div>
-                    {selectedSource.target && (
-                      <Button
-                        type="button"
-                        variant="glass"
-                        size="small"
-                        onClick={() => handleJumpToSource(selected, selectedSource)}
-                      >
-                        {selectedSource.actionLabel} →
-                      </Button>
-                    )}
-                  </div>
-                )}
-                <DocumentSidebar
-                  documents={[selected.document]}
-                  activeDocId={selected.document.id}
-                  agentsById={agentsById}
-                  defaultChannelId={selected.channelId}
-                  defaultRootTaskId={selected.rootTaskId}
-                  embedded
-                  onSelectDoc={() => {}}
-                  onDocumentChanged={async (_doc: MatterDocument) => {
-                    await onRefresh();
-                  }}
-                  onOpenLink={onOpenLink}
-                />
               </div>
             );
           })() : selected.kind === "decision" && selected.approval ? (() => {

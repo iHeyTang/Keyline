@@ -2430,8 +2430,18 @@
   gap: 3px;
 }
 
+[data-compact-stream="true"] .agent-composer-footer {
+  --agent-composer-footer-height: 26px;
+}
+
 [data-compact-stream="true"] .agent-composer-footer .keyline-button[data-icon-only] {
   --keyline-button-icon-size: 26px;
+}
+
+[data-compact-stream="true"] .agent-composer-footer .keyline-button:not([data-icon-only]) {
+  min-height: var(--agent-composer-footer-height);
+  height: var(--agent-composer-footer-height);
+  padding-block: 0;
 }
 
 [data-compact-stream="true"] .pp-safety-trigger {
@@ -3712,12 +3722,14 @@
 
 /* On narrow dual-sidebar viewports (macOS & Windows), opening the right extension
    drawer temporarily yields the task list rail while preserving saved widths. */
+.pp-content-column:has(> .pp-side-column-slot > .pp-ws-drawer[data-open]) .pp-tasks-split-layout[data-alternate-rails],
 .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.pp-content-column:has(> .pp-side-column-slot > .pp-ws-drawer[data-open]) .pp-tasks-split-layout[data-alternate-rails] > .pp-list-rail-drawer,
 .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) > .pp-list-rail-drawer,
-.pp-desk:has(.pp-tasks-split-layout[data-alternate-rails] .pp-ws-drawer[data-open]) .pp-list-rail-toggle {
+.pp-desk:has(.pp-tasks-split-layout[data-alternate-rails]):has(.pp-ws-drawer[data-open]) .pp-list-rail-toggle {
   display: none;
 }
 
@@ -5124,6 +5136,42 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--keyline-text-secondary);
+}
+
+.pp-matter-device-pill {
+  appearance: none;
+  border: 1px solid var(--pp-border-subtle, rgba(128, 128, 128, 0.18));
+  border-radius: 999px;
+  padding: 2px 9px;
+  height: 24px;
+  background: var(--pp-surface-control);
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  max-width: 160px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.pp-matter-device-pill > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-matter-device-pill:hover:not(:disabled) {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-matter-device-pill:disabled {
+  opacity: 0.7;
+  cursor: default;
 }
 
 /* In-Stream Handoff Closing Card (powered by StreamCard primitive) */

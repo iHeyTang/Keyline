@@ -56,6 +56,8 @@ test("remote-workspace allowlist covers v2 review/migration/undo RPCs and forwar
     ["workspace_review_settings_get", { extra: "drop" }, []],
     ["workspace_review_settings_set", { reviewerAgentId: "agent:qa", reviewerProviderId: "claude", reasoningEffort: "medium", extra: "drop" }, ["reviewerAgentId", "reviewerProviderId", "reasoningEffort"]],
     ["workspace_migrate_legacy_chats", { extra: "drop" }, []],
+    ["marketplace_installed_list", { extra: "drop" }, []],
+    ["marketplace_check_updates", { spaceId: "sp-1", extra: "drop" }, ["spaceId"]],
     ["memory_undo_learning_receipt", { scope: "global", key: "style", receiptId: "rc1", previousValue: "old", extra: "drop" }, ["scope", "key", "receiptId", "previousValue"]],
   ]) {
     const filtered = remoteWorkspaceArgs(method, sampleArgs);

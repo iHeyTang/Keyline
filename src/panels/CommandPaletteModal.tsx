@@ -25,7 +25,7 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { describeScheduleRule } from "../shared/schedule-helpers";
-import type { SidebarLayoutMode } from "./sidebar-layout-mode";
+import type { ResolvedSidebarLayoutMode, SidebarLayoutMode } from "./sidebar-layout-mode";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
 
@@ -119,6 +119,8 @@ export function CommandPaletteModal({
   onNavigate,
   onTogglePet,
   sidebarLayoutMode,
+  resolvedSidebarLayoutMode,
+  onSetSidebarLayoutMode,
   onToggleSidebarLayoutMode,
   onOpenCheatsheet,
   onOpenQuickStart,
@@ -159,6 +161,8 @@ export function CommandPaletteModal({
   onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
   sidebarLayoutMode?: SidebarLayoutMode;
+  resolvedSidebarLayoutMode?: ResolvedSidebarLayoutMode;
+  onSetSidebarLayoutMode?: (next: SidebarLayoutMode) => void;
   onToggleSidebarLayoutMode?: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
@@ -300,20 +304,55 @@ export function CommandPaletteModal({
         keywords: ["tasks", "matters", "renwu", "workspace", "任务列表", "推进中", "已搁置", "搁置", "等待中"],
         onSelect: () => onNavigate("tasks"),
       },
-      ...(onToggleSidebarLayoutMode
-        ? [{
-            id: "cmd:toggle-sidebar-layout",
-            group: quickCommandsGroup,
-            title: sidebarLayoutMode === "single"
-              ? tr("切换侧边栏模式：双侧栏", "Switch Sidebar Layout: Dual Sidebars")
-              : tr("切换侧边栏模式：单侧栏", "Switch Sidebar Layout: Single Sidebar"),
-            subtitle: sidebarLayoutMode === "single"
-              ? tr("将导航与任务列表拆分为经典双侧栏", "Split navigation and task list into classic dual sidebars")
-              : tr("将空间与任务树合并为单侧栏，为小屏释放更多空间", "Unify Spaces and Tasks into one sidebar for wider content area"),
-            keywords: ["sidebar", "layout", "single", "dual", "侧边栏", "单侧栏", "双侧栏", "布局", "小屏", "模式"],
-            onSelect: onToggleSidebarLayoutMode,
-          }]
-        : []),
+      ...(onSetSidebarLayoutMode
+        ? [
+            ...(sidebarLayoutMode !== "auto"
+              ? [{
+                  id: "cmd:sidebar-layout-auto",
+                  group: quickCommandsGroup,
+                  title: tr("侧边栏布局：自动（按窗口宽度适配）", "Sidebar Layout: Auto (Adaptive)"),
+                  subtitle: tr("宽屏自动展开双侧栏，窄屏自动合并为单侧栏", "Use dual sidebars on wide windows and single sidebar on narrower windows"),
+                  keywords: ["sidebar", "layout", "auto", "adaptive", "single", "dual", "侧边栏", "自动", "自适应", "单侧栏", "双侧栏", "布局"],
+                  onSelect: () => onSetSidebarLayoutMode("auto"),
+                }]
+              : []),
+            ...(sidebarLayoutMode !== "single"
+              ? [{
+                  id: "cmd:sidebar-layout-single",
+                  group: quickCommandsGroup,
+                  title: tr("侧边栏布局：固定单侧栏", "Sidebar Layout: Single Sidebar"),
+                  subtitle: tr("空间与任务合并为一栏，为对话内容留出更宽空间", "Unify Spaces and Tasks into one sidebar for wider content area"),
+                  keywords: ["sidebar", "layout", "single", "unified", "侧边栏", "单侧栏", "布局", "小屏"],
+                  onSelect: () => onSetSidebarLayoutMode("single"),
+                }]
+              : []),
+            ...(sidebarLayoutMode !== "dual"
+              ? [{
+                  id: "cmd:sidebar-layout-dual",
+                  group: quickCommandsGroup,
+                  title: tr("侧边栏布局：固定双侧栏", "Sidebar Layout: Dual Sidebars"),
+                  subtitle: tr("全局导航栏与独立任务列表栏并列展示", "Split navigation rail and dedicated task list column"),
+                  keywords: ["sidebar", "layout", "dual", "classic", "侧边栏", "双侧栏", "布局"],
+                  onSelect: () => onSetSidebarLayoutMode("dual"),
+                }]
+              : []),
+          ]
+        : onToggleSidebarLayoutMode
+          ? [{
+              id: "cmd:toggle-sidebar-layout",
+              group: quickCommandsGroup,
+              title: sidebarLayoutMode === "auto"
+                ? tr("切换侧边栏布局（当前：自动 · {resolved}）", "Switch Sidebar Layout (Current: Auto · {resolved})", {
+                    resolved: resolvedSidebarLayoutMode === "dual" ? tr("双侧栏", "Dual") : tr("单侧栏", "Single"),
+                  })
+                : sidebarLayoutMode === "single"
+                  ? tr("切换侧边栏模式：双侧栏", "Switch Sidebar Layout: Dual Sidebars")
+                  : tr("切换侧边栏模式：自动", "Switch Sidebar Layout: Auto"),
+              subtitle: tr("在自动、单侧栏与双侧栏之间切换", "Cycle between Auto, Single Sidebar, and Dual Sidebars"),
+              keywords: ["sidebar", "layout", "auto", "single", "dual", "侧边栏", "自动", "单侧栏", "双侧栏", "布局"],
+              onSelect: onToggleSidebarLayoutMode,
+            }]
+          : []),
       {
         id: "cmd:my-partner",
         group: quickCommandsGroup,
@@ -463,11 +502,11 @@ export function CommandPaletteModal({
       {
         id: "cmd:connections",
         group: quickCommandsGroup,
-        title: tr("管理外部连接", "Manage Connections"),
-        subtitle: tr("管理已启用插件的账号与机器人", "Manage accounts and bots from enabled plugins"),
-        keywords: ["connection", "connections", "connector", "外部连接", "渠道",
+        title: tr("管理扩展能力与外部连接", "Manage Extensions & Connections"),
+        subtitle: tr("管理插件、账号接入、消息频道、技能与 MCP 服务", "Manage plugins, connected accounts, channels, skills, and MCP servers"),
+        keywords: ["extension", "extensions", "plugin", "plugins", "connection", "connections", "connector", "扩展能力", "插件", "外部连接", "渠道",
           ...providers.flatMap(({platform,ui}) => [platform, ...ui.name, ...ui.settings.name, ...(ui.aliases ?? [])])],
-        onSelect: () => onNavigate("settings", "connections"),
+        onSelect: () => onNavigate("settings", "extensions"),
       },
       {
         id: "cmd:appearance",
@@ -637,10 +676,10 @@ export function CommandPaletteModal({
     for (const { doc } of matchedDocs) {
       out.push({
         id: `doc:${doc.id}`,
-        group: tr("方案与文档", "Proposals & Docs"),
+        group: tr("文档", "Docs"),
         title: doc.title,
-        subtitle: doc.kind === "plan" ? tr("方案文档", "Proposal Document") : tr("交付文档", "Deliverable"),
-        badge: doc.kind === "plan" ? tr("方案", "Proposal") : tr("文档", "Doc"),
+        subtitle: tr("任务文档", "Document"),
+        badge: tr("文档", "Doc"),
         onSelect: () => onSelectDocument(doc),
       });
     }

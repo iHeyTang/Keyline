@@ -499,6 +499,7 @@ export async function runInProcessPiSubagent(
 
       const durationMs = Math.max(0, Date.now() - startedAt);
       const { model, usage } = tracker.finish({ output });
+      const stepCount = tracker.snapshot().steps.length;
 
       return {
         ok: true,
@@ -509,6 +510,7 @@ export async function runInProcessPiSubagent(
         ...(effectiveTier ? { tier: effectiveTier } : {}),
         readOnly,
         durationMs,
+        stepCount,
         output,
         ...(usage ? { usage } : {}),
       };

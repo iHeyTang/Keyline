@@ -12,6 +12,7 @@ export default defineConfig({
     }],
   },
   build: {
+    assetsInlineLimit: (filePath) => (filePath.endsWith(".woff2") ? false : undefined),
     license: { fileName: "third-party-licenses.md" },
     rollupOptions: { input: ["index.html", "remote.html"] },
   },

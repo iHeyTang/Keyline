@@ -251,7 +251,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     assert.ok(opencodeSpec.oauthIsolation?.extraEnvVars?.some((e) => e.envVar === "XDG_DATA_HOME"));
 
     // API-key-only multi-slot engines (no OAuth directory isolation)
-    for (const preset of ["copilot", "qwen", "droid", "amp"]) {
+    for (const preset of ["copilot", "qwen", "droid", "amp", "codebuddy"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, true, `${preset} should support multi-slot via API key/env`);
       assert.equal(spec.oauthIsolation, undefined, `${preset} should not claim fake OAuth isolation`);
@@ -259,7 +259,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     }
 
     // Desktop-coupled / global-singleton engines explicitly marked unsupported
-    for (const preset of ["agy", "grok", "dsh", "trae", "doubao", "codebuddy"]) {
+    for (const preset of ["agy", "grok", "dsh", "trae", "doubao"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, false, `${preset} should be marked unsupported for multi-slot`);
       assert.ok(spec.unsupportedReason, `${preset} should explain why multi-slot is unsupported`);

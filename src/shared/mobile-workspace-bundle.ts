@@ -61,6 +61,7 @@ function compactProvider(row: Row) {
 function matter(row: Row) {
   const task = isRow(row.task) ? row.task : {};
   const summary = pick(row, [
+    "matterRole", "sourceMatterId",
     "ownerAgentId", "collaboratorIds", "matterPhase", "disposition", "interactionState", "lastDeliveredAt",
     "lastViewedAt", "closedAt", "waitingMeta", "overviewCurating", "progressDone", "progressTotal", "bossSummary",
     "pendingDecisionCount", "pendingStagedActionCount", "subtaskCount", "artifactCount", "latestDeliverable",
@@ -69,7 +70,7 @@ function matter(row: Row) {
   // Retain the host's existing task text preview for list search. Results, attempts,
   // ledgers, full turns and documents are fetched with matter_xray / doc_get.
   summary.task = pick(task, [
-    "id", "orgId", "projectId", "title", "text", "status", "createdAt", "updatedAt", "finishedAt",
+    "id", "orgId", "projectId", "matterRole", "sourceMatterId", "title", "text", "status", "createdAt", "updatedAt", "finishedAt",
     "channelId", "sourceRunId", "ownerAgentId", "assigneeAgentId", "partnerCreation", "cloudQueued",
     "scheduleId", "scheduleListMode", "scheduledAt", "automationSource", "executionSafetyMode",
   ]);

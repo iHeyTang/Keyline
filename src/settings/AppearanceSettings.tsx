@@ -27,7 +27,11 @@ import {
   type ThemePalette,
 } from "../shared/theme-system";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect } from "./controls";
-import { useSidebarLayoutMode, type SidebarLayoutMode } from "../panels/sidebar-layout-mode";
+import {
+  useResolvedSidebarLayoutMode,
+  useSidebarLayoutMode,
+  type SidebarLayoutMode,
+} from "../panels/sidebar-layout-mode";
 import "./appearance-settings.css";
 
 function resolvePreviewPrimary(palette: ThemePalette, mode: ResolvedAppearance): { bg: string; fg: string } {
@@ -702,16 +706,33 @@ export function AppearanceSettings({
   );
 
   const { mode: sidebarLayoutMode, setMode: setSidebarLayoutMode } = useSidebarLayoutMode();
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 0,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const autoResolvedSidebarLayout = useResolvedSidebarLayoutMode("auto", viewportWidth);
   const sidebarLayoutOptions: readonly { mode: SidebarLayoutMode; label: string; sub: string }[] = [
     {
+      mode: "auto",
+      label: tr("自动", "Auto"),
+      sub: autoResolvedSidebarLayout === "dual"
+        ? tr("按窗口宽度自适应 · 当前：双侧栏", "Adapts to window width · Now: Dual")
+        : tr("按窗口宽度自适应 · 当前：单侧栏", "Adapts to window width · Now: Single"),
+    },
+    {
       mode: "single",
-      label: tr("单侧栏（空间与任务合并）", "Single Sidebar (Unified)"),
-      sub: tr("空间与任务收进一栏，小屏与分屏下内容区更宽敞", "Spaces and tasks in one rail — ideal for smaller screens"),
+      label: tr("单侧栏", "Single Sidebar"),
+      sub: tr("空间与任务合并，内容区更宽敞", "Spaces and tasks in one rail for wider content"),
     },
     {
       mode: "dual",
-      label: tr("双侧栏（导航与任务分栏）", "Dual Sidebars (Classic)"),
-      sub: tr("左侧全局导航栏与独立任务列表栏并列展示", "Separate navigation rail and dedicated task list column"),
+      label: tr("双侧栏", "Dual Sidebars"),
+      sub: tr("导航与任务列表分栏并列展示", "Separate navigation rail and task list column"),
     },
   ];
 
@@ -811,24 +832,56 @@ export function AppearanceSettings({
                 }}
               >
                 <div className="kl-layout-thumb" data-layout-kind={item.mode} aria-hidden="true">
-                  <div className="kl-layout-thumb-rail is-primary">
-                    <span className="kl-layout-thumb-dot" />
-                    <span className="kl-layout-thumb-bar" />
-                    <span className="kl-layout-thumb-bar is-short" />
-                    <span className="kl-layout-thumb-bar" />
-                  </div>
-                  {item.mode === "dual" && (
-                    <div className="kl-layout-thumb-rail is-secondary">
-                      <span className="kl-layout-thumb-bar" />
-                      <span className="kl-layout-thumb-bar is-short" />
-                      <span className="kl-layout-thumb-bar" />
-                    </div>
+                  {item.mode === "auto" ? (
+                    <>
+                      <div className="kl-layout-thumb-half is-single">
+                        <div className="kl-layout-thumb-rail is-primary">
+                          <span className="kl-layout-thumb-dot" />
+                          <span className="kl-layout-thumb-bar" />
+                          <span className="kl-layout-thumb-bar is-short" />
+                        </div>
+                        <div className="kl-layout-thumb-stage">
+                          <span className="kl-layout-thumb-line" />
+                          <span className="kl-layout-thumb-line is-short" />
+                        </div>
+                      </div>
+                      <div className="kl-layout-thumb-half is-dual">
+                        <div className="kl-layout-thumb-rail is-primary">
+                          <span className="kl-layout-thumb-dot" />
+                          <span className="kl-layout-thumb-bar" />
+                        </div>
+                        <div className="kl-layout-thumb-rail is-secondary">
+                          <span className="kl-layout-thumb-bar" />
+                          <span className="kl-layout-thumb-bar is-short" />
+                        </div>
+                        <div className="kl-layout-thumb-stage">
+                          <span className="kl-layout-thumb-line" />
+                          <span className="kl-layout-thumb-accent" />
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="kl-layout-thumb-rail is-primary">
+                        <span className="kl-layout-thumb-dot" />
+                        <span className="kl-layout-thumb-bar" />
+                        <span className="kl-layout-thumb-bar is-short" />
+                        <span className="kl-layout-thumb-bar" />
+                      </div>
+                      {item.mode === "dual" && (
+                        <div className="kl-layout-thumb-rail is-secondary">
+                          <span className="kl-layout-thumb-bar" />
+                          <span className="kl-layout-thumb-bar is-short" />
+                          <span className="kl-layout-thumb-bar" />
+                        </div>
+                      )}
+                      <div className="kl-layout-thumb-stage">
+                        <span className="kl-layout-thumb-line" />
+                        <span className="kl-layout-thumb-line is-short" />
+                        <span className="kl-layout-thumb-accent" />
+                      </div>
+                    </>
                   )}
-                  <div className="kl-layout-thumb-stage">
-                    <span className="kl-layout-thumb-line" />
-                    <span className="kl-layout-thumb-line is-short" />
-                    <span className="kl-layout-thumb-accent" />
-                  </div>
                 </div>
                 <div className="kl-mode-label-wrap">
                   <span className="kl-mode-label">{item.label}</span>

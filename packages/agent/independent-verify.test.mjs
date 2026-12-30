@@ -281,7 +281,7 @@ test("independent_verify runs in a blank read-only session without inheriting or
     assert.equal(listed.tools.some((t) => t.name === "independent_verify"), false, "independent_verify must be retired from default catalog");
     const subagentTool = listed.tools.find((t) => t.name === "run_engine_subagent");
     assert.ok(subagentTool, "owner partner should receive run_engine_subagent even with team=false");
-    assert.deepEqual(subagentTool.inputSchema?.required, ["engine", "prompt"]);
+    assert.deepEqual(subagentTool.inputSchema?.required, ["prompt"]);
 
     const extGrant = await engine.mcp.issueToken({
       runId: "run-ext-1",

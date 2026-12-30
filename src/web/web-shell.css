@@ -15,7 +15,7 @@ html[data-web-shell="true"] #root {
   overflow: hidden;
   background: var(--pp-window-bg, var(--keyline-surface-canvas, #ffffff));
   color: var(--keyline-text-primary, #18191c);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -61,6 +61,11 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 :root[data-web-shell="true"] .pp-sidebar-traffic-drag {
   height: 10px !important;
   padding: 0 !important;
+}
+
+:root[data-web-shell="true"] .pp-sidebar-traffic-drag:has(.pp-sidebar-collapse-toggle, .pp-sidebar-dev-pill) {
+  height: 30px !important;
+  padding: 4px 10px 2px !important;
 }
 
 :root[data-web-shell="true"] .pp-shell-header {

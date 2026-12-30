@@ -58,7 +58,7 @@ const baseMetadata: Partial<Record<McpToolsetId,McpToolsetMeta>> = {
   },
   project_admin: {
     id: "project_admin",
-    summary: "manage projects, write Project Library files/ADRs & curate memory conflicts",
+    summary: "manage projects, write Project Library files/ADRs, curate memory conflicts & read usage/subagent analytics",
   },
   team_advanced: {
     id: "team_advanced",

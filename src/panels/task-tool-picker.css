@@ -18,7 +18,7 @@
 .pp-task-tool-matches { overflow: auto; padding: 0 9px 12px; }
 
 /* Leave room for all four task tabs next to the reference action at 280px. */
-.pp-shell-side-slot:has(.pp-task-tool-reference) {
+.pp-ws-topbar:has(.pp-task-tool-reference) {
   container: task-tool-header / inline-size;
 }
 

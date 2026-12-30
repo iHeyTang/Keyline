@@ -31,6 +31,7 @@ export default defineConfig({
     outDir: "dist-web",
     emptyOutDir: true,
     sourcemap: false,
+    assetsInlineLimit: (filePath) => (filePath.endsWith(".woff2") ? false : undefined),
     rollupOptions: {
       input: {
         index: resolve(import.meta.dirname, "web.html"),

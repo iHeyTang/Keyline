@@ -336,7 +336,7 @@ test("UI surfaces wire autoGenerateTitle toggle, free-form autoTitle flags, and 
   assert.match(settingsSrc, /autoGenerateTitle:\s*(?:e\.target\.)?checked/);
 
   const workspaceSrc = readFileSync(join(REPO_ROOT, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
-  assert.match(workspaceSrc, /workspaceRpc<MatterSummary>\("matter_rename"/);
+  assert.match(workspaceSrc, /(?:workspaceRpc|matterRpcForTask)<MatterSummary>\((?:matterId,\s*)?"matter_rename"/);
   assert.match(workspaceSrc, /activeTasksMatter\?\.task\.title/);
   assert.match(workspaceSrc, /autoTitle:\s*true/);
 

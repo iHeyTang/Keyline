@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, CapsuleSelect, SegmentedCapsule, TextField, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
@@ -7,7 +7,8 @@ import type {
 import { AgentMarkdown } from "./AgentMarkdown";
 import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
 import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
-import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
 import {
   StreamCard,
   StreamCardHeader,
@@ -36,7 +37,6 @@ export function getVisibleDocStatusMeta(
 }
 
 const DOC_KIND_LABEL: Record<MatterDocumentKind, string> = {
-  get plan() { return globalTr("方案", "Proposal"); },
   get review() { return globalTr("评审", "Review"); },
   get spec() { return globalTr("规格", "Spec"); },
   get doc() { return globalTr("文档", "Doc"); },
@@ -126,7 +126,7 @@ export function InlinePlanSidebarButton({
   );
 }
 
-/** Unified resource-category inline DOC / Proposal attachment card built on StreamCard */
+/** Unified resource-category inline DOC attachment card built on StreamCard */
 export function InlineDocAttachmentCard({
   doc,
   active,
@@ -138,8 +138,6 @@ export function InlineDocAttachmentCard({
 }) {
   const { tr } = useI18n();
   const statusMeta = getVisibleDocStatusMeta(doc);
-  const isProposal = doc.kind === "plan";
-  const badge = isProposal ? tr("方案", "PROP") : "DOC";
   const pillTone = statusMeta?.tone === "ok"
     ? "ready"
     : statusMeta?.tone === "warn"
@@ -147,17 +145,12 @@ export function InlineDocAttachmentCard({
       : statusMeta?.tone === "muted"
         ? "muted"
         : "accent";
-  const subtitle = isProposal
-    ? tr("方案文档 · v{rev} · {time}", "Proposal · v{rev} · {time}", {
-        rev: doc.currentRevision,
-        time: formatRelativeDay(doc.updatedAt),
-      })
-    : `${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`;
+  const subtitle = `${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`;
   return (
     <StreamCard
       as="button"
       category="resource"
-      tone={isProposal ? "info" : "neutral"}
+      tone="neutral"
       size="compact"
       interactive
       active={active}
@@ -166,8 +159,8 @@ export function InlineDocAttachmentCard({
     >
       <StreamCardHeader
         leading={(
-          <StreamCardIcon tone={isProposal ? "plan" : "doc"}>
-            <span>{badge}</span>
+          <StreamCardIcon tone="doc">
+            <span>DOC</span>
           </StreamCardIcon>
         )}
         title={doc.title}
@@ -216,6 +209,7 @@ export function DocumentSidebar({
   pinnedDocIds = [],
   scrollScopeKey,
   scrollVisible = true,
+  onQuoteSelection,
 }: {
   documents: MatterDocument[];
   activeDocId: string | null;
@@ -236,6 +230,7 @@ export function DocumentSidebar({
   pinnedDocIds?: readonly string[];
   scrollScopeKey?: string;
   scrollVisible?: boolean;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
 }) {
   const { tr } = useI18n();
   const selectedDoc = useMemo(
@@ -360,11 +355,16 @@ export function DocumentSidebar({
     ? `${scrollScopeKey}::doc:${activeDoc.id}:${mode}`
     : null;
   const bodyScrollReady = mode === "read" ? !bodyUnavailable : (mode === "history" && !loadingRevs);
+  const [bodyScrollEl, setBodyScrollEl] = useState<HTMLDivElement | null>(null);
   const bodyScrollRef = usePersistentScrollPosition<HTMLDivElement>({
     storageKey: bodyScrollStorageKey,
     ready: bodyScrollReady,
     visible: scrollVisible,
   });
+  const bindBodyScrollRef = useCallback((node: HTMLDivElement | null) => {
+    bodyScrollRef(node);
+    setBodyScrollEl(node);
+  }, [bodyScrollRef]);
 
   useEffect(() => {
     if (mode !== "history" || !activeDoc) return;
@@ -550,7 +550,7 @@ export function DocumentSidebar({
         )}
       </header>
 
-      <div ref={bodyScrollRef} className="pp-doc-sidebar-body">
+      <div ref={bindBodyScrollRef} className="pp-doc-sidebar-body">
         {bodyUnavailable && (mode === "read" || mode === "edit") ? (
           <div className="pp-ws-empty">
             {hydratedDoc === null ? (
@@ -579,9 +579,8 @@ export function DocumentSidebar({
                 onChange={(e) => setEditKind(e.target.value as MatterDocumentKind)}
               >
                 <option value="doc">{tr("Doc（通用文档）", "Doc (General Document)")}</option>
-                <option value="spec">{tr("Spec（技术方案）", "Spec (Technical Spec)")}</option>
+                <option value="spec">{tr("Spec（规格说明）", "Spec (Specification)")}</option>
                 <option value="review">{tr("Review（审校报告）", "Review (Review Report)")}</option>
-                <option value="plan">{tr("Plan（方案）", "Plan (Proposal)")}</option>
               </CapsuleSelect>
             </div>
             <textarea
@@ -658,18 +657,9 @@ export function DocumentSidebar({
             )}
           </div>
         ) : activeDoc ? (
-          <SelectionAnnotationRegion
-            className="pp-doc-reader"
-            buildLocator={(selectedText) => ({
-              kind: "document",
-              docId: activeDoc.id,
-              docTitle: activeDoc.title || tr("文档", "Docs"),
-              revision: activeDoc.currentRevision,
-              selectedText,
-            })}
-          >
+          <div className="pp-doc-reader">
             <AgentMarkdown text={activeDoc.content || tr("_（文档内容为空，点击上方「编辑」开始撰写）_", "_(This document is empty. Click \"Edit\" above to start writing.)_")} incomplete={false} onOpenLink={onOpenLink} />
-          </SelectionAnnotationRegion>
+          </div>
         ) : (
           <div className="pp-ws-empty">
             <div className="pp-ws-empty-title">{tr("暂无文档", "No documents yet")}</div>
@@ -678,6 +668,22 @@ export function DocumentSidebar({
           </div>
         )}
       </div>
+      <ConversationSelectionQuoteBar
+        container={bodyScrollEl}
+        disabled={!onQuoteSelection || !scrollVisible || !activeDoc || bodyUnavailable || mode !== "read"}
+        primaryAction={{
+          label: tr("引用", "Quote"),
+          shortcutKey: "L",
+          onSelect: (quotedText) => {
+            if (!onQuoteSelection || !activeDoc) return;
+            onQuoteSelection({
+              text: quotedText,
+              sourceLabel: activeDoc.title || tr("文档", "Document"),
+              includeSourceInPrompt: true,
+            });
+          },
+        }}
+      />
     </aside>
   );
 }

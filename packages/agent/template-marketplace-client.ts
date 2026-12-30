@@ -71,6 +71,9 @@ export interface MarketplaceCatalogItem {
   remixCount: number;
   starCount: number;
   starredByMe?: boolean;
+  acquiredByMe?: boolean;
+  acquiredAt?: number;
+  acquiredVersion?: string;
   isMine?: boolean;
   canManage?: boolean;
   shareUrl?: string;
@@ -98,6 +101,43 @@ export interface MarketplaceCatalogListResult {
   cloudReachable: boolean;
   cloudError?: string;
   serverUrl: string;
+}
+
+export type MarketplaceLibraryOriginScope = "public" | "space";
+export type MarketplaceLibraryAvailability = "available" | "unlisted" | "removed" | "space_access_lost";
+
+export interface MarketplaceLibraryItem {
+  id: string;
+  originScope: MarketplaceLibraryOriginScope;
+  spaceId?: string;
+  spaceName?: string;
+  templateId?: string;
+  slug: string;
+  kind: KpackTemplateKind;
+  title: string;
+  summary: string;
+  icon: string;
+  authorName: string;
+  acquiredVersion: string;
+  acquiredAt: number;
+  lastAcquiredAt: number;
+  lastAcquiredDeviceId?: string;
+  lastAcquiredDeviceName?: string;
+  archivedAt?: number;
+  availability: MarketplaceLibraryAvailability;
+  latestVersion?: string;
+  latestPackSha256?: string;
+  compatible: boolean;
+  liveTemplate?: MarketplaceCatalogItem;
+}
+
+export interface MarketplaceLibraryListResult {
+  signedIn: boolean;
+  supported: boolean;
+  items: MarketplaceLibraryItem[];
+  total: number;
+  serverUrl: string;
+  cloudError?: string;
 }
 
 // Query parameters keep cached variants separate even for clients with identical app versions.
@@ -333,8 +373,15 @@ export class TemplateMarketplaceClient {
     throw new Error(`未找到模板「${slug}」，请检查分享链接或网络连接。`);
   }
 
-  async recordCloudInstall(slug: string, opts?: { spaceId?: string }): Promise<void> {
+  async recordCloudInstall(
+    slug: string,
+    opts?: { spaceId?: string; version?: string; deviceId?: string; deviceName?: string },
+  ): Promise<void> {
     const spaceId = opts?.spaceId?.trim();
+    const payload: Record<string, string> = {};
+    if (opts?.version?.trim()) payload.version = opts.version.trim();
+    if (opts?.deviceId?.trim()) payload.deviceId = opts.deviceId.trim();
+    if (opts?.deviceName?.trim()) payload.deviceName = opts.deviceName.trim();
     try {
       const endpoint = spaceId
         ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}/install`
@@ -342,11 +389,142 @@ export class TemplateMarketplaceClient {
       await this.fetchJson(endpoint, {
         method: "POST",
         auth: spaceId ? "required" : "optional",
+        ...(Object.keys(payload).length > 0 ? { body: payload } : {}),
         timeoutMs: 6_000,
       });
     } catch {
       // telemetry is best-effort
     }
+  }
+
+  private hasLibraryCapability(): boolean {
+    if (typeof this.cloud.supports === "function") {
+      return this.cloud.supports("marketplace_library.v1");
+    }
+    return true;
+  }
+
+  async listLibrary(params: {
+    scope?: "all" | "public" | "space";
+    spaceId?: string;
+    kind?: string;
+    q?: string;
+    includeArchived?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<MarketplaceLibraryListResult> {
+    const serverUrl = this.getBaseUrl();
+    if (!this.cloud.isSignedIn()) {
+      return { signedIn: false, supported: true, items: [], total: 0, serverUrl };
+    }
+    if (!this.hasLibraryCapability()) {
+      return { signedIn: true, supported: false, items: [], total: 0, serverUrl };
+    }
+    const qs = new URLSearchParams();
+    if (params.scope && params.scope !== "all") qs.set("scope", params.scope);
+    if (params.spaceId?.trim()) qs.set("spaceId", params.spaceId.trim());
+    if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.includeArchived) qs.set("includeArchived", "1");
+    if (typeof params.limit === "number") qs.set("limit", String(params.limit));
+    if (typeof params.offset === "number") qs.set("offset", String(params.offset));
+    const queryStr = qs.toString();
+    const endpoint = forPluginHost(`/v1/marketplace/library${queryStr ? `?${queryStr}` : ""}`);
+    try {
+      const res = await this.fetchJson<{
+        ok: boolean;
+        items?: Array<MarketplaceLibraryItem & { liveTemplate?: Omit<MarketplaceCatalogItem, "source"> }>;
+        total?: number;
+      }>(endpoint, { auth: "required", timeoutMs: 10_000 });
+      const items: MarketplaceLibraryItem[] = (res.items ?? []).map((item) => ({
+        ...item,
+        ...(item.liveTemplate ? { liveTemplate: { ...item.liveTemplate, source: "cloud" as const } } : {}),
+      }));
+      return {
+        signedIn: true,
+        supported: true,
+        items,
+        total: typeof res.total === "number" ? res.total : items.length,
+        serverUrl,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "暂无法读取云端账号持有库。";
+      if (/404|not found/i.test(msg)) {
+        return { signedIn: true, supported: false, items: [], total: 0, serverUrl };
+      }
+      return { signedIn: true, supported: true, items: [], total: 0, serverUrl, cloudError: msg };
+    }
+  }
+
+  async recordLibraryItem(input: {
+    originScope: MarketplaceLibraryOriginScope;
+    spaceId?: string;
+    slug: string;
+    version?: string;
+    deviceId?: string;
+    deviceName?: string;
+  }): Promise<{ item: MarketplaceLibraryItem; created: boolean }> {
+    const res = await this.fetchJson<{
+      ok: boolean;
+      item: MarketplaceLibraryItem & { liveTemplate?: Omit<MarketplaceCatalogItem, "source"> };
+      created: boolean;
+    }>(forPluginHost("/v1/marketplace/library"), {
+      method: "POST",
+      auth: "required",
+      body: input,
+      timeoutMs: 10_000,
+    });
+    return {
+      item: {
+        ...res.item,
+        ...(res.item.liveTemplate ? { liveTemplate: { ...res.item.liveTemplate, source: "cloud" as const } } : {}),
+      },
+      created: Boolean(res.created),
+    };
+  }
+
+  async syncLibrary(
+    items: Array<{
+      originScope: MarketplaceLibraryOriginScope;
+      spaceId?: string;
+      slug: string;
+      version?: string;
+      acquiredAt?: number;
+    }>,
+    opts?: { deviceId?: string; deviceName?: string },
+  ): Promise<{ syncedCount: number; skippedCount: number }> {
+    if (!this.cloud.isSignedIn() || !this.hasLibraryCapability() || items.length === 0) {
+      return { syncedCount: 0, skippedCount: 0 };
+    }
+    const res = await this.fetchJson<{ ok: boolean; syncedCount?: number; skippedCount?: number }>(
+      "/v1/marketplace/library/sync",
+      {
+        method: "POST",
+        auth: "required",
+        body: {
+          items: items.slice(0, 200),
+          ...(opts?.deviceId ? { deviceId: opts.deviceId } : {}),
+          ...(opts?.deviceName ? { deviceName: opts.deviceName } : {}),
+        },
+        timeoutMs: 12_000,
+      },
+    );
+    return {
+      syncedCount: Number(res.syncedCount) || 0,
+      skippedCount: Number(res.skippedCount) || 0,
+    };
+  }
+
+  async removeLibraryItem(libraryId: string): Promise<{ removed: boolean }> {
+    const res = await this.fetchJson<{ ok: boolean; removed?: boolean }>(
+      `/v1/marketplace/library/${encodeURIComponent(libraryId.trim())}`,
+      {
+        method: "DELETE",
+        auth: "required",
+        timeoutMs: 10_000,
+      },
+    );
+    return { removed: Boolean(res.removed) };
   }
 
   async listMine(): Promise<MarketplaceCatalogItem[]> {

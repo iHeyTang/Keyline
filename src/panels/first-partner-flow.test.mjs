@@ -4,6 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
 import * as jsx from "react/jsx-runtime";
+import * as codebuddyAuthConfig from "../../packages/agent/codebuddy-auth-config.ts";
 import * as catalog from "../../packages/agent/runtime-catalog.ts";
 import * as partner from "../../packages/agent/first-partner.ts";
 import * as cloud from "../shared/cloud-presentation.ts";
@@ -48,6 +49,21 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
       case "runtime_probe": return [{ provider: { ...runtimes.find(p => p.id === args.providerId), available }, probe: { available } }];
       case "runtime_login_start": return { jobId: "login", status: "running", opensBrowser: true, authUrl: "https://example.com" };
       case "runtime_login_status": auth = "authenticated"; return { jobId: "login", status: "succeeded" };
+      case "runtime_slot_update": {
+        const target = runtimes.find(p => p.id === args.providerId);
+        const envPatch = args.envPatch && typeof args.envPatch === "object" ? args.envPatch : {};
+        const nextEnv = { ...(target?.config?.env ?? {}) };
+        for (const [k, v] of Object.entries(envPatch)) {
+          if (v === null) delete nextEnv[k];
+          else nextEnv[k] = v;
+        }
+        const updated = { ...(target ?? { id: args.providerId, available: true }), config: { ...(target?.config ?? {}), env: nextEnv } };
+        const idx = runtimes.findIndex(p => p.id === args.providerId);
+        if (idx >= 0) runtimes[idx] = updated;
+        if (nextEnv.CODEBUDDY_API_KEY || nextEnv.CODEBUDDY_AUTH_TOKEN) auth = "authenticated";
+        return updated;
+      }
+      case "agent_runtime_open_url": return null;
       case "first_use_account": return { userId: "me", deviceId: "here", devices, teamCount: 0 };
       case "cloud_entitlements_get": return { state: "ready", summary: { ai: { remainingPercent: quota } } };
       case "runtime_auth_status": return [{ providerId: args.providerId, status: auth }];
@@ -62,6 +78,7 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
   };
   const stubs = {
     react: hooks, "react/jsx-runtime": jsx, "@tauri-apps/api/core": { invoke },
+    "../../packages/agent/codebuddy-auth-config.ts": codebuddyAuthConfig,
     "../../packages/agent/runtime-catalog.ts": catalog, "../../packages/agent/first-partner.ts": partner,
     "./first-use-model": model, "./runtime-provider-picker": picker, "../shared/cloud-presentation": cloud,
     "../shared/runtime-probe": runtimeProbe,
@@ -258,15 +275,28 @@ test("first partner presets let users switch focus, keep appearance, and recover
   assert.equal(saved[0].partner.appearanceId, "wizard");
 });
 
-test("WorkBuddy installs, signs in once and offers a model before confirming creation", async () => {
-  for (const site of ["internal", "external"]) {
+test("WorkBuddy installs, configures API Key or Auth Token with portal link, and offers a model before confirming creation", async () => {
+  for (const [site, rawInput, expectedEnvVar, expectedPortal] of [
+    ["internal", 'export CODEBUDDY_API_KEY="ck_live_cn_123"', "CODEBUDDY_API_KEY", "https://www.codebuddy.cn/profile/keys"],
+    ["external", "Bearer ext-auth-token-999", "CODEBUDDY_AUTH_TOKEN", "https://www.codebuddy.ai/profile/keys"],
+  ]) {
     const { click, find, saved, calls } = mount({ runtimes: [], auth: "unauthenticated" });
     await click("WorkBuddy");
     assert.equal(calls.some(c => c.method === "runtime_install_start"), false);
     if (site === "external") await click("切换到国际站");
-    await click("安装并登录");
-    assert.deepEqual(calls.filter(c => c.method === "runtime_login_start").map(c => c.args.codeBuddySite), [site]);
-    assert.equal(calls.some(c => c.method.includes("terminal") || c.method === "agent_runtime_open_url"), false);
+    await click("安装并继续");
+    assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+    const portalLabel = site === "internal"
+      ? "1. 前往 WorkBuddy 国内站控制台获取 API Key ↗"
+      : "1. 前往 WorkBuddy 国际站控制台获取 API Key ↗";
+    await click(portalLabel);
+    assert.equal(calls.find(c => c.method === "agent_runtime_open_url")?.args.url, expectedPortal);
+    find(p => p.className === "kl-cli-key-input").onChange({ target: { value: rawInput } });
+    await click("保存并启用 WorkBuddy");
+    const slotCall = calls.find(c => c.method === "runtime_slot_update");
+    assert.ok(slotCall);
+    assert.equal(slotCall.args.envPatch.CODEBUDDY_INTERNET_ENVIRONMENT, site);
+    assert.ok(slotCall.args.envPatch[expectedEnvVar]);
     assert.equal(calls.filter(c => c.method === "runtime_auth_status").length, 2);
     assert.equal(saved.length, 0);
     find(p => p.provider?.id === "rt:codebuddy" && p.onChange).onChange("fast-model");
@@ -276,7 +306,7 @@ test("WorkBuddy installs, signs in once and offers a model before confirming cre
   }
 });
 
-test("first use polls the same WorkBuddy install through automatic fallback before signing in", async () => {
+test("first use polls the same WorkBuddy install through automatic fallback before API key setup", async () => {
   const entry = catalog.RUNTIME_CATALOG_BY_PRESET.get("codebuddy");
   const runtimes = [];
   let polled = false;
@@ -294,12 +324,15 @@ test("first use polls the same WorkBuddy install through automatic fallback befo
   } });
 
   await click("WorkBuddy");
-  await click("安装并登录");
+  await click("安装并继续");
   assert.deepEqual(structuredClone(calls.filter(c => c.method === "runtime_install_start").map(c => c.args)), [
     { preset: "codebuddy", installOnly: true },
   ]);
   assert.deepEqual(calls.filter(c => c.method === "runtime_install_status").map(c => c.args.jobId), ["install", "install"]);
-  assert.equal(calls.filter(c => c.method === "runtime_login_start").length, 1);
+  assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+  assert.ok(find("保存并启用 WorkBuddy"));
+  find(p => p.className === "kl-cli-key-input").onChange({ target: { value: "ck_after_install_123" } });
+  await click("保存并启用 WorkBuddy");
   assert.ok(find("确认创建"));
 });
 
@@ -315,11 +348,11 @@ test("first use keeps ordinary retry after a terminal install failure", async ()
       }),
     } });
     await click("WorkBuddy");
-    await click("安装并登录");
+    await click("安装并继续");
     assert.equal(find(p => p.role === "alert")?.children, "安装失败");
     assert.equal(find("用国内镜像重试"), undefined);
     assert.ok(find("已安装，选择文件位置"));
-    await click("安装并登录");
+    await click("安装并继续");
     assert.deepEqual(structuredClone(calls.filter(c => c.method === "runtime_install_start").map(c => c.args)), [
       { preset: "codebuddy", installOnly: true },
       { preset: "codebuddy", installOnly: true },
@@ -411,10 +444,11 @@ test("failed verification never silently creates an unverified WorkBuddy card", 
   for (const auth of ["unknown", "unauthenticated"]) {
     const { click, find, saved, calls } = mount({
       runtimes: [buddy], auth,
-      override: { runtime_login_status: () => ({ jobId: "login", status: "succeeded" }) },
+      override: { runtime_auth_status: () => [{ providerId: buddy.id, status: auth }] },
     });
     await click("WorkBuddy");
-    if (auth === "unauthenticated") await click("登录 WorkBuddy");
+    find(p => p.className === "kl-cli-key-input").onChange({ target: { value: "ck_invalid_key_000" } });
+    await click("保存并启用 WorkBuddy");
     assert.ok(find(p => p.role === "alert"));
     assert.equal(find("确认创建"), undefined);
     assert.equal(calls.some(c => c.method === "runtime_install_start"), false);
@@ -429,7 +463,7 @@ test("leaving the wizard cancels even a late install receipt and cannot launch a
     runtime_install_cancel: () => null,
   } });
   await click("WorkBuddy");
-  await click("安装并登录");
+  await click("安装并继续");
   await click("返回");
   start.resolve({ jobId: "late", status: "running" });
   await tick();
@@ -510,20 +544,41 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(xraySrc, /<select\b/);
   assert.match(xraySrc, /<CapsuleSelect\b/);
 
-  // Clean Top CTA (+ New Task) sits below workspaceSwitcher; Spaces sit below primary nav;
-  // Partner entry is removed from the sidebar and lives inside Settings -> My Partner.
-  const switcherPos = workspaceSrc.indexOf("{workspaceSwitcher}");
-  const ctaPos = workspaceSrc.indexOf('className="pp-sidebar-cta-wrap"');
+  // Sidebar collapse toggle lives inline on the top traffic-drag row; primary partner chat sits
+  // directly at the top of primary nav, while the device switcher sits as an icon beside Settings in the single-row footer.
+  const trafficDragPos = workspaceSrc.indexOf('className="pp-sidebar-traffic-drag"');
+  const collapseTogglePos = workspaceSrc.indexOf('className="pp-sidebar-collapse-toggle"');
   const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
+  const lobbyNavPos = workspaceSrc.indexOf('data-tour-target="lobby"');
+  const tasksNavPos = workspaceSrc.indexOf('data-tour-target="tasks"');
+  const newTaskBtnPos = workspaceSrc.indexOf('data-tour-target="new-task"');
   const sectionsScrollStart = workspaceSrc.indexOf('<div className="pp-sidebar-sections-scroll">');
   const projectsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-projects"');
+  const footStart = workspaceSrc.indexOf('<div className="pp-sidebar-foot">');
+  const footBarPos = workspaceSrc.indexOf('className="pp-sidebar-foot-bar"');
+  const footUtilitiesPos = workspaceSrc.indexOf('className="pp-sidebar-foot-utilities"');
+  const footerDeviceIconPos = workspaceSrc.indexOf('renderWorkspaceSwitcher("up", "icon")');
   assert.ok(
-    switcherPos > 0
-      && ctaPos > switcherPos
-      && primaryNavStart > ctaPos
-      && sectionsScrollStart > primaryNavStart
-      && projectsSectionStart > sectionsScrollStart,
+    trafficDragPos > 0
+      && collapseTogglePos > trafficDragPos
+      && primaryNavStart > collapseTogglePos
+      && lobbyNavPos > primaryNavStart
+      && tasksNavPos > lobbyNavPos
+      && newTaskBtnPos > tasksNavPos
+      && sectionsScrollStart > newTaskBtnPos
+      && projectsSectionStart > sectionsScrollStart
+      && footStart > projectsSectionStart
+      && footBarPos > footStart
+      && footUtilitiesPos > footBarPos
+      && footerDeviceIconPos > footUtilitiesPos,
   );
+  assert.match(workspaceSrc, /renderWorkspaceSwitcher\("up",\s*"icon"\)/);
+  assert.match(workspaceSrc, /renderWorkspaceSwitcher\("down"\)/);
+  assert.match(workspaceSrc, /onOpenGuide=\{\(\) => \{/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-device-slot/);
+  assert.doesNotMatch(workspaceSrc, /data-tour-target="guide"/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-top-bar/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-cta-wrap|pp-sidebar-new-task-btn/);
   assert.doesNotMatch(workspaceSrc, /pp-chief-crown-wrap|pp-chief-crown-btn|pp-chief-crown-name|pp-chief-crown-legacy-dot|pp-chief-crown-role/);
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-specialists|pp-partner-dock-btn|pp-partner-dock-stack/);

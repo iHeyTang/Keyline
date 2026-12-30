@@ -55,6 +55,7 @@ jobs:
         timeout-minutes: 20
         env:
           KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
+          KEYLINE_TEST_CASE_TIMEOUT_MS: "60000"
       - name: Check and test the Windows host and setup assistant
         env:
           RUSTFLAGS: "-D warnings"
@@ -156,12 +157,15 @@ jobs:
         run: node scripts/prepare-runtime.mjs --target=${{ matrix.target }}
 
       - name: Run pre-release build & test gates
+        timeout-minutes: 25
         run: >-
           npm run build &&
           node scripts/release-preflight.mjs --seal ${{ matrix.target }} &&
           node scripts/run-tests.mjs all
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
+          KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
+          KEYLINE_TEST_CASE_TIMEOUT_MS: "60000"
 
       - name: Make the Developer ID available to both macOS builds
         if: runner.os == 'macOS'

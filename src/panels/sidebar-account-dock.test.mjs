@@ -212,13 +212,15 @@ test("SidebarAccountDock renders persistent guest/expired sign-in entry and sign
   // Signed-in popover and layout invariants remain intact
   assert.match(src, /className="pp-account-popover"/);
   assert.match(src, /className="pp-account-dock-anchor"/);
-  assert.match(src, /账号与我的设备/);
-  assert.match(src, /备份与恢复/);
-  assert.doesNotMatch(src, /云同步设置|增值服务/);
+  assert.match(src, /账号与设备/);
+  assert.match(src, /余额与用量/);
+  assert.match(src, /团队管理/);
+  assert.doesNotMatch(src, /云同步设置|增值服务|备份与恢复|我的共享资源|账号与我的设备|权益与用量/);
   assert.doesNotMatch(windowSrc, /<CloudNavigation|servicesActive/);
   assert.match(windowSrc, /onOpenServices=.*setSettingsPage\("services"\)/);
-  assert.match(windowSrc, /onOpenResources=.*setSettingsPage\("services", "personal-files"\)/);
-  assert.match(src, /权益与用量.*supportsPersonalSharing === true.*我的共享资源.*团队管理/s);
+  assert.match(src, /账号与设备.*余额与用量.*团队管理.*使用指南/s);
+  assert.match(src, /onOpenGuide\?:/);
+  assert.match(src, /pp-account-pop-refresh-btn/);
   assert.match(src, /刷新在线状态/);
   assert.match(src, /再次点击确认退出/);
   assert.match(windowSrc, /className="pp-sidebar-foot-utilities"/);
@@ -229,4 +231,38 @@ test("SidebarAccountDock renders persistent guest/expired sign-in entry and sign
   assert.match(shellCss, /\.pp-sidebar-foot-utilities\s*>\s*\.keyline-tooltip-anchor\s*\{[^}]*width:\s*100%/s);
   assert.match(shellCss, /\.pp-foot-util-btn\s*\{[^}]*width:\s*100%/s);
   assert.match(shellCss, /\.pp-sidebar-account-slot\s*>\s*\.keyline-tooltip-anchor\s*\{[^}]*width:\s*100%/s);
+
+  // Profile customization modal & avatar rendering hooks
+  assert.match(src, /UserProfileModal/);
+  assert.match(src, /UserMofliAvatar/);
+  assert.match(src, /pp-account-pop-head is-editable/);
+  assert.match(src, /pp-account-dock-avatar-img/);
+});
+
+test("describeSidebarAccountDock resolves relative cloud avatarUrl against serverUrl", () => {
+  const view = describeSidebarAccountDock({
+    signedIn: true,
+    serverUrl: "https://cn.keyline.ai",
+    defaultServerUrl: "https://cn.keyline.ai",
+    deviceId: "dev-1",
+    deviceName: "MacBook Pro",
+    platform: "darwin",
+    arch: "arm64",
+    user: {
+      id: "u1",
+      email: "dehui@example.com",
+      displayName: "德辉",
+      avatarUrl: "/v1/auth/avatars/u1/0123456789abcdef.webp",
+      plan: "beta",
+      region: "cn-hangzhou",
+    },
+    regionRouting: null,
+    wsStatus: "connected",
+    devices: [],
+    remotePendingApprovals: [],
+    oauthProviders: [],
+  });
+  assert.ok(view && view.signedIn);
+  assert.equal(view.displayName, "德辉");
+  assert.equal(view.avatarUrl, "https://cn.keyline.ai/v1/auth/avatars/u1/0123456789abcdef.webp");
 });

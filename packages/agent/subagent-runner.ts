@@ -28,11 +28,14 @@ import {
 import {
   appendOutsideMarkdownFence,
   isUltraWeakNanoModel,
+  normalizeSubagentTaskKindArg,
   normalizeSubagentTierArg,
   parseSubagentModelArg,
   redactSensitiveSubagentText,
   type SubagentModelTier,
+  type SubagentTaskKind,
 } from "./subagent-tiers.ts";
+import type { SubagentRoutingMetadata } from "./subagent-router.ts";
 export {
   SUBAGENT_MAX_STEPS,
   extractCanonicalSubagentToolName,
@@ -41,7 +44,7 @@ export {
   type SubagentLiveStep,
   type SubagentProgressPayload,
 };
-export type { SubagentModelTier };
+export type { SubagentModelTier, SubagentTaskKind, SubagentRoutingMetadata };
 
 export const RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC = 600;
 export const RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC = 900;
@@ -57,9 +60,11 @@ export const SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES = 36_000;
 export const SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES = 48_000;
 
 export interface RunEngineSubagentInput {
-  engine: string;
+  engine?: string;
   prompt: string;
   title?: string;
+  planStepId?: string;
+  taskKind?: SubagentTaskKind;
   tier?: SubagentModelTier;
   model?: string;
   reasoningEffort?: ReasoningEffortLevel;
@@ -80,8 +85,11 @@ export interface RunEngineSubagentResult {
   providerName: string;
   model?: string;
   tier?: SubagentModelTier;
+  taskKind?: SubagentTaskKind;
+  routing?: SubagentRoutingMetadata;
   readOnly: boolean;
   durationMs: number;
+  stepCount?: number;
   output: string;
   usage?: RunUsage;
 }
@@ -98,6 +106,8 @@ export interface RunEngineSubagentAsyncResult {
   providerPreset?: string;
   model?: string;
   tier?: SubagentModelTier;
+  taskKind?: SubagentTaskKind;
+  routing?: SubagentRoutingMetadata;
   title?: string;
   readOnly: boolean;
   wakeOnComplete: boolean;
@@ -124,6 +134,7 @@ export function defaultSyncWaitSecForCaller(
 export interface PiSubagentInput {
   prompt: string;
   title?: string;
+  planStepId?: string;
   tier?: SubagentModelTier;
   model?: string;
   reasoningEffort?: ReasoningEffortLevel;
@@ -205,15 +216,19 @@ function parseTimeoutSec(value: unknown, fallback: number, max: number): number 
 }
 
 export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): RunEngineSubagentInput {
-  const engine = typeof args.engine === "string" ? args.engine.trim() : "";
-  if (!engine) {
-    throw new Error("请提供必填参数 engine（目标本地引擎键/名，例如 \"codex\"、\"claude-code\"、\"antigravity\" 或 providerId）。");
-  }
+  const rawEngine = typeof args.engine === "string" ? args.engine.trim() : "";
+  const engine = rawEngine && rawEngine.toLowerCase() !== "auto" ? rawEngine : undefined;
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
   if (!prompt) {
     throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
   }
   const title = typeof args.title === "string" ? redactSensitiveSubagentText(args.title.trim()).slice(0, 120) : undefined;
+  const planStepId = typeof args.planStepId === "string" && args.planStepId.trim()
+    ? args.planStepId.trim().slice(0, 80)
+    : undefined;
+  const taskKind = args.taskKind !== undefined && args.taskKind !== null
+    ? normalizeSubagentTaskKindArg(args.taskKind)
+    : undefined;
   const rawModel = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
   const parsedModel = parseSubagentModelArg(rawModel);
   const explicitTier = normalizeSubagentTierArg(args.tier);
@@ -234,9 +249,11 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     ? boundText(redactSensitiveSubagentText(args.wakeNote.trim()), 500)
     : undefined;
   return {
-    engine,
+    ...(engine ? { engine } : {}),
     prompt,
     ...(title ? { title } : {}),
+    ...(planStepId ? { planStepId } : {}),
+    ...(taskKind ? { taskKind } : {}),
     ...(tier ? { tier } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -257,6 +274,9 @@ export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubag
     throw new Error("请提供必填参数 prompt（明确的子任务目标、范围与输出要求）。");
   }
   const title = typeof args.title === "string" ? redactSensitiveSubagentText(args.title.trim()).slice(0, 120) : undefined;
+  const planStepId = typeof args.planStepId === "string" && args.planStepId.trim()
+    ? args.planStepId.trim().slice(0, 80)
+    : undefined;
   const model = typeof args.model === "string" && args.model.trim() ? args.model.trim().slice(0, 160) : undefined;
   const tier = normalizeSubagentTierArg(args.tier);
   const reasoningEffort = normalizeReasoningEffort(args.reasoningEffort);
@@ -268,6 +288,7 @@ export function normalizePiSubagentInput(args: Record<string, unknown>): PiSubag
   return {
     prompt,
     ...(title ? { title } : {}),
+    ...(planStepId ? { planStepId } : {}),
     ...(tier ? { tier } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),

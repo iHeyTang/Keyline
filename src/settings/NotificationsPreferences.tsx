@@ -333,8 +333,8 @@ export function NotificationsPreferences({
             active: false,
             text: tr("未连接外部渠道", "No External Channels"),
             tooltip: tr(
-              "先在「设置 → 外部连接」接入支持远程审批的消息渠道（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
-              "Connect a messaging service that supports remote approvals in Settings → Connections (no Partner binding required), then send a direct message to the bot to enable.",
+              "先在「设置 → 扩展能力」为对应插件接入支持远程审批的消息账号（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
+              "Connect a messaging account that supports remote approvals in Settings → Extensions (no Partner binding required), then send a direct message to the bot to enable.",
             ),
           }
         : remoteSnap.requiresExplicitSelection

@@ -172,6 +172,14 @@ export async function invoke<T = unknown>(
     if (method === "cloud_status_get") {
       return cloudBridge.buildCloudStatusSnapshot() as T;
     }
+    if (method === "cloud_transcribe_audio") {
+      return await cloudBridge.transcribeAudio({
+        audioBase64: typeof rpcArgs.audioBase64 === "string" ? rpcArgs.audioBase64 : "",
+        contentType: typeof rpcArgs.contentType === "string" ? rpcArgs.contentType : "audio/webm",
+        ...(typeof rpcArgs.durationSec === "number" ? { durationSec: rpcArgs.durationSec } : {}),
+        ...(typeof rpcArgs.language === "string" ? { language: rpcArgs.language } : {}),
+      }) as T;
+    }
     if (method === "cloud_entitlements_get") {
       return await cloudBridge.getEntitlements() as T;
     }
@@ -188,6 +196,21 @@ export async function invoke<T = unknown>(
         throw new Error(tr("设备备注参数无效。", "Invalid device label."));
       }
       await cloudBridge.setDeviceRemark(rpcArgs.deviceId, rpcArgs.remark);
+      return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
+    }
+    if (method === "cloud_profile_update") {
+      const payload: { displayName?: string; avatar?: { dataBase64: string } | null } = {};
+      if (typeof rpcArgs.displayName === "string") payload.displayName = rpcArgs.displayName;
+      if (rpcArgs.avatar === null) {
+        payload.avatar = null;
+      } else if (
+        rpcArgs.avatar
+        && typeof rpcArgs.avatar === "object"
+        && typeof (rpcArgs.avatar as { dataBase64?: unknown }).dataBase64 === "string"
+      ) {
+        payload.avatar = { dataBase64: (rpcArgs.avatar as { dataBase64: string }).dataBase64 };
+      }
+      await cloudBridge.updateUserProfile(payload);
       return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
     }
     if (method === "cloud_device_kick") {

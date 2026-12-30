@@ -2,11 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MatterSummary, TaskProject } from "../../packages/agent/protocol.ts";
 import { CONVERSATION_STREAM_MIN_WIDTH } from "./pane-layout";
 
-export type SidebarLayoutMode = "single" | "dual";
+export type SidebarLayoutMode = "auto" | "single" | "dual";
+export type ResolvedSidebarLayoutMode = "single" | "dual";
 
-export const DEFAULT_SIDEBAR_LAYOUT_MODE: SidebarLayoutMode = "single";
+export const DEFAULT_SIDEBAR_LAYOUT_MODE: SidebarLayoutMode = "auto";
 export const SIDEBAR_LAYOUT_MODE_STORAGE_KEY = "keyline.workspace.sidebarLayoutMode";
 export const SIDEBAR_LAYOUT_MODE_SYNC_EVENT = "keyline:sidebar-layout-mode";
+
+/**
+ * Window width threshold (px) at or above which `auto` mode resolves to `dual`
+ * sidebars. Uses hysteresis (`AUTO_SIDEBAR_HYSTERESIS_PX`) when narrowing so
+ * resizing near the boundary never flickers between layouts.
+ */
+export const AUTO_SIDEBAR_DUAL_MIN_WIDTH = 1200;
+export const AUTO_SIDEBAR_HYSTERESIS_PX = 40;
 
 export const UNIFIED_SIDEBAR_WIDTH_STORAGE_KEY = "keyline.workspace.unifiedSidebarWidth";
 export const UNIFIED_SIDEBAR_OPEN_STORAGE_KEY = "keyline.workspace.unifiedSidebarOpen";
@@ -20,7 +29,47 @@ export const UNIFIED_SIDEBAR_AUTO_YIELD_MIN_WIDTH =
   UNIFIED_SIDEBAR_MIN_WIDTH + CONVERSATION_STREAM_MIN_WIDTH + UNIFIED_SIDEBAR_RIGHT_DRAWER_MIN_WIDTH;
 
 export function parseSidebarLayoutMode(raw: unknown): SidebarLayoutMode {
-  return raw === "dual" || raw === "single" ? raw : DEFAULT_SIDEBAR_LAYOUT_MODE;
+  return raw === "auto" || raw === "dual" || raw === "single"
+    ? raw
+    : DEFAULT_SIDEBAR_LAYOUT_MODE;
+}
+
+export function nextSidebarLayoutMode(mode: SidebarLayoutMode): SidebarLayoutMode {
+  if (mode === "auto") return "single";
+  if (mode === "single") return "dual";
+  return "auto";
+}
+
+export function resolveSidebarLayoutMode(
+  mode: SidebarLayoutMode,
+  containerWidth: number,
+  previousResolved?: ResolvedSidebarLayoutMode,
+): ResolvedSidebarLayoutMode {
+  if (mode === "single" || mode === "dual") return mode;
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return previousResolved ?? "single";
+  }
+  if (previousResolved === "dual") {
+    return containerWidth < AUTO_SIDEBAR_DUAL_MIN_WIDTH - AUTO_SIDEBAR_HYSTERESIS_PX
+      ? "single"
+      : "dual";
+  }
+  return containerWidth >= AUTO_SIDEBAR_DUAL_MIN_WIDTH ? "dual" : "single";
+}
+
+export function useResolvedSidebarLayoutMode(
+  mode: SidebarLayoutMode,
+  containerWidth: number,
+): ResolvedSidebarLayoutMode {
+  const prevRef = useRef<ResolvedSidebarLayoutMode | undefined>(undefined);
+  const effectiveWidth = Number.isFinite(containerWidth) && containerWidth > 0
+    ? containerWidth
+    : (prevRef.current === undefined && typeof window !== "undefined" ? window.innerWidth : 0);
+  const resolved = resolveSidebarLayoutMode(mode, effectiveWidth, prevRef.current);
+  useEffect(() => {
+    prevRef.current = resolved;
+  }, [resolved]);
+  return resolved;
 }
 
 export function readSidebarLayoutMode(): SidebarLayoutMode {
@@ -64,7 +113,7 @@ export function useSidebarLayoutMode(): {
   }, []);
 
   const toggleMode = useCallback(() => {
-    const next: SidebarLayoutMode = modeRef.current === "single" ? "dual" : "single";
+    const next = nextSidebarLayoutMode(modeRef.current);
     modeRef.current = next;
     setModeState(next);
     writeSidebarLayoutMode(next);

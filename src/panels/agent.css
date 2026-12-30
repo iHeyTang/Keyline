@@ -1309,7 +1309,16 @@
   color: var(--glass-secondary);
   -webkit-text-fill-color: var(--glass-secondary);
 }
-.agent-composer-footer { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; }
+.agent-composer-footer {
+  --agent-composer-footer-height: 30px;
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: var(--agent-composer-footer-height);
+}
 .agent-composer-submit { display: flex; flex-wrap: nowrap; justify-content: flex-end; align-items: center; gap: 4px; margin-inline-start: auto; flex: none; }
 .agent-composer-submit-label {
   border-radius: 999px;

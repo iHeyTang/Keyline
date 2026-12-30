@@ -1,6 +1,5 @@
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -36,7 +35,7 @@ import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
 import { useWindowsCategories, useWindowsWorkspaceLayout } from "./windows-workspace";
-import { DeskHeader } from "./DeskHeader";
+import { DeskHeader, useDeskContentWidth } from "./DeskHeader";
 import { ProjectWikiHeaderButton } from "./DeskHeaderActionBar";
 import { resolveStageContextProject } from "./desk-header-actions";
 import {
@@ -54,7 +53,7 @@ import {
   readExpandedSpaceMap,
   resolveUnifiedSpaceExpanded,
   writeExpandedSpaceMap,
-  type SidebarLayoutMode,
+  type ResolvedSidebarLayoutMode,
 } from "./sidebar-layout-mode";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TaskProjectLabel } from "./TaskProjectLabel";
@@ -97,7 +96,6 @@ import {
   resolveDataTab,
   resolveDesktopTab,
   resolveExtensionsTab,
-  resolveGeneralTab,
   resolveSettingsLocation,
   type SettingsLocation,
   type SettingsPageId,
@@ -112,9 +110,6 @@ const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
 const SpaceSkillsPanel = lazy(() =>
   import("../shared/SkillsManagerPanel").then(({ SkillsManagerPanel }) => ({ default: SkillsManagerPanel })),
-);
-const ConnectionsSettings = lazy(() =>
-  import("../settings/ConnectionsSettings").then(({ ConnectionsSettings }) => ({ default: ConnectionsSettings })),
 );
 const BrowserSettings = lazy(() =>
   import("../settings/BrowserSettings").then(({ BrowserSettings }) => ({ default: BrowserSettings })),
@@ -635,179 +630,52 @@ type TaskRailPopup = {
   | { anchorPoint: { x: number; y: number }; anchorEl?: never }
 );
 
-export const TasksView = memo(function TasksView({
-  matters,
+function useTaskRailRowKit({
+  projects,
+  activeProjects,
+  projectsById,
+  agentsById,
+  mattersById,
   providersById,
-  projects = [],
-  playbooks = [],
-  agents,
-  channels = [],
-  sideChatChannels = [],
-  externalChannelLinks = [],
-  inboxItems = [],
-  approvals,
-  selectedMatterId = null,
-  selectedMatterDetail,
-  onSelectMatter,
-  showWiki = false,
-  onShowWikiChange,
-  showShortcuts = false,
-  onShowShortcutsChange,
-  showSpaceSkills = false,
-  onShowSpaceSkillsChange,
-  spaceSkillCountByProject,
-  onSkillsCatalogChanged,
-  wikiRevealRequest = null,
-  onConsumeWikiRevealRequest,
-  onOpenLink,
-  onCreateTaskFromWiki,
-  onCreatePlaybook,
-  onRunPlaybook,
-  onEditPlaybook,
-  onDeletePlaybook,
-  onPlaybookToSchedule,
-  onMovePlaybookProject,
-  onProjectsChanged,
-  projectScopedBySidebar = false,
-  sidebarLayoutMode = "dual",
-  unifiedSidebarSlot = null,
-  unifiedSidebarOpen = true,
-  onToggleUnifiedSidebar,
-  taskDropHoverProjectId = null,
-  draggingTaskCurrentProjectId = null,
-  revealListSeq = 0,
-  renderMatterDetail,
-  agentFilter = "all",
-  onAgentFilterChange,
-  projectFilter = "all",
-  onProjectFilterChange,
-  onCreateProject,
-  onCreateProjectForMatter,
-  onEditProject,
-  onBootstrapProject,
-  onToggleProjectArchived,
-  onOpenMatterXray,
-  onOpenChannel,
+  pendingApprovalsByMatter,
+  effectiveProjectFilter,
+  selectedMatterId,
+  draggingMatterId,
+  onSelectMatterItem,
+  onTaskRowPointerDown,
+  consumeSuppressedTaskClick,
   onSetMatterDisposition,
   onCompleteMatters,
   onRequestWaitMatter,
   onMoveMatterToProject,
   onRenameMatter,
   onDeleteMatter,
-  draggingMatterId = null,
-  onTaskRowPointerDown,
-  consumeSuppressedTaskClick,
-  onResolveApproval,
-  onCreateTask,
-  externalChannelsCount,
-  externalPendingApprovals,
-  externalHasUnread,
-  externalHasRunning,
-  onOpenExternalMessages,
-  emptyGuide,
+  onCreateProject,
+  onCreateProjectForMatter,
 }: {
-  matters: MatterSummary[];
+  projects: TaskProject[];
+  activeProjects: readonly TaskProject[];
+  projectsById: ReadonlyMap<string, TaskProject>;
+  agentsById: ReadonlyMap<string, AgentProfile>;
+  mattersById: Map<string, MatterSummary>;
   providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
-  projects?: TaskProject[];
-  playbooks?: QuickAction[];
-  agents: AgentProfile[];
-  channels?: Channel[];
-  sideChatChannels?: Channel[];
-  externalChannelLinks?: ExternalChannelLink[];
-  inboxItems?: InboxItem[];
-  approvals: ApprovalRequest[];
-  selectedMatterId?: string | null;
-  selectedMatterDetail?: MatterSummary;
-  onSelectMatter?: (rootTaskId: string) => void;
-  showWiki?: boolean;
-  onShowWikiChange?: (show: boolean) => void;
-  showShortcuts?: boolean;
-  onShowShortcutsChange?: (show: boolean) => void;
-  showSpaceSkills?: boolean;
-  onShowSpaceSkillsChange?: (show: boolean) => void;
-  spaceSkillCountByProject?: Readonly<Record<string, number>>;
-  onSkillsCatalogChanged?: (skills: readonly { source: string; projectId?: string | null }[]) => void;
-  wikiRevealRequest?: ProjectWikiRevealRequest | null;
-  onConsumeWikiRevealRequest?: () => void;
-  onOpenLink?: (url: string) => void;
-  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
-  onCreatePlaybook?: (projectId: string) => void;
-  onRunPlaybook?: (playbook: QuickAction) => void;
-  onEditPlaybook?: (playbook: QuickAction) => void;
-  onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
-  onPlaybookToSchedule?: (playbook: QuickAction) => void;
-  onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
-  onProjectsChanged?: () => void;
-  projectScopedBySidebar?: boolean;
-  sidebarLayoutMode?: SidebarLayoutMode;
-  unifiedSidebarSlot?: HTMLElement | null;
-  unifiedSidebarOpen?: boolean;
-  onToggleUnifiedSidebar?: () => void;
-  taskDropHoverProjectId?: string | null;
-  draggingTaskCurrentProjectId?: string | null;
-  revealListSeq?: number;
-  renderMatterDetail?: (
-    matterId: string,
-    ctx: {
-      sidebarToggle: ReactNode;
-      headerActions?: ReactNode;
-      fallbackMatter?: MatterSummary;
-      onBack?: () => void;
-    },
-  ) => ReactNode;
-  agentFilter?: string;
-  onAgentFilterChange?: (agentId: string) => void;
-  projectFilter?: string;
-  onProjectFilterChange?: (projectId: string) => void;
-  onCreateProject?: () => void;
-  onCreateProjectForMatter?: (matterId: string) => void;
-  onEditProject?: (project: TaskProject) => void;
-  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
-  onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
-  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string }) => void;
-  onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
+  pendingApprovalsByMatter: ReadonlyMap<string, ApprovalRequest>;
+  effectiveProjectFilter: string;
+  selectedMatterId: string | null;
+  draggingMatterId: string | null;
+  onSelectMatterItem: (matterId: string) => void;
+  onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
+  consumeSuppressedTaskClick?: () => boolean;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   onRequestWaitMatter?: (matter: MatterSummary) => void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
-  draggingMatterId?: string | null;
-  onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
-  consumeSuppressedTaskClick?: () => boolean;
-  onResolveApproval: (
-    id: string,
-    status: "approved" | "rejected",
-    chosenOptionId?: string,
-    note?: string,
-    extra?: ApprovalResolveExtra,
-  ) => Promise<ApprovalResolveOutcome | void> | void;
-  onCreateTask: (assigneeId?: string, projectId?: string) => void;
-  externalChannelsCount?: number;
-  externalPendingApprovals?: number;
-  externalHasUnread?: boolean;
-  externalHasRunning?: boolean;
-  onOpenExternalMessages?: () => void;
-  emptyGuide?: ReactNode;
+  onCreateProject?: () => void;
+  onCreateProjectForMatter?: (matterId: string) => void;
 }) {
-  const { tr, locale } = useI18n();
-  const [localShowWiki, setLocalShowWiki] = useState(showWiki);
-  const wikiActive = onShowWikiChange ? showWiki : localShowWiki;
-  const setWikiActive = onShowWikiChange ?? setLocalShowWiki;
-  const [inPlaceWikiProjectId, setInPlaceWikiProjectId] = useState<string | null>(null);
-
-  const [localShowShortcuts, setLocalShowShortcuts] = useState(showShortcuts);
-  const shortcutsActive = onShowShortcutsChange ? showShortcuts : localShowShortcuts;
-  const setShortcutsActive = onShowShortcutsChange ?? setLocalShowShortcuts;
-
-  const [localShowSpaceSkills, setLocalShowSpaceSkills] = useState(showSpaceSkills);
-  const spaceSkillsActive = onShowSpaceSkillsChange ? showSpaceSkills : localShowSpaceSkills;
-  const setSpaceSkillsActive = onShowSpaceSkillsChange ?? setLocalShowSpaceSkills;
-
-  const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
-  const [waitingOpenOverride, setWaitingOpenOverride] = useState<boolean | null>(null);
-  const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
-
+  const { tr } = useI18n();
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [railPopup, setRailPopup] = useState<TaskRailPopup | null>(null);
   const closeRailPopup = useCallback(() => setRailPopup(null), []);
@@ -815,6 +683,7 @@ export const TasksView = memo(function TasksView({
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameCommitLockRef = useRef(false);
   const renameImeGuardRef = useRef(createImeCompositionGuard());
+  const previewIdPrefix = useId();
 
   useEffect(() => {
     if (!renamingMatter?.matterId) return;
@@ -855,466 +724,6 @@ export const TasksView = memo(function TasksView({
       setBusyActionKey(null);
     }
   }, [onRenameMatter]);
-  const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
-  const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
-  const [sourceFilter, setSourceFilter] = useState<TaskRailSourceFilter>("all");
-  const taskSearchRef = useRef<HTMLInputElement>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-
-  const windowsLayout = useWindowsWorkspaceLayout();
-  const single = windowsLayout === "single";
-  const isMobileWeb = useMobileWebViewport();
-  const useUnifiedSidebar = sidebarLayoutMode === "single"
-    && Boolean(unifiedSidebarSlot)
-    && !isMobileWeb
-    && !windowsLayout?.match(/^(compact|single)$/);
-
-  const [expandedSpaceOverrides, setExpandedSpaceOverrides] = useState<Record<string, boolean>>(() => readExpandedSpaceMap());
-  const [spaceWaitingOpen, setSpaceWaitingOpen] = useState<Record<string, boolean>>({});
-  const [spaceClosedOpen, setSpaceClosedOpen] = useState<Record<string, boolean>>({});
-  const [unassignedGroupOpen, setUnassignedGroupOpen] = useState<boolean | null>(null);
-  const [unifiedArchivedOpen, setUnifiedArchivedOpen] = useState(false);
-
-  const toggleUnifiedSpaceExpanded = useCallback((projectId: string, currentlyExpanded: boolean) => {
-    setExpandedSpaceOverrides((prev) => {
-      const next = { ...prev, [projectId]: !currentlyExpanded };
-      writeExpandedSpaceMap(next);
-      return next;
-    });
-  }, []);
-
-  const taskListRail = useDeskListSidebar({
-    openStorageKey: "keyline.paperclip.taskRailOpen",
-    defaultWidth: 268,
-  });
-  const prevRevealSeqRef = useRef(revealListSeq);
-  useEffect(() => {
-    if (revealListSeq !== prevRevealSeqRef.current) {
-      prevRevealSeqRef.current = revealListSeq;
-      if (!isMobileWebViewport()) {
-        if (useUnifiedSidebar) {
-          if (!unifiedSidebarOpen) onToggleUnifiedSidebar?.();
-        } else {
-          taskListRail.setOpen(true);
-        }
-      }
-    }
-  }, [revealListSeq, taskListRail, useUnifiedSidebar, unifiedSidebarOpen, onToggleUnifiedSidebar]);
-
-  const [tasksLayoutRef, tasksLayoutWidth] = useContainerWidth<HTMLDivElement>();
-
-  const tasksPaneLayout = useMemo(
-    () => solveSplitPaneWidths({
-      containerWidth: tasksLayoutWidth,
-      centerMin: tasksLayoutWidth > 0 && tasksLayoutWidth < 210 + 400
-        ? CONVERSATION_STREAM_MIN_WIDTH
-        : 400,
-      left: {
-        open: taskListRail.open,
-        desired: taskListRail.width,
-        min: 210,
-        max: 380,
-      },
-    }),
-    [tasksLayoutWidth, taskListRail.open, taskListRail.width],
-  );
-
-  const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
-  const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
-  const currentProjectFilter = onProjectFilterChange ? projectFilter : localProjectFilter;
-  const setCurrentProjectFilter = onProjectFilterChange ?? setLocalProjectFilter;
-
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const channelsById = useMemo(() => {
-    const map = new Map<string, Channel>();
-    for (const c of channels) map.set(c.id, c);
-    for (const sc of sideChatChannels) map.set(sc.id, sc);
-    return map;
-  }, [channels, sideChatChannels]);
-  const externalChannelLinksById = useMemo(
-    () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
-    [externalChannelLinks],
-  );
-  const mattersById = useMemo(() => new Map(matters.map((m) => [m.task.id, m])), [matters]);
-  const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
-
-  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
-  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
-  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
-  const archivedProjectIds = useMemo(() => new Set(archivedProjects.map((p) => p.id)), [archivedProjects]);
-
-  const effectiveProjectFilter = (
-    currentProjectFilter === "all"
-    || currentProjectFilter === "unassigned"
-    || projectsById.has(currentProjectFilter)
-  )
-    ? currentProjectFilter
-    : "all";
-  const selectedProject = (effectiveProjectFilter !== "all" && effectiveProjectFilter !== "unassigned")
-    ? projectsById.get(effectiveProjectFilter)
-    : undefined;
-  const activeProjectIdForCreate = selectedProject && !selectedProject.archived ? selectedProject.id : undefined;
-
-  const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
-    ? currentAgentFilter
-    : "all";
-  const activeFilterAgent = effectiveAgentFilter !== "all" ? agentsById.get(effectiveAgentFilter) : undefined;
-
-  const isOpenMatter = (m: MatterSummary) => resolveMatterInteractionState(m) !== "closed";
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-
-  const externalPendingInboxItems = useMemo(
-    () => selectExternalPendingInboxItems(inboxItems, matters),
-    [inboxItems, matters],
-  );
-
-  const projectScopedMatters = useMemo(() => {
-    if (useUnifiedSidebar) {
-      return matters;
-    }
-    if (effectiveProjectFilter === "unassigned") {
-      return matters.filter((m) => !m.task.projectId || !projectsById.has(m.task.projectId));
-    }
-    if (effectiveProjectFilter !== "all") {
-      return matters.filter((m) => m.task.projectId === effectiveProjectFilter);
-    }
-    return matters.filter((m) => {
-      const pid = m.task.projectId;
-      if (pid && archivedProjectIds.has(pid) && !isOpenMatter(m)) return false;
-      return true;
-    });
-  }, [matters, useUnifiedSidebar, effectiveProjectFilter, projectsById, archivedProjectIds]);
-
-  const projectScopedMatterIds = useMemo(
-    () => new Set(projectScopedMatters.map((m) => m.task.id)),
-    [projectScopedMatters],
-  );
-
-  const pendingApprovalsByMatter = useMemo(() => pendingByMatter(approvals), [approvals]);
-  const agentScopedMatters = useMemo(() => {
-    let list = projectScopedMatters;
-    if (effectiveAgentFilter !== "all") {
-      list = list.filter(
-        (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
-      );
-    }
-    if (sourceFilter === "manual") {
-      list = list.filter((m) => !isCollapsedAutomationMatter(m));
-    } else if (sourceFilter === "automated") {
-      list = list.filter((m) => isAutomatedMatter(m));
-    }
-    if (normalizedQuery) {
-      list = list.filter((m) => {
-        const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
-        const ownerName = agentsById.get(m.ownerAgentId)?.name ?? "";
-        const stateLine = getMatterCurrentStateLine(m);
-        return (
-          m.task.title.toLowerCase().includes(normalizedQuery)
-          || m.task.text.toLowerCase().includes(normalizedQuery)
-          || stateLine.toLowerCase().includes(normalizedQuery)
-          || matterAttention(m, pendingApprovalsByMatter.get(m.task.id))?.text.toLowerCase().includes(normalizedQuery)
-          || projName.toLowerCase().includes(normalizedQuery)
-          || ownerName.toLowerCase().includes(normalizedQuery)
-        );
-      });
-    }
-    return list;
-  }, [projectScopedMatters, effectiveAgentFilter, sourceFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
-
-  const railPartition = useMemo(
-    () => partitionTaskRailMatters(agentScopedMatters),
-    [agentScopedMatters],
-  );
-  const waitingMatters = railPartition.waiting;
-
-  const scopedExternalPending = useMemo(() => {
-    let list = externalPendingInboxItems;
-    if (!useUnifiedSidebar && effectiveProjectFilter !== "all") {
-      list = list.filter((item) => {
-        const source = resolveInboxItemSource(item, {
-          channelsById, externalChannelLinksById, mattersById, agentsById,
-        });
-        if (source.kind !== "side_chat") return true;
-        const parentTaskId = source.target?.type === "task" ? source.target.rootTaskId : undefined;
-        const parentMatter = parentTaskId ? mattersById.get(parentTaskId) : undefined;
-        const detailProjectId = typeof item.approval?.detail?.projectId === "string" && item.approval.detail.projectId.trim()
-          ? item.approval.detail.projectId.trim()
-          : undefined;
-        const itemProjectId = parentMatter?.task.projectId ?? detailProjectId;
-        if (effectiveProjectFilter === "unassigned") {
-          return !itemProjectId || !projectsById.has(itemProjectId);
-        }
-        return itemProjectId === effectiveProjectFilter;
-      });
-    }
-    if (effectiveAgentFilter !== "all") {
-      list = list.filter((item) => item.agentId === effectiveAgentFilter);
-    }
-    if (normalizedQuery) {
-      list = list.filter((item) => (
-        item.title.toLowerCase().includes(normalizedQuery)
-        || item.summary.toLowerCase().includes(normalizedQuery)
-        || resolveInboxItemSource(item, {
-          channelsById, externalChannelLinksById, mattersById, agentsById,
-        }).fullLabel.toLowerCase().includes(normalizedQuery)
-      ));
-    }
-    return list;
-  }, [externalPendingInboxItems, useUnifiedSidebar, effectiveProjectFilter, projectsById, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
-
-  const activeRailSplit = useMemo(
-    () => splitTaskRailActiveMatters(railPartition.activeOrdered),
-    [railPartition.activeOrdered],
-  );
-  const primaryActiveMatters = sourceFilter === "automated"
-    ? railPartition.activeOrdered
-    : activeRailSplit.primary;
-  const closedMatters = useMemo(() => {
-    if (sourceFilter !== "all") return railPartition.closed;
-    return railPartition.closed.filter((m) => !isCollapsedAutomationMatter(m));
-  }, [railPartition.closed, sourceFilter]);
-
-  const projectNavActivity = useMemo(
-    () => (useUnifiedSidebar ? computeProjectNavActivityMap(matters) : null),
-    [useUnifiedSidebar, matters],
-  );
-
-  const unifiedPartitions = useMemo(
-    () => (useUnifiedSidebar
-      ? partitionMattersForUnifiedTree({
-          projects,
-          primaryActiveMatters,
-          waitingMatters,
-          closedMatters,
-        })
-      : null),
-    [useUnifiedSidebar, projects, primaryActiveMatters, waitingMatters, closedMatters],
-  );
-
-  const defaultExpandedProjectId = useMemo(() => {
-    if (!useUnifiedSidebar || !unifiedPartitions) return null;
-    if (selectedProject && !selectedProject.archived) return selectedProject.id;
-    const firstActiveSpace = activeProjects.find((p) => (unifiedPartitions.byProjectId.get(p.id)?.active.length ?? 0) > 0);
-    return firstActiveSpace?.id ?? activeProjects[0]?.id ?? null;
-  }, [useUnifiedSidebar, unifiedPartitions, selectedProject, activeProjects]);
-
-  const projectPlaybooks = useMemo(
-    () => (selectedProject ? filterPlaybooksForProject(playbooks, selectedProject.id) : []),
-    [selectedProject, playbooks],
-  );
-  const openTasksCount = scopedExternalPending.length + primaryActiveMatters.length;
-  const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
-
-  const firstMatterId = primaryActiveMatters[0]?.task.id
-    ?? waitingMatters[0]?.task.id
-    ?? closedMatters[0]?.task.id
-    ?? null;
-
-  const selectedExternalItem = useMemo(
-    () => (selectedExternalItemId ? scopedExternalPending.find((item) => item.id === selectedExternalItemId) ?? null : null),
-    [scopedExternalPending, selectedExternalItemId],
-  );
-
-  useEffect(() => {
-    if (!wikiActive) setInPlaceWikiProjectId(null);
-  }, [wikiActive]);
-
-  useEffect(() => {
-    setInPlaceWikiProjectId((curr) => (curr && curr === effectiveProjectFilter ? curr : null));
-  }, [effectiveProjectFilter]);
-
-  useEffect(() => {
-    if (wikiRevealRequest?.projectId) {
-      setInPlaceWikiProjectId(wikiRevealRequest.projectId);
-    }
-  }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId]);
-
-  const selectedMatterInScope = selectedMatterId && (projectScopedMatterIds.has(selectedMatterId)
-    || ((useUnifiedSidebar || effectiveProjectFilter === "all") && !mattersById.has(selectedMatterId))) ? selectedMatterId : null;
-
-  const underlyingMatter = useMemo(() => {
-    if (selectedMatterInScope) {
-      return mattersById.get(selectedMatterInScope) ?? selectedMatterDetail;
-    }
-    if (!selectedExternalItem && scopedExternalPending.length === 0 && firstMatterId) {
-      return mattersById.get(firstMatterId);
-    }
-    return undefined;
-  }, [
-    selectedMatterInScope,
-    selectedMatterDetail,
-    mattersById,
-    selectedExternalItem,
-    scopedExternalPending.length,
-    firstMatterId,
-  ]);
-
-  const wikiStageProject = useMemo(
-    () => resolveStageContextProject({
-      subjectKind: underlyingMatter ? "matter" : "empty",
-      matterProjectId: underlyingMatter?.task.projectId,
-      matterLoaded: Boolean(underlyingMatter),
-      scopedProjectId: selectedProject?.id,
-      wikiOverrideProjectId: inPlaceWikiProjectId,
-      projectsById,
-    }),
-    [underlyingMatter, selectedProject?.id, inPlaceWikiProjectId, projectsById],
-  );
-
-  const activeStage:
-    | { kind: "wiki"; project: TaskProject }
-    | { kind: "shortcuts"; project: TaskProject }
-    | { kind: "skills"; project: TaskProject }
-    | { kind: "external"; item: InboxItem }
-    | { kind: "matter"; matterId: string }
-    | { kind: "empty" } = useMemo(() => {
-    if (wikiActive && wikiStageProject) return { kind: "wiki", project: wikiStageProject };
-    if (shortcutsActive && selectedProject) return { kind: "shortcuts", project: selectedProject };
-    if (spaceSkillsActive && selectedProject) return { kind: "skills", project: selectedProject };
-    if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
-    if (selectedMatterInScope) {
-      return { kind: "matter", matterId: selectedMatterInScope };
-    }
-    if (scopedExternalPending.length > 0) {
-      const lead = scopedExternalPending[0]!;
-      const leadSource = resolveInboxItemSource(lead, {
-        channelsById, externalChannelLinksById, mattersById, agentsById,
-      });
-      if (leadSource.kind === "side_chat" && leadSource.target?.type === "task" && mattersById.has(leadSource.target.rootTaskId)) {
-        return { kind: "matter", matterId: leadSource.target.rootTaskId };
-      }
-      return { kind: "external", item: lead };
-    }
-    if (firstMatterId) {
-      return { kind: "matter", matterId: firstMatterId };
-    }
-    return { kind: "empty" };
-  }, [wikiActive, wikiStageProject, shortcutsActive, spaceSkillsActive, selectedProject, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId, channelsById, externalChannelLinksById, mattersById, agentsById]);
-
-  const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
-    if (wikiActive && wikiStageProject?.id === targetProject.id) {
-      setWikiActive(false);
-      setInPlaceWikiProjectId(null);
-      return;
-    }
-    if (shortcutsActive) setShortcutsActive(false);
-    if (spaceSkillsActive) setSpaceSkillsActive(false);
-    setInPlaceWikiProjectId(targetProject.id);
-    setWikiActive(true);
-  }, [wikiActive, wikiStageProject?.id, setWikiActive, shortcutsActive, setShortcutsActive, spaceSkillsActive, setSpaceSkillsActive]);
-
-  const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
-
-  const prevSelectedMatterIdRef = useRef<string | null>(selectedMatterId);
-  useEffect(() => {
-    const prev = prevSelectedMatterIdRef.current;
-    prevSelectedMatterIdRef.current = selectedMatterId;
-    if (!selectedMatterId || selectedMatterId === prev) return;
-    if (selectedExternalItemId !== null) {
-      setSelectedExternalItemId(null);
-    }
-    if (
-      projectScopedMatterIds.has(selectedMatterId)
-      && !agentScopedMatters.some((m) => m.task.id === selectedMatterId)
-    ) {
-      if (searchQuery) setSearchQuery("");
-      if (sourceFilter !== "all") setSourceFilter("all");
-    }
-  }, [selectedMatterId, selectedExternalItemId, searchQuery, sourceFilter, projectScopedMatterIds, agentScopedMatters]);
-
-  useEffect(() => {
-    if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
-      onSelectMatter(effectiveMatterId);
-    }
-  }, [effectiveMatterId, selectedMatterId, onSelectMatter]);
-
-  const prevEffectiveMatterIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!effectiveMatterId || effectiveMatterId === prevEffectiveMatterIdRef.current) {
-      prevEffectiveMatterIdRef.current = effectiveMatterId;
-      return;
-    }
-    prevEffectiveMatterIdRef.current = effectiveMatterId;
-    const m = mattersById.get(effectiveMatterId);
-    const mState = m ? resolveMatterInteractionState(m) : null;
-    if (mState === "closed") {
-      setClosedOpenOverride(true);
-      if (useUnifiedSidebar) {
-        const bucketKey = m?.task.projectId && projectsById.has(m.task.projectId)
-          ? m.task.projectId
-          : "__unassigned__";
-        if (bucketKey === "__unassigned__") setUnassignedGroupOpen(true);
-        setSpaceClosedOpen((prev) => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true }));
-      }
-    } else if (mState === "waiting" && useUnifiedSidebar) {
-      const bucketKey = m?.task.projectId && projectsById.has(m.task.projectId)
-        ? m.task.projectId
-        : "__unassigned__";
-      if (bucketKey === "__unassigned__") setUnassignedGroupOpen(true);
-      setSpaceWaitingOpen((prev) => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true }));
-    }
-    if (useUnifiedSidebar && m?.task.projectId && projectsById.has(m.task.projectId)) {
-      const targetPid = m.task.projectId;
-      if (archivedProjectIds.has(targetPid)) {
-        setUnifiedArchivedOpen(true);
-      }
-      setExpandedSpaceOverrides((prev) => {
-        if (prev[targetPid] !== false) return prev;
-        const next = { ...prev, [targetPid]: true };
-        writeExpandedSpaceMap(next);
-        return next;
-      });
-    } else if (useUnifiedSidebar && m) {
-      setUnassignedGroupOpen((prev) => (prev === false ? true : prev));
-    }
-  }, [effectiveMatterId, mattersById, useUnifiedSidebar, projectsById, archivedProjectIds]);
-
-  const handleSelectMatterItem = (matterId: string) => {
-    if (single) taskListRail.setOpen(false);
-    setSelectedExternalItemId(null);
-    setInPlaceWikiProjectId(null);
-    if (wikiActive) setWikiActive(false);
-    if (shortcutsActive) setShortcutsActive(false);
-    if (spaceSkillsActive) setSpaceSkillsActive(false);
-    if (useUnifiedSidebar) {
-      const target = mattersById.get(matterId);
-      const nextProj = target?.task.projectId && projectsById.has(target.task.projectId)
-        ? target.task.projectId
-        : "all";
-      if (nextProj !== effectiveProjectFilter) {
-        setCurrentProjectFilter(nextProj);
-      }
-    }
-    if (onSelectMatter) onSelectMatter(matterId);
-    else onOpenMatterXray(matterId);
-  };
-
-  const handleSelectExternalItem = (itemId: string) => {
-    if (single) taskListRail.setOpen(false);
-    setInPlaceWikiProjectId(null);
-    if (wikiActive) setWikiActive(false);
-    if (shortcutsActive) setShortcutsActive(false);
-    if (spaceSkillsActive) setSpaceSkillsActive(false);
-    const matched = scopedExternalPending.find((item) => item.id === itemId);
-    if (matched) {
-      const source = resolveInboxItemSource(matched, {
-        channelsById,
-        externalChannelLinksById,
-        mattersById,
-        agentsById,
-      });
-      if (source.kind === "side_chat" && source.target?.type === "task") {
-        setSelectedExternalItemId(null);
-        onOpenMatterXray(source.target.rootTaskId, {
-          ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
-          ...(source.target.approvalId ? { approvalId: source.target.approvalId } : {}),
-          ...(source.target.documentId ? { documentId: source.target.documentId } : {}),
-        });
-        return;
-      }
-    }
-    setSelectedExternalItemId(itemId);
-  };
 
   const runQuickDisposition = async (matterId: string, disp: MatterDisposition) => {
     if (!onSetMatterDisposition || busyActionKey) return;
@@ -1374,7 +783,6 @@ export const TasksView = memo(function TasksView({
     return { canMove, canComplete, canShelve, canResume, canReopen, hasLeading };
   };
 
-  const previewIdPrefix = useId();
   const renderMatterItemWithOptions = (
     matter: MatterSummary,
     opts?: { hideProjectLabel?: boolean; compactTree?: boolean },
@@ -1383,7 +791,7 @@ export const TasksView = memo(function TasksView({
     const rowProject = opts?.hideProjectLabel ? undefined : (effectiveProjectFilter === "all" ? project : undefined);
     const state = resolveMatterInteractionState(matter);
     const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
-    const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
+    const isSelected = selectedMatterId === matter.task.id;
     const { canMove, hasLeading } = taskMenuOptions(matter, state);
     const hasMenu = canMove || hasLeading || Boolean(onDeleteMatter);
     const isMenuOpen = railPopup?.matterId === matter.task.id;
@@ -1456,7 +864,7 @@ export const TasksView = memo(function TasksView({
         return {
           label: tr("前往确认", "Review decision"),
           tone: "warn",
-          onClick: () => handleSelectMatterItem(matter.task.id),
+          onClick: () => onSelectMatterItem(matter.task.id),
         };
       }
       return undefined;
@@ -1465,7 +873,7 @@ export const TasksView = memo(function TasksView({
       isCollapsedAutomatedRow && previewQuickAction && state === "needs_review" && !isSelected
     ) ? {
       label: tr("打开查看", "Open"),
-      onClick: () => handleSelectMatterItem(matter.task.id),
+      onClick: () => onSelectMatterItem(matter.task.id),
     } : undefined;
 
     const isCompactTree = Boolean(opts?.compactTree);
@@ -1510,7 +918,7 @@ export const TasksView = memo(function TasksView({
         onClick={() => {
           if (isRenamingRow) return;
           if (consumeSuppressedTaskClick?.()) return;
-          handleSelectMatterItem(matter.task.id);
+          onSelectMatterItem(matter.task.id);
         }}
         onContextMenu={(e) => {
           if (isRenamingRow || !hasMenu) return;
@@ -1569,7 +977,7 @@ export const TasksView = memo(function TasksView({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    handleSelectMatterItem(matter.task.id);
+                    onSelectMatterItem(matter.task.id);
                   }
                 }}
               >{matter.task.title}</span>
@@ -1641,61 +1049,540 @@ export const TasksView = memo(function TasksView({
       </div>
     );
   };
-  const renderSidebarMatterItem = (matter: MatterSummary) => renderMatterItemWithOptions(matter);
+
+  const railPopupNode = (() => {
+    if (!railPopup) return null;
+    const ctxMatter = mattersById.get(railPopup.matterId);
+    if (!ctxMatter) return null;
+    const { kind, anchorEl, anchorPoint } = railPopup;
+    if (kind !== "menu") {
+      if (!onSetMatterDisposition) return null;
+      return (
+        <TaskActionConfirmPopover
+          open
+          kind={kind}
+          isActive={isActiveMatterPhase(ctxMatter.matterPhase)}
+          taskTitle={ctxMatter.task.title}
+          anchorEl={anchorEl}
+          anchorPoint={anchorPoint}
+          busy={Boolean(busyActionKey)}
+          onConfirm={() => runQuickDisposition(ctxMatter.task.id,
+            kind === "shelve" ? "waiting" : kind === "complete" ? "closed" : "needs_action")}
+          onSecondaryAction={kind === "shelve" && onRequestWaitMatter
+            ? () => onRequestWaitMatter(ctxMatter)
+            : undefined}
+          onClose={closeRailPopup}
+        />
+      );
+    }
+    const { canMove, canComplete, canShelve, canResume, canReopen, hasLeading } = taskMenuOptions(ctxMatter);
+    const confirmAction = (action: Exclude<TaskRailPopup["kind"], "menu">) => {
+      setRailPopup({ ...railPopup, kind: action });
+    };
+    const leadingActions = (
+      <>
+        {canComplete && onSetMatterDisposition && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => confirmAction("complete")}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m3.5 8.5 3 3 6-6.5" />
+            </svg>
+            <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
+          </button>
+        )}
+        {canShelve && onSetMatterDisposition && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => confirmAction("shelve")}
+          >
+            <PauseCircleGlyph size={13} />
+            <span className="pp-task-filter-label">{tr("搁置任务", "Shelve task")}</span>
+          </button>
+        )}
+        {canShelve && !onSetMatterDisposition && onRequestWaitMatter && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => {
+              closeRailPopup();
+              onRequestWaitMatter(ctxMatter);
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3.2 4.8h9.6M3.2 8h6.2M3.2 11.2h4.2" />
+              <circle cx="11.6" cy="10.8" r="2.2" />
+            </svg>
+            <span className="pp-task-filter-label">{tr("设置搁置条件…", "Set shelve condition…")}</span>
+          </button>
+        )}
+        {canResume && onSetMatterDisposition && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => confirmAction("resume")}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
+            </svg>
+            <span className="pp-task-filter-label">{tr("恢复处理", "Resume task")}</span>
+          </button>
+        )}
+        {canResume && onRequestWaitMatter && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => {
+              closeRailPopup();
+              onRequestWaitMatter(ctxMatter);
+            }}
+          >
+            <PauseCircleGlyph size={13} />
+            <span className="pp-task-filter-label">{tr("修改搁置条件", "Edit shelve condition")}</span>
+          </button>
+        )}
+        {canReopen && onSetMatterDisposition && (
+          <button
+            type="button"
+            className="pp-task-filter-item"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => confirmAction("reopen")}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
+              <path d="M3.2 4.1v3.4h3.4" />
+            </svg>
+            <span className="pp-task-filter-label">{tr("重新打开", "Reopen")}</span>
+          </button>
+        )}
+        {onRenameMatter && (
+          <button
+            type="button"
+            className="pp-task-filter-item pp-task-rail-rename"
+            role="menuitem"
+            disabled={Boolean(busyActionKey)}
+            onClick={() => {
+              closeRailPopup();
+              startRenameMatter(ctxMatter);
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
+            </svg>
+            <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
+          </button>
+        )}
+      </>
+    );
+    const trailingActions = onDeleteMatter ? (
+      <button
+        type="button"
+        className="pp-task-filter-item pp-task-move-destructive"
+        role="menuitem"
+        disabled={Boolean(busyActionKey)}
+        onClick={() => {
+          closeRailPopup();
+          onDeleteMatter(ctxMatter);
+        }}
+      >
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
+        </svg>
+        <span className="pp-task-filter-label">{tr("删除任务", "Delete task")}</span>
+      </button>
+    ) : undefined;
+    return (
+      <TaskProjectPickerPopover
+        open
+        key={ctxMatter.task.id}
+        anchorEl={anchorEl}
+        anchorPoint={anchorPoint}
+        ariaLabel={tr("任务操作：{title}", "Task actions: {title}", { title: ctxMatter.task.title })}
+        sectionTitle={tr("移动到项目", "Move to project")}
+        currentProjectId={canMove ? (ctxMatter.task.projectId ?? null) : null}
+        projects={canMove ? projects : []}
+        busy={Boolean(busyActionKey)}
+        leadingActions={hasLeading ? leadingActions : undefined}
+        trailingActions={trailingActions}
+        onSelectProject={(projectId) => {
+          if (!canMove) return;
+          void runQuickMoveProject(ctxMatter.task.id, projectId);
+        }}
+        onCreateProject={
+          canMove
+            ? (onCreateProjectForMatter
+              ? () => onCreateProjectForMatter(ctxMatter.task.id)
+              : onCreateProject)
+            : undefined
+        }
+        onClose={closeRailPopup}
+      />
+    );
+  })();
+
+  return {
+    busyActionKey,
+    previewIdPrefix,
+    runCompleteAutomatedMatters,
+    renderMatterItemWithOptions,
+    railPopupNode,
+  };
+}
+
+export const UnifiedSidebarTasksTree = memo(function UnifiedSidebarTasksTree({
+  matters,
+  providersById,
+  projects = [],
+  agents,
+  channels = [],
+  sideChatChannels = [],
+  externalChannelLinks = [],
+  inboxItems = [],
+  approvals,
+  activeMatterId = null,
+  activeExternalItemId = null,
+  activeSpaceStageProjectId = null,
+  agentFilter = "all",
+  onAgentFilterChange,
+  projectFilter = "all",
+  onProjectFilterChange,
+  taskDropHoverProjectId = null,
+  draggingTaskCurrentProjectId = null,
+  draggingMatterId = null,
+  onTaskRowPointerDown,
+  consumeSuppressedTaskClick,
+  onSelectMatter,
+  onSelectExternalItem,
+  onOpenMatterXray,
+  onCreateProject,
+  onCreateProjectForMatter,
+  onEditProject,
+  onToggleProjectArchived,
+  onSetMatterDisposition,
+  onCompleteMatters,
+  onRequestWaitMatter,
+  onMoveMatterToProject,
+  onRenameMatter,
+  onDeleteMatter,
+  onCreateTask,
+}: {
+  matters: MatterSummary[];
+  providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
+  projects?: TaskProject[];
+  agents: AgentProfile[];
+  channels?: Channel[];
+  sideChatChannels?: Channel[];
+  externalChannelLinks?: ExternalChannelLink[];
+  inboxItems?: InboxItem[];
+  approvals: ApprovalRequest[];
+  activeMatterId?: string | null;
+  activeExternalItemId?: string | null;
+  activeSpaceStageProjectId?: string | null;
+  agentFilter?: string;
+  onAgentFilterChange?: (agentId: string) => void;
+  projectFilter?: string;
+  onProjectFilterChange?: (projectId: string) => void;
+  taskDropHoverProjectId?: string | null;
+  draggingTaskCurrentProjectId?: string | null;
+  draggingMatterId?: string | null;
+  onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
+  consumeSuppressedTaskClick?: () => boolean;
+  onSelectMatter: (rootTaskId: string) => void;
+  onSelectExternalItem: (itemId: string) => void;
+  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string }) => void;
+  onCreateProject?: () => void;
+  onCreateProjectForMatter?: (matterId: string) => void;
+  onEditProject?: (project: TaskProject) => void;
+  onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
+  onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
+  onRequestWaitMatter?: (matter: MatterSummary) => void;
+  onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
+  onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
+  onDeleteMatter?: (matter: MatterSummary) => void;
+  onCreateTask: (assigneeId?: string, projectId?: string) => void;
+}) {
+  const { tr, locale } = useI18n();
+  const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
+  const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<TaskRailSourceFilter>("all");
+  const taskSearchRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [expandedSpaceOverrides, setExpandedSpaceOverrides] = useState<Record<string, boolean>>(() => readExpandedSpaceMap());
+  const [spaceWaitingOpen, setSpaceWaitingOpen] = useState<Record<string, boolean>>({});
+  const [spaceClosedOpen, setSpaceClosedOpen] = useState<Record<string, boolean>>({});
+  const [unassignedGroupOpen, setUnassignedGroupOpen] = useState<boolean | null>(null);
+  const [unifiedArchivedOpen, setUnifiedArchivedOpen] = useState(false);
+
+  const toggleUnifiedSpaceExpanded = useCallback((projectId: string, currentlyExpanded: boolean) => {
+    setExpandedSpaceOverrides((prev) => {
+      const next = { ...prev, [projectId]: !currentlyExpanded };
+      writeExpandedSpaceMap(next);
+      return next;
+    });
+  }, []);
+
+  const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
+  const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
+  const currentProjectFilter = onProjectFilterChange ? projectFilter : localProjectFilter;
+  const setCurrentProjectFilter = onProjectFilterChange ?? setLocalProjectFilter;
+
+  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const channelsById = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const c of channels) map.set(c.id, c);
+    for (const sc of sideChatChannels) map.set(sc.id, sc);
+    return map;
+  }, [channels, sideChatChannels]);
+  const externalChannelLinksById = useMemo(
+    () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
+    [externalChannelLinks],
+  );
+  const mattersById = useMemo(() => new Map(matters.map((m) => [m.task.id, m])), [matters]);
+  const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
+
+  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
+  const archivedProjectIds = useMemo(() => new Set(archivedProjects.map((p) => p.id)), [archivedProjects]);
+
+  const effectiveProjectFilter = (
+    currentProjectFilter === "all"
+    || currentProjectFilter === "unassigned"
+    || projectsById.has(currentProjectFilter)
+  )
+    ? currentProjectFilter
+    : "all";
+  const selectedProject = (effectiveProjectFilter !== "all" && effectiveProjectFilter !== "unassigned")
+    ? projectsById.get(effectiveProjectFilter)
+    : undefined;
+
+  const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
+    ? currentAgentFilter
+    : "all";
+  const activeFilterAgent = effectiveAgentFilter !== "all" ? agentsById.get(effectiveAgentFilter) : undefined;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const standardMatters = useMemo(
+    () => matters.filter((m) => m.task.matterRole !== "global_lobby"),
+    [matters],
+  );
+  const pendingApprovalsByMatter = useMemo(() => pendingByMatter(approvals), [approvals]);
+  const agentScopedMatters = useMemo(() => {
+    let list = standardMatters;
+    if (effectiveAgentFilter !== "all") {
+      list = list.filter(
+        (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
+      );
+    }
+    if (sourceFilter === "manual") {
+      list = list.filter((m) => !isCollapsedAutomationMatter(m));
+    } else if (sourceFilter === "automated") {
+      list = list.filter((m) => isAutomatedMatter(m));
+    }
+    if (normalizedQuery) {
+      list = list.filter((m) => {
+        const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
+        const ownerName = agentsById.get(m.ownerAgentId)?.name ?? "";
+        const stateLine = getMatterCurrentStateLine(m);
+        return (
+          m.task.title.toLowerCase().includes(normalizedQuery)
+          || m.task.text.toLowerCase().includes(normalizedQuery)
+          || stateLine.toLowerCase().includes(normalizedQuery)
+          || matterAttention(m, pendingApprovalsByMatter.get(m.task.id))?.text.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+          || ownerName.toLowerCase().includes(normalizedQuery)
+        );
+      });
+    }
+    return list;
+  }, [standardMatters, effectiveAgentFilter, sourceFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
+
+  const railPartition = useMemo(
+    () => partitionTaskRailMatters(agentScopedMatters),
+    [agentScopedMatters],
+  );
+  const waitingMatters = railPartition.waiting;
+
+  const externalPendingInboxItems = useMemo(
+    () => selectExternalPendingInboxItems(inboxItems, matters),
+    [inboxItems, matters],
+  );
+  const scopedExternalPending = useMemo(() => {
+    let list = externalPendingInboxItems;
+    if (effectiveAgentFilter !== "all") {
+      list = list.filter((item) => item.agentId === effectiveAgentFilter);
+    }
+    if (normalizedQuery) {
+      list = list.filter((item) => (
+        item.title.toLowerCase().includes(normalizedQuery)
+        || item.summary.toLowerCase().includes(normalizedQuery)
+        || resolveInboxItemSource(item, {
+          channelsById, externalChannelLinksById, mattersById, agentsById,
+        }).fullLabel.toLowerCase().includes(normalizedQuery)
+      ));
+    }
+    return list;
+  }, [externalPendingInboxItems, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
+
+  const activeRailSplit = useMemo(
+    () => splitTaskRailActiveMatters(railPartition.activeOrdered),
+    [railPartition.activeOrdered],
+  );
+  const primaryActiveMatters = sourceFilter === "automated"
+    ? railPartition.activeOrdered
+    : activeRailSplit.primary;
+  const closedMatters = useMemo(() => {
+    if (sourceFilter !== "all") return railPartition.closed;
+    return railPartition.closed.filter((m) => !isCollapsedAutomationMatter(m));
+  }, [railPartition.closed, sourceFilter]);
+
+  const projectNavActivity = useMemo(
+    () => computeProjectNavActivityMap(matters),
+    [matters],
+  );
+  const unifiedPartitions = useMemo(
+    () => partitionMattersForUnifiedTree({
+      projects,
+      primaryActiveMatters,
+      waitingMatters,
+      closedMatters,
+    }),
+    [projects, primaryActiveMatters, waitingMatters, closedMatters],
+  );
+  const defaultExpandedProjectId = useMemo(() => {
+    if (selectedProject && !selectedProject.archived) return selectedProject.id;
+    const firstActiveSpace = activeProjects.find((p) => (unifiedPartitions.byProjectId.get(p.id)?.active.length ?? 0) > 0);
+    return firstActiveSpace?.id ?? activeProjects[0]?.id ?? null;
+  }, [unifiedPartitions, selectedProject, activeProjects]);
+
+  const totalVisibleTasks = scopedExternalPending.length
+    + primaryActiveMatters.length
+    + waitingMatters.length
+    + closedMatters.length;
+
+  const prevActiveMatterIdRef = useRef<string | null>(activeMatterId);
+  useEffect(() => {
+    if (!activeMatterId || activeMatterId === prevActiveMatterIdRef.current) {
+      return;
+    }
+    prevActiveMatterIdRef.current = activeMatterId;
+    if (
+      mattersById.has(activeMatterId)
+      && !agentScopedMatters.some((m) => m.task.id === activeMatterId)
+    ) {
+      if (searchQuery) setSearchQuery("");
+      if (sourceFilter !== "all") setSourceFilter("all");
+    }
+    const m = mattersById.get(activeMatterId);
+    const mState = m ? resolveMatterInteractionState(m) : null;
+    if (mState === "closed") {
+      const bucketKey = m?.task.projectId && projectsById.has(m.task.projectId)
+        ? m.task.projectId
+        : "__unassigned__";
+      if (bucketKey === "__unassigned__") setUnassignedGroupOpen(true);
+      setSpaceClosedOpen((prev) => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true }));
+    } else if (mState === "waiting") {
+      const bucketKey = m?.task.projectId && projectsById.has(m.task.projectId)
+        ? m.task.projectId
+        : "__unassigned__";
+      if (bucketKey === "__unassigned__") setUnassignedGroupOpen(true);
+      setSpaceWaitingOpen((prev) => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true }));
+    }
+    if (m?.task.projectId && projectsById.has(m.task.projectId)) {
+      const targetPid = m.task.projectId;
+      if (archivedProjectIds.has(targetPid)) {
+        setUnifiedArchivedOpen(true);
+      }
+      setExpandedSpaceOverrides((prev) => {
+        if (prev[targetPid] !== false) return prev;
+        const next = { ...prev, [targetPid]: true };
+        writeExpandedSpaceMap(next);
+        return next;
+      });
+    } else if (m) {
+      setUnassignedGroupOpen((prev) => (prev === false ? true : prev));
+    }
+  }, [activeMatterId, mattersById, agentScopedMatters, searchQuery, sourceFilter, projectsById, archivedProjectIds]);
+
+  const handleSelectMatterItem = (matterId: string) => {
+    const target = mattersById.get(matterId);
+    const nextProj = target?.task.projectId && projectsById.has(target.task.projectId)
+      ? target.task.projectId
+      : "all";
+    if (nextProj !== effectiveProjectFilter) {
+      setCurrentProjectFilter(nextProj);
+    }
+    onSelectMatter(matterId);
+  };
+
+  const handleSelectExternalItem = (itemId: string) => {
+    const matched = scopedExternalPending.find((item) => item.id === itemId);
+    if (matched) {
+      const source = resolveInboxItemSource(matched, {
+        channelsById,
+        externalChannelLinksById,
+        mattersById,
+        agentsById,
+      });
+      if (source.kind === "side_chat" && source.target?.type === "task") {
+        onOpenMatterXray(source.target.rootTaskId, {
+          ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
+          ...(source.target.approvalId ? { approvalId: source.target.approvalId } : {}),
+          ...(source.target.documentId ? { documentId: source.target.documentId } : {}),
+        });
+        return;
+      }
+    }
+    onSelectExternalItem(itemId);
+  };
+
+  const {
+    previewIdPrefix,
+    renderMatterItemWithOptions,
+    railPopupNode,
+  } = useTaskRailRowKit({
+    projects,
+    activeProjects,
+    projectsById,
+    agentsById,
+    mattersById,
+    providersById,
+    pendingApprovalsByMatter,
+    effectiveProjectFilter,
+    selectedMatterId: activeMatterId,
+    draggingMatterId,
+    onSelectMatterItem: handleSelectMatterItem,
+    onTaskRowPointerDown,
+    consumeSuppressedTaskClick,
+    onSetMatterDisposition,
+    onCompleteMatters,
+    onRequestWaitMatter,
+    onMoveMatterToProject,
+    onRenameMatter,
+    onDeleteMatter,
+    onCreateProject,
+    onCreateProjectForMatter,
+  });
+
   const renderUnifiedMatterItem = (matter: MatterSummary) =>
     renderMatterItemWithOptions(matter, { hideProjectLabel: true, compactTree: true });
 
-  const sidebarToggle = useUnifiedSidebar ? (
-    <DeskListSidebarToggle
-      open={unifiedSidebarOpen}
-      onToggle={() => onToggleUnifiedSidebar?.()}
-      label={tr("侧边栏", "Sidebar")}
-    />
-  ) : (
-    <DeskListSidebarToggle
-      open={taskListRail.open}
-      onToggle={taskListRail.toggle}
-      label={tr("任务列表", "Task list")}
-    />
-  );
-
-  const selectedProjectLinkedCount = selectedProject && selectedProject.contextScopeMode === "linked"
-    ? (selectedProject.linkedProjectIds?.length ?? 0) + (selectedProject.linkedChannelIds?.length ?? 0)
-    : 0;
-
-  const projectWikiHeaderButton = selectedProject ? (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      {onEditProject && (
-        <Tooltip
-          content={selectedProjectLinkedCount > 0
-            ? tr("当前空间已只读关联 {count} 个其他空间或外部频道，点击调整", "This Space links {count} read-only sources. Click to edit.", { count: selectedProjectLinkedCount })
-            : tr("当前空间上下文独立专注，点击可只读关联其他空间或外部频道", "Focused to this Space only. Click to link peer Spaces or External Channels.")}
-          placement="down"
-          renderAnchor={(props) => (
-            <Button
-              {...props}
-              variant="glass"
-              size="small"
-              onClick={() => onEditProject(selectedProject)}
-            >
-              {selectedProjectLinkedCount > 0
-                ? tr("↗ 关联 {count} 处", "↗ {count} linked", { count: selectedProjectLinkedCount })
-                : tr("仅当前空间", "Focused Space")}
-            </Button>
-          )}
-        />
-      )}
-      <ProjectWikiHeaderButton
-        project={selectedProject}
-        active={activeStage.kind === "wiki" && activeStage.project.id === selectedProject.id}
-        onToggle={() => toggleProjectWiki(selectedProject)}
-      />
-    </div>
-  ) : null;
-
-  const waitingGroupExpanded = waitingOpenOverride ?? (openTasksCount === 0 || Boolean(normalizedQuery));
-  const closedGroupExpanded = closedOpenOverride ?? ((openTasksCount === 0 && waitingMatters.length === 0) || Boolean(normalizedQuery));
-  const hideProjectFilterChrome = Boolean(useUnifiedSidebar || (projectScopedBySidebar && selectedProject));
   const activeFilterChips = useMemo(
     () => buildTaskRailFilterChips({
       projectFilter: effectiveProjectFilter,
@@ -1703,13 +1590,13 @@ export const TasksView = memo(function TasksView({
       sourceFilter,
       selectedProject,
       activeFilterAgent,
-      hideProjectChip: hideProjectFilterChrome,
+      hideProjectChip: true,
     }),
-    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, sourceFilter, locale],
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, selectedProject, sourceFilter, locale],
   );
 
   const renderUnifiedExternalPendingItem = (item: InboxItem) => {
-    const isSelected = activeStage.kind === "external" && activeStage.item.id === item.id;
+    const isSelected = activeExternalItemId === item.id;
     const source = resolveInboxItemSource(item, {
       channelsById,
       externalChannelLinksById,
@@ -1754,23 +1641,19 @@ export const TasksView = memo(function TasksView({
   };
 
   const renderUnifiedSpaceNode = (proj: TaskProject, archived: boolean) => {
-    if (!unifiedPartitions) return null;
     const bucket = unifiedPartitions.byProjectId.get(proj.id) ?? { active: [], waiting: [], closed: [] };
     const totalMatches = bucket.active.length + bucket.waiting.length + bucket.closed.length;
     const isSearching = Boolean(normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all");
     if (isSearching && totalMatches === 0) return null;
 
     const containsSelectedMatter = Boolean(
-      effectiveMatterId && (
-        bucket.active.some((m) => m.task.id === effectiveMatterId)
-        || bucket.waiting.some((m) => m.task.id === effectiveMatterId)
-        || bucket.closed.some((m) => m.task.id === effectiveMatterId)
+      activeMatterId && (
+        bucket.active.some((m) => m.task.id === activeMatterId)
+        || bucket.waiting.some((m) => m.task.id === activeMatterId)
+        || bucket.closed.some((m) => m.task.id === activeMatterId)
       ),
     );
-    const isSelectedSpaceStage = (
-      (activeStage.kind === "wiki" || activeStage.kind === "shortcuts" || activeStage.kind === "skills")
-      && activeStage.project.id === proj.id
-    );
+    const isSelectedSpaceStage = activeSpaceStageProjectId === proj.id;
     const hasExpandableChildren = (archived && Boolean(onToggleProjectArchived)) || totalMatches > 0;
     const isExpanded = hasExpandableChildren && resolveUnifiedSpaceExpanded({
       projectId: proj.id,
@@ -1782,7 +1665,7 @@ export const TasksView = memo(function TasksView({
       defaultExpandedProjectId: archived ? null : defaultExpandedProjectId,
     });
 
-    const activity = projectNavActivity?.get(proj.id);
+    const activity = projectNavActivity.get(proj.id);
     const dotStatus = activity?.tone ?? "idle";
     const showSpaceStatusDot = dotStatus !== "idle" && dotStatus !== "done";
     const statusSummary = formatProjectNavStatusSummary(activity);
@@ -2014,362 +1897,1014 @@ export const TasksView = memo(function TasksView({
     );
   };
 
-  const unifiedSidebarTreePortal = (useUnifiedSidebar && unifiedSidebarSlot && unifiedPartitions)
-    ? createPortal(
-      <div className="pp-unified-tasks-wrap" aria-label={tr("空间与任务列表", "Spaces and Tasks")}>
-        <div className="pp-unified-search-bar">
-          <div className="pp-task-rail-search-row">
-            <label className="pp-chat-search">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                <circle cx="7.2" cy="7.2" r="4.6" />
-                <path d="m10.7 10.7 2.8 2.8" />
-              </svg>
-              <input
-                type="text"
-                ref={taskSearchRef}
-                value={searchQuery}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape" || event.nativeEvent.isComposing || !searchQuery) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setSearchQuery("");
-                }}
-                aria-label={tr("搜索任务", "Search tasks")}
-                placeholder={tr("搜索任务…", "Search tasks…")}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              {searchQuery && (
-                <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-chat-search-clear"
-                    aria-label={tr("清空搜索", "Clear search")}
-                    onClick={() => {
-                      setSearchQuery("");
-                      taskSearchRef.current?.focus();
-                    }}
-                  >
-                    ×
-                  </button>
-                )} />
-              )}
-            </label>
-
-            <TaskRailFilterPopover
-              projectFilter={effectiveProjectFilter}
-              agentFilter={effectiveAgentFilter}
-              sourceFilter={sourceFilter}
-              activeProjects={activeProjects}
-              archivedProjects={archivedProjects}
-              activeAgents={activeAgents}
-              hideProjectSection
-              onProjectFilterChange={(next) => {
-                if (wikiActive) setWikiActive(false);
-                if (shortcutsActive) setShortcutsActive(false);
-                if (spaceSkillsActive) setSpaceSkillsActive(false);
-                setCurrentProjectFilter(next);
+  return (
+    <div className="pp-unified-tasks-wrap" aria-label={tr("空间与任务列表", "Spaces and Tasks")}>
+      <div className="pp-unified-search-bar">
+        <div className="pp-task-rail-search-row">
+          <label className="pp-chat-search">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.6" />
+              <path d="m10.7 10.7 2.8 2.8" />
+            </svg>
+            <input
+              type="text"
+              ref={taskSearchRef}
+              value={searchQuery}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.nativeEvent.isComposing || !searchQuery) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
               }}
-              onAgentFilterChange={setCurrentAgentFilter}
-              onSourceFilterChange={setSourceFilter}
-              onCreateProject={onCreateProject}
-              onEditProject={onEditProject}
+              aria-label={tr("搜索任务", "Search tasks")}
+              placeholder={tr("搜索任务…", "Search tasks…")}
+              onChange={(e) => setSearchQuery(e.target.value)}
             />
-          </div>
+            {searchQuery && (
+              <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pp-chat-search-clear"
+                  aria-label={tr("清空搜索", "Clear search")}
+                  onClick={() => {
+                    setSearchQuery("");
+                    taskSearchRef.current?.focus();
+                  }}
+                >
+                  ×
+                </button>
+              )} />
+            )}
+          </label>
 
-          {activeFilterChips.length > 0 && (
-            <div className="pp-task-rail-active-filters" aria-label={tr("当前生效的筛选条件", "Active filters")}>
-              {activeFilterChips.map((chip) => (
-                <span key={chip.id} className="pp-task-rail-filter-chip" title={chip.title}>
-                  <span className="pp-task-rail-filter-chip-label">{chip.label}</span>
-                  <button
-                    type="button"
-                    className="pp-task-rail-filter-chip-clear"
-                    aria-label={tr("移除筛选 {label}", "Remove filter {label}", { label: chip.label })}
-                    onClick={() => {
-                      if (chip.id === "source") {
-                        setSourceFilter("all");
-                      } else {
-                        setCurrentAgentFilter("all");
-                      }
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <TaskRailFilterPopover
+            projectFilter={effectiveProjectFilter}
+            agentFilter={effectiveAgentFilter}
+            sourceFilter={sourceFilter}
+            activeProjects={activeProjects}
+            archivedProjects={archivedProjects}
+            activeAgents={activeAgents}
+            hideProjectSection
+            onProjectFilterChange={setCurrentProjectFilter}
+            onAgentFilterChange={setCurrentAgentFilter}
+            onSourceFilterChange={setSourceFilter}
+            onCreateProject={onCreateProject}
+            onEditProject={onEditProject}
+          />
         </div>
 
-        <div className="pp-unified-tree-scroll">
-          {totalVisibleTasks === 0 && (Boolean(normalizedQuery) || effectiveAgentFilter !== "all" || sourceFilter !== "all") ? (
-            <div className="pp-task-rail-empty">
-              <span>{tr("没有匹配的任务", "No matching tasks")}</span>
-              <button
-                type="button"
-                className="pp-text-link"
-                onClick={() => {
-                  setSearchQuery("");
-                  setCurrentAgentFilter("all");
-                  setSourceFilter("all");
-                }}
-              >
-                {tr("清空筛选", "Clear filters")}
-              </button>
-            </div>
-          ) : (() => {
-            const unassignedBucket = unifiedPartitions.unassigned;
-            const unassignedTotal = unassignedBucket.active.length + unassignedBucket.waiting.length + unassignedBucket.closed.length;
-            const isSearching = Boolean(normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all");
-            const unassignedContainsSelected = Boolean(
-              effectiveMatterId && (
-                unassignedBucket.active.some((m) => m.task.id === effectiveMatterId)
-                || unassignedBucket.waiting.some((m) => m.task.id === effectiveMatterId)
-                || unassignedBucket.closed.some((m) => m.task.id === effectiveMatterId)
-              ),
-            );
-            const unassignedExpanded = isSearching
-              ? unassignedTotal > 0
-              : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || unassignedContainsSelected));
-            const unassignedTopStatus = unassignedBucket.active.length > 0
-              ? resolveMatterSidebarStatus(unassignedBucket.active[0])
-              : null;
-            const unassignedDotStatus = unassignedTopStatus?.statusTone ?? "idle";
-            const showUnassignedStatusDot = unassignedDotStatus !== "idle" && unassignedDotStatus !== "done";
-            const unassignedStatusId = unassignedTopStatus ? `${previewIdPrefix}-space-unassigned-status` : undefined;
-            const unassignedWaitingOpen = isSearching ? unassignedBucket.waiting.length > 0 : Boolean(spaceWaitingOpen["__unassigned__"]);
-            const unassignedClosedOpen = isSearching ? unassignedBucket.closed.length > 0 : Boolean(spaceClosedOpen["__unassigned__"]);
+        {activeFilterChips.length > 0 && (
+          <div className="pp-task-rail-active-filters" aria-label={tr("当前生效的筛选条件", "Active filters")}>
+            {activeFilterChips.map((chip) => (
+              <span key={chip.id} className="pp-task-rail-filter-chip" title={chip.title}>
+                <span className="pp-task-rail-filter-chip-label">{chip.label}</span>
+                <button
+                  type="button"
+                  className="pp-task-rail-filter-chip-clear"
+                  aria-label={tr("移除筛选 {label}", "Remove filter {label}", { label: chip.label })}
+                  onClick={() => {
+                    if (chip.id === "source") {
+                      setSourceFilter("all");
+                    } else {
+                      setCurrentAgentFilter("all");
+                    }
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
-            return (
-              <>
-                {scopedExternalPending.length > 0 && (
-                  <div className="pp-unified-pending-group">
-                    {scopedExternalPending.map(renderUnifiedExternalPendingItem)}
-                  </div>
-                )}
+      <div className="pp-unified-tree-scroll">
+        {totalVisibleTasks === 0 && (Boolean(normalizedQuery) || effectiveAgentFilter !== "all" || sourceFilter !== "all") ? (
+          <div className="pp-task-rail-empty">
+            <span>{tr("没有匹配的任务", "No matching tasks")}</span>
+            <button
+              type="button"
+              className="pp-text-link"
+              onClick={() => {
+                setSearchQuery("");
+                setCurrentAgentFilter("all");
+                setSourceFilter("all");
+              }}
+            >
+              {tr("清空筛选", "Clear filters")}
+            </button>
+          </div>
+        ) : (() => {
+          const unassignedBucket = unifiedPartitions.unassigned;
+          const unassignedTotal = unassignedBucket.active.length + unassignedBucket.waiting.length + unassignedBucket.closed.length;
+          const isSearching = Boolean(normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all");
+          const unassignedContainsSelected = Boolean(
+            activeMatterId && (
+              unassignedBucket.active.some((m) => m.task.id === activeMatterId)
+              || unassignedBucket.waiting.some((m) => m.task.id === activeMatterId)
+              || unassignedBucket.closed.some((m) => m.task.id === activeMatterId)
+            ),
+          );
+          const unassignedExpanded = isSearching
+            ? unassignedTotal > 0
+            : (unassignedGroupOpen ?? (unassignedBucket.active.length > 0 || unassignedContainsSelected));
+          const unassignedTopStatus = unassignedBucket.active.length > 0
+            ? resolveMatterSidebarStatus(unassignedBucket.active[0])
+            : null;
+          const unassignedDotStatus = unassignedTopStatus?.statusTone ?? "idle";
+          const showUnassignedStatusDot = unassignedDotStatus !== "idle" && unassignedDotStatus !== "done";
+          const unassignedStatusId = unassignedTopStatus ? `${previewIdPrefix}-space-unassigned-status` : undefined;
+          const unassignedWaitingOpen = isSearching ? unassignedBucket.waiting.length > 0 : Boolean(spaceWaitingOpen["__unassigned__"]);
+          const unassignedClosedOpen = isSearching ? unassignedBucket.closed.length > 0 : Boolean(spaceClosedOpen["__unassigned__"]);
 
-                <div className="pp-unified-spaces-section" data-tour-target="projects" aria-label={tr("工作空间", "Spaces")}>
-                  <div className="pp-sidebar-section-head">
-                    <span className="pp-sidebar-section-title">{tr("空间", "Spaces")}</span>
-                    {onCreateProject && (
-                      <Tooltip content={tr("新建空间（独立文件夹可选、Wiki 与按需只读关联来源）", "New Space (optional folder, Wiki & on-demand read-only links)")} placement="down" renderAnchor={(props) => (
-                        <button
-                          {...props}
-                          type="button"
-                          className="pp-sidebar-section-add"
-                          aria-label={tr("新建空间", "New Space")}
-                          onClick={onCreateProject}
-                        >
-                          +
-                        </button>
-                      )} />
-                    )}
-                  </div>
+          return (
+            <>
+              {scopedExternalPending.length > 0 && (
+                <div className="pp-unified-pending-group">
+                  {scopedExternalPending.map(renderUnifiedExternalPendingItem)}
+                </div>
+              )}
 
-                  {activeProjects.length === 0 && onCreateProject && (
-                    <>
+              <div className="pp-unified-spaces-section" data-tour-target="projects" aria-label={tr("工作空间", "Spaces")}>
+                <div className="pp-sidebar-section-head">
+                  <span className="pp-sidebar-section-title">{tr("空间", "Spaces")}</span>
+                  {onCreateProject && (
+                    <Tooltip content={tr("新建空间（独立文件夹可选、Wiki 与按需只读关联来源）", "New Space (optional folder, Wiki & on-demand read-only links)")} placement="down" renderAnchor={(props) => (
                       <button
+                        {...props}
                         type="button"
-                        className="pp-sidebar-project-empty"
+                        className="pp-sidebar-section-add"
+                        aria-label={tr("新建空间", "New Space")}
                         onClick={onCreateProject}
                       >
-                        <span aria-hidden="true">+</span>
-                        <span>{tr("新建空间", "New Space")}</span>
+                        +
                       </button>
-                      {unassignedTotal === 0 && (
-                        <p className="pp-sidebar-project-hint">
-                          {tr("按业务或流程建干净空间 · 可选绑定文件夹 · 按需关联其他空间", "Clean context per project or workflow · Optional folder · Link peer spaces on demand")}
-                        </p>
-                      )}
-                    </>
+                    )} />
                   )}
+                </div>
 
-                  {(activeProjects.length > 0 || unassignedTotal > 0) && (
-                    <div className="pp-unified-space-list">
-                      {activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))}
+                {activeProjects.length === 0 && onCreateProject && (
+                  <>
+                    <button
+                      type="button"
+                      className="pp-sidebar-project-empty"
+                      onClick={onCreateProject}
+                    >
+                      <span aria-hidden="true">+</span>
+                      <span>{tr("新建空间", "New Space")}</span>
+                    </button>
+                    {unassignedTotal === 0 && (
+                      <p className="pp-sidebar-project-hint">
+                        {tr("按业务或流程建干净空间 · 可选绑定文件夹 · 按需关联其他空间", "Clean context per project or workflow · Optional folder · Link peer spaces on demand")}
+                      </p>
+                    )}
+                  </>
+                )}
 
-                      {unassignedTotal > 0 && (
-                        <div
-                          className="pp-unified-space-node"
-                          data-unassigned="true"
-                          data-expanded={unassignedExpanded || undefined}
-                          data-active-branch={unassignedContainsSelected || undefined}
-                        >
-                          <div className="pp-unified-space-head">
-                            {unassignedStatusId && unassignedTopStatus && (
-                              <span id={unassignedStatusId} className="pp-sr-only">{unassignedTopStatus.statusLabel}</span>
-                            )}
-                            <button
-                              type="button"
-                              className="pp-unified-space-trigger"
-                              aria-expanded={unassignedExpanded}
-                              aria-describedby={unassignedStatusId}
-                              title={unassignedTopStatus ? `${tr("未分类", "Unassigned")} · ${unassignedTopStatus.statusLabel}` : tr("未分类", "Unassigned")}
-                              onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
-                            >
-                              <svg
-                                className="pp-unified-space-chevron"
-                                data-expanded={unassignedExpanded || undefined}
-                                width="10"
-                                height="10"
-                                viewBox="0 0 12 12"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.6"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
-                              >
-                                <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                              </svg>
-                              <span className="pp-unified-space-name">{tr("未分类", "Unassigned")}</span>
-                              {(unassignedBucket.active.length > 0 || showUnassignedStatusDot) && (
-                                <span className="pp-unified-space-trailing" aria-hidden="true">
-                                  {unassignedBucket.active.length > 0 && (
-                                    <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
-                                  )}
-                                  {showUnassignedStatusDot && (
-                                    <span className="pp-unified-space-status" data-status={unassignedDotStatus}>
-                                      <span className="pp-project-nav-dot" data-status={unassignedDotStatus} />
-                                    </span>
-                                  )}
-                                </span>
-                              )}
-                            </button>
+                {(activeProjects.length > 0 || unassignedTotal > 0) && (
+                  <div className="pp-unified-space-list">
+                    {activeProjects.map((proj) => renderUnifiedSpaceNode(proj, false))}
 
-                            <div className="pp-unified-space-actions">
-                              <Tooltip
-                                content={tr("新建未分类任务", "New unassigned task")}
-                                placement="down"
-                                renderAnchor={(props) => (
-                                  <button
-                                    {...props}
-                                    type="button"
-                                    className="pp-unified-space-act-btn"
-                                    aria-label={tr("新建未分类任务", "New unassigned task")}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onCreateTask(activeFilterAgent?.id, "");
-                                    }}
-                                  >
-                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                                      <path d="M8 3.2v9.6M3.2 8h9.6" />
-                                    </svg>
-                                  </button>
-                                )}
-                              />
-                            </div>
-                          </div>
-
-                          {unassignedExpanded && (
-                            <div className="pp-unified-space-children">
-                              {unassignedBucket.active.length > 0 && (
-                                <div className="pp-unified-task-list">
-                                  {unassignedBucket.active.map(renderUnifiedMatterItem)}
-                                </div>
-                              )}
-                              {unassignedBucket.waiting.length > 0 && (
-                                <div className="pp-unified-folded-group">
-                                  <button
-                                    type="button"
-                                    className="pp-unified-folded-toggle"
-                                    aria-expanded={unassignedWaitingOpen}
-                                    onClick={() => setSpaceWaitingOpen((prev) => ({ ...prev, __unassigned__: !unassignedWaitingOpen }))}
-                                  >
-                                    <svg className="pp-unified-space-chevron" data-expanded={unassignedWaitingOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                      <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                                    </svg>
-                                    <span>{tr("已搁置", "Shelved")}</span>
-                                    <span className="pp-unified-folded-count">{unassignedBucket.waiting.length}</span>
-                                  </button>
-                                  {unassignedWaitingOpen && (
-                                    <div className="pp-unified-task-list">
-                                      {unassignedBucket.waiting.map(renderUnifiedMatterItem)}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                              {unassignedBucket.closed.length > 0 && (
-                                <div className="pp-unified-folded-group">
-                                  <button
-                                    type="button"
-                                    className="pp-unified-folded-toggle"
-                                    aria-expanded={unassignedClosedOpen}
-                                    onClick={() => setSpaceClosedOpen((prev) => ({ ...prev, __unassigned__: !unassignedClosedOpen }))}
-                                  >
-                                    <svg className="pp-unified-space-chevron" data-expanded={unassignedClosedOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                      <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                                    </svg>
-                                    <span>{tr("已完成", "Completed")}</span>
-                                    <span className="pp-unified-folded-count">{unassignedBucket.closed.length}</span>
-                                  </button>
-                                  {unassignedClosedOpen && (
-                                    <div className="pp-unified-task-list">
-                                      {unassignedBucket.closed.map(renderUnifiedMatterItem)}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
+                    {unassignedTotal > 0 && (
+                      <div
+                        className="pp-unified-space-node"
+                        data-unassigned="true"
+                        data-expanded={unassignedExpanded || undefined}
+                        data-active-branch={unassignedContainsSelected || undefined}
+                      >
+                        <div className="pp-unified-space-head">
+                          {unassignedStatusId && unassignedTopStatus && (
+                            <span id={unassignedStatusId} className="pp-sr-only">{unassignedTopStatus.statusLabel}</span>
                           )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {(() => {
-                    const visibleArchivedProjects = isSearching
-                      ? archivedProjects.filter((proj) => {
-                        const b = unifiedPartitions.byProjectId.get(proj.id);
-                        return Boolean(b && (b.active.length + b.waiting.length + b.closed.length) > 0);
-                      })
-                      : archivedProjects;
-                    if (visibleArchivedProjects.length === 0) return null;
-                    const archivedExpanded = isSearching ? true : unifiedArchivedOpen;
-                    return (
-                      <div className="pp-sidebar-archived-wrap">
-                        <button
-                          type="button"
-                          className="pp-sidebar-archived-toggle"
-                          aria-expanded={archivedExpanded}
-                          onClick={() => {
-                            if (!isSearching) setUnifiedArchivedOpen((v) => !v);
-                          }}
-                        >
-                          <svg
-                            width="9.5"
-                            height="9.5"
-                            viewBox="0 0 12 12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            style={{ transform: archivedExpanded ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
-                            aria-hidden="true"
+                          <button
+                            type="button"
+                            className="pp-unified-space-trigger"
+                            aria-expanded={unassignedExpanded}
+                            aria-describedby={unassignedStatusId}
+                            title={unassignedTopStatus ? `${tr("未分类", "Unassigned")} · ${unassignedTopStatus.statusLabel}` : tr("未分类", "Unassigned")}
+                            onClick={() => setUnassignedGroupOpen(!unassignedExpanded)}
                           >
-                            <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
-                          </svg>
-                          <span>{tr("已归档 ({count})", "Archived ({count})", { count: visibleArchivedProjects.length })}</span>
-                        </button>
-                        {archivedExpanded && (
-                          <div className="pp-unified-space-list">
-                            {visibleArchivedProjects.map((proj) => renderUnifiedSpaceNode(proj, true))}
+                            <svg
+                              className="pp-unified-space-chevron"
+                              data-expanded={unassignedExpanded || undefined}
+                              width="10"
+                              height="10"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                            </svg>
+                            <span className="pp-unified-space-name">{tr("未分类", "Unassigned")}</span>
+                            {(unassignedBucket.active.length > 0 || showUnassignedStatusDot) && (
+                              <span className="pp-unified-space-trailing" aria-hidden="true">
+                                {unassignedBucket.active.length > 0 && (
+                                  <span className="pp-unified-space-count">{unassignedBucket.active.length}</span>
+                                )}
+                                {showUnassignedStatusDot && (
+                                  <span className="pp-unified-space-status" data-status={unassignedDotStatus}>
+                                    <span className="pp-project-nav-dot" data-status={unassignedDotStatus} />
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </button>
+
+                          <div className="pp-unified-space-actions">
+                            <Tooltip
+                              content={tr("新建未分类任务", "New unassigned task")}
+                              placement="down"
+                              renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="pp-unified-space-act-btn"
+                                  aria-label={tr("新建未分类任务", "New unassigned task")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCreateTask(activeFilterAgent?.id, "");
+                                  }}
+                                >
+                                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                                    <path d="M8 3.2v9.6M3.2 8h9.6" />
+                                  </svg>
+                                </button>
+                              )}
+                            />
+                          </div>
+                        </div>
+
+                        {unassignedExpanded && (
+                          <div className="pp-unified-space-children">
+                            {unassignedBucket.active.length > 0 && (
+                              <div className="pp-unified-task-list">
+                                {unassignedBucket.active.map(renderUnifiedMatterItem)}
+                              </div>
+                            )}
+                            {unassignedBucket.waiting.length > 0 && (
+                              <div className="pp-unified-folded-group">
+                                <button
+                                  type="button"
+                                  className="pp-unified-folded-toggle"
+                                  aria-expanded={unassignedWaitingOpen}
+                                  onClick={() => setSpaceWaitingOpen((prev) => ({ ...prev, __unassigned__: !unassignedWaitingOpen }))}
+                                >
+                                  <svg className="pp-unified-space-chevron" data-expanded={unassignedWaitingOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                                  </svg>
+                                  <span>{tr("已搁置", "Shelved")}</span>
+                                  <span className="pp-unified-folded-count">{unassignedBucket.waiting.length}</span>
+                                </button>
+                                {unassignedWaitingOpen && (
+                                  <div className="pp-unified-task-list">
+                                    {unassignedBucket.waiting.map(renderUnifiedMatterItem)}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {unassignedBucket.closed.length > 0 && (
+                              <div className="pp-unified-folded-group">
+                                <button
+                                  type="button"
+                                  className="pp-unified-folded-toggle"
+                                  aria-expanded={unassignedClosedOpen}
+                                  onClick={() => setSpaceClosedOpen((prev) => ({ ...prev, __unassigned__: !unassignedClosedOpen }))}
+                                >
+                                  <svg className="pp-unified-space-chevron" data-expanded={unassignedClosedOpen || undefined} width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                                  </svg>
+                                  <span>{tr("已完成", "Completed")}</span>
+                                  <span className="pp-unified-folded-count">{unassignedBucket.closed.length}</span>
+                                </button>
+                                {unassignedClosedOpen && (
+                                  <div className="pp-unified-task-list">
+                                    {unassignedBucket.closed.map(renderUnifiedMatterItem)}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
-                    );
-                  })()}
-                </div>
-              </>
-            );
-          })()}
-        </div>
-      </div>,
-      unifiedSidebarSlot,
-    )
-    : null;
+                    )}
+                  </div>
+                )}
+
+                {(() => {
+                  const visibleArchivedProjects = isSearching
+                    ? archivedProjects.filter((proj) => {
+                      const b = unifiedPartitions.byProjectId.get(proj.id);
+                      return Boolean(b && (b.active.length + b.waiting.length + b.closed.length) > 0);
+                    })
+                    : archivedProjects;
+                  if (visibleArchivedProjects.length === 0) return null;
+                  const archivedExpanded = isSearching ? true : unifiedArchivedOpen;
+                  return (
+                    <div className="pp-sidebar-archived-wrap">
+                      <button
+                        type="button"
+                        className="pp-sidebar-archived-toggle"
+                        aria-expanded={archivedExpanded}
+                        onClick={() => {
+                          if (!isSearching) setUnifiedArchivedOpen((v) => !v);
+                        }}
+                      >
+                        <svg
+                          width="9.5"
+                          height="9.5"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={{ transform: archivedExpanded ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                          aria-hidden="true"
+                        >
+                          <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
+                        </svg>
+                        <span>{tr("已归档 ({count})", "Archived ({count})", { count: visibleArchivedProjects.length })}</span>
+                      </button>
+                      {archivedExpanded && (
+                        <div className="pp-unified-space-list">
+                          {visibleArchivedProjects.map((proj) => renderUnifiedSpaceNode(proj, true))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </>
+          );
+        })()}
+      </div>
+      {railPopupNode}
+    </div>
+  );
+});
+
+export const TasksView = memo(function TasksView({
+  matters,
+  providersById,
+  projects = [],
+  playbooks = [],
+  agents,
+  channels = [],
+  sideChatChannels = [],
+  externalChannelLinks = [],
+  inboxItems = [],
+  approvals,
+  selectedMatterId = null,
+  selectedMatterDetail,
+  onSelectMatter,
+  showWiki = false,
+  onShowWikiChange,
+  showShortcuts = false,
+  onShowShortcutsChange,
+  showSpaceSkills = false,
+  onShowSpaceSkillsChange,
+  spaceSkillCountByProject,
+  onSkillsCatalogChanged,
+  wikiRevealRequest = null,
+  onConsumeWikiRevealRequest,
+  onOpenLink,
+  onCreateTaskFromWiki,
+  onCreatePlaybook,
+  onRunPlaybook,
+  onEditPlaybook,
+  onDeletePlaybook,
+  onPlaybookToSchedule,
+  onMovePlaybookProject,
+  onProjectsChanged,
+  projectScopedBySidebar = false,
+  sidebarLayoutMode = "dual",
+  unifiedSidebarOpen = true,
+  onToggleUnifiedSidebar,
+  selectedExternalItemId: controlledSelectedExternalItemId,
+  onSelectedExternalItemIdChange,
+  revealListSeq = 0,
+  renderMatterDetail,
+  agentFilter = "all",
+  onAgentFilterChange,
+  projectFilter = "all",
+  onProjectFilterChange,
+  onCreateProject,
+  onCreateProjectForMatter,
+  onEditProject,
+  onBootstrapProject,
+  onToggleProjectArchived,
+  onOpenMatterXray,
+  onOpenChannel,
+  onSetMatterDisposition,
+  onCompleteMatters,
+  onRequestWaitMatter,
+  onMoveMatterToProject,
+  onRenameMatter,
+  onDeleteMatter,
+  draggingMatterId = null,
+  onTaskRowPointerDown,
+  consumeSuppressedTaskClick,
+  onResolveApproval,
+  onCreateTask,
+  externalChannelsCount,
+  externalPendingApprovals,
+  externalHasUnread,
+  externalHasRunning,
+  onOpenExternalMessages,
+  emptyGuide,
+}: {
+  matters: MatterSummary[];
+  providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
+  projects?: TaskProject[];
+  playbooks?: QuickAction[];
+  agents: AgentProfile[];
+  channels?: Channel[];
+  sideChatChannels?: Channel[];
+  externalChannelLinks?: ExternalChannelLink[];
+  inboxItems?: InboxItem[];
+  approvals: ApprovalRequest[];
+  selectedMatterId?: string | null;
+  selectedMatterDetail?: MatterSummary;
+  onSelectMatter?: (rootTaskId: string) => void;
+  showWiki?: boolean;
+  onShowWikiChange?: (show: boolean) => void;
+  showShortcuts?: boolean;
+  onShowShortcutsChange?: (show: boolean) => void;
+  showSpaceSkills?: boolean;
+  onShowSpaceSkillsChange?: (show: boolean) => void;
+  spaceSkillCountByProject?: Readonly<Record<string, number>>;
+  onSkillsCatalogChanged?: (skills: readonly { source: string; projectId?: string | null }[]) => void;
+  wikiRevealRequest?: ProjectWikiRevealRequest | null;
+  onConsumeWikiRevealRequest?: () => void;
+  onOpenLink?: (url: string) => void;
+  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
+  onCreatePlaybook?: (projectId: string) => void;
+  onRunPlaybook?: (playbook: QuickAction) => void;
+  onEditPlaybook?: (playbook: QuickAction) => void;
+  onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
+  onPlaybookToSchedule?: (playbook: QuickAction) => void;
+  onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
+  onProjectsChanged?: () => void;
+  projectScopedBySidebar?: boolean;
+  sidebarLayoutMode?: ResolvedSidebarLayoutMode;
+  unifiedSidebarOpen?: boolean;
+  onToggleUnifiedSidebar?: () => void;
+  selectedExternalItemId?: string | null;
+  onSelectedExternalItemIdChange?: (itemId: string | null) => void;
+  revealListSeq?: number;
+  renderMatterDetail?: (
+    matterId: string,
+    ctx: {
+      sidebarToggle: ReactNode;
+      headerActions?: ReactNode;
+      fallbackMatter?: MatterSummary;
+      onBack?: () => void;
+    },
+  ) => ReactNode;
+  agentFilter?: string;
+  onAgentFilterChange?: (agentId: string) => void;
+  projectFilter?: string;
+  onProjectFilterChange?: (projectId: string) => void;
+  onCreateProject?: () => void;
+  onCreateProjectForMatter?: (matterId: string) => void;
+  onEditProject?: (project: TaskProject) => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
+  onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
+  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string }) => void;
+  onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
+  onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
+  onRequestWaitMatter?: (matter: MatterSummary) => void;
+  onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
+  onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
+  onDeleteMatter?: (matter: MatterSummary) => void;
+  draggingMatterId?: string | null;
+  onTaskRowPointerDown?: (matter: DraggingTaskPayload, event: ReactPointerEvent<HTMLElement>) => void;
+  consumeSuppressedTaskClick?: () => boolean;
+  onResolveApproval: (
+    id: string,
+    status: "approved" | "rejected",
+    chosenOptionId?: string,
+    note?: string,
+    extra?: ApprovalResolveExtra,
+  ) => Promise<ApprovalResolveOutcome | void> | void;
+  onCreateTask: (assigneeId?: string, projectId?: string) => void;
+  externalChannelsCount?: number;
+  externalPendingApprovals?: number;
+  externalHasUnread?: boolean;
+  externalHasRunning?: boolean;
+  onOpenExternalMessages?: () => void;
+  emptyGuide?: ReactNode;
+}) {
+  const { tr, locale } = useI18n();
+  const [localShowWiki, setLocalShowWiki] = useState(showWiki);
+  const wikiActive = onShowWikiChange ? showWiki : localShowWiki;
+  const setWikiActive = onShowWikiChange ?? setLocalShowWiki;
+  const [inPlaceWikiProjectId, setInPlaceWikiProjectId] = useState<string | null>(null);
+
+  const [localShowShortcuts, setLocalShowShortcuts] = useState(showShortcuts);
+  const shortcutsActive = onShowShortcutsChange ? showShortcuts : localShowShortcuts;
+  const setShortcutsActive = onShowShortcutsChange ?? setLocalShowShortcuts;
+
+  const [localShowSpaceSkills, setLocalShowSpaceSkills] = useState(showSpaceSkills);
+  const spaceSkillsActive = onShowSpaceSkillsChange ? showSpaceSkills : localShowSpaceSkills;
+  const setSpaceSkillsActive = onShowSpaceSkillsChange ?? setLocalShowSpaceSkills;
+
+  const [localSelectedExternalItemId, setLocalSelectedExternalItemId] = useState<string | null>(null);
+  const selectedExternalItemId = onSelectedExternalItemIdChange ? (controlledSelectedExternalItemId ?? null) : localSelectedExternalItemId;
+  const setSelectedExternalItemId = onSelectedExternalItemIdChange ?? setLocalSelectedExternalItemId;
+  const [waitingOpenOverride, setWaitingOpenOverride] = useState<boolean | null>(null);
+  const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
+
+  const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
+  const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<TaskRailSourceFilter>("all");
+  const taskSearchRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const windowsLayout = useWindowsWorkspaceLayout();
+  const single = windowsLayout === "single";
+  const isMobileWeb = useMobileWebViewport();
+  const useUnifiedSidebar = sidebarLayoutMode === "single"
+    && !isMobileWeb
+    && !windowsLayout?.match(/^(compact|single)$/);
+
+  const taskListRail = useDeskListSidebar({
+    openStorageKey: "keyline.paperclip.taskRailOpen",
+    defaultWidth: 268,
+  });
+  const prevRevealSeqRef = useRef(revealListSeq);
+  useEffect(() => {
+    if (revealListSeq !== prevRevealSeqRef.current) {
+      prevRevealSeqRef.current = revealListSeq;
+      if (!isMobileWebViewport()) {
+        if (useUnifiedSidebar) {
+          if (!unifiedSidebarOpen) onToggleUnifiedSidebar?.();
+        } else {
+          taskListRail.setOpen(true);
+        }
+      }
+    }
+  }, [revealListSeq, taskListRail, useUnifiedSidebar, unifiedSidebarOpen, onToggleUnifiedSidebar]);
+
+  const deskContentWidth = useDeskContentWidth();
+  const [tasksLayoutRef, measuredTasksLayoutWidth] = useContainerWidth<HTMLDivElement>();
+  const tasksLayoutWidth = deskContentWidth > 0 ? deskContentWidth : measuredTasksLayoutWidth;
+
+  const tasksPaneLayout = useMemo(
+    () => solveSplitPaneWidths({
+      containerWidth: tasksLayoutWidth,
+      centerMin: tasksLayoutWidth > 0 && tasksLayoutWidth < 210 + 400
+        ? CONVERSATION_STREAM_MIN_WIDTH
+        : 400,
+      left: {
+        open: taskListRail.open,
+        desired: taskListRail.width,
+        min: 210,
+        max: 380,
+      },
+    }),
+    [tasksLayoutWidth, taskListRail.open, taskListRail.width],
+  );
+
+  const currentAgentFilter = onAgentFilterChange ? agentFilter : localAgentFilter;
+  const setCurrentAgentFilter = onAgentFilterChange ?? setLocalAgentFilter;
+  const currentProjectFilter = onProjectFilterChange ? projectFilter : localProjectFilter;
+  const setCurrentProjectFilter = onProjectFilterChange ?? setLocalProjectFilter;
+
+  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const channelsById = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const c of channels) map.set(c.id, c);
+    for (const sc of sideChatChannels) map.set(sc.id, sc);
+    return map;
+  }, [channels, sideChatChannels]);
+  const externalChannelLinksById = useMemo(
+    () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
+    [externalChannelLinks],
+  );
+  const mattersById = useMemo(() => new Map(matters.map((m) => [m.task.id, m])), [matters]);
+  const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
+
+  const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjects = useMemo(() => projects.filter((p) => p.archived), [projects]);
+  const archivedProjectIds = useMemo(() => new Set(archivedProjects.map((p) => p.id)), [archivedProjects]);
+
+  const effectiveProjectFilter = (
+    currentProjectFilter === "all"
+    || currentProjectFilter === "unassigned"
+    || projectsById.has(currentProjectFilter)
+  )
+    ? currentProjectFilter
+    : "all";
+  const selectedProject = (effectiveProjectFilter !== "all" && effectiveProjectFilter !== "unassigned")
+    ? projectsById.get(effectiveProjectFilter)
+    : undefined;
+  const activeProjectIdForCreate = selectedProject && !selectedProject.archived ? selectedProject.id : undefined;
+
+  const effectiveAgentFilter = currentAgentFilter !== "all" && activeAgents.some((a) => a.id === currentAgentFilter)
+    ? currentAgentFilter
+    : "all";
+  const activeFilterAgent = effectiveAgentFilter !== "all" ? agentsById.get(effectiveAgentFilter) : undefined;
+
+  const isOpenMatter = (m: MatterSummary) => resolveMatterInteractionState(m) !== "closed";
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const externalPendingInboxItems = useMemo(
+    () => selectExternalPendingInboxItems(inboxItems, matters),
+    [inboxItems, matters],
+  );
+
+  const projectScopedMatters = useMemo(() => {
+    const standardMatters = matters.filter((m) => m.task.matterRole !== "global_lobby");
+    if (useUnifiedSidebar) {
+      return standardMatters;
+    }
+    if (effectiveProjectFilter === "unassigned") {
+      return standardMatters.filter((m) => !m.task.projectId || !projectsById.has(m.task.projectId));
+    }
+    if (effectiveProjectFilter !== "all") {
+      return standardMatters.filter((m) => m.task.projectId === effectiveProjectFilter);
+    }
+    return standardMatters.filter((m) => {
+      const pid = m.task.projectId;
+      if (pid && archivedProjectIds.has(pid) && !isOpenMatter(m)) return false;
+      return true;
+    });
+  }, [matters, useUnifiedSidebar, effectiveProjectFilter, projectsById, archivedProjectIds]);
+
+  const projectScopedMatterIds = useMemo(
+    () => new Set(projectScopedMatters.map((m) => m.task.id)),
+    [projectScopedMatters],
+  );
+
+  const pendingApprovalsByMatter = useMemo(() => pendingByMatter(approvals), [approvals]);
+  const agentScopedMatters = useMemo(() => {
+    let list = projectScopedMatters;
+    if (effectiveAgentFilter !== "all") {
+      list = list.filter(
+        (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
+      );
+    }
+    if (sourceFilter === "manual") {
+      list = list.filter((m) => !isCollapsedAutomationMatter(m));
+    } else if (sourceFilter === "automated") {
+      list = list.filter((m) => isAutomatedMatter(m));
+    }
+    if (normalizedQuery) {
+      list = list.filter((m) => {
+        const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
+        const ownerName = agentsById.get(m.ownerAgentId)?.name ?? "";
+        const stateLine = getMatterCurrentStateLine(m);
+        return (
+          m.task.title.toLowerCase().includes(normalizedQuery)
+          || m.task.text.toLowerCase().includes(normalizedQuery)
+          || stateLine.toLowerCase().includes(normalizedQuery)
+          || matterAttention(m, pendingApprovalsByMatter.get(m.task.id))?.text.toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+          || ownerName.toLowerCase().includes(normalizedQuery)
+        );
+      });
+    }
+    return list;
+  }, [projectScopedMatters, effectiveAgentFilter, sourceFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
+
+  const railPartition = useMemo(
+    () => partitionTaskRailMatters(agentScopedMatters),
+    [agentScopedMatters],
+  );
+  const waitingMatters = railPartition.waiting;
+
+  const scopedExternalPending = useMemo(() => {
+    let list = externalPendingInboxItems;
+    if (!useUnifiedSidebar && effectiveProjectFilter !== "all") {
+      list = list.filter((item) => {
+        const source = resolveInboxItemSource(item, {
+          channelsById, externalChannelLinksById, mattersById, agentsById,
+        });
+        if (source.kind !== "side_chat") return true;
+        const parentTaskId = source.target?.type === "task" ? source.target.rootTaskId : undefined;
+        const parentMatter = parentTaskId ? mattersById.get(parentTaskId) : undefined;
+        const detailProjectId = typeof item.approval?.detail?.projectId === "string" && item.approval.detail.projectId.trim()
+          ? item.approval.detail.projectId.trim()
+          : undefined;
+        const itemProjectId = parentMatter?.task.projectId ?? detailProjectId;
+        if (effectiveProjectFilter === "unassigned") {
+          return !itemProjectId || !projectsById.has(itemProjectId);
+        }
+        return itemProjectId === effectiveProjectFilter;
+      });
+    }
+    if (effectiveAgentFilter !== "all") {
+      list = list.filter((item) => item.agentId === effectiveAgentFilter);
+    }
+    if (normalizedQuery) {
+      list = list.filter((item) => (
+        item.title.toLowerCase().includes(normalizedQuery)
+        || item.summary.toLowerCase().includes(normalizedQuery)
+        || resolveInboxItemSource(item, {
+          channelsById, externalChannelLinksById, mattersById, agentsById,
+        }).fullLabel.toLowerCase().includes(normalizedQuery)
+      ));
+    }
+    return list;
+  }, [externalPendingInboxItems, useUnifiedSidebar, effectiveProjectFilter, projectsById, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
+
+  const activeRailSplit = useMemo(
+    () => splitTaskRailActiveMatters(railPartition.activeOrdered),
+    [railPartition.activeOrdered],
+  );
+  const primaryActiveMatters = sourceFilter === "automated"
+    ? railPartition.activeOrdered
+    : activeRailSplit.primary;
+  const closedMatters = useMemo(() => {
+    if (sourceFilter !== "all") return railPartition.closed;
+    return railPartition.closed.filter((m) => !isCollapsedAutomationMatter(m));
+  }, [railPartition.closed, sourceFilter]);
+
+  const projectPlaybooks = useMemo(
+    () => (selectedProject ? filterPlaybooksForProject(playbooks, selectedProject.id) : []),
+    [selectedProject, playbooks],
+  );
+  const openTasksCount = scopedExternalPending.length + primaryActiveMatters.length;
+  const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
+
+  const firstMatterId = primaryActiveMatters[0]?.task.id
+    ?? waitingMatters[0]?.task.id
+    ?? closedMatters[0]?.task.id
+    ?? null;
+
+  const selectedExternalItem = useMemo(
+    () => (selectedExternalItemId ? scopedExternalPending.find((item) => item.id === selectedExternalItemId) ?? null : null),
+    [scopedExternalPending, selectedExternalItemId],
+  );
+
+  useEffect(() => {
+    if (!wikiActive) setInPlaceWikiProjectId(null);
+  }, [wikiActive]);
+
+  useEffect(() => {
+    setInPlaceWikiProjectId((curr) => (curr && curr === effectiveProjectFilter ? curr : null));
+  }, [effectiveProjectFilter]);
+
+  useEffect(() => {
+    if (wikiRevealRequest?.projectId) {
+      setInPlaceWikiProjectId(wikiRevealRequest.projectId);
+    }
+  }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId]);
+
+  const selectedMatterInScope = selectedMatterId && (projectScopedMatterIds.has(selectedMatterId)
+    || ((useUnifiedSidebar || effectiveProjectFilter === "all") && !mattersById.has(selectedMatterId))) ? selectedMatterId : null;
+
+  const underlyingMatter = useMemo(() => {
+    if (selectedMatterInScope) {
+      return mattersById.get(selectedMatterInScope) ?? selectedMatterDetail;
+    }
+    if (!selectedExternalItem && scopedExternalPending.length === 0 && firstMatterId) {
+      return mattersById.get(firstMatterId);
+    }
+    return undefined;
+  }, [
+    selectedMatterInScope,
+    selectedMatterDetail,
+    mattersById,
+    selectedExternalItem,
+    scopedExternalPending.length,
+    firstMatterId,
+  ]);
+
+  const wikiStageProject = useMemo(
+    () => resolveStageContextProject({
+      subjectKind: underlyingMatter ? "matter" : "empty",
+      matterProjectId: underlyingMatter?.task.projectId,
+      matterLoaded: Boolean(underlyingMatter),
+      scopedProjectId: selectedProject?.id,
+      wikiOverrideProjectId: inPlaceWikiProjectId,
+      projectsById,
+    }),
+    [underlyingMatter, selectedProject?.id, inPlaceWikiProjectId, projectsById],
+  );
+
+  const activeStage:
+    | { kind: "wiki"; project: TaskProject }
+    | { kind: "shortcuts"; project: TaskProject }
+    | { kind: "skills"; project: TaskProject }
+    | { kind: "external"; item: InboxItem }
+    | { kind: "matter"; matterId: string }
+    | { kind: "empty" } = useMemo(() => {
+    if (wikiActive && wikiStageProject) return { kind: "wiki", project: wikiStageProject };
+    if (shortcutsActive && selectedProject) return { kind: "shortcuts", project: selectedProject };
+    if (spaceSkillsActive && selectedProject) return { kind: "skills", project: selectedProject };
+    if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
+    if (selectedMatterInScope) {
+      return { kind: "matter", matterId: selectedMatterInScope };
+    }
+    if (scopedExternalPending.length > 0) {
+      const lead = scopedExternalPending[0]!;
+      const leadSource = resolveInboxItemSource(lead, {
+        channelsById, externalChannelLinksById, mattersById, agentsById,
+      });
+      if (leadSource.kind === "side_chat" && leadSource.target?.type === "task" && mattersById.has(leadSource.target.rootTaskId)) {
+        return { kind: "matter", matterId: leadSource.target.rootTaskId };
+      }
+      return { kind: "external", item: lead };
+    }
+    if (firstMatterId) {
+      return { kind: "matter", matterId: firstMatterId };
+    }
+    return { kind: "empty" };
+  }, [wikiActive, wikiStageProject, shortcutsActive, spaceSkillsActive, selectedProject, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId, channelsById, externalChannelLinksById, mattersById, agentsById]);
+
+  const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
+    if (wikiActive && wikiStageProject?.id === targetProject.id) {
+      setWikiActive(false);
+      setInPlaceWikiProjectId(null);
+      return;
+    }
+    if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
+    setInPlaceWikiProjectId(targetProject.id);
+    setWikiActive(true);
+  }, [wikiActive, wikiStageProject?.id, setWikiActive, shortcutsActive, setShortcutsActive, spaceSkillsActive, setSpaceSkillsActive]);
+
+  const effectiveMatterId = activeStage.kind === "matter" ? activeStage.matterId : null;
+
+  const prevSelectedMatterIdRef = useRef<string | null>(selectedMatterId);
+  useEffect(() => {
+    const prev = prevSelectedMatterIdRef.current;
+    prevSelectedMatterIdRef.current = selectedMatterId;
+    if (!selectedMatterId || selectedMatterId === prev) return;
+    if (selectedExternalItemId !== null) {
+      setSelectedExternalItemId(null);
+    }
+    if (
+      projectScopedMatterIds.has(selectedMatterId)
+      && !agentScopedMatters.some((m) => m.task.id === selectedMatterId)
+    ) {
+      if (searchQuery) setSearchQuery("");
+      if (sourceFilter !== "all") setSourceFilter("all");
+    }
+  }, [selectedMatterId, selectedExternalItemId, searchQuery, sourceFilter, projectScopedMatterIds, agentScopedMatters]);
+
+  useEffect(() => {
+    if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
+      onSelectMatter(effectiveMatterId);
+    }
+  }, [effectiveMatterId, selectedMatterId, onSelectMatter]);
+
+  const prevEffectiveMatterIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!effectiveMatterId || effectiveMatterId === prevEffectiveMatterIdRef.current) {
+      prevEffectiveMatterIdRef.current = effectiveMatterId;
+      return;
+    }
+    prevEffectiveMatterIdRef.current = effectiveMatterId;
+    const m = mattersById.get(effectiveMatterId);
+    const mState = m ? resolveMatterInteractionState(m) : null;
+    if (mState === "closed") {
+      setClosedOpenOverride(true);
+    }
+  }, [effectiveMatterId, mattersById]);
+
+  const handleSelectMatterItem = (matterId: string) => {
+    if (single) taskListRail.setOpen(false);
+    setSelectedExternalItemId(null);
+    setInPlaceWikiProjectId(null);
+    if (wikiActive) setWikiActive(false);
+    if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
+    if (useUnifiedSidebar) {
+      const target = mattersById.get(matterId);
+      const nextProj = target?.task.projectId && projectsById.has(target.task.projectId)
+        ? target.task.projectId
+        : "all";
+      if (nextProj !== effectiveProjectFilter) {
+        setCurrentProjectFilter(nextProj);
+      }
+    }
+    if (onSelectMatter) onSelectMatter(matterId);
+    else onOpenMatterXray(matterId);
+  };
+
+  const handleSelectExternalItem = (itemId: string) => {
+    if (single) taskListRail.setOpen(false);
+    setInPlaceWikiProjectId(null);
+    if (wikiActive) setWikiActive(false);
+    if (shortcutsActive) setShortcutsActive(false);
+    if (spaceSkillsActive) setSpaceSkillsActive(false);
+    const matched = scopedExternalPending.find((item) => item.id === itemId);
+    if (matched) {
+      const source = resolveInboxItemSource(matched, {
+        channelsById,
+        externalChannelLinksById,
+        mattersById,
+        agentsById,
+      });
+      if (source.kind === "side_chat" && source.target?.type === "task") {
+        setSelectedExternalItemId(null);
+        onOpenMatterXray(source.target.rootTaskId, {
+          ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
+          ...(source.target.approvalId ? { approvalId: source.target.approvalId } : {}),
+          ...(source.target.documentId ? { documentId: source.target.documentId } : {}),
+        });
+        return;
+      }
+    }
+    setSelectedExternalItemId(itemId);
+  };
+
+  const {
+    busyActionKey,
+    runCompleteAutomatedMatters,
+    renderMatterItemWithOptions,
+    railPopupNode,
+  } = useTaskRailRowKit({
+    projects,
+    activeProjects,
+    projectsById,
+    agentsById,
+    mattersById,
+    providersById,
+    pendingApprovalsByMatter,
+    effectiveProjectFilter,
+    selectedMatterId: activeStage.kind === "matter" ? activeStage.matterId : null,
+    draggingMatterId,
+    onSelectMatterItem: handleSelectMatterItem,
+    onTaskRowPointerDown,
+    consumeSuppressedTaskClick,
+    onSetMatterDisposition,
+    onCompleteMatters,
+    onRequestWaitMatter,
+    onMoveMatterToProject,
+    onRenameMatter,
+    onDeleteMatter,
+    onCreateProject,
+    onCreateProjectForMatter,
+  });
+  const renderSidebarMatterItem = (matter: MatterSummary) => renderMatterItemWithOptions(matter);
+
+  const sidebarToggle = useUnifiedSidebar ? undefined : (
+    <DeskListSidebarToggle
+      open={taskListRail.open}
+      onToggle={taskListRail.toggle}
+      label={tr("任务列表", "Task list")}
+    />
+  );
+
+  const selectedProjectLinkedCount = selectedProject && selectedProject.contextScopeMode === "linked"
+    ? (selectedProject.linkedProjectIds?.length ?? 0) + (selectedProject.linkedChannelIds?.length ?? 0)
+    : 0;
+
+  const projectWikiHeaderButton = selectedProject ? (
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      {onEditProject && (
+        <Tooltip
+          content={selectedProjectLinkedCount > 0
+            ? tr("当前空间已只读关联 {count} 个其他空间或外部频道，点击调整", "This Space links {count} read-only sources. Click to edit.", { count: selectedProjectLinkedCount })
+            : tr("当前空间上下文独立专注，点击可只读关联其他空间或外部频道", "Focused to this Space only. Click to link peer Spaces or External Channels.")}
+          placement="down"
+          renderAnchor={(props) => (
+            <Button
+              {...props}
+              variant="glass"
+              size="small"
+              onClick={() => onEditProject(selectedProject)}
+            >
+              {selectedProjectLinkedCount > 0
+                ? tr("↗ 关联 {count} 处", "↗ {count} linked", { count: selectedProjectLinkedCount })
+                : tr("仅当前空间", "Focused Space")}
+            </Button>
+          )}
+        />
+      )}
+      <ProjectWikiHeaderButton
+        project={selectedProject}
+        active={activeStage.kind === "wiki" && activeStage.project.id === selectedProject.id}
+        onToggle={() => toggleProjectWiki(selectedProject)}
+      />
+    </div>
+  ) : null;
+
+  const waitingGroupExpanded = waitingOpenOverride ?? (openTasksCount === 0 || Boolean(normalizedQuery));
+  const closedGroupExpanded = closedOpenOverride ?? ((openTasksCount === 0 && waitingMatters.length === 0) || Boolean(normalizedQuery));
+  const hideProjectFilterChrome = Boolean(useUnifiedSidebar || (projectScopedBySidebar && selectedProject));
+  const activeFilterChips = useMemo(
+    () => buildTaskRailFilterChips({
+      projectFilter: effectiveProjectFilter,
+      agentFilter: effectiveAgentFilter,
+      sourceFilter,
+      selectedProject,
+      activeFilterAgent,
+      hideProjectChip: hideProjectFilterChrome,
+    }),
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, sourceFilter, locale],
+  );
 
   return (
     <div className="pp-view-shell">
@@ -2440,7 +2975,6 @@ export const TasksView = memo(function TasksView({
         />
       )}
 
-      {unifiedSidebarTreePortal}
 
       <div
         ref={tasksLayoutRef}
@@ -2998,189 +3532,7 @@ export const TasksView = memo(function TasksView({
       </section>
       </div>
 
-      {(() => {
-        if (!railPopup) return null;
-        const ctxMatter = mattersById.get(railPopup.matterId);
-        if (!ctxMatter) return null;
-        const { kind, anchorEl, anchorPoint } = railPopup;
-        if (kind !== "menu") {
-          if (!onSetMatterDisposition) return null;
-          return (
-            <TaskActionConfirmPopover
-              open
-              kind={kind}
-              isActive={isActiveMatterPhase(ctxMatter.matterPhase)}
-              taskTitle={ctxMatter.task.title}
-              anchorEl={anchorEl}
-              anchorPoint={anchorPoint}
-              busy={Boolean(busyActionKey)}
-              onConfirm={() => runQuickDisposition(ctxMatter.task.id,
-                kind === "shelve" ? "waiting" : kind === "complete" ? "closed" : "needs_action")}
-              onSecondaryAction={kind === "shelve" && onRequestWaitMatter
-                ? () => onRequestWaitMatter(ctxMatter)
-                : undefined}
-              onClose={closeRailPopup}
-            />
-          );
-        }
-        const { canMove, canComplete, canShelve, canResume, canReopen, hasLeading } = taskMenuOptions(ctxMatter);
-        const confirmAction = (action: Exclude<TaskRailPopup["kind"], "menu">) => {
-          setRailPopup({ ...railPopup, kind: action });
-        };
-        const leadingActions = (
-          <>
-            {canComplete && onSetMatterDisposition && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => confirmAction("complete")}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m3.5 8.5 3 3 6-6.5" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
-              </button>
-            )}
-            {canShelve && onSetMatterDisposition && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => confirmAction("shelve")}
-              >
-                <PauseCircleGlyph size={13} />
-                <span className="pp-task-filter-label">{tr("搁置任务", "Shelve task")}</span>
-              </button>
-            )}
-            {canShelve && !onSetMatterDisposition && onRequestWaitMatter && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  closeRailPopup();
-                  onRequestWaitMatter(ctxMatter);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3.2 4.8h9.6M3.2 8h6.2M3.2 11.2h4.2" />
-                  <circle cx="11.6" cy="10.8" r="2.2" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("设置搁置条件…", "Set shelve condition…")}</span>
-              </button>
-            )}
-            {canResume && onSetMatterDisposition && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => confirmAction("resume")}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("恢复处理", "Resume task")}</span>
-              </button>
-            )}
-            {canResume && onRequestWaitMatter && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  closeRailPopup();
-                  onRequestWaitMatter(ctxMatter);
-                }}
-              >
-                <PauseCircleGlyph size={13} />
-                <span className="pp-task-filter-label">{tr("修改搁置条件", "Edit shelve condition")}</span>
-              </button>
-            )}
-            {canReopen && onSetMatterDisposition && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => confirmAction("reopen")}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
-                  <path d="M3.2 4.1v3.4h3.4" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("重新打开", "Reopen")}</span>
-              </button>
-            )}
-            {onRenameMatter && (
-              <button
-                type="button"
-                className="pp-task-filter-item pp-task-rail-rename"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  closeRailPopup();
-                  startRenameMatter(ctxMatter);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
-              </button>
-            )}
-          </>
-        );
-        const trailingActions = onDeleteMatter ? (
-          <button
-            type="button"
-            className="pp-task-filter-item pp-task-move-destructive"
-            role="menuitem"
-            disabled={Boolean(busyActionKey)}
-            onClick={() => {
-              closeRailPopup();
-              onDeleteMatter(ctxMatter);
-            }}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
-            </svg>
-            <span className="pp-task-filter-label">{tr("删除任务", "Delete task")}</span>
-          </button>
-        ) : undefined;
-        return (
-          <TaskProjectPickerPopover
-            open
-            key={ctxMatter.task.id}
-            anchorEl={anchorEl}
-            anchorPoint={anchorPoint}
-            ariaLabel={tr("任务操作：{title}", "Task actions: {title}", { title: ctxMatter.task.title })}
-            sectionTitle={tr("移动到项目", "Move to project")}
-            currentProjectId={canMove ? (ctxMatter.task.projectId ?? null) : null}
-            projects={canMove ? projects : []}
-            busy={Boolean(busyActionKey)}
-            leadingActions={hasLeading ? leadingActions : undefined}
-            trailingActions={trailingActions}
-            onSelectProject={(projectId) => {
-              if (!canMove) return;
-              void runQuickMoveProject(ctxMatter.task.id, projectId);
-            }}
-            onCreateProject={
-              canMove
-                ? (onCreateProjectForMatter
-                  ? () => onCreateProjectForMatter(ctxMatter.task.id)
-                  : onCreateProject)
-                : undefined
-            }
-            onClose={closeRailPopup}
-          />
-        );
-      })()}
+      {railPopupNode}
     </div>
   );
 });
@@ -3565,7 +3917,6 @@ export function SettingsView({
   const items = useMemo(() => getSettingsGroups(locale).flatMap(group => group.items), [locale]);
   const activeMeta = items.find(item => item.id === location.page) ?? items[0]!;
   const activePage = activeMeta.id;
-  const generalTab = resolveGeneralTab(location.target);
   const accountTab = resolveAccountTab(location.target);
   const desktopTab = resolveDesktopTab(location.target);
   const extensionsTab = resolveExtensionsTab(location.target);
@@ -3609,24 +3960,13 @@ export function SettingsView({
               </header>
 
               {activePage === "general" && (
-                <>
-                  <SettingsSubTabs
-                    label={tr("通用与外观分页", "General & Appearance sections")}
-                    active={generalTab}
-                    tabs={[
-                      ["general", tr("常规", "General")],
-                      ["appearance", tr("外观与主题", "Appearance & Themes")],
-                    ] as const}
-                    onSelect={(tab) => onChangePage("general", tab === "general" ? undefined : "appearance")}
-                  />
-                  {generalTab === "general" ? (
-                    <GeneralPreferences localWorkspace={localWorkspace} />
-                  ) : (
-                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外观与主题…", "Loading Appearance & Themes…")}</p>}>
-                      <AppearanceSettings destination={location} />
-                    </Suspense>
-                  )}
-                </>
+                <GeneralPreferences localWorkspace={localWorkspace} />
+              )}
+
+              {activePage === "appearance" && (
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外观设置…", "Loading Appearance…")}</p>}>
+                  <AppearanceSettings destination={location} />
+                </Suspense>
               )}
 
               {activePage === "runtimes" && (
@@ -3677,22 +4017,6 @@ export function SettingsView({
                 </>
               )}
 
-              {activePage === "connections" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
-                  <ConnectionsSettings
-                    destination={location}
-                    primaryPartner={primaryPartner ? { id: primaryPartner.id, name: primaryPartner.name } : null}
-                    onOpenChannel={onOpenChannel}
-                    onManagePlugin={onManagePlugin}
-                    partnerConnections={partnerConnections}
-                    onOpenNotifications={() => onChangePage("desktop", "mobile-approval")}
-                    onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
-                    pendingConnectRequest={pendingConnectorConnectRequest}
-                    onConsumePendingConnect={onConsumePendingConnectorConnect}
-                  />
-                </Suspense>
-              )}
-
               {activePage === "desktop" && (
                 <>
                   <SettingsSubTabs
@@ -3736,7 +4060,7 @@ export function SettingsView({
                   {desktopTab === "notifications" && (
                     <NotificationsPreferences
                       onOpenPermissions={() => onChangePage("security", "permission-notifications")}
-                      onOpenConnections={() => onChangePage("connections", "accounts")}
+                      onOpenConnections={() => onChangePage("extensions", "accounts")}
                     />
                   )}
                 </>
@@ -3748,12 +4072,32 @@ export function SettingsView({
                     label={tr("扩展能力分页", "Extensions sections")}
                     active={extensionsTab}
                     tabs={[
-                      ["skills", tr("技能", "Skills")],
                       ["plugins", tr("插件", "Plugins")],
+                      ["skills", tr("技能", "Skills")],
                       ["mcp", tr("MCP 服务", "MCP Servers")],
                     ] as const}
                     onSelect={(tab) => onChangePage("extensions", tab)}
                   />
+                  {extensionsTab === "plugins" && (
+                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
+                      <PluginsSettings
+                        destination={location}
+                        primaryPartner={primaryPartner ? { id: primaryPartner.id, name: primaryPartner.name } : null}
+                        partnerConnections={partnerConnections}
+                        onOpenChannel={onOpenChannel}
+                        onOpenNotifications={() => onChangePage("desktop", "mobile-approval")}
+                        pendingConnectRequest={pendingConnectorConnectRequest}
+                        onConsumePendingConnect={onConsumePendingConnectorConnect}
+                        onClearChannelsTarget={() => onChangePage("extensions", "plugins")}
+                        focusPluginSlug={focusResource?.kind === "plugin" ? focusResource.id : undefined}
+                        onConsumeFocusPlugin={onConsumeResource}
+                        onUpdatePlugin={onUpdatePlugin}
+                        onSharePlugin={onSharePlugin}
+                        onConnectPlatform={onRequestConnectorConnect}
+                        onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
+                      />
+                    </Suspense>
+                  )}
                   {extensionsTab === "skills" && (
                     <section className="settings-page">
                       <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
@@ -3766,18 +4110,6 @@ export function SettingsView({
                         />
                       </Suspense>
                     </section>
-                  )}
-                  {extensionsTab === "plugins" && (
-                    <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
-                      <PluginsSettings
-                        focusPluginSlug={focusResource?.kind === "plugin" ? focusResource.id : undefined}
-                        onConsumeFocusPlugin={onConsumeResource}
-                        onUpdatePlugin={onUpdatePlugin}
-                        onSharePlugin={onSharePlugin}
-                        onConnectPlatform={onRequestConnectorConnect}
-                        onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
-                      />
-                    </Suspense>
                   )}
                   {extensionsTab === "mcp" && (
                     <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 MCP 服务…", "Loading MCP Servers…")}</p>}>

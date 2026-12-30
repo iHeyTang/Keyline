@@ -18,7 +18,7 @@ import { McpAccountControls } from "./McpAccountControls";
 import { CapabilitySubscription, CapabilityEventFlow } from "./CapabilitySubscription";
 import {
   accountSubscriptions, managedAccountPlugins, type ManagedAccount,
-  capabilityCitation, capabilityStatusLabel, choiceAction, declaredViews, viewKey, safeCapabilityUrl, type ResourceChoice,
+  capabilityCitation, capabilityStatusLabel, choiceAction, safeCapabilityUrl, type ResourceChoice,
 } from "./capability-model";
 import { capabilities, type ConversationScope } from "./capability-rpc";
 import "./capability-panel.css";
@@ -214,20 +214,6 @@ export function CapabilityPanel(props: PanelProps) {
   );
 }
 
-export function ViewPreference({view}:{view:ReturnType<typeof declaredViews>[number]}) {
-  const { tr } = useI18n();
-  const key = viewKey(view);
-  const [enabled,setEnabled] = useState(() => localStorage.getItem(key) === "1");
-  return <label className="kl-cap-check">
-    <input type="checkbox" checked={enabled} onChange={e => {
-      localStorage.setItem(key,e.target.checked ? "1" : "0");
-      setEnabled(e.target.checked);
-      window.dispatchEvent(new Event("keyline-views-changed"));
-    }} />
-    {tr("在会话和事项侧栏显示「{title}」","Show {title} in conversation and task sidebars",{title:view.title})}
-  </label>;
-}
-
 interface AppProps extends PanelProps {
   plugin: CapabilityPlugin;
   snapshot: CapabilitySnapshot;
@@ -405,7 +391,7 @@ function PluginAccounts(props: AppProps) {
         {onOpenSettings && (identity?.reauthorize ||
           (plugin.accounts.some((a) => a.connectorId) && (!props.partnerSettings || !identity?.connected))) && (
           <button type="button" onClick={() => onOpenSettings("connections")}>
-            {props.partnerSettings ? tr("管理账号", "Manage accounts") : tr("外部连接", "Connections")}
+            {props.partnerSettings ? tr("管理账号", "Manage accounts") : tr("扩展能力", "Extensions")}
           </button>
         )}
         {identity?.authorization?.kind === "qr" && (

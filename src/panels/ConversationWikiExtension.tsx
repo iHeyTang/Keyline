@@ -19,6 +19,7 @@ import {
   type ProjectWikiActiveView,
 } from "./conversation-wiki-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
 
 // Mount ProjectWikiView lazily once the user opens the Wiki tab so tasks where
 // the user never inspects the library avoid eager tree/document RPCs, while
@@ -39,6 +40,7 @@ export interface UseConversationWikiExtensionOptions {
   hasUnreadAsyncWikiUpdate?: boolean;
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onCreateTaskFromDoc?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
@@ -52,6 +54,7 @@ export function useConversationWikiExtension({
   hasUnreadAsyncWikiUpdate,
   onConsumeRevealRequest,
   onOpenLink,
+  onQuoteSelection,
   onBootstrapProject,
   onCreateTaskFromDoc,
   onProjectsChanged,
@@ -217,6 +220,7 @@ export function useConversationWikiExtension({
               revealRequest={active && revealRequest?.projectId === project.id ? revealRequest : null}
               onConsumeRevealRequest={onConsumeRevealRequest}
               onOpenLink={onOpenLink}
+              onQuoteSelection={onQuoteSelection}
               onBootstrapProject={onBootstrapProject}
               onCreateTaskFromDoc={onCreateTaskFromDoc}
               onProjectsChanged={onProjectsChanged}
@@ -239,6 +243,7 @@ export function useConversationWikiExtension({
     revealRequest,
     onConsumeRevealRequest,
     onOpenLink,
+    onQuoteSelection,
     onBootstrapProject,
     onCreateTaskFromDoc,
     onProjectsChanged,

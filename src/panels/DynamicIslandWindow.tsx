@@ -27,7 +27,6 @@ import type {
   InboxItem,
   LiveRunSummary,
   MatterSummary,
-  RunPhase,
   RuntimeAuthStateInfo,
   RuntimeProviderRecord,
   RuntimeQuotaSnapshot,
@@ -81,7 +80,6 @@ import {
   type ResolvedCompactIndicator,
   type UnifiedIslandWidget,
 } from "./dynamic-island-model";
-import { PartnerAvatar } from "./PartnerAvatar";
 import { RuntimeEngineIcon, rasterizeRuntimeEngineIconPngBase64 } from "./RuntimeEngineIcon";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import "./dynamic-island.css";
@@ -114,10 +112,8 @@ interface TrackedLiveRun {
   agentId?: string;
   runtimeProviderId?: string;
   runtimeModel?: string;
-  phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
-  activeToolLabel?: string;
   startedAt: number;
 }
 
@@ -701,10 +697,8 @@ export function DynamicIslandWindow() {
               agentId: run.agentId,
               ...(runtimeProviderId ? { runtimeProviderId } : {}),
               ...(runtimeModel ? { runtimeModel } : {}),
-              phase: run.phase,
               kind: run.kind,
               backgroundTaskId: run.backgroundTaskId,
-              activeToolLabel: run.phase === "tool" ? existing?.activeToolLabel : undefined,
               startedAt: run.startedAt || existing?.startedAt || now,
             };
           }
@@ -845,12 +839,6 @@ export function DynamicIslandWindow() {
       let changed = false;
       for (const run of snapshot.runs) {
         if (run.status === "running") {
-          const runningTool = run.tools?.find((t) => t.status === "running");
-          const effectivePhase: RunPhase = runningTool || run.phase === "tool"
-            ? "tool"
-            : run.phase === "answer"
-              ? "answer"
-              : "thinking";
           const cur = next[run.id];
           const runtimeProviderId = run.runtimeProviderId ?? cur?.runtimeProviderId;
           const runtimeModel = run.runtimeModel ?? run.usage?.model ?? cur?.runtimeModel;
@@ -864,8 +852,6 @@ export function DynamicIslandWindow() {
           if (!cur) changedImmediate = true;
           if (
             !cur
-            || cur.phase !== effectivePhase
-            || cur.activeToolLabel !== (runningTool?.label || runningTool?.name)
             || cur.runtimeProviderId !== runtimeProviderId
             || cur.runtimeModel !== runtimeModel
           ) {
@@ -875,10 +861,8 @@ export function DynamicIslandWindow() {
               agentId: run.agentId,
               ...(runtimeProviderId ? { runtimeProviderId } : {}),
               ...(runtimeModel ? { runtimeModel } : {}),
-              phase: effectivePhase,
               kind: run.backgroundTaskId ? "task" : "chat",
               backgroundTaskId: run.backgroundTaskId,
-              activeToolLabel: runningTool ? (runningTool.label || runningTool.name) : undefined,
               startedAt: cur?.startedAt ?? run.createdAt ?? now,
             };
             changed = true;
@@ -1311,13 +1295,9 @@ export function DynamicIslandWindow() {
   );
 
   const activeActivityCards = useMemo(() => {
-    type RosterMember = { agent: AgentProfile; active: boolean };
     type ActivityCard = {
       id: string;
       title: string;
-      roster: RosterMember[];
-      overflowCount: number;
-      statusLabel: string;
       startedAt?: number;
       target: Record<string, unknown>;
     };
@@ -1364,43 +1344,6 @@ export function DynamicIslandWindow() {
       if (includedMatterIds.has(matter.task.id)) return;
       includedMatterIds.add(matter.task.id);
 
-      const activeAgentIds = new Set(
-        runs.map((r) => r.agentId).filter((id): id is string => Boolean(id)),
-      );
-      const memberIds: string[] = [];
-      const addId = (id?: string) => {
-        if (id && !memberIds.includes(id) && agentsById.has(id)) memberIds.push(id);
-      };
-      for (const r of runs) addId(r.agentId);
-      addId(matter.ownerAgentId);
-      for (const cid of matter.collaboratorIds ?? []) addId(cid);
-
-      const allMembers: RosterMember[] = memberIds.map((id) => ({
-        agent: agentsById.get(id)!,
-        active: activeAgentIds.has(id) || (activeAgentIds.size === 0 && id === matter.ownerAgentId),
-      }));
-      const visibleRoster = allMembers.slice(0, 4);
-      const overflowCount = Math.max(0, allMembers.length - visibleRoster.length);
-      const workingMembers = allMembers.filter((m) => activeAgentIds.has(m.agent.id));
-      const leadAgent = workingMembers[0]?.agent ?? allMembers[0]?.agent;
-      const extraWorking = Math.max(0, workingMembers.length - 1);
-
-      const activeWakeSubagents = (matter.activeAsyncSubagents ?? []).filter((s) => s.wakeOnComplete);
-      let statusLabel: string;
-      if (workingMembers.length > 0 && leadAgent) {
-        statusLabel = extraWorking > 0
-          ? tr("{name} 工作中 +{extra}", "{name} working +{extra}", { name: leadAgent.name, extra: extraWorking })
-          : tr("{name} 工作中", "{name} working", { name: leadAgent.name });
-      } else if (activeWakeSubagents.length === 1) {
-        statusLabel = tr("{engine} 子代理执行中", "{engine} sub-agent", { engine: activeWakeSubagents[0]!.providerName });
-      } else if (activeWakeSubagents.length > 1) {
-        statusLabel = tr("{count} 个子代理执行中", "{count} sub-agents", { count: activeWakeSubagents.length });
-      } else if (leadAgent) {
-        statusLabel = tr("{name} 推进中", "{name} active", { name: leadAgent.name });
-      } else {
-        statusLabel = tr("任务推进中", "Task active");
-      }
-
       const asyncStarts = [
         ...(matter.activeAsyncCommands ?? []).map((c) => c.startedAt),
         ...(matter.activeAsyncSubagents ?? []).map((s) => s.startedAt),
@@ -1418,9 +1361,6 @@ export function DynamicIslandWindow() {
       cards.push({
         id: `matter:${matter.task.id}`,
         title: matter.task.title,
-        roster: visibleRoster,
-        overflowCount,
-        statusLabel,
         startedAt: earliestStart,
         target: { taskId: matter.task.id },
       });
@@ -1439,20 +1379,9 @@ export function DynamicIslandWindow() {
       const channel = channelsById.get(run.channelId);
       const channelTitle = channel?.name?.trim() && channel.id !== "default" ? channel.name.trim() : undefined;
       const title = channelTitle || partner?.name || tr("实时对话", "Active Chat");
-      const phaseWord = run.phase === "answer"
-        ? tr("回复中", "replying")
-        : run.phase === "tool"
-          ? tr("调用工具中", "running tool")
-          : tr("工作中", "working");
-      const statusLabel = partner
-        ? `${partner.name} ${phaseWord}`
-        : (run.activeToolLabel || phaseWord);
       cards.push({
         id: `run:${run.id}`,
         title,
-        roster: partner ? [{ agent: partner, active: true }] : [],
-        overflowCount: 0,
-        statusLabel,
         startedAt: run.startedAt,
         target: run.backgroundTaskId
           ? { taskId: run.backgroundTaskId }
@@ -1468,9 +1397,6 @@ export function DynamicIslandWindow() {
       cards.push({
         id: `subagent:${sub.jobId}`,
         title: sub.title || channelTitle || partner?.name || tr("异步子代理", "Async Sub-agent"),
-        roster: partner ? [{ agent: partner, active: true }] : [],
-        overflowCount: 0,
-        statusLabel: tr("{engine} 子代理执行中", "{engine} sub-agent", { engine: sub.providerName }),
         startedAt: sub.startedAt,
         target: { section: "chat", channelId: sub.channelId, agentId: sub.agentId },
       });
@@ -2319,40 +2245,17 @@ export function DynamicIslandWindow() {
             className="di-live-row"
             onClick={() => openWorkspaceTarget(card.target)}
           >
-            <div className="di-live-top">
-              <span className="di-row-title">{card.title}</span>
-              <span className="di-live-meta">
-                {card.startedAt !== undefined && (
-                  <span className="di-row-meta">{formatIslandElapsedCompact(card.startedAt, nowMs)}</span>
-                )}
-                <span className="di-live-wave" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
+            <span className="di-row-title">{card.title}</span>
+            <span className="di-live-meta">
+              {card.startedAt !== undefined && (
+                <span className="di-row-meta">{formatIslandElapsedCompact(card.startedAt, nowMs)}</span>
+              )}
+              <span className="di-live-wave" aria-hidden="true">
+                <i />
+                <i />
+                <i />
               </span>
-            </div>
-            <div className="di-live-status-row">
-              <span className="di-status-pill">
-                {card.roster.length > 0 && (
-                  <span className="di-roster-stack" aria-hidden="true">
-                    {card.roster.map((m) => (
-                      <span
-                        key={m.agent.id}
-                        className="di-roster-avatar"
-                        data-active={m.active ? "true" : undefined}
-                      >
-                        <PartnerAvatar agent={m.agent} size="xs" animated={m.active} scene={m.active ? "tooling" : "idle"} />
-                      </span>
-                    ))}
-                    {card.overflowCount > 0 && (
-                      <span className="di-roster-overflow">+{card.overflowCount}</span>
-                    )}
-                  </span>
-                )}
-                <span className="di-status-pill-label">{card.statusLabel}</span>
-              </span>
-            </div>
+            </span>
           </button>
         ))}
       </div>

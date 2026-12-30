@@ -61,7 +61,13 @@ import {
 } from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl, trackClaudeContextUsage } from "./claude-stream-adapter.ts";
-import { inspectCodeBuddy, readLocalCodeBuddyAuthStatus } from "./codebuddy-control.ts";
+import {
+  acquireCodeBuddyColdStartGate,
+  CODEBUDDY_COLD_START_REFRESH_GRACE_MS,
+  inspectCodeBuddy,
+  readLocalCodeBuddyAuthStatus,
+  type CodeBuddyColdStartLease,
+} from "./codebuddy-control.ts";
 import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { isMacOsSandboxAvailable, wrapCommandWithOsSandbox, type MacOsSeatbeltProfileOptions, type OsSandboxSettings } from "./os-sandbox.ts";
 import { resolveRuntimeHostProfile } from "./runtime-host-profile.ts";
@@ -1425,22 +1431,23 @@ export async function discoverRuntimeModels(
     const env = extendedEnv(providerExtraEnv);
     // Initialization includes the user's model preferences, account restrictions
     // and resolved custom IDs. The list printed by --help can differ from it.
-    // When a local session file or logout marker exists, run initialization with
-    // in-memory credentials so model discovery never triggers an immediate
-    // single-use refresh-token rotation that gets aborted when the probe exits.
+    // Always keep CODEBUDDY_CREDENTIALS_IN_MEMORY=1 during model discovery so any
+    // legacy local OAuth file never triggers single-use refresh-token rotation
+    // while explicit CODEBUDDY_API_KEY / CODEBUDDY_AUTH_TOKEN still takes effect.
+    const hasApiKey = Boolean(env.CODEBUDDY_API_KEY?.trim() || env.CODEBUDDY_AUTH_TOKEN?.trim());
     const localAuth = readLocalCodeBuddyAuthStatus(env);
-    const inspectEnv = localAuth !== undefined
+    const inspectEnv = localAuth !== undefined || hasApiKey
       ? { ...env, CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" }
       : env;
     const snapshot = executable ? await inspectCodeBuddy(executable, inspectEnv).catch(() => undefined) : undefined;
-    const authenticated = localAuth !== undefined ? localAuth === "authenticated" : Boolean(snapshot?.authenticated);
+    const authenticated = hasApiKey || (localAuth !== undefined ? localAuth === "authenticated" : Boolean(snapshot?.authenticated));
     if (snapshot?.models.length) {
       return {
         providerId: provider.id,
         source: "live_cli",
         models: snapshot.models,
         ...(snapshot.currentModelId ? { configuredDefault: snapshot.currentModelId } : {}),
-        ...(!authenticated ? { note: "当前为本机模型列表，登录 WorkBuddy 后请刷新以确认账号可用的模型。" } : {}),
+        ...(!authenticated ? { note: "当前为本机模型列表，配置 WorkBuddy API Key 或 Auth Token 后请刷新以确认可用模型。" } : {}),
       };
     }
     const configDir = env.CODEBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), ".codebuddy");
@@ -2878,6 +2885,20 @@ type CliInteractiveProtocol =
   | { kind: "claude_stream_control" }
   | null;
 
+export function isAcpRuntimeBusinessFailure(error?: string): boolean {
+  const text = (error ?? "").trim();
+  if (!text) return false;
+  return /\b401\b|authentication required|unauthorized|-32000|请重新登录|登录已失效|重新授权|invalid[\s_-]?token|quota|rate[\s_-]?limit|\b429\b/i.test(text);
+}
+
+function isCodeBuddyExecutableOrProvider(providerId: string, executable: string, preset?: string): boolean {
+  if (preset === "codebuddy" || providerId === "rt:codebuddy" || providerId.startsWith("rt:codebuddy:")) {
+    return true;
+  }
+  const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  return exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code";
+}
+
 const cliInteractiveProtocolCache = new Map<string, CliInteractiveProtocol>();
 
 export function clearCliInteractiveProtocolCache(): void {
@@ -3181,6 +3202,50 @@ export function resolveRuntimeSandboxStateDirs(
   return [...dirs];
 }
 
+const MARKDOWN_FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const MARKDOWN_FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * Tracks whether a line-oriented plain_text stdout stream is currently inside a
+ * CommonMark fenced code block (``` or ~~~). Lines inside a code fence are
+ * assistant Markdown content (e.g. ```a2ui / ```keyline-card / ```json) and must
+ * never be sniffed as CLI structured JSONL protocol frames.
+ */
+export function createMarkdownFenceTracker(): {
+  isInsideFence(): boolean;
+  observeLine(line: string): boolean;
+} {
+  let activeFence: { ch: string; len: number } | null = null;
+  return {
+    isInsideFence: () => activeFence !== null,
+    observeLine(line: string): boolean {
+      const trimmedEnd = line.replace(/\r$/, "");
+      if (!activeFence) {
+        const openMatch = MARKDOWN_FENCE_OPEN_RE.exec(trimmedEnd);
+        if (openMatch) {
+          const marker = openMatch[1]!;
+          const info = openMatch[2] ?? "";
+          // CommonMark: backtick fence info strings cannot contain backticks (excludes inline ```foo```)
+          if (marker[0] !== "`" || !info.includes("`")) {
+            activeFence = { ch: marker[0]!, len: marker.length };
+          }
+        }
+        return false;
+      }
+      const closeMatch = MARKDOWN_FENCE_CLOSE_RE.exec(trimmedEnd);
+      if (
+        closeMatch
+        && closeMatch[1]![0] === activeFence.ch
+        && closeMatch[1]!.length >= activeFence.len
+      ) {
+        activeFence = null;
+        return false;
+      }
+      return true;
+    },
+  };
+}
+
 export class CliProcessAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "cli_process";
   private readonly externalAcpBridge?: AcpLocalAdapter;
@@ -3414,8 +3479,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
-    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
-      && isUsingDefaultPresetTemplate(request.provider, cfg);
+    const autoDetect = (
+      request.onPermissionRequest
+      || (isAgy && Boolean(request.mcpEndpoint))
+      || (isCodeBuddy && !request.quickMode)
+    ) && isUsingDefaultPresetTemplate(request.provider, cfg);
     const detected = requireGeminiAcp
       ? { kind: "acp" as const, baseArgs: ["--acp"] }
       : autoDetect ? detectCliInteractiveProtocol(executable, request.provider.preset) : null;
@@ -3570,7 +3638,15 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           },
           (event) => {
             // Only startup errors may fall back. Gemini tool requests require ACP here.
-            if (event.type === "failed" && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
+            // Auth/quota/runtime RPC errors (e.g. 401 / -32000) mean ACP itself started fine;
+            // never misclassify them as unsupported ACP or immediately spawn a duplicate print process.
+            if (
+              event.type === "failed"
+              && !requireGeminiAcp
+              && !emittedProgress
+              && !request.signal.aborted
+              && !isAcpRuntimeBusinessFailure(event.error)
+            ) {
               acpStartupFailed = true;
               return;
             }
@@ -3660,6 +3736,17 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         })
       : { command: executable, args, active: false, engine: "none" as const, cleanup: () => {} };
 
+    const spawnEnv = extendedEnv(envExtra);
+    const codeBuddyLease: CodeBuddyColdStartLease | undefined = isCodeBuddy
+      ? await acquireCodeBuddyColdStartGate(spawnEnv, { signal: request.signal })
+      : undefined;
+    if (request.signal.aborted) {
+      codeBuddyLease?.release({ immediate: true });
+      sandboxWrapped.cleanup();
+      emit({ type: "failed", error: "运行已停止。" });
+      return;
+    }
+
     let child: ChildProcessWithoutNullStreams | undefined;
     let brokerHandle: BrokerProcessHandle | undefined;
     if (request.brokerClient?.isConnected() && !request.quickMode) {
@@ -3668,7 +3755,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           executable: sandboxWrapped.command,
           args: sandboxWrapped.args,
           cwd: request.cwd,
-          env: extendedEnv(envExtra),
+          env: spawnEnv,
           runId: request.runId,
         });
       } catch {
@@ -3676,15 +3763,29 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
     if (!brokerHandle) {
-      child = spawnRuntime(sandboxWrapped.command, sandboxWrapped.args, {
-        cwd: request.cwd,
-        env: extendedEnv(envExtra),
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: process.platform !== "win32",
+      try {
+        child = spawnRuntime(sandboxWrapped.command, sandboxWrapped.args, {
+          cwd: request.cwd,
+          env: spawnEnv,
+          stdio: ["pipe", "pipe", "pipe"],
+          detached: process.platform !== "win32",
+        });
+      } catch (err) {
+        codeBuddyLease?.release({ immediate: true });
+        sandboxWrapped.cleanup();
+        throw err;
+      }
+      child.once("close", () => {
+        codeBuddyLease?.release({ immediate: true });
+        sandboxWrapped.cleanup();
       });
-      child.once("close", () => sandboxWrapped.cleanup());
-      child.once("error", () => sandboxWrapped.cleanup());
+      child.once("error", () => {
+        codeBuddyLease?.release({ immediate: true });
+        sandboxWrapped.cleanup();
+      });
     }
+    codeBuddyLease?.markSpawned();
+    const codeBuddySpawnedAt = isCodeBuddy && codeBuddyLease?.expectedRefresh ? Date.now() : undefined;
 
     const outputMode = cfg.outputMode ?? "plain_text";
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
@@ -3712,7 +3813,27 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         brokerHandle.kill();
         return;
       }
-      if (child) killGracefully(child);
+      if (child) {
+        // When a freshly cold-started CodeBuddy CLI process is cancelled within its
+        // initial token-refresh window, close stdin first and defer SIGTERM briefly
+        // so an in-flight single-use refresh-token write is less likely to be truncated.
+        if (codeBuddySpawnedAt !== undefined && child.exitCode === null && child.signalCode === null) {
+          const remainingGraceMs = CODEBUDDY_COLD_START_REFRESH_GRACE_MS - (Date.now() - codeBuddySpawnedAt);
+          if (remainingGraceMs > 250) {
+            const targetChild = child;
+            try { targetChild.stdin.end(); } catch { /* ignore */ }
+            const deferredKill = setTimeout(() => {
+              if (targetChild.exitCode === null && targetChild.signalCode === null) {
+                killGracefully(targetChild);
+              }
+            }, Math.min(remainingGraceMs, 1_500));
+            deferredKill.unref();
+            targetChild.once("exit", () => clearTimeout(deferredKill));
+            return;
+          }
+        }
+        killGracefully(child);
+      }
     };
 
     const onAbort = () => {
@@ -3905,6 +4026,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return true;
     };
 
+    const plainTextFence = createMarkdownFenceTracker();
+
     const handleStdoutLine = (rawLine: string) => {
       if (detachedForRestart) return;
       if (rawLine.trim()) pauseableTimeout.touch();
@@ -3920,8 +4043,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           emit({ type: "text_delta", text: rawLine + "\n" });
         }
       } else if (outputMode === "plain_text") {
-        // Also sniff structured JSONL frames when a CLI emits stream-json despite plain_text config
-        if (rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) {
+        const insideCodeFence = plainTextFence.observeLine(rawLine);
+        // Also sniff structured JSONL frames when a CLI emits stream-json despite plain_text config,
+        // but never swallow JSON lines inside Markdown fenced code blocks (e.g. ```a2ui, ```json).
+        if (!insideCodeFence && rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) {
           return;
         }
         collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
@@ -4349,6 +4474,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           resolve(exitCode);
         };
         resolveDetached = () => finish(0);
+        const reattachPlainTextFence = createMarkdownFenceTracker();
         brokerHandle.setListeners({
           onStdoutLine: (rawLine) => {
             if (detachedForRestart) return;
@@ -4365,7 +4491,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
                 emit({ type: "text_delta", text: rawLine + "\n" });
               }
             } else {
-              if (rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) return;
+              const insideCodeFence = reattachPlainTextFence.observeLine(rawLine);
+              if (!insideCodeFence && rawLine.trim().startsWith("{") && parseJsonLine(rawLine)) return;
               collectedText = boundText(collectedText + (collectedText ? "\n" : "") + rawLine, MAX_OUTPUT_BYTES);
               emit({ type: "text_delta", text: rawLine + "\n" });
             }
@@ -5706,6 +5833,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     preferredSessionId?: string,
     forceFresh?: boolean,
     crushDataDir?: string,
+    signal?: AbortSignal,
   ): Promise<AcpPooledProcess> {
     if (!forceFresh) {
       const bucket = this.pool.get(key) ?? [];
@@ -5735,6 +5863,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     const sandboxWrapped = osSandboxOptions?.enabled
       ? wrapCommandWithOsSandbox(executable, launchArgs, osSandboxOptions)
       : { command: executable, args: launchArgs, active: false, engine: "none" as const, cleanup: () => {} };
+
+    const codeBuddyLease: CodeBuddyColdStartLease | undefined = isCodeBuddyExecutableOrProvider(providerId, executable)
+      ? await acquireCodeBuddyColdStartGate(env, { signal })
+      : undefined;
+    if (signal?.aborted) {
+      codeBuddyLease?.release({ immediate: true });
+      sandboxWrapped.cleanup();
+      throw new Error("运行已停止。");
+    }
 
     let brokerHandle: BrokerProcessHandle | undefined;
     if (brokerClient?.isConnected() && !quickMode) {
@@ -5771,12 +5908,21 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         ...(sandboxWrapped.active ? { sandboxCleanup: sandboxWrapped.cleanup } : {}),
       };
     } else {
-      const child = spawnRuntime(sandboxWrapped.command, sandboxWrapped.args, {
-        cwd,
-        env,
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: process.platform !== "win32",
-      });
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        child = spawnRuntime(sandboxWrapped.command, sandboxWrapped.args, {
+          cwd,
+          env,
+          stdio: ["pipe", "pipe", "pipe"],
+          detached: process.platform !== "win32",
+        });
+      } catch (err) {
+        codeBuddyLease?.release({ immediate: true });
+        sandboxWrapped.cleanup();
+        throw err;
+      }
+      child.once("exit", () => codeBuddyLease?.release({ immediate: true }));
+      child.once("error", () => codeBuddyLease?.release({ immediate: true }));
       const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
       const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
       entry = {
@@ -5799,6 +5945,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         ...(sandboxWrapped.active ? { sandboxCleanup: sandboxWrapped.cleanup } : {}),
       };
     }
+    codeBuddyLease?.markSpawned();
 
     entry.lastUsedAt = Date.now();
     this.liveEntries.add(entry);
@@ -6095,6 +6242,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         request.resumeSessionId?.trim(),
         options?.forceFreshProcess,
         crushDataDir,
+        request.signal,
       );
     }
 

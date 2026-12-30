@@ -8,17 +8,24 @@ import {
   beforeForTurn, prepareMatterNavigation, selectMatterHistory, type HistorySegment, type MatterTurnIndex,
 } from "./matter-history";
 
-async function readPage(taskId: string, before: string) {
-  const page = await invoke<MatterXray>("agent_workspace_rpc", {
-    method: "matter_xray", args: { taskId, threadPage: { before } },
-  });
+type MatterHistoryRpc = <T>(method: string, args?: Record<string, unknown>) => Promise<T>;
+
+const defaultHistoryRpc: MatterHistoryRpc = (method, args = {}) =>
+  invoke("agent_workspace_rpc", { method, args });
+
+async function readPage(taskId: string, before: string, rpc: MatterHistoryRpc) {
+  const page = await rpc<MatterXray>("matter_xray", { taskId, threadPage: { before } });
   if (page.matter.task.id !== taskId || !page.threadPage || page.threadPage.nextCursor === before) {
     throw new Error("Invalid task history page");
   }
   return page;
 }
 
-export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: LoadEarlierConversation) {
+export function useMatterHistory(
+  live: MatterXray | undefined,
+  loadEarlier?: LoadEarlierConversation,
+  rpc: MatterHistoryRpc = defaultHistoryRpc,
+) {
   const remote = useContext(ConversationPagesContext);
   const cursor = live?.threadPage?.nextCursor;
   const taskId = live?.matter.task.id;
@@ -41,7 +48,7 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
     let cancelled = false;
     let retry: number | undefined;
     function read(attempt: number) {
-      void invoke<MatterNavigation>("agent_workspace_rpc", { method: "matter_navigation", args: { taskId } })
+      void rpc<MatterNavigation>("matter_navigation", { taskId })
         .then(data => {
           if (!cancelled && data.task.id === taskId) setNavigation(prepareMatterNavigation(data, matter));
         }).catch(error => {
@@ -52,19 +59,19 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
     }
     read(0);
     return () => { cancelled = true; window.clearTimeout(retry); };
-  }, [enabled, taskId, revision]);
+  }, [enabled, taskId, revision, rpc]);
 
   const xray = useMemo(() => segment && live ? mergeMatterThreadPage(segment.page, live) : live, [segment, live]);
   const loadOlder = segment ? async (beforeCommit?: () => void) => {
     const before = segment.page.threadPage?.nextCursor;
     if (!taskId || !before) return;
-    const older = await readPage(taskId, before);
+    const older = await readPage(taskId, before, rpc);
     beforeCommit?.();
     setHistory(current => current === segment ? { ...segment, page: mergeMatterThreadPage(older, segment.page) } : current);
   } : loadEarlier;
 
   const loadNewer = gap && segment && taskId ? async (beforeCommit?: () => void) => {
-    const newer = await readPage(taskId, gap.next);
+    const newer = await readPage(taskId, gap.next, rpc);
     if (!newer.timeline.some(item => item.kind === "followup" && item.taskId === segment.before)) {
       throw new Error("Non-contiguous task history");
     }
@@ -76,7 +83,7 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
   function jumpToTurn(turnId: string, signal: AbortSignal) {
     const before = index && cursor && beforeForTurn(index, turnId, cursor);
     if (!before || !taskId) return undefined;
-    return readPage(taskId, before).then(page => {
+    return readPage(taskId, before, rpc).then(page => {
       if (!signal.aborted) setHistory({ before, page });
     });
   }

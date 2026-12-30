@@ -505,7 +505,7 @@ test("plugin sidecar install shares global background manager: inline -> minimiz
   assert.equal(notifications[0].title, "微信插件 (wx) 安装完成");
   assert.deepEqual(notifications[0].target, {
     section: "settings",
-    settingsPage: "connections",
+    settingsPage: "plugins",
     openRuntimeInstallModal: true,
   });
 

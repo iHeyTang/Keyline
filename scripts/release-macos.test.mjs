@@ -20,11 +20,14 @@ function harness(t) {
   const state = {
     head: commit, branch: "main", status: "", assets, receipt: join(assets, receipt),
     defaultOtaPublicKeyFile: null,
+    nodeVersion: "22.21.1",
     env: {
       CARGO_TARGET_DIR: resolve("target path"),
       APPLE_SIGNING_IDENTITY: "test identity", APPLE_TEAM_ID: "HXTY9H2826", APPLE_NOTARY_PROFILE: "test profile",
       APPLE_ID: "test id", APPLE_PASSWORD: "test password", KEYLINE_SIGNING_KEYCHAIN: "test keychain",
       TAURI_SIGNING_PRIVATE_KEY: "unused", KEYLINE_HOSTS_DEV: "1",
+      KEYLINE_MCP_TOKEN: "host-secret", KEYLINE_TASK_ID: "task-123",
+      npm_config_userconfig: "/tmp/host-npmrc", NPM_CONFIG_REGISTRY: "https://example.invalid",
     },
     readGit: (args, env) => {
       assert.ok(!env.APPLE_PASSWORD);
@@ -58,6 +61,8 @@ test("both macOS builds share one sealed frontend, runtime and full test run bef
     ["scripts/run-tests.mjs", "all"],
   ]);
   assert.equal(h.calls[3].env.KEYLINE_DISABLE_CLI_BRIDGE, "1");
+  assert.equal(h.calls[3].env.KEYLINE_TEST_FILE_TIMEOUT_MS, "180000");
+  assert.equal(h.calls[3].env.KEYLINE_TEST_CASE_TIMEOUT_MS, "60000");
   assert.deepEqual(commands.slice(4, 6), targets.map(target => [
     "run", "tauri", "--", "build", "--ci", "--no-sign", "--target", target, "--bundles", "app",
     "--config", "src-tauri/tauri.release-prebuilt.conf.json", "--", "--locked",
@@ -86,6 +91,8 @@ test("both macOS builds share one sealed frontend, runtime and full test run bef
   });
   for (const { command, args, env } of h.calls) {
     assert.ok(!env.KEYLINE_HOSTS_DEV && !env.TAURI_SIGNING_PRIVATE_KEY);
+    assert.ok(!env.KEYLINE_MCP_TOKEN && !env.KEYLINE_TASK_ID);
+    assert.ok(!Object.keys(env).some(k => /^npm_config_/i.test(k)));
     if (args[0] === "scripts/installer-macos.mjs") {
       assert.equal(command, process.execPath);
       assert.equal(env.APPLE_NOTARY_PROFILE, h.env.APPLE_NOTARY_PROFILE);
@@ -217,4 +224,11 @@ test("releaseMacOS validates and forwards OTA public key while stripping OTA pri
   nonMain.branch = "dev";
   await assert.rejects(releaseMacOS(release, nonMain), /Only the "main" branch/);
   assert.equal(nonMain.calls.length, 0);
+
+  for (const badNode of ["20.20.2", "22.18.0", "24.0.0", "26.14.0"]) {
+    const wrongNode = harness(t);
+    wrongNode.nodeVersion = badNode;
+    await assert.rejects(releaseMacOS(["--build-only"], wrongNode), /Node\.js 22\.x/);
+    assert.equal(wrongNode.calls.length, 0);
+  }
 });

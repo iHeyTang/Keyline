@@ -1,6 +1,12 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState } from "react";
-import type { ApprovalRequest, MatterSummary, TaskProject } from "../../packages/agent/protocol.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AgentProfile,
+  ApprovalRequest,
+  MatterSummary,
+  RuntimeProviderRecord,
+  TaskProject,
+} from "../../packages/agent/protocol.ts";
 import {
   deviceDisplayName,
   isRemoteAccessBlocked,
@@ -20,9 +26,21 @@ import { workspaceRpc } from "./workspace-window-helpers";
 interface PeerBundleResponse {
   activeOrgId?: string | null;
   projects?: TaskProject[];
+  agents?: AgentProfile[];
+  providers?: RuntimeProviderRecord[];
   matters?: MatterSummary[];
   approvals?: ApprovalRequest[];
   workspaceOffline?: boolean;
+}
+
+export interface DesktopPeerDeviceBundle {
+  deviceId: string;
+  deviceName: string;
+  online: boolean;
+  cachedAt?: number;
+  agents: AgentProfile[];
+  providers: RuntimeProviderRecord[];
+  projects: TaskProject[];
 }
 
 export interface DesktopPeerBundlesState {
@@ -30,16 +48,19 @@ export interface DesktopPeerBundlesState {
   projects: TaskProject[];
   approvals: Array<ApprovalRequest & { requestDeviceId?: string; requestDeviceName?: string }>;
   peerDevices: CloudDeviceView[];
+  byDeviceId: Record<string, DesktopPeerDeviceBundle>;
+  refresh: () => Promise<void>;
 }
 
 export function useDesktopPeerBundles(
   cloudStatus: CloudStatusSnapshotView | null,
   enabled: boolean,
 ): DesktopPeerBundlesState {
-  const [peerData, setPeerData] = useState<Omit<DesktopPeerBundlesState, "peerDevices">>({
+  const [peerData, setPeerData] = useState<Omit<DesktopPeerBundlesState, "peerDevices" | "refresh">>({
     matters: [],
     projects: [],
     approvals: [],
+    byDeviceId: {},
   });
 
   const userId = cloudStatus?.signedIn ? cloudStatus.user?.id ?? "" : "";
@@ -55,9 +76,12 @@ export function useDesktopPeerBundles(
     [peerDevices],
   );
 
+  const loadRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
     if (!isTauri() || !enabled || !userId || !serverUrl || blocked || peerDevices.length === 0) {
-      setPeerData({ matters: [], projects: [], approvals: [] });
+      loadRef.current = async () => {};
+      setPeerData({ matters: [], projects: [], approvals: [], byDeviceId: {} });
       return;
     }
 
@@ -98,6 +122,7 @@ export function useDesktopPeerBundles(
       const matters: DeviceScopedMatter[] = [];
       const projects: TaskProject[] = [];
       const approvals: Array<ApprovalRequest & { requestDeviceId?: string; requestDeviceName?: string }> = [];
+      const byDeviceId: Record<string, DesktopPeerDeviceBundle> = {};
       const seenProjectIds = new Set<string>();
       const seenApprovalIds = new Set<string>();
 
@@ -108,6 +133,15 @@ export function useDesktopPeerBundles(
           deviceName: entry.name,
           offline: entry.offline,
           cachedAt: entry.cachedAt,
+        };
+        byDeviceId[entry.peer.deviceId] = {
+          deviceId: entry.peer.deviceId,
+          deviceName: entry.name,
+          online: !entry.offline,
+          ...(entry.cachedAt !== undefined ? { cachedAt: entry.cachedAt } : {}),
+          agents: Array.isArray(entry.bundle.agents) ? entry.bundle.agents : [],
+          providers: Array.isArray(entry.bundle.providers) ? entry.bundle.providers : [],
+          projects: Array.isArray(entry.bundle.projects) ? entry.bundle.projects : [],
         };
         for (const m of entry.bundle.matters ?? []) {
           matters.push(tagMatterWithDevice(m, tag));
@@ -127,9 +161,10 @@ export function useDesktopPeerBundles(
         }
       }
 
-      setPeerData({ matters, projects, approvals });
+      setPeerData({ matters, projects, approvals, byDeviceId });
     };
 
+    loadRef.current = loadAllPeers;
     void loadAllPeers();
     timer = setInterval(() => {
       if (typeof document === "undefined" || !document.hidden) {
@@ -143,5 +178,7 @@ export function useDesktopPeerBundles(
     };
   }, [enabled, userId, serverUrl, blocked, peerSignature]);
 
-  return { ...peerData, peerDevices };
+  const refresh = useCallback(() => loadRef.current(), []);
+
+  return { ...peerData, peerDevices, refresh };
 }

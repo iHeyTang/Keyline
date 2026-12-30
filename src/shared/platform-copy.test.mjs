@@ -18,6 +18,11 @@ import {
   showInFileManagerLabel,
 } from "./platform-copy.ts";
 import { rankLocalHits } from "./launcher-local-search.ts";
+import {
+  ensureWindowsCjkFont,
+  initWindowsDesktopPlatform,
+  resetWindowsCjkFontForTest,
+} from "./windows-platform.ts";
 
 test("platform-copy adapts Finder, Keychain, and shortcut labels across macOS, Windows, and Linux", () => {
   try {
@@ -91,7 +96,7 @@ test("Windows P2-2 styles keep unlayered color-scheme, opaque select popups, and
   const capsuleCss = readFileSync(join(repoRoot, "packages/ui/capsule.css"), "utf8");
   const tokensCss = readFileSync(join(repoRoot, "packages/ui/tokens.css"), "utf8");
 
-  assert.match(panelCss, /:root\[data-desktop-platform="windows"\][^}]*Segoe UI Variable Text/s);
+  assert.match(panelCss, /:root\[data-desktop-platform="windows"\][^}]*Segoe UI Variable Text[^;]*Noto Sans SC Variable[^;]*Microsoft YaHei UI/s);
   assert.match(panelCss, /:root\[data-desktop-platform="windows"\][^}]*Cascadia Mono/s);
   assert.match(panelCss, /\[data-keyline-appearance="light"\]\s*\{\s*color-scheme:\s*light;/);
   assert.match(panelCss, /\[data-keyline-appearance="dark"\]\s*\{[^}]*color-scheme:\s*dark;/s);
@@ -99,8 +104,21 @@ test("Windows P2-2 styles keep unlayered color-scheme, opaque select popups, and
 
   assert.match(controlsCss, /:where\(select\)\s*:where\(option,\s*optgroup\)\s*\{[^}]*background-color:\s*var\(--keyline-surface-dialog\)/s);
   assert.match(capsuleCss, /select\.keyline-select\s*:is\(option,\s*optgroup\)\s*\{[^}]*background-color:\s*var\(--keyline-surface-dialog\)/s);
-  assert.match(tokensCss, /--keyline-font-sans:[^;]*Segoe UI Variable Text[^;]*Microsoft YaHei UI/);
+  assert.match(tokensCss, /--keyline-font-sans:[^;]*Segoe UI Variable Text[^;]*PingFang SC[^;]*Noto Sans SC Variable[^;]*Microsoft YaHei UI/);
   assert.match(tokensCss, /--keyline-font-mono:[^;]*Cascadia Mono[^;]*Consolas/);
+
+  const deskWindowsCss = readFileSync(join(repoRoot, "src/panels/styles/desk-windows.css"), "utf8");
+  assert.doesNotMatch(
+    deskWindowsCss,
+    /\.pp-desk\[data-windows-layout\]\s*\{[^}]*Microsoft YaHei UI[^;]*var\(--keyline-font-sans\)/s,
+    "desk-windows.css must not override --keyline-font-sans with Microsoft YaHei UI before Noto Sans SC Variable",
+  );
+
+  const webShellCss = readFileSync(join(repoRoot, "src/web/web-shell.css"), "utf8");
+  assert.match(webShellCss, /font-family:[^;]*PingFang SC[^;]*Noto Sans SC Variable[^;]*Microsoft YaHei UI/);
+
+  const viteConfig = readFileSync(join(repoRoot, "vite.config.ts"), "utf8");
+  assert.match(viteConfig, /assetsInlineLimit:[^}\n]*\.woff2/);
 
   for (const rel of [
     "src/shared/skills-manager.css",
@@ -113,5 +131,33 @@ test("Windows P2-2 styles keep unlayered color-scheme, opaque select popups, and
       /font-family:\s*ui-monospace,\s*SFMono-Regular,\s*Menlo,\s*monospace/,
       `${rel} still hardcodes a macOS-only monospace font stack`,
     );
+  }
+});
+
+test("windows-platform loads Noto Sans SC Variable lazily on Windows only", async () => {
+  try {
+    resetWindowsCjkFontForTest();
+    let loads = 0;
+    const loader = async () => {
+      loads += 1;
+    };
+
+    assert.equal(ensureWindowsCjkFont("MacIntel", loader), null);
+    assert.equal(loads, 0);
+
+    const first = ensureWindowsCjkFont("Win32", loader);
+    const second = ensureWindowsCjkFont("Win32", loader);
+    assert.ok(first);
+    assert.equal(first, second);
+    await first;
+    assert.equal(loads, 1);
+
+    const fakeDoc = { documentElement: { dataset: {} } };
+    assert.equal(initWindowsDesktopPlatform(fakeDoc, "MacIntel", loader), false);
+    assert.equal(fakeDoc.documentElement.dataset.desktopPlatform, undefined);
+    assert.equal(initWindowsDesktopPlatform(fakeDoc, "Win32", loader), true);
+    assert.equal(fakeDoc.documentElement.dataset.desktopPlatform, "windows");
+  } finally {
+    resetWindowsCjkFontForTest();
   }
 });

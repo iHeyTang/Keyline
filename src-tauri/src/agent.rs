@@ -2884,7 +2884,9 @@ pub(crate) async fn agent_workspace_rpc(
             }
         }
     }
-    if caller_role == "context" && method == "context_quick_run" {
+    if caller_role == "context"
+        && matches!(method.as_str(), "context_quick_run" | "context_quick_record")
+    {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
                 let (ctx_images, ctx_files, ctx_folders) = extract_quick_context_media(&snapshot);

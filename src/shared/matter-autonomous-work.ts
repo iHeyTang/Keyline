@@ -740,12 +740,68 @@ interface CandidateChain {
  * - Any human turn (user bubble, plan review, decision card, manual resume, runtime switch)
  *   or collaborator/review turn cleanly breaks the chain.
  */
+/**
+ * Resolve the persisted ExecutionPlan strictly belonging to a specific turn chain (or single task).
+ * Prefers `executionPlansByChain` keyed by `chainStartTaskId`, falling back to legacy single-slot
+ * `fallbackMatterPlan` only when it explicitly matches one of `taskIds`. Never bleeds plans across
+ * distinct user-initiated chains.
+ */
+export function resolveExecutionPlanForTaskIds(params: {
+  taskIds: Iterable<string>;
+  executionPlansByChain?: Readonly<Record<string, MatterExecutionPlan>>;
+  fallbackMatterPlan?: MatterExecutionPlan;
+}): MatterExecutionPlan | undefined {
+  const idSet = new Set<string>();
+  for (const id of params.taskIds) {
+    if (id) idSet.add(id);
+  }
+  if (idSet.size === 0) return undefined;
+
+  const matchesSet = (plan?: MatterExecutionPlan): boolean => Boolean(
+    plan?.steps?.length
+    && (
+      (plan.chainStartTaskId && idSet.has(plan.chainStartTaskId))
+      || (plan.updatedByTaskId && idSet.has(plan.updatedByTaskId))
+      || Boolean(plan.taskIds?.some((tid) => idSet.has(tid)))
+    ),
+  );
+
+  let best: MatterExecutionPlan | undefined;
+  const consider = (plan?: MatterExecutionPlan) => {
+    if (!plan || !matchesSet(plan)) return;
+    if (
+      !best
+      || plan.updatedAt > best.updatedAt
+      || (plan.updatedAt === best.updatedAt && plan.revision > best.revision)
+    ) {
+      best = plan;
+    }
+  };
+
+  if (params.executionPlansByChain) {
+    for (const id of idSet) {
+      const direct = params.executionPlansByChain[id];
+      if (direct?.steps?.length) consider(direct);
+    }
+    if (!best) {
+      for (const plan of Object.values(params.executionPlansByChain)) {
+        consider(plan);
+      }
+    }
+  }
+  if (!best) {
+    consider(params.fallbackMatterPlan);
+  }
+  return best;
+}
+
 export function buildMatterAutonomousWorkModel(params: {
   matter: MatterSummary;
   entries: readonly MatterThreadEntry[];
   presentations: ReadonlyMap<string, MatterTimelinePresentation>;
   runsByTask: Record<string, MatterRunSummary>;
   rootRunSummary?: MatterRunSummary;
+  executionPlansByChain?: Readonly<Record<string, MatterExecutionPlan>>;
   activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
   activeAsyncSubagents?: readonly ActiveAsyncSubagentSummary[];
   activeWakeupWatches?: readonly ActiveWakeupWatchSummary[];
@@ -757,6 +813,7 @@ export function buildMatterAutonomousWorkModel(params: {
     presentations,
     runsByTask,
     rootRunSummary,
+    executionPlansByChain,
     activeAsyncCommands = [],
     activeAsyncSubagents = [],
     activeWakeupWatches = [],
@@ -921,21 +978,16 @@ export function buildMatterAutonomousWorkModel(params: {
       && !hasAsyncWaitToolCall(tail.runSummary)
       && !hasRunningToolCall(tail.runSummary);
 
-    // Resolve the unified ExecutionPlan for this chain:
-    // 1) Prefer the Matter's persisted cross-round `executionPlan` when it belongs to this chain;
+    // Resolve the unified ExecutionPlan strictly scoped to this turn chain:
+    // 1) Prefer per-chain persisted `executionPlansByChain` (falling back to legacy `matter.executionPlan`
+    //    only when it explicitly matches a taskId in this chain — never bleeding plans across chains);
     // 2) Fall back to the latest `traceDigest.latestPlan` captured in any round of this chain
-    //    (covers older historical chains before the latest human turn and pre-migration runs).
-    const matterPlan = matter.executionPlan;
-    const planMatchesChain = Boolean(
-      matterPlan?.steps?.length
-      && (
-        (matterPlan.updatedByTaskId && chainTaskIds.has(matterPlan.updatedByTaskId))
-        || (matterPlan.chainStartTaskId && chainTaskIds.has(matterPlan.chainStartTaskId))
-        || Boolean(matterPlan.taskIds?.some((tid) => chainTaskIds.has(tid)))
-        || (!hasSubsequent && (phase === "running" || phase === "waiting"))
-      ),
-    );
-    let executionPlan: MatterExecutionPlan | undefined = planMatchesChain ? matterPlan : undefined;
+    //    (covers older historical chains before per-chain persistence).
+    let executionPlan: MatterExecutionPlan | undefined = resolveExecutionPlanForTaskIds({
+      taskIds: chainTaskIds,
+      executionPlansByChain,
+      fallbackMatterPlan: matter.executionPlan,
+    });
     if (!executionPlan) {
       for (let i = rounds.length - 1; i >= 0; i -= 1) {
         const round = rounds[i]!;

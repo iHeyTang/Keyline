@@ -42,6 +42,7 @@ import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefil
 import { getClipboardFiles } from "../../shared/clipboard-files.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
+import { UserMofliAvatar } from "../../shared/UserMofliAvatar.tsx";
 import { classifyRuntimeAnomaly } from "../../shared/runtime-recovery.ts";
 import {
   getThemeRuntimeSnapshot,
@@ -53,6 +54,12 @@ import { provider } from "../../plugins/provider-ui.ts";
 import type { ExternalOriginScopeKind } from "../../shared/external-message-origin.ts";
 import type { BridgeWsStatus, CloudTranscriptionRequest, CloudTranscriptionResult } from "../cloud-bridge.ts";
 import { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
+import {
+  MobileVoiceHoldOverlay,
+  MobileVoiceStatusBar,
+  MobileVoiceTriggerButton,
+  type HoldVoiceGestureZone,
+} from "./MobileVoiceControl.tsx";
 import {
   computeMobileSheetStatusBarColor,
   sanitizeExternalHref,
@@ -571,11 +578,38 @@ export function MobileTabBar({
    Monochrome User Account Monogram (Mirrors Desktop SidebarAccountDock)
    ============================================================================ */
 
-export function MobileUserAvatar({ name }: { name: string }) {
-  const glyph = (name || "K").trim().slice(0, 1).toUpperCase();
+export function MobileUserAvatar({
+  userId,
+  name,
+  email,
+  avatarUrl,
+}: {
+  userId?: string;
+  name: string;
+  email?: string;
+  avatarUrl?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
+  const showImg = Boolean(avatarUrl) && !failed;
   return (
-    <span className="m-user-avatar" aria-hidden="true">
-      {glyph}
+    <span
+      className="m-user-avatar"
+      aria-hidden="true"
+      style={showImg ? undefined : { background: "transparent", overflow: "visible" }}
+    >
+      {showImg ? (
+        <img
+          src={avatarUrl}
+          alt=""
+          style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "999px", display: "block" }}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <UserMofliAvatar userId={userId} displayName={name} email={email} size="md" />
+      )}
     </span>
   );
 }
@@ -1147,28 +1181,46 @@ export function MobileComposer({
   const { draft: { text, attachments }, edit, setAttachments, clearSubmitted } = useMobileDraft(draftSlot);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [holdVoice, setHoldVoice] = useState<{ active: boolean; zone: HoldVoiceGestureZone }>({
+    active: false,
+    zone: "transcribe",
+  });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef(text);
+  const attachmentsRef = useRef(attachments);
   textRef.current = text;
+  attachmentsRef.current = attachments;
+
+  const submitPayload = useCallback(async (payloadText: string, payloadAtts: MobileUploadedAttachment[]) => {
+    const clean = payloadText.trim() || (payloadAtts.length > 0 ? tr("[附件]", "[Attachment]") : "");
+    if (!clean || disabled || uploading || sending) return;
+    setSending(true);
+    try {
+      await onSend(clean, payloadAtts);
+      clearSubmitted();
+    } catch (err) {
+      // Keep the draft and its attachments if the request did not reach the selected computer.
+      showNotice(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), { tone: "error" });
+    } finally {
+      setSending(false);
+    }
+  }, [clearSubmitted, disabled, onSend, sending, showNotice, tr, uploading]);
 
   const voice = useMobileCloudVoice({
     getCurrentText: () => textRef.current,
+    getSelectionRange: () => {
+      const el = textareaRef.current;
+      if (!el || document.activeElement !== el) return null;
+      return { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length };
+    },
     onTextChange: (nextText) => edit({ text: nextText }),
     transcribeAudio: onTranscribeAudio,
     onNotice: (message, tone) => showNotice(message, { tone: tone === "error" ? "error" : "info" }),
-    onTranscribed: () => {
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus({ preventScroll: true });
-        const len = el.value.length;
-        try {
-          el.setSelectionRange(len, len);
-        } catch {
-          // ignore
-        }
-      });
+    onTranscribed: ({ mergedText, autoSend }) => {
+      if (autoSend && !disabled && !uploading && !sending) {
+        void submitPayload(mergedText, [...attachmentsRef.current]);
+      }
     },
     disabled: Boolean(disabled || sending),
   });
@@ -1226,23 +1278,38 @@ export function MobileComposer({
     ev?.preventDefault();
     if (!canSend) return;
     const payloadText = text.trim() || tr("[附件]", "[Attachment]");
-    const payloadAtts = [...attachments];
-    setSending(true);
-    try {
-      await onSend(payloadText, payloadAtts);
-      clearSubmitted();
-    } catch (err) {
-      // Keep the draft and its attachments if the request did not reach the selected computer.
-      showNotice(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), { tone: "error" });
-    } finally {
-      setSending(false);
-    }
+    await submitPayload(payloadText, [...attachments]);
   };
+
+  const canVoiceAutoSend = !disabled && !uploading && !sending;
+  const showLockedVoiceBar = (voice.isRecording && !holdVoice.active) || voice.isTranscribing;
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
+      <MobileVoiceHoldOverlay
+        active={holdVoice.active}
+        zone={holdVoice.zone}
+        levels={voice.levels}
+        formattedDuration={voice.formattedDuration}
+        remainingSec={voice.remainingSec}
+        isNearLimit={voice.isNearLimit}
+        canAutoSend={canVoiceAutoSend}
+      />
       {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
+
+      {voice.hasRetryableAudio && (
+        <div className="m-composer-voice-retry-banner">
+          <MobileVoiceStatusBar voice={voice} canAutoSend={canVoiceAutoSend} />
+        </div>
+      )}
+
+      {voice.isRecording && !holdVoice.active && text.trim().length > 0 && (
+        <div className="m-composer-draft-peek" aria-label={tr("已有草稿", "Existing draft")}>
+          <span className="m-composer-draft-peek-tag">{tr("草稿", "Draft")}</span>
+          <span className="m-composer-draft-peek-text">{text.trim()}</span>
+        </div>
+      )}
 
       {attachments.length > 0 && (
         <div className="m-composer-files">
@@ -1271,36 +1338,8 @@ export function MobileComposer({
           onChange={(e) => { void handleFileChange(e); }}
         />
 
-        {voice.isRecording ? (
-          <div className="m-composer-voice-bar" role="status" aria-live="polite">
-            <button
-              type="button"
-              className="m-voice-cancel-btn"
-              aria-label={tr("取消录音", "Cancel recording")}
-              onClick={voice.cancel}
-            >
-              ×
-            </button>
-            <div className="m-voice-status">
-              <span className="m-voice-dot" aria-hidden="true" />
-              <span className="m-voice-label">{tr("正在录音", "Recording")}</span>
-              <span className="m-voice-timer">{voice.formattedDuration}</span>
-            </div>
-            <button
-              type="button"
-              className="m-voice-confirm-btn"
-              aria-label={tr("结束并转文字", "Stop and transcribe")}
-              onClick={voice.stop}
-            >
-              <CheckIcon />
-              <span>{tr("转文字", "Transcribe")}</span>
-            </button>
-          </div>
-        ) : voice.isTranscribing ? (
-          <div className="m-composer-voice-bar is-transcribing" role="status" aria-live="polite">
-            <span className="m-spinner is-sm" />
-            <span className="m-voice-label">{tr("正在转写语音…", "Transcribing voice…")}</span>
-          </div>
+        {showLockedVoiceBar ? (
+          <MobileVoiceStatusBar voice={voice} canAutoSend={canVoiceAutoSend} />
         ) : (
           <>
             <button
@@ -1359,17 +1398,13 @@ export function MobileComposer({
               </button>
             )}
 
-            {voice.supported && (
-              <button
-                type="button"
-                className="m-composer-voice-btn"
-                aria-label={tr("语音转文字", "Voice to text")}
-                disabled={disabled || sending || voice.isRequestingMic}
-                onClick={() => { void voice.start(); }}
-              >
-                {voice.isRequestingMic ? <span className="m-spinner is-sm" /> : <MicIcon />}
-              </button>
-            )}
+            <MobileVoiceTriggerButton
+              voice={voice}
+              disabled={disabled || sending}
+              canAutoSend={canVoiceAutoSend}
+              className="m-composer-voice-btn"
+              onHoldStateChange={setHoldVoice}
+            />
 
             {canStop && (
               <button

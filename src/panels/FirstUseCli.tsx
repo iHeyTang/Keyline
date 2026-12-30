@@ -2,6 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { RuntimeAuthStateInfo, RuntimeInstallJob, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
+  getCodeBuddyApiKeyPortalUrl,
+  parseCodeBuddyCredentialInput,
+  readCodeBuddySiteFromEnv,
+  type CodeBuddySite,
+} from "../../packages/agent/codebuddy-auth-config.ts";
+import {
   ACTIVE_RUNTIME_CATALOG, canAutoInstallRuntime, findRuntimeCatalogEntry, FIRST_USE_TOOLS, runtimeCatalogMatches,
   type RuntimeCatalogEntry,
 } from "../../packages/agent/runtime-catalog.ts";
@@ -68,7 +74,8 @@ export function useFirstUseCli(
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState("");
   const [login, setLogin] = useState<RuntimeLoginJob>();
-  const [site, setSite] = useState(locale === "en-US" ? "external" : "internal");
+  const [site, setSite] = useState<CodeBuddySite>(locale === "en-US" ? "external" : "internal");
+  const [apiKeyInput, setApiKeyInput] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => { active.current?.abort(); }, []);
 
@@ -77,11 +84,12 @@ export function useFirstUseCli(
     active.current = null;
     setError("");
     setLogin(undefined);
+    setApiKeyInput("");
     setPhase("idle");
     setTarget(undefined);
   };
   const connect = async (
-    choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue",
+    choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue" | "save_api_key",
   ) => {
     if (active.current) return;
     const operation = new AbortController();
@@ -118,6 +126,20 @@ export function useFirstUseCli(
       }
       const detected = provider;
       const providerId = provider.id;
+      const isCodeBuddy = (entry?.preset ?? provider.preset) === "codebuddy";
+      if (action === "save_api_key" && isCodeBuddy) {
+        const parsed = parseCodeBuddyCredentialInput(apiKeyInput, site);
+        if (!parsed.ok) throw new Error(parsed.error);
+        setPhase("checking");
+        const updated = await rpc<RuntimeProviderRecord>("runtime_slot_update", {
+          providerId,
+          envPatch: parsed.envPatch,
+        });
+        signal.throwIfAborted();
+        provider = updated;
+        setTarget({ entry, provider: updated });
+        onDetected(updated);
+      }
       if (action === "configure" && entry?.authSpec?.mode === "tui_fallback") {
         setPhase("checking");
         const command = await rpc<{ executable: string; args: string[]; env?: Record<string, string> }>(
@@ -137,6 +159,12 @@ export function useFirstUseCli(
       let status = await check();
       const canSignIn = entry?.authSpec?.mode === "browser_oauth" || entry?.authSpec?.mode === "device_or_qr";
       const needsSetup = entry?.authSpec?.mode === "tui_fallback";
+      if (isCodeBuddy && status !== "authenticated") {
+        if (action === "save_api_key") {
+          throw new Error(tr("凭据保存后未能通过检查，请确认 API Key 或 Auth Token 有效。", "Saved credential could not be verified. Check your API Key or Auth Token."));
+        }
+        return;
+      }
       if (needsSetup && status !== "authenticated" && action !== "continue") return;
       // A user can explicitly retry login if the initial status check was inconclusive.
       if ((status === "unauthenticated" || (status === "unknown" && action === "connect")) && canSignIn && entry) {
@@ -162,8 +190,8 @@ export function useFirstUseCli(
         status = await check();
       }
       if (status === "unauthenticated") throw new Error(tr("还没有登录成功，请重试。", "You’re not signed in yet. Try again."));
-      if (status === "unknown" && entry?.preset === "codebuddy") {
-        throw new Error(tr("未能确认 WorkBuddy 登录状态，请更新 CodeBuddy CLI 后重试。", "Couldn’t verify WorkBuddy sign-in. Update CodeBuddy CLI and try again."));
+      if (status === "unknown" && isCodeBuddy) {
+        throw new Error(tr("未能确认 WorkBuddy 凭据状态，请检查 API Key 或 Auth Token 后重试。", "Couldn’t verify WorkBuddy credentials. Check your API Key or Auth Token and try again."));
       }
       if (status === "unknown") {
         provider = await probeRuntimeProvider(rpc, providerId);
@@ -192,9 +220,20 @@ export function useFirstUseCli(
   const choose = (choice: Target) => {
     setTarget(choice);
     setError("");
+    setApiKeyInput("");
+    const existingEnv = choice.provider?.config && typeof choice.provider.config === "object"
+      ? (choice.provider.config as Record<string, unknown>).env as Record<string, string> | undefined
+      : undefined;
+    if ((choice.entry?.preset ?? choice.provider?.preset) === "codebuddy") {
+      setSite(readCodeBuddySiteFromEnv(existingEnv, locale === "en-US" ? "external" : "internal"));
+    }
     if (choice.provider) void connect(choice, "check");
   };
   const { entry, provider } = target ?? {};
+  const isCodeBuddyTarget = (entry?.preset ?? provider?.preset) === "codebuddy";
+  const parsedCodeBuddyPreview = isCodeBuddyTarget && apiKeyInput.trim()
+    ? parseCodeBuddyCredentialInput(apiKeyInput, site)
+    : undefined;
   const name = entry ? nameOf(entry) : provider ? providerDisplayLabel(provider) : "";
   const windows = typeof navigator !== "undefined" && /^win/i.test(navigator.platform);
   const autoInstall = entry && canAutoInstallRuntime(entry, windows);
@@ -202,10 +241,12 @@ export function useFirstUseCli(
   const canLogin = entry?.authSpec?.mode === "browser_oauth" || entry?.authSpec?.mode === "device_or_qr";
   const manualSetup = provider && entry?.authSpec?.mode === "tui_fallback";
   const optionalSetup = manualSetup && entry.preset === "opencode";
-  const description = provider
-    ? tr("使用你在 {name} 的账号和额度，登录后即可继续。", "Sign in to use your own {name} account and allowance.", { name })
-    : entry?.preset === "codebuddy"
-      ? tr("Keyline 会安装腾讯官方的 CodeBuddy CLI，随后用 WorkBuddy 账号在浏览器中登录。", "Keyline will install Tencent’s CodeBuddy CLI. Then sign in with your WorkBuddy account in your browser.")
+  const description = isCodeBuddyTarget
+    ? provider
+      ? tr("使用 WorkBuddy API Key 或 Auth Token 鉴权，长期稳定不掉线。", "Authenticate with a WorkBuddy API Key or Auth Token for stable, long-lived sessions.")
+      : tr("Keyline 会先安装腾讯官方的 CodeBuddy CLI，随后粘贴你的 WorkBuddy API Key 即可直接启用。", "Keyline will install Tencent’s CodeBuddy CLI first. Then paste your WorkBuddy API Key to connect.")
+    : provider
+      ? tr("使用你在 {name} 的账号和额度，登录后即可继续。", "Sign in to use your own {name} account and allowance.", { name })
       : autoInstall
         ? tr("Keyline 会在这台电脑上安装 {name}，使用你自己的账号和额度。", "Keyline will install {name} on this computer and use your own plan.", { name })
         : tr("请先安装 {name}，然后在这里选择它的位置。", "Install {name}, then locate it here.", { name });
@@ -226,11 +267,44 @@ export function useFirstUseCli(
         <button className="kl-start-link" type="button" onClick={() => void invoke("agent_runtime_open_url", { url: "https://aider.chat/docs/config/api-keys.html" }).catch(() => setError(tr("无法打开浏览器。", "Couldn’t open your browser.")))}>
           {tr("查看设置方法", "Setup instructions")}
         </button></p>}
-      {(entry?.preset === "codebuddy" || entry?.preset === "kimi") && <div className="kl-cli-site">
+      {(isCodeBuddyTarget || entry?.preset === "kimi") && <div className="kl-cli-site">
         {site === "internal" ? tr("国内站", "China") : tr("国际站", "International")}
         <button type="button" className="kl-start-link" onClick={() => { setSite(site === "internal" ? "external" : "internal"); setError(""); }}>
           {site === "internal" ? tr("切换到国际站", "Use international site") : tr("切换到国内站", "Use China site")}
         </button>
+      </div>}
+      {isCodeBuddyTarget && provider && <div className="kl-cli-key-box">
+        <button
+          type="button"
+          className="kl-start-link kl-cli-key-portal"
+          onClick={() => void invoke("agent_runtime_open_url", { url: getCodeBuddyApiKeyPortalUrl(site) }).catch(() => setError(tr("无法打开浏览器。", "Couldn’t open your browser.")))}
+        >
+          {site === "internal"
+            ? tr("1. 前往 WorkBuddy 国内站控制台获取 API Key ↗", "1. Get API Key on WorkBuddy China ↗")
+            : tr("1. 前往 WorkBuddy 国际站控制台获取 API Key ↗", "1. Get API Key on WorkBuddy Global ↗")}
+        </button>
+        <input
+          type="password"
+          autoComplete="off"
+          className="kl-cli-key-input"
+          aria-label={tr("WorkBuddy API Key 或 Auth Token", "WorkBuddy API Key or Auth Token")}
+          placeholder={tr("2. 粘贴 API Key（ck_…）或 Auth Token", "2. Paste API Key (ck_…) or Auth Token")}
+          value={apiKeyInput}
+          onChange={e => { setApiKeyInput(e.target.value); if (error) setError(""); }}
+          onKeyDown={e => {
+            if (e.key === "Enter" && apiKeyInput.trim()) {
+              e.preventDefault();
+              void connect(target, "save_api_key");
+            }
+          }}
+        />
+        <p className="kl-cli-key-hint">
+          {parsedCodeBuddyPreview?.ok
+            ? tr("✓ 已识别密钥（{region}），点击下方按钮即可启用", "✓ Key recognized ({region}). Click below to enable.", {
+              region: site === "internal" ? tr("国内站", "China") : tr("国际站", "International"),
+            })
+            : tr("复制后直接粘贴即可，无需区分密钥类型或配置环境变量。", "Just paste directly — credential type and site are auto-detected.")}
+        </p>
       </div>}
       <div className="kl-start-stack">
         {guide && <button type="button" className="kl-start-primary" onClick={() => {
@@ -239,7 +313,14 @@ export function useFirstUseCli(
         {optionalSetup && <button type="button" className="kl-start-primary" onClick={() => void connect(target, "continue")}>
           {tr("直接使用", "Continue without signing in")}
         </button>}
-        {manualSetup ? <button type="button" className={optionalSetup ? "kl-start-link" : "kl-start-primary"} onClick={() => void connect(target, "configure")}>
+        {isCodeBuddyTarget && provider ? <button
+          className="kl-start-primary"
+          type="button"
+          disabled={!apiKeyInput.trim()}
+          onClick={() => void connect(target, "save_api_key")}
+        >
+          {tr("保存并启用 WorkBuddy", "Save & Enable WorkBuddy")}
+        </button> : manualSetup ? <button type="button" className={optionalSetup ? "kl-start-link" : "kl-start-primary"} onClick={() => void connect(target, "configure")}>
           {tr("在终端打开 {name} 配置", "Open {name} setup in Terminal", { name })}
         </button> : (provider || autoInstall) && <button className="kl-start-primary" type="button" onClick={() => void connect(target, "connect")}>
           {provider ? canLogin ? tr("登录 {name}", "Sign in to {name}", { name }) : tr("重新检查", "Check again")
@@ -285,7 +366,7 @@ export function FirstUseTools({ engines, scanning, choose, compact = false }: {
   const matches = more ? ACTIVE_RUNTIME_CATALOG.filter(entry =>
     runtimeCatalogMatches(entry, search) || nameOf(entry).toLowerCase().includes(search)) : [];
   const accountLabels: Record<string, string> = {
-    codebuddy: tr("WorkBuddy 账号", "WorkBuddy account"),
+    codebuddy: tr("WorkBuddy API Key", "WorkBuddy API Key"),
     doubao: tr("豆包扫码", "Scan with Doubao"),
     codex: tr("ChatGPT 账号", "ChatGPT"),
     claude: tr("Claude 订阅", "Claude plan"),

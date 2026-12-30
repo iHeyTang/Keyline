@@ -1,0 +1,235 @@
+/* Shared Desktop Inline Voice Dictation Strip (AgentComposer, Launcher, etc.) */
+.kl-voice-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 2px 14px 4px;
+  padding: 4px 0;
+  min-height: 28px;
+  font-size: 12px;
+  line-height: 1.3;
+  background: transparent;
+  border: 0;
+  color: var(--keyline-text-secondary, #71717a);
+}
+
+.kl-voice-strip.is-compact {
+  margin: 2px 12px 2px;
+  padding: 3px 0;
+  min-height: 26px;
+}
+
+/* Footer-replacement mode inside AgentComposer: fills footer row cleanly with 0 height jump */
+.kl-voice-strip.is-footer {
+  flex: 1 1 auto;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 2px;
+  min-height: var(--agent-composer-footer-height, 30px);
+  height: var(--agent-composer-footer-height, 30px);
+}
+
+.kl-voice-strip.is-failed {
+  margin: 4px 12px 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, transparent);
+}
+
+.kl-voice-strip.is-footer.is-failed {
+  margin: 0;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+
+.kl-voice-footer-undo {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--keyline-text-secondary, #71717a);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kl-voice-footer-undo:hover {
+  background: var(--pp-row-hover, color-mix(in srgb, var(--keyline-text-primary, #18191c) 7%, transparent));
+  color: var(--keyline-text-primary, #18191c);
+}
+
+.kl-voice-strip-left,
+.kl-voice-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kl-voice-strip-actions {
+  flex: none;
+  gap: 4px;
+}
+
+.kl-voice-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--keyline-status-error, #ef4444);
+  animation: kl-voice-breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes kl-voice-breathe {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--keyline-status-error, #ef4444) 36%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-status-error, #ef4444) 14%, transparent);
+  }
+}
+
+.kl-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  flex: none;
+}
+
+.kl-voice-wave i {
+  display: block;
+  width: 2px;
+  min-height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-text-primary, #18191c) 56%, transparent);
+  transition: height 90ms ease-out;
+}
+
+.kl-voice-wave.is-warn i {
+  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 76%, transparent);
+}
+
+.kl-voice-timer {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--keyline-text-secondary, #71717a);
+}
+
+.kl-voice-timer.is-warn {
+  color: var(--keyline-status-error, #ef4444);
+  font-weight: 560;
+}
+
+.kl-voice-label,
+.kl-voice-undo-label {
+  font-size: 12px;
+  color: var(--keyline-text-secondary, #71717a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-voice-fail-label {
+  font-size: 12px;
+  color: var(--keyline-status-error, #ef4444);
+  font-weight: 520;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-voice-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--keyline-text-primary, #18191c) 18%, transparent);
+  border-top-color: var(--keyline-text-secondary, #71717a);
+  animation: kl-voice-spin 0.8s linear infinite;
+  flex: none;
+}
+
+@keyframes kl-voice-spin {
+  to { transform: rotate(360deg); }
+}
+
+.kl-voice-btn {
+  appearance: none;
+  border: 0;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.kl-voice-btn.is-ghost {
+  background: transparent;
+  color: var(--keyline-text-secondary, #71717a);
+}
+
+.kl-voice-btn.is-ghost:hover {
+  background: var(--pp-row-hover, color-mix(in srgb, var(--keyline-text-primary, #18191c) 7%, transparent));
+  color: var(--keyline-text-primary, #18191c);
+}
+
+.kl-voice-btn.is-undo-btn {
+  color: var(--keyline-text-primary, #18191c);
+}
+
+.kl-voice-key-hint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  opacity: 0.55;
+  margin-left: 1px;
+}
+
+.kl-voice-btn.is-primary {
+  padding: 0 11px;
+  background: var(--keyline-text-primary, #18191c);
+  color: var(--pp-paper-bg, var(--pp-window-bg, #ffffff));
+}
+
+.kl-voice-btn.is-primary:hover {
+  opacity: 0.86;
+}
+
+.kl-voice-dismiss {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--keyline-text-secondary, #71717a);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kl-voice-dismiss:hover {
+  background: var(--pp-row-hover, color-mix(in srgb, var(--keyline-text-primary, #18191c) 7%, transparent));
+  color: var(--keyline-text-primary, #18191c);
+}

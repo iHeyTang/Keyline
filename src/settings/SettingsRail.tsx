@@ -5,6 +5,7 @@ import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
 import { getPlatformLabels } from "../plugins/connector-catalog";
 import { describeSidebarAccountDock } from "../panels/sidebar-account-presentation";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import { UserMofliAvatar } from "../shared/UserMofliAvatar";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { trFor, useI18n } from "../shared/i18n";
 import {
@@ -22,22 +23,22 @@ import {
 function catalogTargets(plugins: KeylinePluginRecord[]) {
   const zh = getPlatformLabels((cn, en) => trFor("zh-CN", cn, en));
   const en = getPlatformLabels((cn, en) => trFor("en-US", cn, en));
-  const installed: SettingsEntry[] = [];
-  const connections = Object.keys(zh).map(id => ["platform:" + id, zh[id], en[id], id] as const);
-  for (const { slug, enabled, manifest, connectorPlatforms } of plugins) {
-    const standalone = manifest.contributes.accounts?.some(account => account.mcpUrl);
-    if (!enabled || (!standalone && !connectorPlatforms?.length)) {
-      installed.push(["plugin:" + slug, manifest.name, manifest.name, slug]);
-      continue;
-    }
+  const extensions: SettingsEntry[] = [];
+  const coveredPlatforms = new Set<string>();
+  for (const { slug, manifest, connectorPlatforms } of plugins) {
+    const aliasTerms = [slug, ...(connectorPlatforms ?? [])];
     for (const platform of connectorPlatforms ?? []) {
-      connections.push(["platform:" + platform, manifest.name, manifest.name, platform]);
+      coveredPlatforms.add(platform);
+      if (zh[platform]) aliasTerms.push(zh[platform]);
+      if (en[platform]) aliasTerms.push(en[platform]);
     }
-    if (standalone) {
-      connections.push(["plugin-account:" + slug, manifest.name, manifest.name, slug]);
-    }
+    extensions.push(["plugin:" + slug, manifest.name, manifest.name, aliasTerms.join(" ")]);
   }
-  return { connections, extensions: installed };
+  for (const id of Object.keys(zh)) {
+    if (coveredPlatforms.has(id)) continue;
+    extensions.push(["platform:" + id, zh[id], en[id], id]);
+  }
+  return { extensions };
 }
 
 export function SettingsRail({ page, cloudStatus, onSignIn, onNavigate }: {
@@ -54,6 +55,12 @@ export function SettingsRail({ page, cloudStatus, onSignIn, onNavigate }: {
   const [index, setIndex] = useState(0);
   const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(() => isAdvancedSettingsPage(activePage));
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const avatarUrl = accountView?.signedIn ? accountView.avatarUrl : undefined;
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
+  const showAvatarImage = Boolean(accountView?.signedIn && avatarUrl && !avatarFailed);
   const searching = !!query.trim();
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -169,12 +176,29 @@ export function SettingsRail({ page, cloudStatus, onSignIn, onNavigate }: {
                 onClick={() => navigate("account")}
               >
                 <span
-                  className={`pp-settings-account-avatar is-${accountState}`}
+                  className={`pp-settings-account-avatar is-${accountState}${
+                    accountView?.signedIn ? (showAvatarImage ? " is-custom-img" : " is-mofli") : ""
+                  }`}
                   aria-hidden="true"
                 >
                   {accountView?.signedIn ? (
                     <>
-                      {accountView.initial}
+                      {showAvatarImage ? (
+                        <img
+                          className="pp-settings-account-avatar-img"
+                          src={avatarUrl}
+                          alt=""
+                          onError={() => setAvatarFailed(true)}
+                        />
+                      ) : (
+                        <UserMofliAvatar
+                          userId={cloudStatus?.user?.id}
+                          displayName={accountView.displayName}
+                          email={accountView.email}
+                          size="sm"
+                          className="pp-settings-account-avatar-mofli"
+                        />
+                      )}
                       <span className={`pp-settings-account-dot is-${accountView.presenceTone}`} />
                     </>
                   ) : (
@@ -322,7 +346,8 @@ export function useSettingsJump(location: SettingsLocation) {
     if (!target || isPureSubtabTarget(resolved.page, target)) return;
     let highlighted: HTMLElement | null = null;
     let timer: number;
-    const selector = '[data-settings-target="' + CSS.escape(target) + '"]';
+    const escaped = CSS.escape(target);
+    const selector = '[data-settings-target="' + escaped + '"], [data-settings-targets~="' + escaped + '"]';
     const reveal = () => {
       const element = root.querySelector<HTMLElement>(selector);
       if (!element) return;
@@ -334,7 +359,7 @@ export function useSettingsJump(location: SettingsLocation) {
       timer = window.setTimeout(() => element.classList.remove("pp-settings-highlight"), 1800);
     };
     const observer = new MutationObserver(reveal);
-    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-settings-target"] });
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-settings-target", "data-settings-targets"] });
     timer = window.setTimeout(() => observer.disconnect(), 8000);
     reveal();
     return () => {
@@ -369,19 +394,20 @@ function SettingsNavIcon({ kind }: { kind: CanonicalSettingsPageId }) {
           <circle cx="6.5" cy="4" r="1.5" /><circle cx="9.5" cy="12" r="1.5" />
         </svg>
       );
+    case "appearance":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6h1.1a1.5 1.5 0 0 0 1.2-2.4 1.2 1.2 0 0 1 1-1.9h.7A1.8 1.8 0 0 0 13.8 7.7 5.8 5.8 0 0 0 8 2.2Z" />
+          <circle cx="5.4" cy="7.2" r=".6" fill="currentColor" stroke="none" />
+          <circle cx="7.4" cy="5.2" r=".6" fill="currentColor" stroke="none" />
+          <circle cx="10.2" cy="5.8" r=".6" fill="currentColor" stroke="none" />
+        </svg>
+      );
     case "account":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="5.4" r="2.6" />
           <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
-        </svg>
-      );
-    case "connections":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6.4 9.6 9.6 6.4" />
-          <path d="M7.2 4.8 8.6 3.4a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
-          <path d="M8.8 11.2 7.4 12.6a2.6 2.6 0 1 1-3.7-3.7l1.4-1.4" />
         </svg>
       );
     case "desktop":

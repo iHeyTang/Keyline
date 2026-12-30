@@ -145,3 +145,37 @@ test("freeRemoteAccess keeps the remote session active when Personal Cloud is in
   await rpc("channel_workspace_bundle");
   await session.invoke("agent_send", { request: { text: "free remote message", channelId: "chat" } });
 });
+
+test("marketplace cloud catalog/account RPCs run on local account while installed history routes to target computer", async t => {
+  const { calls, rpc } = setup(t);
+  for (const method of [
+    "marketplace_catalog_list",
+    "marketplace_template_detail",
+    "marketplace_mine_list",
+    "marketplace_toggle_star",
+    "marketplace_update_published",
+    "marketplace_delete_published",
+    "marketplace_report",
+  ]) {
+    await rpc(method, { slug: "demo" });
+  }
+  await rpc("marketplace_installed_list");
+  await rpc("marketplace_check_updates", { spaceId: "space-1" });
+
+  const accountCalls = calls.filter(c => c.method !== "cloud_remote_workspace");
+  const remoteCalls = calls.filter(c => c.method === "cloud_remote_workspace");
+  assert.deepEqual(accountCalls.map(c => c.method), [
+    "marketplace_catalog_list",
+    "marketplace_template_detail",
+    "marketplace_mine_list",
+    "marketplace_toggle_star",
+    "marketplace_update_published",
+    "marketplace_delete_published",
+    "marketplace_report",
+  ]);
+  assert.deepEqual(remoteCalls.map(c => c.args.method), [
+    "marketplace_installed_list",
+    "marketplace_check_updates",
+  ]);
+  assert.deepEqual(remoteCalls[1].args.args, { spaceId: "space-1" });
+});

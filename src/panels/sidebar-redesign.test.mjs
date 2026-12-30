@@ -12,8 +12,8 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      'export { ConversationSidebar } from "./ConversationSidebar.tsx";',
-      'export { createInitialSidebarTabGroup, openExtensionInSidebarTabs } from "./conversation-sidebar-tabs.ts";',
+      'export { ConversationSidebar, resolveSidebarTabShortcutAction } from "./ConversationSidebar.tsx";',
+      'export { createInitialSidebarTabGroup, openExtensionInSidebarTabs, openNewBlankSidebarTab } from "./conversation-sidebar-tabs.ts";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
@@ -31,7 +31,13 @@ const { outputFiles } = await build({
 const mod = { exports: {} };
 const require = createRequire(import.meta.url);
 new Function("require", "module", "exports", outputFiles[0].text)(require, mod, mod.exports);
-const { ConversationSidebar, createInitialSidebarTabGroup, openExtensionInSidebarTabs } = mod.exports;
+const {
+  ConversationSidebar,
+  resolveSidebarTabShortcutAction,
+  createInitialSidebarTabGroup,
+  openExtensionInSidebarTabs,
+  openNewBlankSidebarTab,
+} = mod.exports;
 
 test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+' button, and keep-alive background panes", () => {
   const extensions = [
@@ -72,7 +78,8 @@ test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+'
     },
   ];
 
-  // 1. Default empty state renders blank tab + inline '+' button + Codex/Antigravity launcher
+  // 1. Default sole blank state hides the unclosable "+ 新标签页" pill & redundant "+" button,
+  // keeping a clean topbar above the Codex/Antigravity launcher
   const blankGroup = createInitialSidebarTabGroup("blank");
   const blankHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
     open: true,
@@ -89,16 +96,98 @@ test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+'
     ],
   }));
 
-  assert.match(blankHtml, /pp-ws-tabs-group/);
-  assert.match(blankHtml, /pp-ws-tab-pill[^>]*data-active="true"[^>]*data-blank="true"/);
-  assert.match(blankHtml, /新标签页|New Tab/);
-  assert.match(blankHtml, /pp-ws-tab-add/);
+  assert.doesNotMatch(blankHtml, /pp-ws-tabs-group/);
+  assert.doesNotMatch(blankHtml, /pp-ws-tab-pill/);
+  assert.doesNotMatch(blankHtml, /pp-ws-tab-add/);
+  assert.doesNotMatch(blankHtml, /pp-ws-tab-close/);
+  assert.match(blankHtml, /pp-ws-topbar/);
   assert.match(blankHtml, /pp-ws-launcher-search/);
   assert.match(blankHtml, /终端[\s\S]*⌘J|⌘J[\s\S]*终端/);
   assert.match(blankHtml, /更多插件与扩展|Plugins &amp; Extensions/);
   assert.match(blankHtml, /需求方案\.md/);
-  // Sole blank tab hides close button; '+' sits right next to the tab strip
-  assert.doesNotMatch(blankHtml, /pp-ws-tab-close/);
+
+  // 1b. Opening a blank tab alongside an existing real tab renders a closable blank tab pill
+  // with a launcher grid glyph (distinct from the '+' add button) and the inline '+' button
+  let withRealAndBlank = openExtensionInSidebarTabs(blankGroup, { extensionId: "files" });
+  withRealAndBlank = openNewBlankSidebarTab(withRealAndBlank);
+  const realAndBlankHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
+    open: true,
+    contextLabel: "测试任务",
+    extensions,
+    tabGroup: withRealAndBlank,
+    onSelectTab: () => {},
+    onNewTab: () => {},
+    onCloseTab: () => {},
+    onOpenExtensionInTab: () => {},
+  }));
+  assert.match(realAndBlankHtml, /pp-ws-tabs-group/);
+  assert.match(realAndBlankHtml, /pp-ws-tab-pill[^>]*data-active="true"[^>]*data-blank="true"/);
+  assert.match(realAndBlankHtml, /新标签页|New Tab/);
+  assert.match(realAndBlankHtml, /pp-ws-tab-add/);
+  assert.equal((realAndBlankHtml.match(/class="pp-ws-tab-close"/g) ?? []).length, 2);
+  assert.match(realAndBlankHtml, /data-blank="true"[\s\S]*?<rect x="2\.6" y="2\.6"/);
+
+  // 1c. Shortcut guards protect normal editors while allowing launcher input & sole-blank collapse/refocus
+  assert.equal(resolveSidebarTabShortcutAction({
+    key: "w",
+    insideSidebar: false,
+    fullscreen: true,
+    isEditableTarget: true,
+    isLauncherInput: false,
+    isSoleBlankTab: true,
+    hasActiveTab: true,
+    canNewTab: true,
+    canCloseTab: true,
+    canCollapse: true,
+  }), null, "Fullscreen Cmd+W must not collapse sidebar while typing in an external textarea");
+  assert.equal(resolveSidebarTabShortcutAction({
+    key: "w",
+    insideSidebar: true,
+    fullscreen: false,
+    isEditableTarget: true,
+    isLauncherInput: false,
+    isSoleBlankTab: false,
+    hasActiveTab: true,
+    canNewTab: true,
+    canCloseTab: true,
+    canCollapse: true,
+  }), null, "Cmd+W inside contenteditable/input in sidebar must not close active tab");
+  assert.equal(resolveSidebarTabShortcutAction({
+    key: "w",
+    insideSidebar: true,
+    fullscreen: false,
+    isEditableTarget: true,
+    isLauncherInput: true,
+    isSoleBlankTab: true,
+    hasActiveTab: true,
+    canNewTab: true,
+    canCloseTab: true,
+    canCollapse: true,
+  }), "collapse-sidebar", "Cmd+W in sole-blank launcher search collapses sidebar");
+  assert.equal(resolveSidebarTabShortcutAction({
+    key: "t",
+    insideSidebar: true,
+    fullscreen: false,
+    isEditableTarget: true,
+    isLauncherInput: true,
+    isSoleBlankTab: true,
+    hasActiveTab: true,
+    canNewTab: false,
+    canCloseTab: true,
+    canCollapse: true,
+  }), "focus-launcher", "Cmd+T on sole-blank tab focuses launcher without creating duplicate blank tabs");
+  assert.equal(resolveSidebarTabShortcutAction({
+    key: "w",
+    insideSidebar: true,
+    fullscreen: false,
+    isEditableTarget: false,
+    isLauncherInput: false,
+    isSoleBlankTab: false,
+    hasActiveTab: true,
+    canNewTab: true,
+    canCloseTab: true,
+    canCollapse: true,
+  }), "close-tab", "Cmd+W in multi-tab state closes active tab");
 
   // 2. Multiple open tabs: keepAlive terminal stays mounted (hidden), non-keepAlive browser unmounts when inactive
   let multi = openExtensionInSidebarTabs(blankGroup, { extensionId: "plugin:keyline-terminal:terminal" });
@@ -249,7 +338,6 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(workspaceSrc, /const createdTabId = result && "tabId" in result[\s\S]*?revealBoundBrowserTab\(createdTabId\)/);
   assert.doesNotMatch(workspaceSrc, /setWorkspaceSidebarTab\("browser"\)/);
   assert.match(xraySrc, /<CapabilityDock[^>]*onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
-  assert.match(xraySrc, /<CapabilityPanel[\s\S]*?onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
   assert.match(browserWsSrc, /const snap = res && "tabs" in res \? res : res\?\.snapshot;/);
 
   // Every tab instance extension registers its leading icon slot (favicon / file icon / tool glyph / task status / partner avatar / plugin icon)
@@ -333,4 +421,39 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
 
   // Ensure desk-shell.css does not introduce a higher-specificity override on side chat history/composer.
   assert.doesNotMatch(deskShellCss, /\.pp-sidechat-pane[^{]*\.(?:agent-history-inner|agent-composer)\b/);
+});
+
+test("split-column layout gives primary and right side columns independent 42px topbars without header sidePane portals", () => {
+  const deskHeaderSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskHeader.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const sidebarSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationSidebar.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const toolsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ToolsWorkspaceView.tsx"), "utf8");
+  const browserSrc = fs.readFileSync(path.join(repoRoot, "src/panels/BrowserWorkspaceView.tsx"), "utf8");
+  const deskShellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+  const wsDiffCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workspace-and-diff.css"), "utf8");
+
+  // DeskHeader no longer splits a topbar via sidePane / pp-shell-side-shell portals.
+  assert.doesNotMatch(deskHeaderSrc, /DeskHeaderSidePane|pp-shell-side-shell|pp-shell-side-slot|--pp-header-side-width/);
+  assert.match(deskHeaderSrc, /export function useDeskSideColumnSlot\(/);
+  assert.match(deskHeaderSrc, /export function useDeskContentWidth\(/);
+
+  // AgentWorkspaceWindow splits .pp-content-column horizontally into .pp-primary-column + .pp-side-column-slot.
+  assert.match(workspaceSrc, /className="pp-primary-column"/);
+  assert.match(workspaceSrc, /className="pp-side-column-slot"/);
+  assert.match(workspaceSrc, /className="pp-shell-pinned-slot"/);
+  assert.match(deskShellCss, /\.pp-content-column\s*\{[^}]*flex-direction:\s*row;/s);
+  assert.doesNotMatch(deskShellCss, /\.pp-shell-side-shell\b|--pp-header-side-width/);
+
+  // ConversationSidebarDrawer portals into sideColumnSlot and ConversationSidebar owns its own 42px .pp-ws-topbar.
+  assert.match(sidebarSrc, /const sideColumnSlot = useDeskSideColumnSlot\(\);/);
+  assert.match(sidebarSrc, /<header className="pp-ws-topbar" data-tauri-drag-region>/);
+  assert.match(wsDiffCss, /\.pp-ws-topbar\s*\{[^}]*height:\s*calc\(var\(--pp-topbar-height,\s*42px\)\s*\+\s*1px\);/s);
+
+  // Task, Tools, and Browser views all wire width onto ConversationSidebarDrawer without DeskHeader sidePane portals.
+  for (const [label, src] of [["MatterXrayView", xraySrc], ["ToolsWorkspaceView", toolsSrc], ["BrowserWorkspaceView", browserSrc]]) {
+    assert.doesNotMatch(src, /sidePane\s*=/, `${label} must not pass legacy sidePane to DeskHeader`);
+    assert.doesNotMatch(src, /headerSlotEl/, `${label} must not pass legacy sidebar headerSlotEl to ConversationSidebar`);
+    assert.match(src, /useDeskContentWidth\(\)/, `${label} should read total split width from DeskHeaderProvider`);
+  }
 });

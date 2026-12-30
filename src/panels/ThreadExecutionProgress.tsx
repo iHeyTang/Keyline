@@ -4,12 +4,11 @@ import type {
   ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
   ExecutionPlanStep,
-  MatterDocument,
   MatterExecutionPlan,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import { formatElapsedDuration } from "../../packages/agent/execution-trace.ts";
-import { getIntlLocale, useI18n } from "../shared/i18n";
+import { useI18n } from "../shared/i18n";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 
 export interface ThreadExecutionProgressProps {
@@ -27,54 +26,64 @@ export interface ThreadExecutionProgressProps {
   incomplete?: boolean;
   /** Optional concise active tool/command label currently running in the live turn. */
   liveActionLabel?: string;
-  /** Task documents available for resolving `plan.linkedDocId` / `plan.linkedDocKey`. */
-  documents?: readonly MatterDocument[];
-  /** Opens the linked proposal document in the sidebar. */
-  onOpenDocument?: (doc: MatterDocument) => void;
+  /** Render a subtle top divider when placed directly beneath an expanded process timeline. */
+  separated?: boolean;
 }
 
-/** Resolve the live MatterDocument referenced by an ExecutionPlan's linkedDoc fields. */
-export function resolveLinkedPlanDocument(
-  plan?: MatterExecutionPlan,
-  documents?: readonly MatterDocument[],
-): MatterDocument | undefined {
-  if (!plan || !documents?.length) return undefined;
-  if (plan.linkedDocId) {
-    const byId = documents.find((d) => d.id === plan.linkedDocId);
-    if (byId) return byId;
+function formatStepDuration(
+  step: ExecutionPlanStep,
+  tr: (zh: string, en: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  if (
+    typeof step.startedAt !== "number"
+    || typeof step.finishedAt !== "number"
+    || !Number.isFinite(step.startedAt)
+    || !Number.isFinite(step.finishedAt)
+    || step.finishedAt <= step.startedAt
+  ) {
+    return undefined;
   }
-  if (plan.linkedDocKey) {
-    const byKey = documents.find((d) => d.docKey === plan.linkedDocKey);
-    if (byKey) return byKey;
-  }
-  return undefined;
+  const sec = Math.round((step.finishedAt - step.startedAt) / 1_000);
+  if (sec < 1) return undefined;
+  return formatElapsedDuration(sec, tr);
 }
 
-/** Filter out a proposal document from an inline doc list only when the adjacent Live Plan Card renders a clickable link to it. */
-export function excludeLinkedPlanDocument(
-  docs: readonly MatterDocument[] | undefined,
-  plan?: MatterExecutionPlan,
-  allDocuments?: readonly MatterDocument[],
-  canOpenDocument = true,
-): readonly MatterDocument[] | undefined {
-  if (!docs?.length || !plan || !canOpenDocument) return docs;
-  const linked = resolveLinkedPlanDocument(plan, allDocuments ?? docs);
-  if (!linked) return docs;
-  const filtered = docs.filter((d) => d.id !== linked.id);
-  return filtered.length > 0 ? filtered : undefined;
+function PlanChecklistIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    >
+      <circle cx="2.25" cy="3.5" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 3.5h7" />
+      <circle cx="2.25" cy="7" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 7h7" />
+      <circle cx="2.25" cy="10.5" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 10.5h7" />
+    </svg>
+  );
 }
 
-function formatStepClock(ts?: number): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return "";
-  const d = new Date(ts);
-  return d.toLocaleTimeString(getIntlLocale(), { hour: "2-digit", minute: "2-digit", hour12: false });
-}
-
-function formatStepRange(step: ExecutionPlanStep): string {
-  const start = formatStepClock(step.startedAt);
-  const end = formatStepClock(step.finishedAt);
-  if (start && end && start !== end) return `${start}–${end}`;
-  return end || start;
+function PlanChevronIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4.25 6.25 8 10l3.75-3.75" />
+    </svg>
+  );
 }
 
 function computePlanElapsedSec(steps: readonly ExecutionPlanStep[]): number | undefined {
@@ -232,8 +241,7 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   live = false,
   incomplete = false,
   liveActionLabel,
-  documents,
-  onOpenDocument,
+  separated = false,
 }: ThreadExecutionProgressProps) {
   const { tr } = useI18n();
   const [showAllEarlier, setShowAllEarlier] = useState(false);
@@ -251,7 +259,6 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   const steps = plan?.steps ?? [];
   const hasPlan = steps.length > 0;
   const hasLiveTargets = activeCommands.length > 0 || activeSubagents.length > 0 || activeWatches.length > 0;
-  const linkedDoc = useMemo(() => resolveLinkedPlanDocument(plan, documents), [plan, documents]);
 
   const stats = useMemo(() => {
     let done = 0;
@@ -280,7 +287,7 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
         }
       }
     }
-    const allDone = steps.length > 0 && !live && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
+    const allDone = steps.length > 0 && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
     const elapsedSec = computePlanElapsedSec(steps);
     return {
       done,
@@ -294,7 +301,7 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
       allDone,
       elapsedSec,
     };
-  }, [steps, live, incomplete]);
+  }, [steps, incomplete]);
 
   // Collapse early completed steps on long plans (> 6 steps) while keeping the most recent
   // completed step + active/blocked + all remaining pending steps immediately visible.
@@ -316,15 +323,21 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   if (!hasPlan && !hasLiveTargets) return null;
 
   const isWarnTone = incomplete || stats.blocked > 0;
+  const planIsLive = live && hasPlan && !stats.allDone;
   const defaultExpanded = live || isWarnTone || !hasPlan;
   const cardExpanded = expandedOverride !== null ? expandedOverride : defaultExpanded;
   const planTitle = plan?.title?.trim() || "";
-  const elapsedLabel = !live && stats.elapsedSec ? formatElapsedDuration(stats.elapsedSec, tr) : undefined;
-  const hostStepId = live && cardExpanded && stats.activeStepId && visibleSteps.some((s) => s.id === stats.activeStepId)
+  const planExplanation = plan?.explanation?.trim() || "";
+  const elapsedLabel = !planIsLive && stats.elapsedSec ? formatElapsedDuration(stats.elapsedSec, tr) : undefined;
+  const explanationStepId = !stats.allDone && planExplanation && stats.activeStepId && visibleSteps.some((s) => s.id === stats.activeStepId)
+    ? stats.activeStepId
+    : undefined;
+  const hostStepId = planIsLive && cardExpanded && stats.activeStepId && visibleSteps.some((s) => s.id === stats.activeStepId)
     ? stats.activeStepId
     : undefined;
   const nestLiveInsideStep = Boolean(hostStepId && (hasLiveTargets || liveActionLabel));
-  const tone = isWarnTone ? "warn" : stats.allDone ? "done" : live ? "live" : "neutral";
+  const tone = isWarnTone ? "warn" : stats.allDone ? "done" : planIsLive ? "live" : "neutral";
+  const railLive = planIsLive || (live && hasLiveTargets);
 
   const renderLiveTargets = () => (
     <>
@@ -343,18 +356,25 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
   return (
     <div
       className="pp-exec-plan-rail"
-      data-live={live || undefined}
+      data-live={railLive || undefined}
       data-collapsed={(!cardExpanded && hasPlan) || undefined}
       data-tone={tone}
+      data-separated={separated || undefined}
       role="region"
       aria-label={planTitle || tr("任务执行进度", "Execution progress")}
     >
       {hasPlan && (
         <>
-          <div className="pp-exec-plan-head">
-            <div className="pp-exec-plan-head-main">
+          <button
+            type="button"
+            className="pp-exec-plan-head"
+            aria-expanded={cardExpanded}
+            title={cardExpanded ? tr("收起步骤", "Collapse steps") : tr("展开步骤", "Expand steps")}
+            onClick={() => setExpandedOverride(!cardExpanded)}
+          >
+            <span className="pp-exec-plan-head-main">
               <span className="pp-exec-plan-status-icon" data-tone={tone} aria-hidden="true">
-                {live ? (
+                {planIsLive ? (
                   <span className="pp-trace-dot" />
                 ) : isWarnTone ? (
                   "!"
@@ -362,10 +382,13 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                   "✓"
                 )}
               </span>
+              <span className="pp-exec-plan-kind-icon" aria-hidden="true">
+                <PlanChecklistIcon />
+              </span>
               <span className="pp-exec-plan-title" title={planTitle || undefined}>
                 {planTitle
                   ? planTitle
-                  : (live
+                  : (planIsLive
                       ? tr("执行进度 · {done}/{total} 已完成", "Progress · {done}/{total} done", { done: stats.done, total: stats.total })
                       : tr("阶段进度 · {done}/{total} 已完成", "Stages · {done}/{total} done", { done: stats.done, total: stats.total }))}
               </span>
@@ -377,53 +400,39 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
               {elapsedLabel && (
                 <span className="pp-exec-plan-rem">{elapsedLabel}</span>
               )}
-              {live && liveActionLabel && !hasLiveTargets && !nestLiveInsideStep && (
+              {planIsLive && liveActionLabel && !hasLiveTargets && !nestLiveInsideStep && (
                 <span className="pp-exec-plan-live-action" title={liveActionLabel}>
                   · {liveActionLabel}
                 </span>
               )}
-            </div>
+            </span>
 
-            <div className="pp-exec-plan-head-actions">
-              {linkedDoc && onOpenDocument && (
-                <button
-                  type="button"
-                  className="pp-exec-plan-doc-link"
-                  title={linkedDoc.title}
-                  onClick={() => onOpenDocument(linkedDoc)}
-                >
-                  {tr("查看方案 v{rev} →", "Proposal v{rev} →", { rev: linkedDoc.currentRevision ?? 1 })}
-                </button>
-              )}
-              <button
-                type="button"
-                className="pp-exec-plan-toggle"
-                aria-expanded={cardExpanded}
-                onClick={() => setExpandedOverride(!cardExpanded)}
-              >
-                <span>{cardExpanded ? tr("收起", "Hide") : tr("展开", "Steps")}</span>
-                <span className="pp-exec-plan-chev" data-open={cardExpanded || undefined} aria-hidden="true">▾</span>
-              </button>
-            </div>
-          </div>
+            <span className="pp-exec-plan-head-actions" aria-hidden="true">
+              <span className="pp-exec-plan-chev" data-open={cardExpanded || undefined}>
+                <PlanChevronIcon />
+              </span>
+            </span>
+          </button>
 
-          {cardExpanded && (
-            <div className="pp-exec-plan-body">
-              {plan?.explanation && (
-                <p className="pp-exec-plan-explanation">{plan.explanation}</p>
-              )}
+          <div
+            className="pp-exec-plan-collapse"
+            data-open={cardExpanded || undefined}
+            aria-hidden={!cardExpanded}
+          >
+            <div className="pp-exec-plan-collapse-inner">
+              <div className="pp-exec-plan-body">
+                {hiddenCompletedCount > 0 && (
+                  <button
+                    type="button"
+                    className="pp-exec-plan-more"
+                    tabIndex={cardExpanded ? undefined : -1}
+                    onClick={() => setShowAllEarlier(true)}
+                  >
+                    {tr("展开已完成的前 {n} 步 ›", "Show {n} earlier completed steps ›", { n: hiddenCompletedCount })}
+                  </button>
+                )}
 
-              {hiddenCompletedCount > 0 && (
-                <button
-                  type="button"
-                  className="pp-exec-plan-more"
-                  onClick={() => setShowAllEarlier(true)}
-                >
-                  {tr("展开已完成的前 {n} 步 ›", "Show {n} earlier completed steps ›", { n: hiddenCompletedCount })}
-                </button>
-              )}
-
-              <ol className="pp-exec-plan-list">
+                <ol className="pp-exec-plan-list">
                 {visibleSteps.map((step) => {
                   const effectiveState = step.status === "in_progress"
                     ? (live ? "live" : incomplete ? "warn" : "done")
@@ -434,8 +443,9 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                         : step.status === "skipped"
                           ? "skipped"
                           : "pending";
-                  const timeLabel = formatStepRange(step);
+                  const stepDuration = formatStepDuration(step, tr);
                   const hostsLive = nestLiveInsideStep && step.id === hostStepId;
+                  const showExplanation = effectiveState !== "done" && step.id === explanationStepId && step.note?.trim() !== planExplanation;
                   return (
                     <li key={step.id} className="pp-exec-plan-step" data-state={effectiveState}>
                       <span className="pp-exec-plan-glyph" aria-hidden="true">
@@ -456,9 +466,12 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                         {step.note && (
                           <span className="pp-exec-plan-step-note">{step.note}</span>
                         )}
+                        {showExplanation && (
+                          <span className="pp-exec-plan-explanation">{planExplanation}</span>
+                        )}
                       </span>
-                      {timeLabel && (
-                        <time className="pp-exec-plan-step-time">{timeLabel}</time>
+                      {stepDuration && (
+                        <span className="pp-exec-plan-step-dur">{stepDuration}</span>
                       )}
                       {hostsLive && (
                         <div className="pp-exec-step-live-nest">
@@ -474,9 +487,10 @@ export const ThreadExecutionProgress = memo(function ThreadExecutionProgress({
                     </li>
                   );
                 })}
-              </ol>
+                </ol>
+              </div>
             </div>
-          )}
+          </div>
         </>
       )}
 

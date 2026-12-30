@@ -1673,6 +1673,7 @@
   width: 100%;
   height: 100%;
   border-left: 0;
+  animation: none;
 }
 
 @keyframes pp-ws-fullscreen-in {
@@ -1770,6 +1771,12 @@
   color: #0e7c7b;
   background: rgba(14, 124, 123, 0.09);
   border-color: rgba(14, 124, 123, 0.2);
+}
+
+.pp-origin-pill[data-scope="quick_dispatch"] {
+  color: #9a4e00;
+  background: rgba(217, 119, 6, 0.09);
+  border-color: rgba(217, 119, 6, 0.22);
 }
 
 .pp-origin-sep {
@@ -2611,6 +2618,12 @@
     border-color: rgba(45, 212, 191, 0.28);
   }
 
+  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-scope="quick_dispatch"] {
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(251, 191, 36, 0.28);
+  }
+
   :root:not([data-keyline-appearance="light"]) .pp-origin-handoff {
     background: rgba(255, 255, 255, 0.05);
     border-color: rgba(255, 255, 255, 0.1);
@@ -2666,6 +2679,12 @@
   color: #5eead4;
   background: rgba(20, 184, 166, 0.16);
   border-color: rgba(45, 212, 191, 0.28);
+}
+
+:root[data-keyline-appearance="dark"] .pp-origin-pill[data-scope="quick_dispatch"] {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.28);
 }
 
 :root[data-keyline-appearance="dark"] .pp-origin-handoff {
@@ -4609,49 +4628,108 @@ button.pp-autowork-subagent-row:hover,
 }
 
 /* ============================================================================
-   Unified Conversation Execution Progress Rail (Borderless Lightweight Stream)
-   Matches sibling trace/subagent rows: no card box, whisper-faint 1px hairline.
+   Unified Conversation Execution Plan Card (Subtle Tinted Checklist Card)
+   Visually distinct from the borderless left-rail execution timeline above.
    ============================================================================ */
 
 .pp-exec-plan-rail {
-  margin: 4px 0 8px;
-  padding: 2px 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  margin: 6px 0 10px;
+  padding: 0;
+  border: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.14));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--pp-surface-subtle, rgba(15, 23, 42, 0.035)) 68%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 0;
   min-width: 0;
+  overflow: hidden;
+}
+
+.pp-exec-plan-rail[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 32%, var(--pp-hairline, rgba(127, 127, 127, 0.14)));
 }
 
 .pp-exec-plan-rail[data-collapsed="true"] {
-  padding: 1px 0;
   gap: 0;
 }
 
+.pp-exec-plan-rail[data-separated="true"] {
+  margin-top: 10px;
+}
+
+.pp-exec-plan-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    visibility 0ms linear 220ms;
+}
+
+.pp-exec-plan-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease 30ms,
+    visibility 0ms linear 0ms;
+}
+
+.pp-exec-plan-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .pp-exec-plan-body {
-  margin: 1px 0 1px 6.5px;
-  padding: 2px 0 2px 14px;
-  border-inline-start: 1px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.2));
+  margin: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.1));
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 
-.pp-exec-plan-rail[data-tone="warn"] > .pp-exec-plan-body {
-  border-inline-start-color: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 34%, var(--pp-hairline-strong, rgba(127, 127, 127, 0.2)));
-}
-
 .pp-exec-plan-head {
+  appearance: none;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 7px 12px;
+  background: var(--pp-surface-subtle, rgba(15, 23, 42, 0.035));
   font-size: 12.25px;
   line-height: 1.4;
   min-width: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.pp-exec-plan-head:hover {
+  background: color-mix(in srgb, var(--pp-hairline-strong, rgba(127, 127, 127, 0.16)) 26%, var(--pp-surface-subtle, rgba(15, 23, 42, 0.035)));
+}
+
+.pp-exec-plan-head:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--pp-hairline-strong, rgba(127, 127, 127, 0.16)) 26%, var(--pp-surface-subtle, rgba(15, 23, 42, 0.035)));
+}
+
+.pp-exec-plan-kind-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--pp-ink-faint);
 }
 
 .pp-exec-plan-head-main {
@@ -4702,6 +4780,7 @@ button.pp-autowork-subagent-row:hover,
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 340px;
+  transition: color 160ms ease;
 }
 
 .pp-exec-plan-rail[data-collapsed="true"] .pp-exec-plan-head-main {
@@ -4710,7 +4789,6 @@ button.pp-autowork-subagent-row:hover,
 }
 
 .pp-exec-plan-rail[data-collapsed="true"] .pp-exec-plan-title {
-  font-weight: 400;
   color: var(--keyline-text-secondary);
   min-width: 0;
 }
@@ -4718,16 +4796,26 @@ button.pp-autowork-subagent-row:hover,
 .pp-exec-plan-count {
   display: inline-flex;
   align-items: center;
-  font-size: 11.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pp-hairline-strong, rgba(127, 127, 127, 0.18)) 55%, transparent);
+  font-size: 11px;
   font-weight: var(--keyline-font-weight-medium, 500);
   font-variant-numeric: tabular-nums;
+  line-height: 1.55;
   white-space: nowrap;
   flex: none;
-  color: var(--pp-ink-faint);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-exec-plan-count[data-tone="done"] {
+  color: var(--keyline-status-success, #22c55e);
+  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 12%, transparent);
 }
 
 .pp-exec-plan-count[data-tone="warn"] {
   color: var(--keyline-status-warning, #f59e0b);
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
 }
 
 .pp-exec-plan-rem {
@@ -4746,51 +4834,28 @@ button.pp-autowork-subagent-row:hover,
   max-width: 280px;
 }
 
-.pp-exec-plan-doc-link {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--keyline-accent);
-  opacity: 0.86;
-  border-radius: 5px;
-  padding: 2px 5px;
-  font-size: 11.5px;
-  font-weight: var(--keyline-font-weight-medium, 500);
-  line-height: 1.35;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: opacity 120ms ease, background-color 120ms ease;
-}
-
-.pp-exec-plan-doc-link:hover {
-  opacity: 1;
-  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
-}
-
-.pp-exec-plan-toggle {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 2px 5px;
-  border-radius: 5px;
+.pp-exec-plan-chev {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 11px;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   color: var(--pp-ink-faint);
-  white-space: nowrap;
-  cursor: pointer;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease;
 }
 
-.pp-exec-plan-toggle:hover {
+@media (prefers-reduced-motion: reduce) {
+  .pp-exec-plan-collapse,
+  .pp-exec-plan-collapse[data-open="true"],
+  .pp-exec-plan-chev,
+  .pp-exec-plan-title {
+    transition: none;
+  }
+}
+
+.pp-exec-plan-head:hover .pp-exec-plan-chev {
   color: var(--keyline-text-secondary);
-  background: rgba(127, 127, 127, 0.08);
-}
-
-.pp-exec-plan-chev {
-  display: inline-block;
-  font-size: 10px;
-  transition: transform 140ms ease;
 }
 
 .pp-exec-plan-chev[data-open="true"] {
@@ -4798,10 +4863,11 @@ button.pp-autowork-subagent-row:hover,
 }
 
 .pp-exec-plan-explanation {
-  margin: 0;
   font-size: 11.5px;
-  line-height: 1.45;
+  font-weight: 400;
+  line-height: 1.4;
   color: var(--pp-ink-faint);
+  overflow-wrap: anywhere;
 }
 
 .pp-exec-plan-more {
@@ -4922,7 +4988,7 @@ button.pp-autowork-subagent-row:hover,
   white-space: nowrap;
 }
 
-.pp-exec-plan-step-time {
+.pp-exec-plan-step-dur {
   font-size: 11px;
   font-weight: 400;
   color: var(--pp-ink-faint);
@@ -4934,13 +5000,17 @@ button.pp-autowork-subagent-row:hover,
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding-top: 5px;
+  padding: 7px 12px 9px;
   border-top: 1px solid var(--pp-hairline, rgba(127, 127, 127, 0.12));
 }
 
 .pp-exec-plan-rail > .pp-exec-live-targets:first-child {
-  padding-top: 0;
+  padding: 8px 12px;
   border-top: 0;
+}
+
+.pp-exec-plan-rail[data-collapsed="true"] > .pp-exec-live-targets {
+  margin-top: 0;
 }
 
 .pp-exec-live-item {

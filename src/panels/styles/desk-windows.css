@@ -1,17 +1,14 @@
 /* Windows keeps the system caption and Snap controls. Only the content toolbar
    belongs in the client area. The macOS traffic-light slot is not needed. */
-.pp-desk[data-windows-layout] {
-  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", var(--keyline-font-sans);
-}
 .pp-desk[data-windows-layout] .pp-shell-traffic-spacer,
-.pp-desk[data-windows-layout] .pp-sidebar-traffic-drag:not(:has(.pp-sidebar-dev-pill)),
+.pp-desk[data-windows-layout] .pp-sidebar-traffic-drag:not(:has(.pp-sidebar-dev-pill, .pp-sidebar-collapse-toggle)),
 .pp-desk[data-windows-layout][data-onboarding-canvas] .pp-shell-header,
 .pp-desk[data-windows-layout][data-workspace-loading]:not(:has(.pp-org-switcher)) .pp-shell-header {
   display: none;
 }
 .pp-desk[data-windows-layout] .pp-sidebar-traffic-drag {
-  height: 27px;
-  padding: 4px 12px 0;
+  height: 30px;
+  padding: 4px 10px 2px;
 }
 .pp-desk[data-windows-layout] .pp-sidebar-nav {
   overflow-y: auto;
@@ -118,7 +115,9 @@
   display: none;
 }
 .pp-desk[data-windows-layout="single"]:has(.pp-list-rail-drawer[data-open]) .pp-shell-header-slot
-  :is(.pp-shell-header-actions, .pp-shell-pinned-actions, .pp-shell-title-group, .pp-shell-side-shell) {
+  :is(.pp-shell-header-actions, .pp-shell-title-group),
+.pp-desk[data-windows-layout="single"]:has(.pp-list-rail-drawer[data-open]) .pp-shell-pinned-slot,
+.pp-desk[data-windows-layout="single"]:has(.pp-list-rail-drawer[data-open]) .pp-side-column-slot {
   display: none;
 }
 .pp-desk[data-windows-layout="single"] .pp-shell-main-head {
@@ -154,7 +153,7 @@
 
 /* The right panel becomes a page with the existing close button. Inactive
    drawers must not create implicit grid rows or receive keyboard focus. */
-.pp-desk[data-windows-layout] :is(.pp-list-rail-drawer, .pp-ws-drawer, .pp-shell-side-shell):not([data-open]) {
+.pp-desk[data-windows-layout] :is(.pp-list-rail-drawer, .pp-ws-drawer):not([data-open]) {
   visibility: hidden;
 }
 .pp-desk[data-windows-layout="single"] :is(.pp-ws-drawer:not([data-open]), .pp-ws-resize-handle, [data-ws-fullscreen-btn], .pp-shell-main-head[data-side-open]) {
@@ -171,24 +170,18 @@
   min-width: 0;
   border-left: 0;
 }
-.pp-desk[data-windows-layout="single"] .pp-shell-side-shell[data-open] {
-  flex: 1 1 0;
-  width: auto;
-  border-left-color: transparent;
-  padding: 0 46px 0 0;
-}
 
-.pp-desk[data-windows-layout="single"] :is(.pp-chat-main, .pp-task-thread-col):has(~ .pp-ws-drawer[data-open]) {
+.pp-desk[data-windows-layout="single"] .pp-content-column:has(> .pp-side-column-slot > .pp-ws-drawer[data-open]) .pp-primary-column {
   visibility: hidden;
 }
 
 /* While the inspector needs the available space, temporarily give it the task
    list's space. The saved widths and open preference survive closing it. */
-.pp-desk[data-windows-layout] .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) {
+.pp-desk[data-windows-layout] .pp-content-column:has(> .pp-side-column-slot > .pp-ws-drawer[data-open]) .pp-tasks-split-layout[data-alternate-rails] {
   grid-template-columns: minmax(0, 1fr);
 }
-.pp-desk[data-windows-layout] .pp-tasks-split-layout[data-alternate-rails]:has(.pp-ws-drawer[data-open]) > .pp-list-rail-drawer,
-.pp-desk[data-windows-layout]:has(.pp-tasks-split-layout[data-alternate-rails] .pp-ws-drawer[data-open]) .pp-list-rail-toggle {
+.pp-desk[data-windows-layout] .pp-content-column:has(> .pp-side-column-slot > .pp-ws-drawer[data-open]) .pp-tasks-split-layout[data-alternate-rails] > .pp-list-rail-drawer,
+.pp-desk[data-windows-layout]:has(.pp-tasks-split-layout[data-alternate-rails]):has(.pp-ws-drawer[data-open]) .pp-list-rail-toggle {
   display: none;
 }
 

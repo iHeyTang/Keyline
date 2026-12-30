@@ -1155,6 +1155,7 @@ function TraceStepItem({
   onOpenToolImage: (target: ToolImageTarget) => void;
 }) {
   const { tr } = useI18n();
+  const pages = useContext(ConversationPagesContext);
   const [expanded, setExpanded] = useState(false);
   const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
   const readingDeferred = useRef(false);
@@ -1165,10 +1166,12 @@ function TraceStepItem({
     readingDeferred.current = true;
     void (async () => {
       try {
-        const result = await invoke<{ output: string }>("agent_tool_output", {
-          runId,
-          toolCallId: step.tool!.id,
-        });
+        const result = pages?.readToolOutput
+          ? await pages.readToolOutput(runId, step.tool!.id)
+          : await invoke<{ output: string }>("agent_tool_output", {
+              runId,
+              toolCallId: step.tool!.id,
+            });
         setDeferredRead(result);
       } catch (err) {
         setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
@@ -1176,7 +1179,7 @@ function TraceStepItem({
         readingDeferred.current = false;
       }
     })();
-  }, [expanded, isDeferredTool, step.tool, deferredRead, runId]);
+  }, [expanded, isDeferredTool, pages, step.tool, deferredRead, runId]);
 
   const duration = stepDurationShort(step);
 

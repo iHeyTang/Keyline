@@ -367,6 +367,41 @@
 .kl-cli-setup p { max-width: 330px; }
 .kl-cli-site { margin: 14px 0 0; font-size: 13px; }
 .kl-cli-site .kl-start-link { color: var(--keyline-accent); }
+.kl-cli-key-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(340px, 100%);
+  margin: 14px auto 0;
+}
+.kl-cli-key-portal {
+  color: var(--keyline-accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+.kl-cli-key-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.28));
+  background: var(--keyline-surface-elevated, rgba(128, 128, 128, 0.08));
+  color: var(--keyline-text, inherit);
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.kl-cli-key-input:focus {
+  outline: none;
+  border-color: var(--keyline-accent);
+}
+.kl-cli-key-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.72;
+  line-height: 1.45;
+}
 .kl-cli-spinner {
   display: inline-block; width: 12px; height: 12px; vertical-align: -2px; margin-right: 7px;
   border-radius: 50%; border: 1.5px solid var(--start-line); border-top-color: currentColor;

@@ -43,8 +43,8 @@
 }
 
 :root[data-desktop-platform="windows"] {
-  --keyline-font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  --keyline-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
+  --keyline-font-sans: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC Variable", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --keyline-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Noto Sans SC Variable", "Microsoft YaHei UI", monospace;
 }
 
 * { box-sizing: border-box; }

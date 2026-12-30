@@ -1259,8 +1259,26 @@
 
 .account-avatar-badge.is-signed-in {
   border-radius: 999px;
+  overflow: hidden;
   background: color-mix(in srgb, var(--settings-accent) 16%, transparent);
   color: var(--settings-accent);
+}
+
+.account-avatar-badge.is-signed-in.is-mofli {
+  overflow: visible;
+  background: transparent;
+}
+
+.account-avatar-mofli {
+  width: 38px !important;
+  height: 38px !important;
+}
+
+.account-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .account-welcome-copy {

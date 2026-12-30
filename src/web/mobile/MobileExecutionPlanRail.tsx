@@ -3,7 +3,6 @@ import type {
   ActiveAsyncCommandSummary,
   ActiveAsyncSubagentSummary,
   ActiveWakeupWatchSummary,
-  MatterDocument,
   MatterExecutionPlan,
 } from "../../../packages/agent/protocol.ts";
 import { formatElapsedDuration } from "../../../packages/agent/execution-trace.ts";
@@ -17,37 +16,44 @@ export interface MobileExecutionPlanRailProps {
   live?: boolean;
   incomplete?: boolean;
   liveActionLabel?: string;
-  documents?: readonly MatterDocument[];
-  onOpenDocument?: (doc: MatterDocument) => void;
 }
 
-export function resolveMobileLinkedPlanDocument(
-  plan?: MatterExecutionPlan,
-  documents?: readonly MatterDocument[],
-): MatterDocument | undefined {
-  if (!plan || !documents?.length) return undefined;
-  if (plan.linkedDocId) {
-    const byId = documents.find((d) => d.id === plan.linkedDocId);
-    if (byId) return byId;
-  }
-  if (plan.linkedDocKey) {
-    const byKey = documents.find((d) => d.docKey === plan.linkedDocKey);
-    if (byKey) return byKey;
-  }
-  return undefined;
+function MobilePlanChecklistIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    >
+      <circle cx="2.25" cy="3.5" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 3.5h7" />
+      <circle cx="2.25" cy="7" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 7h7" />
+      <circle cx="2.25" cy="10.5" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M5 10.5h7" />
+    </svg>
+  );
 }
 
-export function excludeMobileLinkedPlanDocument(
-  docs: readonly MatterDocument[] | undefined,
-  plan?: MatterExecutionPlan,
-  allDocuments?: readonly MatterDocument[],
-  canOpenDocument = true,
-): readonly MatterDocument[] | undefined {
-  if (!docs?.length || !plan || !canOpenDocument) return docs;
-  const linked = resolveMobileLinkedPlanDocument(plan, allDocuments ?? docs);
-  if (!linked) return docs;
-  const filtered = docs.filter((d) => d.id !== linked.id);
-  return filtered.length > 0 ? filtered : undefined;
+function MobilePlanChevronIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4.25 6.25 8 10l3.75-3.75" />
+    </svg>
+  );
 }
 
 function compactSingleLine(raw: string, maxChars = 72): string {
@@ -57,9 +63,9 @@ function compactSingleLine(raw: string, maxChars = 72): string {
 }
 
 /**
- * Compact in-thread Live Plan Card for mobile turns:
- * - Shows title, step counter, linked proposal document shortcut, and a tight
- *   3-row rolling window (last completed + active/blocked + next pending) on plans > 4 steps.
+ * Compact in-thread step progress rail for mobile turns:
+ * - Shows title, step counter, and a tight 3-row rolling window
+ *   (last completed + active/blocked + next pending) on checklists > 4 steps.
  * - While live: nests active commands/subagents/watches directly under the active step.
  * - When completed: defaults to a clean 1-line summary bar expandable in place.
  */
@@ -71,8 +77,6 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
   live = false,
   incomplete = false,
   liveActionLabel,
-  documents,
-  onOpenDocument,
 }: MobileExecutionPlanRailProps) {
   const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -88,7 +92,6 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
   }, [hasLiveTicking]);
 
   const steps = plan?.steps ?? [];
-  const linkedDoc = useMemo(() => resolveMobileLinkedPlanDocument(plan, documents), [plan, documents]);
 
   const stats = useMemo(() => {
     let done = 0;
@@ -119,9 +122,9 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
     const focusIndex = firstInProgressIdx >= 0
       ? firstInProgressIdx
       : (firstBlockedIdx >= 0 ? firstBlockedIdx : firstPendingIdx);
-    const allDone = steps.length > 0 && !live && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
+    const allDone = steps.length > 0 && !incomplete && blocked === 0 && remaining === 0 && inProgress === 0;
     return { done, inProgress, remaining, blocked, skipped, total: steps.length, focusIndex, allDone };
-  }, [steps, live, incomplete]);
+  }, [steps, incomplete]);
 
   const { visibleSteps, canToggleAll } = useMemo(() => {
     if (steps.length <= 4) {
@@ -201,76 +204,91 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
   }
 
   const isWarnTone = incomplete || stats.blocked > 0;
-  const tone = isWarnTone ? "warn" : stats.allDone ? "done" : live ? "live" : "neutral";
+  const planIsLive = live && !stats.allDone;
+  const tone = isWarnTone ? "warn" : stats.allDone ? "done" : planIsLive ? "live" : "neutral";
   const cardExpanded = cardExpandedOverride !== null ? cardExpandedOverride : (live || isWarnTone);
   const planTitle = plan?.title?.trim() || "";
   const activeStepId = stats.focusIndex >= 0 ? steps[stats.focusIndex]?.id : undefined;
+  const hasRealLiveTargets = activeSubagents.length > 0 || activeCommands.length > 0 || activeWatches.length > 0;
+  const hasUnnestedLiveTargets = live
+    && liveTargetLines.length > 0
+    && (planIsLive ? (!cardExpanded || !activeStepId) : hasRealLiveTargets);
+
+  const canToggleCard = !planIsLive && !isWarnTone;
+  const headerInteractive = canToggleCard || canToggleAll;
+  const headerOpen = canToggleCard ? cardExpanded : expanded;
+  const handleHeaderToggle = () => {
+    if (canToggleCard) {
+      setCardExpandedOverride(!cardExpanded);
+    } else if (canToggleAll) {
+      setExpanded((v) => !v);
+    }
+  };
+  const headerContent = (
+    <>
+      {planIsLive ? (
+        <span className="m-autowork-dot" aria-hidden="true" />
+      ) : (
+        <span className="m-exec-plan-status-icon" data-tone={tone} aria-hidden="true">
+          {isWarnTone ? "!" : "✓"}
+        </span>
+      )}
+      <span className="m-exec-plan-kind-icon" aria-hidden="true">
+        <MobilePlanChecklistIcon />
+      </span>
+      <strong className="m-exec-plan-title">
+        {planTitle || tr("执行进度 · {done}/{total}", "Progress · {done}/{total}", {
+          done: stats.done,
+          total: stats.total,
+        })}
+      </strong>
+      {planTitle && (
+        <span className="m-exec-plan-count" data-tone={tone}>
+          {stats.done}/{stats.total}
+        </span>
+      )}
+      {headerInteractive && (
+        <span className="m-exec-plan-head-end" aria-hidden="true">
+          <span className="m-exec-plan-chev" data-open={headerOpen || undefined}>
+            <MobilePlanChevronIcon />
+          </span>
+        </span>
+      )}
+    </>
+  );
 
   return (
     <div
       className="m-exec-plan-rail"
-      data-live={live || undefined}
+      data-live={(planIsLive || hasUnnestedLiveTargets) || undefined}
       data-collapsed={(!cardExpanded) || undefined}
       data-tone={tone}
       role="region"
       aria-label={planTitle || tr("任务执行进度", "Execution progress")}
     >
-      <div className="m-exec-plan-head">
-        {live ? (
-          <span className="m-autowork-dot" aria-hidden="true" />
-        ) : (
-          <span className="m-exec-plan-status-icon" data-tone={tone} aria-hidden="true">
-            {isWarnTone ? "!" : "✓"}
-          </span>
-        )}
-        <strong className="m-exec-plan-title">
-          {planTitle || tr("执行进度 · {done}/{total}", "Progress · {done}/{total}", {
-            done: stats.done,
-            total: stats.total,
-          })}
-        </strong>
-        {planTitle && (
-          <span className="m-exec-plan-count" data-tone={tone}>
-            {stats.done}/{stats.total}
-          </span>
-        )}
-        <span className="m-exec-plan-head-end">
-          {linkedDoc && onOpenDocument && (
-            <button
-              type="button"
-              className="m-exec-plan-doc-link"
-              onClick={() => onOpenDocument(linkedDoc)}
-            >
-              {tr("方案 v{rev} →", "Proposal v{rev} →", { rev: linkedDoc.currentRevision ?? 1 })}
-            </button>
-          )}
-          {!live && !isWarnTone ? (
-            <button
-              type="button"
-              className="m-exec-plan-toggle"
-              aria-expanded={cardExpanded}
-              onClick={() => setCardExpandedOverride(!cardExpanded)}
-            >
-              {cardExpanded ? tr("收起 ▴", "Less ▴") : tr("展开 ▾", "Steps ▾")}
-            </button>
-          ) : canToggleAll ? (
-            <button
-              type="button"
-              className="m-exec-plan-toggle"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? tr("收起 ▴", "Less ▴") : tr("全部 ▾", "All ▾")}
-            </button>
-          ) : null}
-        </span>
-      </div>
+      {headerInteractive ? (
+        <button
+          type="button"
+          className="m-exec-plan-head m-exec-plan-head-btn"
+          aria-expanded={headerOpen}
+          onClick={handleHeaderToggle}
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="m-exec-plan-head">{headerContent}</div>
+      )}
 
-      {cardExpanded && (
-        <ol className="m-exec-plan-list">
+      <div
+        className="m-exec-plan-collapse"
+        data-open={cardExpanded || undefined}
+        aria-hidden={!cardExpanded}
+      >
+        <div className="m-exec-plan-collapse-inner">
+          <ol className="m-exec-plan-list">
           {visibleSteps.map((step) => {
             const state = step.status === "in_progress"
-              ? (live ? "live" : incomplete ? "warn" : "done")
+              ? (planIsLive ? "live" : incomplete ? "warn" : "done")
               : step.status === "blocked"
                 ? "warn"
                 : step.status === "completed"
@@ -278,7 +296,7 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
                   : step.status === "skipped"
                     ? "skipped"
                     : "pending";
-            const showLiveSub = live && step.id === activeStepId && liveTargetLines.length > 0;
+            const showLiveSub = planIsLive && step.id === activeStepId && liveTargetLines.length > 0;
             return (
               <li key={step.id} className="m-exec-plan-step" data-state={state}>
                 <span className="m-exec-plan-glyph" aria-hidden="true">
@@ -306,8 +324,16 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
               </li>
             );
           })}
-        </ol>
-      )}
+          </ol>
+        </div>
+      </div>
+
+      {hasUnnestedLiveTargets && liveTargetLines.map((line, idx) => (
+        <div key={`live-tail-${idx}`} className="m-exec-plan-head">
+          <span className="m-autowork-dot" aria-hidden="true" />
+          <span className="m-exec-plan-live-sub">{line}</span>
+        </div>
+      ))}
     </div>
   );
 });

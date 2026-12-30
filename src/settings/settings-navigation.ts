@@ -4,15 +4,15 @@ export type CanonicalSettingsPageId =
   | "partner"
   | "runtimes"
   | "general"
+  | "appearance"
   | "account"
-  | "connections"
-  | "desktop"
   | "extensions"
+  | "desktop"
   | "security"
   | "data";
 
 export type LegacySettingsPageId =
-  | "appearance"
+  | "connections"
   | "services"
   | "usage"
   | "shortcuts"
@@ -49,6 +49,22 @@ type CanonicalPageTuple = readonly [
 const groups = [
   ["core", "常用设置", "Essentials", false, [
     [
+      "general",
+      "通用",
+      "General",
+      "设置界面语言、开机启动、发送方式、工作区与版本更新。",
+      "Configure display language, startup, sending behavior, workspace, and updates.",
+      "通用 常规 偏好 preferences",
+    ],
+    [
+      "appearance",
+      "外观",
+      "Appearance",
+      "切换浅深色模式、任务侧边栏布局、内置配色与自定义主题。",
+      "Switch light/dark modes, sidebar layout, built-in color schemes, and custom themes.",
+      "外观 主题 皮肤 外观与主题 themes theme",
+    ],
+    [
       "partner",
       "我的伙伴",
       "My Partner",
@@ -65,14 +81,6 @@ const groups = [
       "执行引擎 引擎与能力 全局主力大脑 模型 cli acp codex claude gemini runtimes models",
     ],
     [
-      "general",
-      "通用与外观",
-      "General & Appearance",
-      "设置界面语言、浅深色主题、开机启动、发送方式与版本更新。",
-      "Configure display language, light/dark themes, startup, sending, and updates.",
-      "通用 常规 偏好 外观与主题 preferences appearance themes",
-    ],
-    [
       "account",
       "账号与余额",
       "Account & Balance",
@@ -81,12 +89,12 @@ const groups = [
       "Keyline 账号 账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 权益与用量 login devices remote access recent activity uploads account balance",
     ],
     [
-      "connections",
-      "外部连接",
-      "Connections",
-      "接入飞书、微信等聊天工具，让伙伴直接在外部消息中协助你。",
-      "Connect Feishu, WeChat, and other chat tools for your partner.",
-      "连接器 外部账号 外部消息频道 频道绑定 机器人 connectors integrations",
+      "extensions",
+      "扩展能力",
+      "Extensions",
+      "管理能力插件、外部账号接入、消息频道、技能包与外部 MCP 服务。",
+      "Manage capability plugins, connected accounts, channels, skills, and external MCP servers.",
+      "技能 插件 连接器 外部连接 外部账号 外部消息频道 频道绑定 机器人 MCP 服务 能力插件 kplugin skills plugins connectors integrations mcp servers",
     ],
     [
       "desktop",
@@ -98,14 +106,6 @@ const groups = [
     ],
   ]],
   ["advanced", "高级设置", "Advanced", true, [
-    [
-      "extensions",
-      "扩展能力",
-      "Extensions",
-      "管理伙伴可用的技能包、功能插件与外部 MCP 服务。",
-      "Manage skills, capability plugins, and external MCP servers.",
-      "技能 插件 MCP 服务 能力插件 kplugin skills plugins mcp servers",
-    ],
     [
       "security",
       "权限与安全",
@@ -125,7 +125,7 @@ const groups = [
   ]],
 ] as const satisfies readonly (readonly ["core" | "advanced", string, string, boolean, readonly CanonicalPageTuple[]])[];
 
-const ADVANCED_PAGE_IDS = new Set<CanonicalSettingsPageId>(["extensions", "security", "data"]);
+const ADVANCED_PAGE_IDS = new Set<CanonicalSettingsPageId>(["security", "data"]);
 
 export interface SettingsNavItem {
   id: CanonicalSettingsPageId;
@@ -146,8 +146,22 @@ export function resolveSettingsLocation(location: SettingsLocation): {
 } {
   const { page, target } = location;
   switch (page) {
-    case "appearance":
-      return { page: "general", target: target ?? "appearance" };
+    case "general":
+      if (target === "general") {
+        return { page: "general" };
+      }
+      if (target === "appearance") {
+        return { page: "appearance" };
+      }
+      if (
+        target === "appearance-mode"
+        || target === "sidebar-layout"
+        || target === "themes"
+        || target === "custom-theme"
+      ) {
+        return { page: "appearance", target };
+      }
+      return location as { page: CanonicalSettingsPageId; target?: string };
     case "services":
       return { page: "account", target: target ?? "benefits" };
     case "usage":
@@ -162,6 +176,11 @@ export function resolveSettingsLocation(location: SettingsLocation): {
       return { page: "desktop", target: target ?? "desktop-pet" };
     case "notifications":
       return { page: "desktop", target: target ?? "notifications" };
+    case "connections":
+      if (target === "channels") {
+        return { page: "extensions", target: "channels" };
+      }
+      return { page: "extensions", target: target ?? "plugins" };
     case "skills":
       return { page: "extensions", target: target ?? "skills" };
     case "plugins":
@@ -184,7 +203,7 @@ export function resolveSettingsLocation(location: SettingsLocation): {
           case "tools":
             return { page: "extensions", target: "mcp-servers" };
           case "connectors":
-            return { page: "connections", target: "channels" };
+            return { page: "extensions", target: "channels" };
           case "permissions":
             return { page: "security", target: "execution" };
           case "context":
@@ -205,20 +224,6 @@ export function resolveSettingsLocation(location: SettingsLocation): {
 
 export function isAdvancedSettingsPage(page: SettingsPageId): boolean {
   return ADVANCED_PAGE_IDS.has(resolveSettingsLocation({ page }).page);
-}
-
-export type GeneralSubTabId = "general" | "appearance";
-export function resolveGeneralTab(target?: string): GeneralSubTabId {
-  if (
-    target === "appearance"
-    || target === "appearance-mode"
-    || target === "sidebar-layout"
-    || target === "themes"
-    || target === "custom-theme"
-  ) {
-    return "appearance";
-  }
-  return "general";
 }
 
 export type AccountSubTabId = "profile" | "benefits" | "usage";
@@ -246,13 +251,11 @@ export function resolveDesktopTab(target?: string): DesktopSubTabId {
   return "shortcuts";
 }
 
-export type ExtensionsSubTabId = "skills" | "plugins" | "mcp";
+export type ExtensionsSubTabId = "plugins" | "skills" | "mcp";
 export function resolveExtensionsTab(target?: string): ExtensionsSubTabId {
-  if (target === "plugins" || target === "installed-plugins" || target === "builtin-panels" || target?.startsWith("plugin:")) {
-    return "plugins";
-  }
+  if (target === "skills") return "skills";
   if (target === "mcp" || target === "mcp-servers") return "mcp";
-  return "skills";
+  return "plugins";
 }
 
 export type SecuritySubTabId = "permissions" | "approvals" | "sandbox" | "audit";
@@ -292,7 +295,8 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["updates", "版本与更新", "Version & Updates", "检查更新 关于 升级 about"],
     ["diagnostics", "导出排错日志", "Export Diagnostic Logs", "诊断 troubleshooting"],
     ["advanced", "开发者与高级选项", "Developer & Advanced Options", "自定义更新源 快捷指令 唤起链接 keyline:// deep links"],
-    ["appearance", "外观与主题", "Appearance & Themes", "外观 主题 皮肤 theme"],
+  ],
+  appearance: [
     ["appearance-mode", "外观模式", "Appearance Mode", "亮色 暗色 深色 浅色 跟随系统 dark light"],
     ["sidebar-layout", "任务侧边栏布局", "Task Sidebar Layout", "单侧栏 双侧栏 侧边栏布局 小屏 合并空间 sidebar layout single dual"],
     ["themes", "内置配色主题", "Built-in Themes", "颜色 配色 colors"],
@@ -302,11 +306,6 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["profile", "账号与设备", "Account & Devices", "Keyline 账号 账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 login devices remote access recent activity uploads"],
     ["benefits", "余额与权益", "Balance & Benefits", "权益与用量 Benefits & Usage 套餐与用量 Plans & Usage 云服务 Cloud services 增值服务 套餐 权益 开通 AI 额度 预付费 按量 余额 充值 个人云服务 云服务与用量 多设备访问 中转 我的共享资源 个人资源 私有发布 附件 文件 Add-on Services plans quota prepaid balance topup personal cloud access across devices my shared resources private publications file transfer"],
     ["usage", "用量统计", "Usage Analytics", "token 消耗 额度 调用次数 usage analytics"],
-  ],
-  connections: [
-    ["accounts", "已接入账号", "Connected Accounts", "已接入连接 授权 重连 绑定 订阅 机器人 reconnect subscription"],
-    ["channels", "消息频道与授权", "Channels & Access", "外部消息频道 群聊 私聊 外发策略 操作授权"],
-    ["add-connection", "添加连接", "Add Connection", "添加外部连接 扫码 接入"],
   ],
   desktop: [
     ["shortcuts", "快捷键", "Hotkeys", "快捷方式 全局热键 截屏 shortcuts"],
@@ -321,10 +320,12 @@ const targets: Partial<Record<CanonicalSettingsPageId, readonly SettingsEntry[]>
     ["pet-alerts", "桌宠气泡提醒", "Pet Bubble Alerts", "桌宠提醒 桌面宠物提醒 桌宠通知"],
   ],
   extensions: [
+    ["plugins", "插件", "Plugins", "能力插件 外部连接 连接器 kplugin connectors"],
+    ["installed-plugins", "已安装插件", "Installed Plugins", "安装 卸载 更新 导入 uninstall"],
+    ["accounts", "已接入账号", "Connected Accounts", "已接入连接 外部连接 外部账号 授权 重连 绑定 订阅 机器人 reconnect subscription"],
+    ["channels", "消息频道与授权", "Channels & Access", "外部消息频道 群聊 私聊 外发策略 操作授权"],
+    ["add-connection", "添加连接", "Add Connection", "添加外部连接 扫码 接入"],
     ["skills", "技能", "Skills", "skill.md 导入技能 伙伴技能"],
-    ["plugins", "插件", "Plugins", "能力插件 kplugin"],
-    ["installed-plugins", "已安装插件", "Installed Plugins", "安装 卸载 更新 导入 侧栏面板 panels uninstall"],
-    ["builtin-panels", "内置面板", "Built-in Panels"],
     ["mcp-servers", "外部 MCP 服务", "External MCP Servers", "MCP 服务 mcp server stdio sse http 工具扩展 小工具"],
   ],
   security: [
@@ -382,16 +383,12 @@ export interface SearchResult {
 export function isPureSubtabTarget(page: CanonicalSettingsPageId, target?: string): boolean {
   if (!target) return true;
   switch (page) {
-    case "general":
-      return target === "appearance";
     case "account":
       return target === "profile" || target === "benefits" || target === "usage";
-    case "connections":
-      return target === "accounts" || target === "channels";
     case "desktop":
       return target === "shortcuts" || target === "context" || target === "dynamic-island" || target === "desktop-pet" || target === "notifications";
     case "extensions":
-      return target === "skills" || target === "plugins" || target === "mcp";
+      return target === "skills" || target === "plugins" || target === "mcp" || target === "channels";
     case "security":
       return target === "permissions" || target === "approvals" || target === "sandbox" || target === "audit";
     case "data":
@@ -436,7 +433,6 @@ export function clearPartnerConfigModeOnSettingsNavigate<T extends { mode: "crea
 }
 
 const SUBTAB_TARGET_KEYS = new Set([
-  "general:appearance",
   "account:profile",
   "account:benefits",
   "account:usage",

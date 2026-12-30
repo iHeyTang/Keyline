@@ -537,8 +537,8 @@ const KNOWN_TRACE_LABELS: Readonly<Record<string, string>> = {
   grep: "搜索代码",
   subagent: "子任务协助",
   run_engine_subagent: "协同引擎处理",
-  update_plan: "更新执行计划",
-  matter_plan_update: "更新执行计划",
+  update_plan: "更新步骤进度",
+  matter_plan_update: "更新步骤进度",
   shell: "运行命令",
   async_command_start: "启动后台命令",
   async_command_status: "查看后台命令",
@@ -810,18 +810,10 @@ function safeToolTraceMeta(
     const explanation = typeof args?.explanation === "string" && args.explanation.trim()
       ? boundText(args.explanation.trim(), 240)
       : undefined;
-    const linkedDocKey = typeof args?.linkedDocKey === "string" && args.linkedDocKey.trim()
-      ? args.linkedDocKey.trim()
-      : undefined;
-    const linkedDocId = typeof args?.linkedDocId === "string" && args.linkedDocId.trim()
-      ? args.linkedDocId.trim()
-      : undefined;
     const payload = items.length
       ? {
           ...(title ? { title } : {}),
           ...(explanation ? { explanation } : {}),
-          ...(linkedDocKey ? { linkedDocKey } : {}),
-          ...(linkedDocId ? { linkedDocId } : {}),
           items,
         }
       : undefined;

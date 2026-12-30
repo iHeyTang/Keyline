@@ -847,6 +847,15 @@ export function classifyMatterTimelineItem(
     if (ev.metadata?.learningReceipt) {
       return { kind: "hidden" };
     }
+    if (ev.metadata?.noticeKind === "session_segment") {
+      return {
+        kind: "system_notice",
+        icon: "spark",
+        tone: "muted",
+        label: ev.title || tr("新话题", "New topic"),
+        displayAt: ev.at,
+      };
+    }
     const guidanceApprovalId = asTrimmedString(ev.metadata?.guidanceForApprovalId);
     if (guidanceApprovalId) {
       const paired = decisionById.get(guidanceApprovalId);

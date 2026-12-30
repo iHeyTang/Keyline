@@ -1,6 +1,7 @@
 import type { ConnectorPlatform, ConnectorSourceKind, ConnectorTrustScope } from "./connectors/types.ts";
 import type { ArtifactMediaProvenance } from "./media-provenance.ts";
 import type { PartnerArchitectDraft } from "./partner-architect.ts";
+import type { SubagentModelTier, SubagentTaskKind } from "./subagent-tiers.ts";
 
 export type { ArtifactMediaProvenance };
 
@@ -92,6 +93,8 @@ export type ChannelKind = "direct" | "team";
 export type ChannelRole = "leader" | "worker" | "reviewer";
 export type ChannelSessionStatus = "active" | "reset" | "expired";
 export type TaskKind = "matter" | "subtask" | "review" | "recovery" | "followup";
+/** Product-level role of a top-level Matter: standard tracked work vs global default chat entry. */
+export type MatterRole = "standard" | "global_lobby";
 /**
  * Lifecycle phase of a top-level Matter.
  * Legacy `"triaged"` and `"planning"` values are retained only for reading old databases / older clients
@@ -777,7 +780,7 @@ export interface ExtensionCommandDescriptor {
   attachmentArguments?: string[];
 }
 
-export type MatterDocumentKind = "plan" | "review" | "spec" | "doc";
+export type MatterDocumentKind = "review" | "spec" | "doc";
 export type MatterDocumentFormat = "markdown" | "text" | "json";
 /**
  * Versioned document lifecycle status.
@@ -1349,8 +1352,7 @@ export interface MatterDocumentRevision {
   createdAt: number;
 }
 
-/** Legacy `"plan_review"` is retained for additive compatibility only and is no longer emitted by the inbox. */
-export type InboxItemKind = "decision" | "plan_review" | "matter_completed" | "staged_action";
+export type InboxItemKind = "decision" | "matter_completed" | "staged_action";
 
 export interface InboxItem {
   id: string;
@@ -2419,10 +2421,13 @@ export interface ExtensionHandoff {
   image?: Artifact;
 }
 
+export type MessageOriginPlatform = ConnectorPlatform | "quick_dispatch";
+export type MessageOriginSourceKind = ConnectorSourceKind | "quick_dispatch";
+
 export interface MessageExternalOrigin {
-  platform: ConnectorPlatform;
+  platform: MessageOriginPlatform;
   platformLabel: string;
-  sourceKind: ConnectorSourceKind;
+  sourceKind: MessageOriginSourceKind;
   chatTitle?: string;
   senderName?: string;
   senderId?: string;
@@ -2436,6 +2441,9 @@ export interface MessageExternalOrigin {
   relayHop?: number;
   relayMaxHops?: number;
   handoffSummary?: string;
+  quickActionId?: string;
+  quickActionLabel?: string;
+  sourceAppName?: string;
 }
 
 export interface ConversationMessage {
@@ -2529,7 +2537,7 @@ export interface Run {
   topicId?: string;
   channelId?: string;
   agentId?: string;
-  runtimeKind?: RuntimeKind | "builtin_api";
+  runtimeKind?: RuntimeKind | "builtin_api" | "quick_dispatch" | "local_ocr";
   runtimeProviderId?: string;
   runtimeModel?: string;
   reasoningEffort?: ReasoningEffortLevel;
@@ -2919,6 +2927,8 @@ export interface BackgroundTask {
   reviewerModel?: string;
   parentTaskId?: string;
   taskKind?: TaskKind;
+  matterRole?: MatterRole;
+  sourceMatterId?: string;
   rootTaskId?: string;
   matterPhase?: MatterPhase;
   disposition?: MatterDisposition;
@@ -3011,6 +3021,8 @@ export interface AutomationDelivery {
 export interface MatterSummary {
   automationDelivery?: AutomationDelivery;
   task: BackgroundTask;
+  matterRole?: MatterRole;
+  sourceMatterId?: string;
   ownerAgentId: string;
   collaboratorIds: string[];
   matterPhase: MatterPhase;
@@ -3134,6 +3146,8 @@ export type ExecutionPlanStepStatus =
   | "blocked"
   | "skipped";
 
+export type ExecutionPlanStepExecution = "main" | "subagent";
+
 export interface ExecutionPlanStep {
   id: string;
   title: string;
@@ -3143,18 +3157,19 @@ export interface ExecutionPlanStep {
   finishedAt?: number;
   /** Task/round ID that last updated or completed this step. */
   taskId?: string;
+  /** Optional planned execution locus: keep on main thread (default) or delegate to a subagent. */
+  execution?: ExecutionPlanStepExecution;
+  /** Optional semantic task category (reuses SubagentTaskKind single vocabulary). */
+  taskKind?: SubagentTaskKind;
+  /** Optional capability tier override when execution === "subagent". */
+  tier?: SubagentModelTier;
 }
 
 export interface MatterExecutionPlan {
   revision: number;
-  /** Optional concise human-readable plan title (e.g. "FDE 服务端正式发布"). */
+  /** Optional concise human-readable checklist title (e.g. "FDE 服务端正式发布"). */
   title?: string;
   explanation?: string;
-  /** Optional cross-link to an approved/reference proposal MatterDocument (`kind: "plan"` / `"spec"`). */
-  linkedDocId?: string;
-  linkedDocKey?: string;
-  linkedDocTitle?: string;
-  linkedDocRevision?: number;
   steps: ExecutionPlanStep[];
   updatedByTaskId?: string;
   updatedByAgentId?: string;
@@ -3218,6 +3233,8 @@ export interface MatterXray {
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
+  /** Per-turn-chain persisted execution plans keyed by `chainStartTaskId`. */
+  executionPlansByChain?: Record<string, MatterExecutionPlan>;
   /** Active preserved per-engine sessions for this Matter (isolated by runtimeProviderId). */
   engineSessions?: MatterEngineSessionSummary[];
   threadPage?: { nextCursor?: string; rootTurnIncluded: boolean };
@@ -4401,6 +4418,8 @@ export interface StagedUpdateManifest {
   logPath?: string;
 }
 
+export type RuntimeWorkOccupancyKind = "browser" | "browser_takeover" | "async_command" | "async_subagent";
+
 export interface RuntimeWorkActiveItem {
   kind: "foreground_chat" | "matter" | "async_command" | "async_subagent" | "browser";
   id: string;
@@ -4409,6 +4428,8 @@ export interface RuntimeWorkActiveItem {
   phase?: RunPhase;
   waitingApprovalTitle?: string;
   brokerProtected?: boolean;
+  occupancies?: RuntimeWorkOccupancyKind[];
+  unprotectedCommandCount?: number;
 }
 
 export interface RuntimeWorkStatus {

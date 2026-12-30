@@ -1323,7 +1323,6 @@ export interface InboxPendingGroup {
   items: InboxItem[];
   primaryKind: InboxItemKind;
   decisionCount: number;
-  planReviewCount: number;
   deliveryCount: number;
   agentId?: string;
   latestUpdatedAt: number;
@@ -1332,8 +1331,7 @@ export interface InboxPendingGroup {
 const INBOX_KIND_PRIORITY: Record<InboxItemKind, number> = {
   decision: 0,
   staged_action: 1,
-  plan_review: 2,
-  matter_completed: 3,
+  matter_completed: 2,
 };
 
 function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
@@ -1357,14 +1355,12 @@ export function formatInboxItemCompactLabel(
   if (item.kind === "decision" && item.approval) {
     return formatApprovalTabLabel(item.approval, opts).tabLabel;
   }
-  const cleanTitle = item.title.replace(/^(?:已交付|审阅计划)[：:]\s*|^(?:Delivered|Review Plan):\s*/i, "").trim();
+  const cleanTitle = item.title.replace(/^(?:已交付)[：:]\s*|^(?:Delivered):\s*/i, "").trim();
   const prefix = item.kind === "staged_action"
     ? tr("待执行动作", "Staged Action")
-    : item.kind === "plan_review"
-      ? tr("方案", "Plan")
-      : item.kind === "matter_completed"
-        ? tr("交付", "Delivery")
-        : tr("审批", "Approval");
+    : item.kind === "matter_completed"
+      ? tr("交付", "Delivery")
+      : tr("审批", "Approval");
   return `${prefix} · ${truncateCompact(cleanTitle || prefix, 26)}`;
 }
 
@@ -1421,13 +1417,11 @@ export function groupPendingInboxItems(
 
     let decisionCount = 0;
     let stagedActionCount = 0;
-    let planReviewCount = 0;
     let deliveryCount = 0;
     let agentId: string | undefined;
     for (const item of sortedItems) {
       if (item.kind === "decision") decisionCount += 1;
       else if (item.kind === "staged_action") stagedActionCount += 1;
-      else if (item.kind === "plan_review") planReviewCount += 1;
       else deliveryCount += 1;
       if (!agentId && item.agentId) agentId = item.agentId;
     }
@@ -1437,9 +1431,7 @@ export function groupPendingInboxItems(
       ? "decision"
       : stagedActionCount > 0
         ? "staged_action"
-        : planReviewCount > 0
-          ? "plan_review"
-          : "matter_completed";
+        : "matter_completed";
     const resolvedLeadSource = resolveInboxItemSource(leadItem, ctx);
 
     groups.push({
@@ -1448,7 +1440,6 @@ export function groupPendingInboxItems(
       items: sortedItems,
       primaryKind,
       decisionCount,
-      planReviewCount,
       deliveryCount,
       ...(agentId ? { agentId } : {}),
       latestUpdatedAt: bucket.latestUpdatedAt,

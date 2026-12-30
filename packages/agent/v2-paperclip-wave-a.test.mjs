@@ -44,7 +44,7 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     });
     assert.equal(v1.currentRevision, 1);
     assert.equal(v1.status, "draft");
-    assert.equal(v1.kind, "plan");
+    assert.equal(v1.kind, "doc");
 
     // 2. Update to v2 with matching baseRevision (legacy status 'proposed' normalizes to 'draft')
     const v2 = await engine.handle("doc_upsert", {

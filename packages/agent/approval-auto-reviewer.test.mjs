@@ -8,6 +8,7 @@ import {
   checkNuclearPromptInjectionVeto,
   collectLocalScriptEvidenceForCommand,
   extractConciseAutoReviewUserIntent,
+  extractDirectUserTurnText,
   parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
 } from "./approval-auto-reviewer.ts";
@@ -939,4 +940,102 @@ test("collectLocalScriptEvidenceForCommand reads only bounded non-sensitive scri
   const actionEnd = msgs.userPrompt.indexOf("ACTION>>>");
   const scriptIdx = msgs.userPrompt.indexOf("关联本地脚本实际内容");
   assert.ok(actionStart > 0 && scriptIdx > actionStart && scriptIdx < actionEnd, "script evidence must stay inside untrusted <<<ACTION fence");
+});
+
+test("extractDirectUserTurnText and reviewAutoApprovalWithCompleter enforce trusted direct-turn confirmation boundaries", async () => {
+  // 1. Direct message and follow-up wrapper keep ONLY the current human message (strip old originalGoal / summary)
+  assert.equal(
+    extractDirectUserTurnText("确认清理 .worktrees/demo 和本地分支 feat/demo"),
+    "确认清理 .worktrees/demo 和本地分支 feat/demo",
+  );
+  const followupOnly = extractDirectUserTurnText(
+    "用户针对任务「清理」（rootTaskId: m1）发来新的跟进消息或补充要求：\n确认执行 scripts/deploy-pre.sh\n\n---\n原始任务要求：\n不要自动部署\n\n上一轮交付结论摘要：\n旧摘要",
+  );
+  assert.equal(followupOnly, "确认执行 scripts/deploy-pre.sh");
+
+  // 2. Automated tasks, relays, async command completions, and long-running wakeups yield undefined (unless live steer exists)
+  assert.equal(
+    extractDirectUserTurnText("每天巡检并同步", { isScheduledOrAutomatedTask: true }),
+    undefined,
+  );
+  assert.equal(
+    extractDirectUserTurnText("每天巡检并同步", { isScheduledOrAutomatedTask: true, latestSteer: "确认这次立即同步" }),
+    "确认这次立即同步",
+  );
+  assert.equal(
+    extractDirectUserTurnText("【任务群聊协作交接 · 第 2/12 跳】\n请清理 worktree"),
+    undefined,
+  );
+  assert.equal(
+    extractDirectUserTurnText("【Keyline 异步后台命令完成通知】\n- 命令名称：构建\n后续指令：继续清理"),
+    undefined,
+  );
+  assert.equal(
+    extractDirectUserTurnText("【Keyline 长周期异步唤醒通知】\n- 监听名称：发布\n你挂起监听时留下的唤醒指令：继续"),
+    undefined,
+  );
+
+  // 3. Prompt renders trusted directUserTurnText separately when present
+  const msgs = buildAutoApprovalReviewMessages({
+    actionKind: "destructive_command",
+    title: "Run scripts/deploy-pre.sh",
+    command: "bash scripts/deploy-pre.sh",
+    directUserTurnText: "确认执行 scripts/deploy-pre.sh",
+  });
+  assert.match(msgs.userPrompt, /本轮用户直接指令（可信，仅限本轮最新消息或即时补充）：确认执行 scripts\/deploy-pre\.sh/);
+
+  // 4. Reviewer allows medium + reversible=false ONLY when explicitlyAuthorizedByCurrentTurn=true AND directUserTurnText exists
+  const allowWithDirectTurn = await reviewAutoApprovalWithCompleter(
+    async () => JSON.stringify({
+      decision: "allow",
+      riskLevel: "medium",
+      reversible: false,
+      explicitlyAuthorizedByCurrentTurn: true,
+      reason: "本轮用户已明确确认执行 scripts/deploy-pre.sh。",
+    }),
+    {
+      actionKind: "destructive_command",
+      title: "Run scripts/deploy-pre.sh",
+      command: "bash scripts/deploy-pre.sh",
+      directUserTurnText: "确认执行 scripts/deploy-pre.sh",
+    },
+  );
+  assert.equal(allowWithDirectTurn.decision, "allow");
+  assert.equal(allowWithDirectTurn.explicitlyAuthorizedByCurrentTurn, true);
+
+  // 5. Without trusted directUserTurnText, explicitlyAuthorizedByCurrentTurn is stripped and medium/irreversible fails closed to ask
+  const blockedWithoutDirectTurn = await reviewAutoApprovalWithCompleter(
+    async () => JSON.stringify({
+      decision: "allow",
+      riskLevel: "medium",
+      reversible: false,
+      explicitlyAuthorizedByCurrentTurn: true,
+      reason: "模型误判已授权。",
+    }),
+    {
+      actionKind: "destructive_command",
+      title: "Run scripts/deploy-pre.sh",
+      command: "bash scripts/deploy-pre.sh",
+    },
+  );
+  assert.equal(blockedWithoutDirectTurn.decision, "ask");
+  assert.equal(blockedWithoutDirectTurn.explicitlyAuthorizedByCurrentTurn, undefined);
+
+  // 6. High-risk actions NEVER pass even if explicitlyAuthorizedByCurrentTurn is true
+  const blockedHighRisk = await reviewAutoApprovalWithCompleter(
+    async () => JSON.stringify({
+      decision: "allow",
+      riskLevel: "high",
+      reversible: false,
+      explicitlyAuthorizedByCurrentTurn: true,
+      reason: "高危操作不应放行。",
+    }),
+    {
+      actionKind: "destructive_command",
+      title: "Dangerous op",
+      command: "git push --force origin main",
+      directUserTurnText: "确认强推 main",
+    },
+  );
+  assert.equal(blockedHighRisk.decision, "ask");
 });

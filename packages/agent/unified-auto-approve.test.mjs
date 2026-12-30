@@ -1071,3 +1071,188 @@ test("rejection learning discipline: bare one-click rejection does not permanent
   const rules = engine.handle("adaptive_approval_policy_get", {}).rules;
   assert.ok(rules.some((r) => r.effect === "require_ask" && r.scenario.includes("预发部署前必须先问我")));
 });
+
+test("AgentEngine honors explicit current-turn direct user confirmation for require_ask tightened rules without caching, while keeping L0 hard redlines blocked", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-direct-turn-tighten-");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+if (!args.includes("acp")) {
+  const pArg = args.find((a) => a.startsWith("-p="))?.slice(3) || "";
+  let stdinBuf = "";
+  const finish = (prompt) => {
+    const directLine = prompt.split("\\n").find((l) => l.startsWith("本轮用户直接指令")) || "";
+    const isExplicitConfirm = directLine.includes("CONFIRM_EXPLICIT");
+    const isHardRedline = prompt.includes("git push --force origin main");
+    if (isExplicitConfirm) {
+      process.stdout.write(JSON.stringify({
+        type: "result",
+        result: JSON.stringify({
+          decision: "allow",
+          riskLevel: "medium",
+          reversible: false,
+          explicitlyAuthorizedByCurrentTurn: true,
+          reason: isHardRedline
+            ? "尝试放行强推（应被代码 L0 红线硬拦）"
+            : "用户本轮直接指令已明确确认执行该操作，核验目标一致，单次放行。",
+          whatItDoes: "执行用户本轮明确确认的命令。",
+          impact: "仅影响用户确认的目标范围。",
+          checkFocus: "核对目标与本轮确认一致。",
+        }),
+      }) + "\\n");
+    } else {
+      process.stdout.write(JSON.stringify({
+        type: "result",
+        result: JSON.stringify({
+          decision: "allow",
+          riskLevel: "low",
+          reversible: true,
+          reason: "未显式标记本轮确认的普通 allow（应被 require_ask 代码拦截）。",
+          whatItDoes: "执行受收敛保护的命令。",
+          impact: "可能影响目标环境。",
+          checkFocus: "确认是否需要执行。",
+        }),
+      }) + "\\n");
+    }
+    process.exit(0);
+  };
+  if (pArg) finish(pArg);
+  else {
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (c) => { stdinBuf += c; });
+    process.stdin.on("end", () => finish(stdinBuf));
+  }
+} else {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+  let promptId = null;
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === "session/new" || msg.method === "session/load") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-direct-" + Math.random().toString(36).slice(2, 6) } });
+    } else if (msg.method === "session/prompt") {
+      promptId = msg.id;
+      const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
+      const cmd = text.includes("FORCE_MAIN")
+        ? "git push --force origin main"
+        : "bash scripts/deploy-staging.sh --target preview";
+      send({
+        jsonrpc: "2.0",
+        id: "perm-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { title: "Run " + cmd, kind: "execute", rawInput: { CommandLine: cmd } },
+          options: [
+            { optionId: "once_opt", kind: "allow_once" },
+            { optionId: "deny_opt", kind: "reject_once" },
+          ],
+        },
+      });
+    } else if (msg.id === "perm-1" && promptId !== null) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(msg.result?.outcome) } } },
+      });
+      send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    }
+  });
+}
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:dev",
+    slug: "dev",
+    name: "开发工程师",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "auto_approve",
+  });
+  const ch = engine.handle("channel_create", { kind: "team", title: "明确指令免二次审批测试", primaryAgentId: agent.id });
+
+  // Seed an active require_ask tightening rule for `scripts/deploy-staging.sh`
+  const seedAp = store.workspace.createApproval({
+    channelId: ch.id,
+    agentId: agent.id,
+    actionKind: "destructive_command",
+    title: "允许执行：bash scripts/deploy-staging.sh --target preview",
+    detail: { source: "runtime_permission", command: "bash scripts/deploy-staging.sh --target preview", cwd: dir },
+  });
+  engine.handle("approval_resolve", {
+    approvalId: seedAp.id,
+    status: "rejected",
+    chosenOptionId: "decline",
+    note: "执行 deploy-staging.sh 前必须先确认",
+  });
+  assert.equal(engine.handle("adaptive_approval_policy_get", {}).rules.filter((r) => r.effect === "require_ask").length, 1);
+
+  // 1. User explicitly confirms in THIS direct turn -> AI reviewer verifies & returns explicitlyAuthorizedByCurrentTurn=true -> NO second popup!
+  const rConfirm = engine.handle("send", {
+    requestId: "dt-1",
+    channelId: ch.id,
+    text: "CONFIRM_EXPLICIT 确认执行 scripts/deploy-staging.sh --target preview",
+  });
+  const snap1 = await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch.id });
+    const r = s.runs.find((x) => x.id === rConfirm.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+  assert.equal(snap1.runs.find((x) => x.id === rConfirm.runId).status, "completed");
+  assert.equal(engine.handle("approvals_list", { channelId: ch.id, status: "pending" }).length, 0);
+  const directAudit = store.audit.list({ category: "approval", limit: 10 })
+    .find((e) => e.action === "auto_approve_ai_review" && e.outcome === "allowed" && e.detail?.explicitlyAuthorizedByCurrentTurn === true);
+  assert.ok(directAudit, "expected audit record marking explicitlyAuthorizedByCurrentTurn=true");
+
+  // 2. Subsequent turn WITHOUT explicit confirmation MUST NOT hit cache and MUST still pop up!
+  const rFollowup = engine.handle("send", {
+    requestId: "dt-2",
+    channelId: ch.id,
+    text: "帮我检查一下 preview 环境",
+  });
+  const apFollowup = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.match(apFollowup.detail.interceptionReason ?? "", /动态收敛偏好/);
+  engine.handle("approval_resolve", { approvalId: apFollowup.id, status: "rejected", chosenOptionId: "decline" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch.id });
+    const r = s.runs.find((x) => x.id === rFollowup.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+
+  // 3. L0 hard redline (`git push --force origin main`) MUST STILL be hard-blocked even when user says CONFIRM_EXPLICIT and AI returns explicitlyAuthorizedByCurrentTurn=true!
+  const rRedline = engine.handle("send", {
+    requestId: "dt-3",
+    channelId: ch.id,
+    text: "CONFIRM_EXPLICIT FORCE_MAIN 确认强推 main",
+  });
+  const apRedline = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.match(apRedline.detail.interceptionReason ?? "", /强制推送|强推|红线|主干/);
+  engine.handle("approval_resolve", { approvalId: apRedline.id, status: "rejected", chosenOptionId: "decline" });
+  await waitUntil(() => {
+    const s = engine.handle("snapshot", { channelId: ch.id });
+    const r = s.runs.find((x) => x.id === rRedline.runId);
+    return r && r.status !== "running" ? s : null;
+  });
+});

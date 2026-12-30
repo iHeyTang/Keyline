@@ -360,7 +360,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 9px;
+  padding: 6px 8px;
   border-radius: 9px;
   background: var(--pp-surface-subtle, #f7f7f8);
 }
@@ -371,13 +371,8 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 10.5px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--keyline-text-secondary);
-}
-
-.pp-update-popover-work-count {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.8;
 }
 
 .pp-update-popover-work-list {
@@ -386,8 +381,8 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 116px;
+  gap: 5px;
+  max-height: 144px;
   overflow-y: auto;
 }
 
@@ -396,21 +391,26 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  min-height: 18px;
 }
 
-.pp-update-popover-work-kind {
+.pp-update-popover-work-dot {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--pp-surface-control, rgb(0 0 0 / 5%));
-  color: var(--keyline-text-secondary);
-  font-size: 9.5px;
-  font-weight: 560;
-  line-height: 1;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--keyline-text-secondary);
+  opacity: 0.45;
+}
+
+.pp-update-popover-work-dot[data-tone="warning"] {
+  background: var(--keyline-status-warning, #f59e0b);
+  opacity: 1;
+}
+
+.pp-update-popover-work-dot[data-tone="info"] {
+  background: var(--keyline-accent, #2563eb);
+  opacity: 0.9;
 }
 
 .pp-update-popover-work-title {
@@ -424,22 +424,36 @@
   white-space: nowrap;
 }
 
-.pp-update-popover-work-meta {
+.pp-update-popover-work-tags {
   flex: none;
-  font-size: 10px;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-  color: var(--keyline-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pp-update-popover-work-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 550;
+  line-height: 1;
   white-space: nowrap;
+  background: var(--pp-surface-control, rgb(0 0 0 / 5%));
+  color: var(--keyline-text-secondary);
 }
 
-.pp-update-popover-work-meta[data-approval="true"] {
-  color: var(--keyline-status-warning, #d97706);
-  font-weight: 560;
+.pp-update-popover-work-tag[data-tone="warning"] {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
+  color: #b45309;
 }
 
-.pp-update-popover-work-meta[data-protected="true"]:not([data-approval="true"]) {
-  color: var(--keyline-status-success, #16a34a);
+.pp-update-popover-work-tag[data-tone="info"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
+  color: var(--keyline-accent, #2563eb);
 }
 
 .pp-update-popover-actions {
@@ -503,6 +517,22 @@
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--pp-hairline, rgb(0 0 0 / 5%));
+}
+
+.pp-update-popover-foot.is-compact {
+  justify-content: center;
+  padding-top: 0;
+  margin-top: -2px;
+  border-top: 0;
+}
+
+.pp-update-popover-foot.is-compact .pp-update-popover-dismiss {
+  margin-right: 0;
+  opacity: 0.78;
+}
+
+.pp-update-popover-foot.is-compact .pp-update-popover-dismiss:hover:not(:disabled) {
+  opacity: 1;
 }
 
 .pp-update-popover-hint {
@@ -580,6 +610,16 @@
     background: #1f2025;
     box-shadow: 0 16px 40px rgb(0 0 0 / 52%), 0 0 0 0.5px rgb(255 255 255 / 11%);
   }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-popover-work-tag[data-tone="warning"] {
+    background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
+    color: #fbbf24;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-popover-work-tag[data-tone="info"] {
+    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 18%, transparent);
+    color: #60a5fa;
+  }
 }
 
 /* Dark Mode — Explicit Appearance Toggle */
@@ -624,6 +664,16 @@
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-popover {
   background: #1f2025;
   box-shadow: 0 16px 40px rgb(0 0 0 / 52%), 0 0 0 0.5px rgb(255 255 255 / 11%);
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-popover-work-tag[data-tone="warning"] {
+  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
+  color: #fbbf24;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-popover-work-tag[data-tone="info"] {
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 18%, transparent);
+  color: #60a5fa;
 }
 
 @media (prefers-reduced-motion: reduce) {

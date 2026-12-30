@@ -1930,3 +1930,49 @@ test("resolveUsageBreakdown accurately classifies separate vs included cache acr
   assert.equal(acpStructural.cacheHitPercent, 36);
   assert.equal(acpStructural.effectiveTotalTokens, 240);
 });
+
+test("parseStructuredCliLine returns null for non-protocol JSON with arbitrary type while keeping silent protocol frames", () => {
+  // Inline A2UI Card / Callout / keyline-card / JSON schema payloads must NOT be swallowed as CLI frames
+  assert.equal(
+    parseStructuredCliLine(JSON.stringify({
+      type: "Card",
+      title: "补充任务目标",
+      actions: [{ label: "就在本任务继续", variant: "glass", prompt: "我补充一下这个任务的具体需求：" }],
+    })),
+    null,
+  );
+  assert.equal(
+    parseStructuredCliLine(JSON.stringify({
+      type: "Callout",
+      title: "注意",
+      text: "这不是协议事件",
+    })),
+    null,
+  );
+  assert.equal(
+    parseStructuredCliLine(JSON.stringify({
+      type: "proactive",
+      kind: "shortcut",
+      title: "日报",
+    })),
+    null,
+  );
+  assert.equal(
+    parseStructuredCliLine(JSON.stringify({
+      type: "object",
+      properties: { id: { type: "string" } },
+    })),
+    null,
+  );
+
+  // Known silent CLI protocol frames and JSON-RPC / session frames are still recognized
+  assert.deepEqual(parseStructuredCliLine(JSON.stringify({ type: "ping" })), []);
+  assert.deepEqual(parseStructuredCliLine(JSON.stringify({ type: "content_block_stop", index: 0 })), []);
+  assert.deepEqual(parseStructuredCliLine(JSON.stringify({ type: "message_stop" })), []);
+  assert.deepEqual(parseStructuredCliLine(JSON.stringify({ type: "heartbeat" })), []);
+  assert.deepEqual(parseStructuredCliLine(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} })), []);
+  assert.deepEqual(
+    parseStructuredCliLine(JSON.stringify({ type: "custom_meta", session_id: "sess-42" })),
+    [{ type: "session", sessionId: "sess-42", model: undefined }],
+  );
+});

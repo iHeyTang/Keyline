@@ -115,6 +115,22 @@ test("Updates warn about unprotected Windows commands, while UI-only swaps and p
   command.brokerProtected = true;
   assert.equal(describeStagedUpdateBanner(snapshot).visualState, "broker_safe");
 
+  const mergedUnprotected = describeStagedUpdateBanner({
+    stagedUpdate: { version: "0.4.0", uiOnly: false },
+    workStatus: {
+      busy: true,
+      activeItems: [{ kind: "matter", id: "m-win", title: "构建发布", occupancies: ["async_command"], unprotectedCommandCount: 1, brokerProtected: false }],
+      runningAsyncCommands: 1,
+      activeForegroundRuns: 0,
+      activeBackgroundRuns: 1,
+      activeZeroTokenTasks: 0,
+      uiCoupledBusy: false,
+      brokerProtectedRuns: 1,
+    },
+  });
+  assert.equal(mergedUnprotected.visualState, "busy");
+  assert.match(mergedUnprotected.explanation, /空闲时更新.*避免重复执行/);
+
   const nativeNotice = describeSidebarAppUpdate({
     kind: "native_download",
     version: "0.4.7",

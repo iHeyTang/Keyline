@@ -960,14 +960,6 @@
   gap: 6px;
 }
 
-.qs-sidebar-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 999px;
-  background: var(--keyline-accent);
-  flex: none;
-}
-
 /* ============================================================================
    Tab 1: Core Concepts (Four Pillars + Live Exploration Checklist)
    ============================================================================ */

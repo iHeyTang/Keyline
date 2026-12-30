@@ -74,6 +74,8 @@ interface QuickStreamEvent {
   actionId?: string;
   agentId?: string;
   agentName?: string;
+  assistantMessageId?: string;
+  channelId?: string;
   type: "delta" | "done" | "error" | "aborted";
   delta?: string;
   text?: string;
@@ -90,6 +92,8 @@ interface InlineRunState {
   streamId: string;
   agentId?: string;
   agentName?: string;
+  registeredMessageId?: string;
+  registeredChannelId?: string;
   createdTaskId?: string;
   status: "running" | "streaming" | "done" | "error";
   output: string;
@@ -359,6 +363,10 @@ export function ContextPanel() {
   const generation = useRef(0);
   const pending = useRef(false);
   const activeStreamIdRef = useRef<string | null>(null);
+  const pendingRecordRef = useRef<{
+    streamId: string;
+    promise: Promise<{ agentId?: string; assistantMessageId?: string; channelId?: string } | null>;
+  } | null>(null);
   const tweakIme = useImeCompositionGuard();
   const bgTaskIme = useImeCompositionGuard();
   const caps = usePlatformCapabilities();
@@ -411,6 +419,8 @@ export function ContextPanel() {
           ...prev,
           ...(payload.agentId ? { agentId: payload.agentId } : {}),
           ...(payload.agentName ? { agentName: payload.agentName } : {}),
+          ...(payload.assistantMessageId ? { registeredMessageId: payload.assistantMessageId } : {}),
+          ...(payload.channelId ? { registeredChannelId: payload.channelId } : {}),
           status: "done",
           output: payload.text!.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
         };
@@ -1384,6 +1394,7 @@ export function ContextPanel() {
       }).catch(() => null);
       if (!isCurrent() || activeStreamIdRef.current !== streamId) return;
       if (localOcr?.supported && localOcr.text.trim()) {
+        const ocrText = localOcr.text.trim();
         activeStreamIdRef.current = null;
         setInlineRun((prev) => {
           if (!prev || prev.streamId !== streamId) return prev;
@@ -1391,21 +1402,65 @@ export function ContextPanel() {
             ...prev,
             agentName: tr("本机识别", "On-device OCR"),
             status: "done",
-            output: localOcr.text.trim(),
+            output: ocrText,
             usedLocalOcr: true,
           };
         });
+        const recordPromise = invoke<{
+          recorded?: boolean;
+          agentId?: string;
+          assistantMessageId?: string;
+          channelId?: string;
+        }>("agent_workspace_rpc", {
+          method: "context_quick_record",
+          args: {
+            contextId: snapshot.contextId,
+            actionId: "ocr_image",
+            actionLabel: action.label,
+            result: ocrText,
+            runtimeKind: "local_ocr",
+            ...(snapshot.appName ? { appName: snapshot.appName } : {}),
+          },
+        })
+          .then((rec) => {
+            if (!isCurrent() || !rec?.assistantMessageId) return null;
+            setInlineRun((prev) => {
+              if (!prev || prev.streamId !== streamId) return prev;
+              return {
+                ...prev,
+                ...(rec.agentId ? { agentId: rec.agentId } : {}),
+                registeredMessageId: rec.assistantMessageId,
+                ...(rec.channelId ? { registeredChannelId: rec.channelId } : {}),
+              };
+            });
+            return rec;
+          })
+          .catch(() => null)
+          .finally(() => {
+            if (pendingRecordRef.current?.streamId === streamId) {
+              pendingRecordRef.current = null;
+            }
+          });
+        pendingRecordRef.current = { streamId, promise: recordPromise };
         return;
       }
     }
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
+      const res = await invoke<{
+        result: string;
+        aborted?: boolean;
+        agentId?: string;
+        agentName?: string;
+        assistantMessageId?: string;
+        channelId?: string;
+      }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           contextId: snapshot.contextId,
           actionId: action.kind === "playbook_ai" ? "playbook" : action.id,
+          actionLabel: action.label,
           ...(selectedText ? { text: selectedText } : {}),
           ...(customPrompt ? { customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
@@ -1420,6 +1475,8 @@ export function ContextPanel() {
           ...prev,
           ...(res?.agentId ? { agentId: res.agentId } : {}),
           ...(res?.agentName ? { agentName: res.agentName } : {}),
+          ...(res?.assistantMessageId ? { registeredMessageId: res.assistantMessageId } : {}),
+          ...(res?.channelId ? { registeredChannelId: res.channelId } : {}),
           status: "done",
           output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
         };
@@ -1456,12 +1513,24 @@ export function ContextPanel() {
     ];
     const selectedText = snapshot.selectedText?.trim() ?? "";
 
+    let priorRegisteredMessageId = inlineRun.registeredMessageId;
+    let priorAgentId = inlineRun.agentId;
+    if (!priorRegisteredMessageId && pendingRecordRef.current?.streamId === inlineRun.streamId) {
+      const settled = await pendingRecordRef.current.promise.catch(() => null);
+      if (!isCurrent()) return;
+      if (settled?.assistantMessageId) priorRegisteredMessageId = settled.assistantMessageId;
+      if (!priorAgentId && settled?.agentId) priorAgentId = settled.agentId;
+    }
+
     setError("");
     setTweakText("");
     activeStreamIdRef.current = streamId;
     setInlineRun({
       ...inlineRun,
       streamId,
+      ...(priorAgentId ? { agentId: priorAgentId } : {}),
+      registeredMessageId: undefined,
+      registeredChannelId: undefined,
       status: "running",
       output: "",
       history: nextHistory,
@@ -1471,13 +1540,21 @@ export function ContextPanel() {
     });
 
     try {
-      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
+      const res = await invoke<{
+        result: string;
+        aborted?: boolean;
+        agentId?: string;
+        agentName?: string;
+        assistantMessageId?: string;
+        channelId?: string;
+      }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           contextId: snapshot.contextId,
           actionId: inlineRun.action.kind === "playbook_ai" ? "playbook" : inlineRun.action.id,
-          ...(inlineRun.agentId ? { agentId: inlineRun.agentId } : {}),
+          actionLabel: inlineRun.action.label,
+          ...(priorAgentId ? { agentId: priorAgentId } : {}),
           ...(selectedText ? { text: selectedText } : {}),
           ...(inlineRun.customPrompt ? { customPrompt: inlineRun.customPrompt } : {}),
           ...(snapshot.appName ? { appName: snapshot.appName } : {}),
@@ -1485,6 +1562,7 @@ export function ContextPanel() {
             previousOutput,
             instruction,
             history: nextHistory,
+            ...(priorRegisteredMessageId ? { replyToMessageId: priorRegisteredMessageId } : {}),
           },
         },
       });
@@ -1497,6 +1575,8 @@ export function ContextPanel() {
           ...prev,
           ...(res?.agentId ? { agentId: res.agentId } : {}),
           ...(res?.agentName ? { agentName: res.agentName } : {}),
+          ...(res?.assistantMessageId ? { registeredMessageId: res.assistantMessageId } : {}),
+          ...(res?.channelId ? { registeredChannelId: res.channelId } : {}),
           status: "done",
           output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable output was generated."),
           history: [...nextHistory, { role: "user", content: instruction }],
@@ -1560,9 +1640,36 @@ export function ContextPanel() {
     }
   }
 
-  function handleContinueInDesk() {
+  async function handleContinueInDesk() {
     if (!inlineRun || !snapshot) return;
     abortActiveStream();
+    let registeredMessageId = inlineRun.registeredMessageId;
+    let registeredChannelId = inlineRun.registeredChannelId;
+    let agentId = inlineRun.agentId;
+    if (!registeredMessageId && pendingRecordRef.current?.streamId === inlineRun.streamId) {
+      const settled = await pendingRecordRef.current.promise.catch(() => null);
+      if (settled?.assistantMessageId) registeredMessageId = settled.assistantMessageId;
+      if (settled?.channelId) registeredChannelId = settled.channelId;
+      if (!agentId && settled?.agentId) agentId = settled.agentId;
+    }
+    if (registeredMessageId && registeredChannelId) {
+      const excerpt = inlineRun.output.trim().replace(/\s+/g, " ").slice(0, 240);
+      void invoke("agent_workspace_open", {
+        target: {
+          section: "chat",
+          channelId: registeredChannelId,
+          ...(agentId ? { agentId } : {}),
+          replyTo: {
+            id: registeredMessageId,
+            role: "assistant",
+            excerpt: excerpt || inlineRun.action.label,
+          },
+        },
+      })
+        .then(() => dismiss())
+        .catch((failure) => setError(errorMessage(failure)));
+      return;
+    }
     const orig = snapshot.selectedText?.trim()
       ? tr("\n\n【原文】\n{text}", "\n\n[Original]\n{text}", { text: snapshot.selectedText })
       : "";

@@ -1279,8 +1279,9 @@ test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receip
       })),
   );
 
-  // Inline PLAN & DOC cards render uniformly without retired approval status badges
-  assert.match(html, /class="m-inline-doc-card is-plan"/);
+  // All inline doc cards (including legacy kind="plan") render uniformly as regular DOC cards
+  assert.match(html, /class="m-inline-doc-card" data-doc-kind="plan"/);
+  assert.doesNotMatch(html, /is-plan/);
   assert.match(html, /P2 实施计划/);
   assert.doesNotMatch(html, /待批准/);
   assert.match(html, /排查报告/);
@@ -2816,7 +2817,8 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
   assert.match(planRailHtml, /执行进度 · 2\/5/);
   assert.doesNotMatch(planRailHtml, /还差 \d+ 步/);
   assert.doesNotMatch(planRailHtml, /m-exec-plan-bar-/);
-  assert.match(planRailHtml, /全部 ▾/);
+  assert.match(planRailHtml, /class="m-exec-plan-head m-exec-plan-head-btn" aria-expanded="false"/);
+  assert.match(planRailHtml, /class="m-exec-plan-chev"/);
   assert.equal(planRailHtml.match(/class="m-exec-plan-step"/g)?.length, 3, "plans with >4 steps show a 3-row rolling window");
   assert.match(planRailHtml, /\$ npm run build:web/);
   assert.doesNotMatch(planRailHtml, /390px 浅暗色实景验收/, "distant future step is folded behind All toggle");
@@ -3338,8 +3340,8 @@ test("mobile thread redesign review regressions: diff loader cache, collab hoist
   assert.match(crossHtml, /连接超时/);
 });
 
-test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal bar, with proposal cross-link, completed collapse, and Proposal doc badge", () => {
-  const proposalDoc = {
+test("MobileExecutionPlanRail renders pure step progress without proposal cross-link, and legacy plan docs render as regular DOC cards", () => {
+  const legacyPlanDoc = {
     id: "doc-mob-plan-1",
     docKey: "release-proposal.md",
     title: "FDE 服务端正式发布方案",
@@ -3351,22 +3353,19 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
     channelId: "ch-mob",
   };
 
-  // Proposal document card uses clear "方案" / "方案文档" copy instead of ambiguous "PLAN"
-  const proposalCardHtml = renderToStaticMarkup(h(MobileInlineDocCard, {
-    doc: proposalDoc,
+  // Even legacy kind="plan" documents render as regular DOC cards in the reply
+  const docCardHtml = renderToStaticMarkup(h(MobileInlineDocCard, {
+    doc: legacyPlanDoc,
     onOpen: () => {},
   }));
-  assert.match(proposalCardHtml, /class="m-inline-doc-badge is-plan"[^>]*>方案</);
-  assert.match(proposalCardHtml, /方案文档 · v2/);
+  assert.match(docCardHtml, /class="m-inline-doc-badge"[^>]*>DOC</);
+  assert.match(docCardHtml, /版本 v2/);
+  assert.doesNotMatch(docCardHtml, /方案文档/);
 
-  // Live titled execution plan shows title, count pill, progress bar, and proposal doc link
+  // Live step progress rail shows title, count, and nested live command without proposal doc link
   const livePlan = {
     revision: 2,
     title: "FDE 服务端正式发布",
-    linkedDocId: proposalDoc.id,
-    linkedDocKey: proposalDoc.docKey,
-    linkedDocTitle: proposalDoc.title,
-    linkedDocRevision: 2,
     updatedAt: Date.now(),
     steps: [
       { id: "s1", title: "发布 glow", status: "completed", note: "4/4 Pod 就绪" },
@@ -3376,8 +3375,6 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
   };
   const liveHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
     plan: livePlan,
-    documents: [proposalDoc],
-    onOpenDocument: () => {},
     live: true,
     activeCommands: [{
       jobId: "cmd-m1",
@@ -3391,23 +3388,26 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
   assert.match(liveHtml, /class="m-exec-plan-count" data-tone="live">1\/3</);
   assert.doesNotMatch(liveHtml, /m-exec-plan-bar-/);
   assert.doesNotMatch(liveHtml, /还差 \d+ 步/);
-  assert.match(liveHtml, /class="m-exec-plan-doc-link">方案 v2 →</);
+  assert.doesNotMatch(liveHtml, /m-exec-plan-doc-link/);
   assert.match(liveHtml, /\$ uxa deploy agents --prod/);
 
-  // Completed mobile plan collapses into a single summary strip with expand toggle
+  // Completed mobile step progress collapses into a single summary strip with expand toggle
   const doneHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
     plan: {
       ...livePlan,
       steps: livePlan.steps.map((s) => ({ ...s, status: "completed" })),
     },
-    documents: [proposalDoc],
-    onOpenDocument: () => {},
     live: false,
   }));
   assert.match(doneHtml, /data-collapsed="true"/);
   assert.match(doneHtml, /data-tone="done"/);
-  assert.match(doneHtml, /展开 ▾/);
-  assert.doesNotMatch(doneHtml, /class="m-exec-plan-list"/);
+  assert.match(doneHtml, /class="m-exec-plan-head m-exec-plan-head-btn" aria-expanded="false"/);
+  assert.match(doneHtml, /class="m-exec-plan-chev"/);
+  assert.ok(
+    doneHtml.indexOf('class="m-exec-plan-status-icon"') < doneHtml.indexOf('class="m-exec-plan-kind-icon"'),
+    "status icon must lead before checklist icon in mobile plan header",
+  );
+  assert.match(doneHtml, /class="m-exec-plan-collapse" aria-hidden="true"/);
 
   // Active-step priority: live activity attaches to `in_progress` step even when earlier step is `pending`,
   // and coexisting subagent + command lines both stay visible
@@ -3443,7 +3443,7 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
   assert.match(multiLiveHtml, /\$ uxa deploy center --prod/);
   assert.match(multiLiveHtml, /正在执行发布<\/span><span class="m-exec-plan-sub">Codex/);
 
-  // Real MobileMatterThread retains collapsed completed plan strip on delivered root_report
+  // Real MobileMatterThread retains collapsed completed step strip AND keeps the reply's document card visible
   const lead = { id: "agent:lead", name: "幕僚长", slug: "chief", runtimeProviderId: "rt:codex" };
   const providers = [{ id: "rt:codex", name: "Codex", preset: "codex", available: true }];
   const deliveredMatter = {
@@ -3465,9 +3465,6 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
     executionPlan: {
       revision: 2,
       title: "FDE 服务端正式发布",
-      linkedDocId: proposalDoc.id,
-      linkedDocKey: proposalDoc.docKey,
-      linkedDocTitle: proposalDoc.title,
       updatedAt: 5_000,
       updatedByTaskId: "m-delivered-plan",
       chainStartTaskId: "m-delivered-plan",
@@ -3499,7 +3496,7 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
   const deliveredHtml = renderToStaticMarkup(h(MobileMatterThread, {
     taskId: deliveredMatter.task.id,
     matter: deliveredMatter,
-    xray: { matter: deliveredMatter, timeline: deliveredTimeline, runsByTask: {}, decisions: [], artifacts: [], inputArtifacts: [], documents: [proposalDoc], subtasks: [] },
+    xray: { matter: deliveredMatter, timeline: deliveredTimeline, runsByTask: {}, decisions: [], artifacts: [], inputArtifacts: [], documents: [legacyPlanDoc], subtasks: [] },
     threadModel: deliveredModel,
     presentationCtx: deliveredCtx,
     inputArtifactsById: new Map(),
@@ -3513,5 +3510,38 @@ test("MobileExecutionPlanRail renders titled Live Plan Card without horizontal b
     onOpenDocument: () => {},
   }));
   assert.match(deliveredHtml, /class="m-exec-plan-rail" data-collapsed="true" data-tone="done"/);
-  assert.match(deliveredHtml, /class="m-exec-plan-doc-link">方案 v2 →</);
+  assert.doesNotMatch(deliveredHtml, /m-exec-plan-doc-link/);
+
+  // All-completed plan while parent chain is still live stays expanded with done tone without duplicating liveActionLabel,
+  // and still renders real activeCommands cleanly underneath when present.
+  const allDoneLiveHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: deliveredMatter.executionPlan,
+    live: true,
+    liveActionLabel: "思考中…",
+  }));
+  assert.match(allDoneLiveHtml, /class="m-exec-plan-rail" data-tone="done"/);
+  assert.doesNotMatch(allDoneLiveHtml, /data-collapsed="true"/);
+  assert.doesNotMatch(allDoneLiveHtml, /data-live="true"/);
+  assert.doesNotMatch(allDoneLiveHtml, /思考中…/);
+
+  const allDoneLiveWithCmdHtml = renderToStaticMarkup(h(MobileExecutionPlanRail, {
+    plan: deliveredMatter.executionPlan,
+    live: true,
+    liveActionLabel: "思考中…",
+    activeCommands: [{
+      jobId: "cmd-m1",
+      label: "真机装包核验",
+      command: "adb install -r app.apk",
+      cwd: "/tmp",
+      agentId: "a1",
+      channelId: "c1",
+      startedAt: Date.now() - 4_000,
+      timeoutSec: 300,
+      logPath: "/tmp/m1.log",
+      outputBytes: 16,
+      wakeOnComplete: true,
+    }],
+  }));
+  assert.match(allDoneLiveWithCmdHtml, /class="m-exec-plan-rail" data-live="true" data-tone="done"/);
+  assert.match(allDoneLiveWithCmdHtml, /adb install -r app\.apk/);
 });

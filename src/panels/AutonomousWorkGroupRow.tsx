@@ -41,10 +41,7 @@ import type { CliLogEntry } from "./PaperclipViews";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
-import {
-  excludeLinkedPlanDocument,
-  ThreadExecutionProgress,
-} from "./ThreadExecutionProgress";
+import { ThreadExecutionProgress } from "./ThreadExecutionProgress";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { TurnAvatarWithEngine } from "./TurnRuntimeBadge";
 
@@ -96,7 +93,6 @@ export interface AutonomousWorkStepRowProps {
   formatThreadTime: (at: number) => string;
   isSidebarArtifactActive: (artifactId: string) => boolean;
   renderInlineMatterDocs: (docs?: readonly MatterDocument[]) => ReactNode;
-  onOpenDocument?: (doc: MatterDocument) => void;
   onCopyText: (id: string, text: string) => void;
   onStopTask: (taskId: string) => void;
   onCancelAsyncSubagent?: (jobId: string) => Promise<void> | void;
@@ -526,7 +522,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   formatThreadTime,
   isSidebarArtifactActive,
   renderInlineMatterDocs,
-  onOpenDocument,
   onCopyText,
   onStopTask,
   onCancelAsyncSubagent,
@@ -567,9 +562,9 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   const tailLogs = tail.runSummary ? logsByRun[tail.runSummary.runId] : undefined;
   const tailApprovals = entryApprovalsById.get(tail.entry.id);
 
-  // Live step summary is shown in the header (when collapsed) or live progress rail.
+  // Live step summary is shown in the header and live progress rail only while collapsed.
   const activeLiveStepText = useMemo(() => {
-    if (!isRunningPhase) return undefined;
+    if (!collapsed || !isRunningPhase) return undefined;
     if (tail.status === "queued") {
       return tr("排队等待开始…", "Queued to start…");
     }
@@ -587,7 +582,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
     }
     const effectiveRun = tailRun.phase === "answer" ? { ...tailRun, phase: "thinking" as const } : tailRun;
     return summarizeExecutionTrace(effectiveRun, trace, nowMs, { includeDuration: false, translate: tr });
-  }, [isRunningPhase, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
+  }, [collapsed, isRunningPhase, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
   const collapsedLiveStepText = collapsed && showPartnerHeader ? activeLiveStepText : undefined;
 
   const liveTotalDurationMs = useMemo(() => {
@@ -846,17 +841,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         </div>
       )}
 
-      {/* Historical / completed expanded chain: show frozen stage plan overview at head before step 1 */}
-      {!collapsed && isHeadRow && !isInProgress && group.executionPlan && group.executionPlan.steps.length > 0 && (
-        <ThreadExecutionProgress
-          plan={group.executionPlan}
-          live={false}
-          incomplete={isIncomplete}
-          documents={matterDocs}
-          onOpenDocument={onOpenDocument}
-        />
-      )}
-
       {showTimelineStep && (
         <>
           <div
@@ -985,22 +969,26 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         </>
       )}
 
-      {/* Live in-progress chain: show unified ExecutionPlan + active commands/watches/subagents at tail (live edge) */}
-      {isTailRow && isInProgress && (
+      {/* User-facing ExecutionPlan stays visible above the deliverable body (never hidden inside the collapsed timeline).
+          Live edge targets (commands/watches/collapsed subagents) attach here while in progress;
+          liveActionLabel is only shown when collapsed to avoid duplicating the expanded live timeline step. */}
+      {isTailRow && (
         Boolean(group.executionPlan?.steps?.length)
-        || group.activeCommands.length > 0
-        || (collapsed && group.activeSubagents.length > 0)
-        || group.activeWatches.length > 0
+        || (isInProgress && (
+          group.activeCommands.length > 0
+          || (collapsed && group.activeSubagents.length > 0)
+          || group.activeWatches.length > 0
+        ))
       ) && (
         <ThreadExecutionProgress
           plan={group.executionPlan}
-          activeCommands={group.activeCommands}
-          activeSubagents={collapsed ? group.activeSubagents : []}
-          activeWatches={group.activeWatches}
-          live
-          liveActionLabel={activeLiveStepText}
-          documents={matterDocs}
-          onOpenDocument={onOpenDocument}
+          activeCommands={isInProgress ? group.activeCommands : []}
+          activeSubagents={isInProgress && collapsed ? group.activeSubagents : []}
+          activeWatches={isInProgress ? group.activeWatches : []}
+          live={isInProgress}
+          incomplete={isIncomplete}
+          liveActionLabel={isInProgress && collapsed ? activeLiveStepText : undefined}
+          separated={!collapsed}
         />
       )}
 
@@ -1063,11 +1051,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
           onOpenPreview={onPreviewArtifact}
         />
       )}
-      {isTailRow && renderInlineMatterDocs(
-        (isInProgress || !collapsed)
-          ? excludeLinkedPlanDocument(chainDocs, group.executionPlan, matterDocs, Boolean(onOpenDocument))
-          : chainDocs,
-      )}
+      {isTailRow && renderInlineMatterDocs(chainDocs)}
       {isTailRow && (collapsed ? collapsedChainWikiReceipts : (showMainBody ? roundWikiReceipts : [])).length > 0 && (
         <InlineTurnWikiReceipts
           receipts={collapsed ? collapsedChainWikiReceipts : roundWikiReceipts}

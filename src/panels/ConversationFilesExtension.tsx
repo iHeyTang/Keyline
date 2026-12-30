@@ -71,6 +71,7 @@ import {
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import { useI18n, tr as globalTr } from "../shared/i18n";
 import type { WorkbenchSource } from "./workbench-context";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
 import "./styles/files-explorer-editor.css";
 
 const RECENT_FOLDERS_STORAGE_KEY = "keyline:files-recent-folders";
@@ -176,8 +177,6 @@ function readStoredExplorerWidth(): number {
 
 function getDocKindLabel(kind: MatterDocumentKind): string {
   switch (kind) {
-    case "plan":
-      return globalTr("方案", "Proposal");
     case "review":
       return globalTr("评审", "Review");
     case "spec":
@@ -372,15 +371,7 @@ function MoreDotsGlyph() {
   );
 }
 
-function DocRowIcon({ kind }: { kind: MatterDocumentKind }) {
-  if (kind === "plan") {
-    return (
-      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.7" />
-        <path d="M5.2 5.7h5.6M5.2 8.2h5.6M5.2 10.7h3.4" />
-      </svg>
-    );
-  }
+function DocRowIcon() {
   return (
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4 2.2h5.2L12.8 5.8v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
@@ -433,6 +424,7 @@ export interface UseConversationFilesExtensionOptions {
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onRefreshShared?: () => void;
   onOpenLink: (url: string) => void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   onBindTabFilesState?: (tabId: string, state: SidebarTabFilesState, title: string | null) => void;
 }
 
@@ -469,6 +461,7 @@ function ConversationFilesTabPane({
   onDocumentChanged,
   onRefreshShared,
   onOpenLink,
+  onQuoteSelection,
 }: UseConversationFilesExtensionOptions & {
   tabId: string | null;
   targetIdentity: string;
@@ -2615,7 +2608,7 @@ function ConversationFilesTabPane({
         ? tr("暂无我发送的文件", "No files from you yet")
         : tr("暂无文件", "No files yet");
     const emptyDesc = fileFilter === "agent"
-      ? tr("伙伴生成的方案文档、图片与交付产物会汇总在这里。", "Documents, images, and artifacts delivered by your Partner will be collected here.")
+      ? tr("伙伴生成的文档、图片与交付产物会汇总在这里。", "Documents, images, and artifacts delivered by your Partner will be collected here.")
       : fileFilter === "user"
         ? tr("你在对话中发送的附件、截图以及手动创建的文档会汇总在这里。", "Attachments and screenshots you send in conversation, along with docs you create, will be collected here.")
         : tr("对话中发送的文件、交付产物与协作文档会自动汇总在这里。", "Files shared in conversation, delivered artifacts, and collaborative docs are collected here automatically.");
@@ -2661,8 +2654,8 @@ function ConversationFilesTabPane({
                         onClick={() => handleSharedEntryClick(entry)}
                         title={doc.title}
                       >
-                        <span className="pp-ws-file-icon" data-kind={doc.kind === "plan" ? "plan" : "doc"} aria-hidden="true">
-                          <DocRowIcon kind={doc.kind} />
+                        <span className="pp-ws-file-icon" data-kind="doc" aria-hidden="true">
+                          <DocRowIcon />
                         </span>
                         <span className="pp-ws-file-copy">
                           <span className="pp-ws-file-name-row">
@@ -2826,6 +2819,7 @@ function ConversationFilesTabPane({
           }}
           onDocumentChanged={onDocumentChanged}
           onOpenLink={onOpenLink}
+          onQuoteSelection={onQuoteSelection}
         />
       );
     }
@@ -2838,6 +2832,7 @@ function ConversationFilesTabPane({
           scrollScopeKey={tabScrollScopeKey}
           scrollVisible={paneVisible}
           onOpenLink={onOpenLink}
+          onQuoteSelection={onQuoteSelection}
         />
       );
     }
@@ -2913,6 +2908,7 @@ function ConversationFilesTabPane({
         scrollVisible={paneVisible}
         reloadNonce={editorReloadNonce}
         onOpenLink={onOpenLink}
+        onQuoteSelection={onQuoteSelection}
       />
     );
   };

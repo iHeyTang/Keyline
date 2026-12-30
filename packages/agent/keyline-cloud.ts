@@ -114,8 +114,38 @@ export interface KeylineCloudUser {
   id: string;
   email: string;
   displayName: string;
+  avatarUrl?: string;
   plan: string;
   region: string;
+}
+
+function normalizeCloudUser(user: KeylineCloudUser, serverUrl?: string | null): KeylineCloudUser {
+  const rawAvatar = typeof user.avatarUrl === "string" ? user.avatarUrl.trim() : "";
+  let avatarUrl: string | undefined;
+  if (rawAvatar) {
+    if (/^(?:https?:\/\/|data:image\/)/i.test(rawAvatar)) {
+      avatarUrl = rawAvatar;
+    } else if (rawAvatar.startsWith("/") && !rawAvatar.startsWith("//")) {
+      const base = typeof serverUrl === "string" ? serverUrl.trim() : "";
+      if (base) {
+        try {
+          avatarUrl = new URL(rawAvatar, base).toString();
+        } catch {
+          avatarUrl = rawAvatar;
+        }
+      } else {
+        avatarUrl = rawAvatar;
+      }
+    }
+  }
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    ...(avatarUrl ? { avatarUrl } : {}),
+    plan: user.plan,
+    region: user.region,
+  };
 }
 
 export interface KeylineCloudTokenBundle {
@@ -254,6 +284,7 @@ export interface KeylineCloudPersistedState {
 
 export interface KeylineCloudStatusSnapshot {
   supportsDeviceRemarks?: boolean;
+  supportsUserProfile?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
   freeRemoteAccess?: boolean;
@@ -766,6 +797,7 @@ export class KeylineCloudService {
     return {
       signedIn: Boolean(this.state.user),
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
+      supportsUserProfile: this.serverCapabilities ? this.serverCapabilities.has("user_profile.v1") : undefined,
       supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
       personalCloudEnabled: this.personalCloudEnabled,
       ...(this.supportsFreeRemoteAccess() ? { freeRemoteAccess: true } : {}),
@@ -1146,13 +1178,7 @@ export class KeylineCloudService {
           regionRouting: KeylineCloudRegionRouting;
         }>("/v1/auth/me", { method: "GET" });
         this.assertAuthEpoch(epoch);
-        this.state.user = {
-          id: me.user.id,
-          email: me.user.email,
-          displayName: me.user.displayName,
-          plan: me.user.plan,
-          region: me.user.region,
-        };
+        this.state.user = normalizeCloudUser(me.user, nextUrl);
         this.state.regionRouting = me.regionRouting;
         this.mediaSessionId = randomUUID();
         this.savePersistedState();
@@ -1206,7 +1232,7 @@ export class KeylineCloudService {
     this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
-      user: resp.user,
+      user: normalizeCloudUser(resp.user, serverUrl),
       regionRouting: resp.regionRouting,
     };
     this.sessionEndedReason = undefined;
@@ -1603,7 +1629,7 @@ export class KeylineCloudService {
         };
         await this.saveTokensToKeychain(nextBundle, epoch, { memoryFirst: true });
         this.assertAuthEpoch(epoch);
-        this.state.user = res.user;
+        this.state.user = normalizeCloudUser(res.user, serverUrl);
         this.state.regionRouting = res.regionRouting;
         delete this.state.sessionEndedReason;
         delete this.state.lastError;
@@ -1809,6 +1835,75 @@ export class KeylineCloudService {
           path: `/v1/media/speech/${request.id}/content`,
         });
     }
+  }
+
+  async transcribeAudio(
+    req: { audioBase64: string; contentType: string; durationSec?: number; language?: string },
+    signal?: AbortSignal,
+  ): Promise<{ text: string; model?: string; durationSec?: number }> {
+    await this.init();
+    if (!this.isSignedIn()) {
+      throw new Error("请先登录 Keyline 账号以使用云端语音转写。");
+    }
+    const base = this.state.serverUrl;
+    const { protocol, hostname } = new URL(base);
+    if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))) {
+      throw new Error("Keyline 云端语音转写只能通过 HTTPS 或本机云服务连接。");
+    }
+    const send = async (forceRefresh: boolean) => {
+      const token = await this.getValidAccessToken({ forceRefresh });
+      const timeoutSignal = AbortSignal.timeout(65_000);
+      const effectiveSignal = signal
+        ? AbortSignal.any([signal, timeoutSignal])
+        : timeoutSignal;
+      return this.fetchImpl(`${base}/v1/media/transcriptions`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "idempotency-key": crypto.randomUUID(),
+          "x-keyline-media-source": "desktop",
+        },
+        body: JSON.stringify(req),
+        signal: effectiveSignal,
+      });
+    };
+    let response = await send(false);
+    if (response.status === 401) {
+      response = await send(true);
+    }
+    const payload = await response.json().catch(() => ({})) as {
+      text?: unknown;
+      model?: unknown;
+      durationSec?: unknown;
+      message?: unknown;
+      error?: unknown;
+      code?: unknown;
+    };
+    if (!response.ok) {
+      const code = typeof payload.code === "string" ? payload.code : "";
+      if (response.status === 503 || code === "media_unavailable") {
+        throw new Error("云端语音识别尚未启用，请先在服务端配置转写模型。");
+      }
+      if (response.status === 402 || code === "insufficient_ai_balance") {
+        throw new Error("AI 余额不足，无法完成语音转写。");
+      }
+      if (response.status === 429 || code === "media_busy") {
+        throw new Error("语音识别服务正忙，请稍后重试。");
+      }
+      const msg = typeof payload.message === "string" && payload.message.trim()
+        ? payload.message.trim()
+        : typeof payload.error === "string" && payload.error.trim()
+          ? payload.error.trim()
+          : `语音转写失败（HTTP ${response.status}）`;
+      throw new Error(msg);
+    }
+    return {
+      text: typeof payload.text === "string" ? payload.text : "",
+      ...(typeof payload.model === "string" ? { model: payload.model } : {}),
+      ...(typeof payload.durationSec === "number" ? { durationSec: payload.durationSec } : {}),
+    };
   }
 
   /** All callers choose fixed Cloud routes and host-owned headers. */
@@ -2239,6 +2334,81 @@ export class KeylineCloudService {
     // Preserve presence and the current-device flag, which belong to this session.
     this.devices = this.devices.map(d => d.deviceId === deviceId ? { ...d, remark: device.remark } : d);
     this.emitState();
+  }
+
+  async refreshProfile(): Promise<KeylineCloudUser | null> {
+    const userId = this.state.user?.id;
+    const serverUrl = this.state.serverUrl;
+    if (!userId || this.closed) return null;
+    try {
+      const me = await this.authenticatedJson<{
+        ok: boolean;
+        user: KeylineCloudUser;
+        regionRouting?: KeylineCloudRegionRouting;
+      }>("/v1/auth/me", { method: "GET" });
+      if (this.closed || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl) {
+        return this.state.user;
+      }
+      if (me?.ok && me.user) {
+        this.state.user = normalizeCloudUser(me.user, serverUrl);
+        if (me.regionRouting) this.state.regionRouting = me.regionRouting;
+        this.savePersistedState();
+        this.emitState();
+      }
+      return this.state.user;
+    } catch {
+      return this.state.user;
+    }
+  }
+
+  async updateUserProfile(params: {
+    displayName?: string;
+    avatar?: { dataBase64: string } | null;
+  }): Promise<KeylineCloudUser> {
+    const userId = this.state.user?.id;
+    const serverUrl = this.state.serverUrl;
+    const ensureAccount = () => {
+      if (!userId || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl || this.closed) {
+        throw new Error("账号已切换，请重试。");
+      }
+    };
+    ensureAccount();
+
+    const payload: { displayName?: string; avatar?: { dataBase64: string } | null } = {};
+    if (params.displayName !== undefined) {
+      const cleanName = params.displayName.trim();
+      if (!cleanName || cleanName.length > 64) {
+        throw new Error("昵称不能为空且不能超过 64 个字符。");
+      }
+      payload.displayName = cleanName;
+    }
+    if (params.avatar !== undefined) {
+      payload.avatar = params.avatar;
+    }
+
+    if (!this.serverCapabilities?.has("user_profile.v1")) {
+      await this.fetchServerMeta();
+      ensureAccount();
+      if (!this.serverCapabilities?.has("user_profile.v1")) {
+        throw new Error("当前云端尚不支持自定义昵称与头像。");
+      }
+    }
+
+    const res = await this.authenticatedJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      regionRouting?: KeylineCloudRegionRouting;
+    }>("/v1/auth/me", { method: "PATCH", body: payload });
+    ensureAccount();
+    if (!res?.ok || !res.user) {
+      throw new Error("个人资料未保存，请重试。");
+    }
+    const normalized = normalizeCloudUser(res.user, serverUrl);
+    this.state.user = normalized;
+    if (res.regionRouting) this.state.regionRouting = res.regionRouting;
+    this.savePersistedState();
+    this.emitState();
+    return normalized;
   }
 
   async kickDevice(targetDeviceId: string): Promise<KeylineCloudDevice[]> {

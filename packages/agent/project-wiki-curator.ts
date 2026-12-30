@@ -449,7 +449,7 @@ export function evaluateProjectWikiSignal(signal: ProjectWikiSignalInput): Proje
       if (len < 180 && signal.docStatus !== "approved") {
         return { eligible: false, priority: "low", reason: "doc_too_short" };
       }
-      const isKeyKind = signal.docKind === "spec" || signal.docKind === "plan" || signal.docKind === "review";
+      const isKeyKind = signal.docKind === "spec" || signal.docKind === "review";
       return {
         eligible: true,
         priority: isKeyKind || len >= 420 || signal.docStatus === "approved" ? "high" : "normal",

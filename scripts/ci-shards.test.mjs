@@ -90,6 +90,7 @@ test("each required check waits for its platform's complete matrix and fails clo
     assert.equal(regression.run, "node scripts/run-tests.mjs all --test-shard=${{ matrix.lane }}");
     assert.equal(regression.env.KEYLINE_DISABLE_CLI_BRIDGE, "1");
     assert.equal(regression.env.KEYLINE_TEST_FILE_TIMEOUT_MS, "180000");
+    assert.equal(regression.env.KEYLINE_TEST_CASE_TIMEOUT_MS, "60000");
   }
 });
 
@@ -137,4 +138,52 @@ test("the actual Node runner schedules every file once across each CI matrix", t
   assert.throws(() => run("--test-shard=3/2"));
   writeFileSync(join(cwd, "packages/agent/0.test.mjs"), 'throw new Error("failed shard");');
   assert.throws(() => run("--test-shard=1/2"), { status: 1 });
+});
+
+test("run-tests strips host npm_config_* and KEYLINE_* env and enforces per-case timeout", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "keyline-runner-env-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "env-check.test.mjs"), `
+import test from "node:test";
+import assert from "node:assert/strict";
+test("host env is stripped", () => {
+  assert.equal(process.env.npm_config_userconfig, undefined);
+  assert.equal(process.env.NPM_CONFIG_REGISTRY, undefined);
+  assert.equal(process.env.KEYLINE_MCP_TOKEN, undefined);
+  assert.equal(process.env.KEYLINE_TASK_ID, undefined);
+  assert.equal(process.env.KEYLINE_DISABLE_CLI_BRIDGE, "1");
+});
+`);
+  const env = {
+    ...process.env,
+    npm_config_userconfig: "/tmp/leaked.npmrc",
+    NPM_CONFIG_REGISTRY: "https://leaked.example",
+    KEYLINE_MCP_TOKEN: "leaked-token",
+    KEYLINE_TASK_ID: "leaked-task",
+    KEYLINE_DISABLE_CLI_BRIDGE: "1",
+    KEYLINE_TEST_CASE_TIMEOUT_MS: "5000",
+  };
+  delete env.NODE_TEST_CONTEXT;
+  execFileSync(process.execPath, [runner, join(cwd, "env-check.test.mjs")], {
+    cwd,
+    env,
+    encoding: "utf8",
+    stdio: "pipe",
+  });
+
+  writeFileSync(join(cwd, "hang.test.mjs"), `
+import test, { it } from "node:test";
+test("default import hangs", async () => { await new Promise((r) => setTimeout(r, 10000)); });
+it("named import ok", () => {});
+`);
+  const started = Date.now();
+  assert.throws(() => {
+    execFileSync(process.execPath, [runner, join(cwd, "hang.test.mjs")], {
+      cwd,
+      env: { ...env, KEYLINE_TEST_CASE_TIMEOUT_MS: "400" },
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  }, { status: 1 });
+  assert.ok(Date.now() - started < 5000, "Hanging test case should fail fast under KEYLINE_TEST_CASE_TIMEOUT_MS");
 });

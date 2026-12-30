@@ -81,6 +81,8 @@ interface QuickStreamEvent {
   streamId: string;
   agentId?: string;
   agentName?: string;
+  assistantMessageId?: string;
+  channelId?: string;
   type: "delta" | "done" | "aborted" | "error";
   text?: string;
   error?: string;
@@ -92,6 +94,8 @@ interface QuickPeekState {
   actionId: string;
   agentId?: string;
   agentName?: string;
+  registeredMessageId?: string;
+  registeredChannelId?: string;
   prompt: string;
   displayPrompt: string;
   status: "running" | "streaming" | "done" | "error";
@@ -196,6 +200,10 @@ export function ScreenshotOverlay() {
   const mosaicCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeStreamIdRef = useRef<string | null>(null);
+  const pendingRecordRef = useRef<{
+    streamId: string;
+    promise: Promise<{ agentId?: string; assistantMessageId?: string; channelId?: string } | null>;
+  } | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
   const cachedCropRef = useRef<{ key: string; base64: string; name: string } | null>(null);
@@ -364,7 +372,14 @@ export function ScreenshotOverlay() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || globalTr("未生成可用内容。", "No usable content generated.") }
+            ? {
+                ...prev,
+                ...agentPatch,
+                ...(payload.assistantMessageId ? { registeredMessageId: payload.assistantMessageId } : {}),
+                ...(payload.channelId ? { registeredChannelId: payload.channelId } : {}),
+                status: "done",
+                output: payload.text!.trim() || prev.output || globalTr("未生成可用内容。", "No usable content generated."),
+              }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
@@ -680,27 +695,79 @@ export function ScreenshotOverlay() {
       }).catch(() => null);
       if (activeStreamIdRef.current !== streamId) return;
       if (localOcr?.supported && localOcr.text.trim()) {
+        const ocrText = localOcr.text.trim();
         activeStreamIdRef.current = null;
         setQuickPeek((prev) => (prev && prev.streamId === streamId
           ? {
               ...prev,
               agentName: tr("本机识别", "On-device OCR"),
               status: "done",
-              output: localOcr.text.trim(),
+              output: ocrText,
               usedLocalOcr: true,
             }
           : prev));
+        const recordPromise = invoke<{
+          recorded?: boolean;
+          agentId?: string;
+          assistantMessageId?: string;
+          channelId?: string;
+        }>("agent_workspace_rpc", {
+          method: "context_quick_record",
+          args: {
+            actionId: "ocr_image",
+            actionLabel: opts.title,
+            result: ocrText,
+            runtimeKind: "local_ocr",
+            images: [{ name: cropped.name, mime: "image/png", base64: cropped.base64 }],
+          },
+        })
+          .then((rec) => {
+            if (!rec?.assistantMessageId) return null;
+            setQuickPeek((prev) => (prev && prev.streamId === streamId
+              ? {
+                  ...prev,
+                  ...(rec.agentId ? { agentId: rec.agentId } : {}),
+                  registeredMessageId: rec.assistantMessageId,
+                  ...(rec.channelId ? { registeredChannelId: rec.channelId } : {}),
+                }
+              : prev));
+            return rec;
+          })
+          .catch(() => null)
+          .finally(() => {
+            if (pendingRecordRef.current?.streamId === streamId) {
+              pendingRecordRef.current = null;
+            }
+          });
+        pendingRecordRef.current = { streamId, promise: recordPromise };
         return;
       }
     }
 
+    let prevRegisteredMessageId = prevPeek?.registeredMessageId;
+    let prevAgentId = prevPeek?.agentId;
+    if (prevPeek && !prevRegisteredMessageId && pendingRecordRef.current?.streamId === prevPeek.streamId) {
+      const settled = await pendingRecordRef.current.promise.catch(() => null);
+      if (activeStreamIdRef.current !== streamId) return;
+      if (settled?.assistantMessageId) prevRegisteredMessageId = settled.assistantMessageId;
+      if (!prevAgentId && settled?.agentId) prevAgentId = settled.agentId;
+    }
+
     try {
-      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
+      const res = await invoke<{
+        result: string;
+        aborted?: boolean;
+        agentId?: string;
+        agentName?: string;
+        assistantMessageId?: string;
+        channelId?: string;
+      }>("agent_workspace_rpc", {
         method: "context_quick_run",
         args: {
           streamId,
           actionId: opts.actionId,
-          ...(prevPeek?.agentId ? { agentId: prevPeek.agentId } : {}),
+          actionLabel: opts.title,
+          ...(prevAgentId ? { agentId: prevAgentId } : {}),
           ...(prevPeek
             ? {
                 text: prevPeek.prompt || tr("请处理这张截图。", "Please process this screenshot."),
@@ -708,6 +775,7 @@ export function ScreenshotOverlay() {
                   previousOutput: prevPeek.output,
                   instruction: opts.prompt,
                   history: nextHistory,
+                  ...(prevRegisteredMessageId ? { replyToMessageId: prevRegisteredMessageId } : {}),
                 },
               }
             : {
@@ -723,6 +791,8 @@ export function ScreenshotOverlay() {
             ...prev,
             ...(res?.agentId ? { agentId: res.agentId } : {}),
             ...(res?.agentName ? { agentName: res.agentName } : {}),
+            ...(res?.assistantMessageId ? { registeredMessageId: res.assistantMessageId } : {}),
+            ...(res?.channelId ? { registeredChannelId: res.channelId } : {}),
             status: "done",
             output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable content generated."),
             history: opts.isFollowUp
@@ -743,10 +813,44 @@ export function ScreenshotOverlay() {
   }, [abortQuickPeekStream, getFinalSelectionPng, quickPeek, tr]);
 
   const handoffToDesk = useCallback(async () => {
-    const cropped = await getFinalSelectionPng(false);
-    if (!cropped) return;
     abortQuickPeekStream();
     const typed = text.trim();
+    let registeredMessageId = quickPeek?.registeredMessageId;
+    let registeredChannelId = quickPeek?.registeredChannelId;
+    let agentId = quickPeek?.agentId;
+    if (quickPeek && !registeredMessageId && pendingRecordRef.current?.streamId === quickPeek.streamId) {
+      const settled = await pendingRecordRef.current.promise.catch(() => null);
+      if (settled?.assistantMessageId) registeredMessageId = settled.assistantMessageId;
+      if (settled?.channelId) registeredChannelId = settled.channelId;
+      if (!agentId && settled?.agentId) agentId = settled.agentId;
+    }
+    if (quickPeek && registeredMessageId && registeredChannelId) {
+      const excerpt = quickPeek.output.trim().replace(/\s+/g, " ").slice(0, 240);
+      try {
+        await invoke("agent_workspace_open", {
+          target: {
+            section: "chat",
+            channelId: registeredChannelId,
+            ...(agentId ? { agentId } : {}),
+            replyTo: {
+              id: registeredMessageId,
+              role: "assistant",
+              excerpt: excerpt || quickPeek.title,
+            },
+            ...(typed ? { draftText: typed, sendImmediately: false } : {}),
+          },
+        });
+        dismissOverlay(false);
+      } catch (failure) {
+        setStatusMsg({
+          tone: "error",
+          text: typeof failure === "string" ? failure : tr("打开指挥台失败。", "Failed to open Workspace."),
+        });
+      }
+      return;
+    }
+    const cropped = await getFinalSelectionPng(false);
+    if (!cropped) return;
     const draft = quickPeek
       ? [
           quickPeek.displayPrompt ? tr("问题：{prompt}", "Question: {prompt}", { prompt: quickPeek.displayPrompt }) : "",

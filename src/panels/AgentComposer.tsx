@@ -67,6 +67,7 @@ import {
 } from "./agent-draft";
 import { composerDraftCache, isAgentDraftEmpty } from "./draft-cache";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { DesktopVoiceBar, useDesktopMicButtonProps } from "../shared/DesktopVoiceBar";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
@@ -733,10 +734,16 @@ export const AgentComposer = memo(function AgentComposer({
 
   const voice = useVoiceDictation({
     getCurrentText: () => draftTextRef.current,
+    getSelectionRange: () => {
+      const el = composer.current;
+      if (!el || document.activeElement !== el) return null;
+      return { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length };
+    },
     onTextChange: (nextText) => {
       onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
     },
   });
+  const micButtonProps = useDesktopMicButtonProps(voice, pending);
 
   useEffect(() => {
     if (voice.error) setError(voice.error);
@@ -2071,18 +2078,18 @@ export const AgentComposer = memo(function AgentComposer({
                         {item.kind === "doc" && (
                           <>
                             <span className="agent-cmd-glyph" data-kind="doc" aria-hidden="true">
-                              <DocGlyph isPlan={item.doc.kind === "plan"} />
+                              <DocGlyph isPlan={false} />
                             </span>
                             <span className="agent-cmd-copy">
                               <span className="agent-cmd-title-row">
                                 <span className="agent-cmd-name">{item.doc.title}</span>
                               </span>
                               <span className="agent-cmd-sub">
-                                {item.doc.summary || (item.doc.kind === "plan" ? tr("方案文档", "Proposal document") : tr("工作区文档", "Workspace document"))}
+                                {item.doc.summary || tr("工作区文档", "Workspace document")}
                               </span>
                             </span>
                             <span className="agent-cmd-tag">
-                              {item.doc.kind === "plan" ? tr("方案", "Proposal") : tr("文档", "Doc")}
+                              {tr("文档", "Doc")}
                             </span>
                           </>
                         )}
@@ -2707,6 +2714,10 @@ export const AgentComposer = memo(function AgentComposer({
         </div>
 
         <div className="agent-composer-footer">
+          {allowVoice && (voice.listening || voice.isTranscribing || voice.hasRetryableAudio) ? (
+            <DesktopVoiceBar voice={voice} variant="footer" />
+          ) : (
+            <>
           {hasPlusResourcePicker ? (
             <div className="agent-plus-wrap" ref={plusTriggerRef}>
               <Tooltip content={tr("添加文件、引用资源或快捷指令", "Add files, reference resources, or run quick actions")} placement="up" renderAnchor={(props) => (
@@ -2760,28 +2771,41 @@ export const AgentComposer = memo(function AgentComposer({
           ) : null}
           {leadingAction}
           <div className="agent-composer-submit">
+            {allowVoice && voice.lastInserted && (
+              <Tooltip content={tr("撤回刚刚插入的语音文本（{n} 字）", "Undo inserted voice text ({n} chars)", { n: voice.lastInserted.charCount })} placement="up" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="kl-voice-footer-undo"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={voice.undoLastInsert}
+                >
+                  {tr("↩ 撤回语音", "↩ Undo voice")}
+                </button>
+              )} />
+            )}
+            {allowVoice && voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入（Esc 取消还原）", "Click to stop voice input (Esc to cancel)") : tr("语音输入：轻点锁定 · 长按说话", "Voice input: click to lock · hold to speak")} placement="up" renderAnchor={(props) => (
+              <Button
+                {...props}
+                variant="text"
+                iconOnly
+                className="agent-composer-attach agent-composer-voice-btn"
+                data-listening={voice.listening || undefined}
+                aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
+                aria-pressed={voice.listening}
+                disabled={pending || voice.isTranscribing}
+                onMouseDown={(event) => event.preventDefault()}
+                {...micButtonProps}
+              >
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
+                  <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
+                </svg>
+              </Button>
+            )} />}
             {runActions}
             {!showStop && (
               <>
-                {allowVoice && voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
-                  <Button
-                    {...props}
-                    variant="text"
-                    iconOnly
-                    className="agent-composer-attach agent-composer-voice-btn"
-                    data-listening={voice.listening || undefined}
-                    aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
-                    aria-pressed={voice.listening}
-                    disabled={pending}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => voice.toggle()}
-                  >
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
-                      <path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3v1.8M5.8 14.1h4.4" />
-                    </svg>
-                  </Button>
-                )} />}
                 {secondarySubmitAction}
                 {submitLabel ? (
                   <Tooltip
@@ -2838,6 +2862,8 @@ export const AgentComposer = memo(function AgentComposer({
               </>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </form>

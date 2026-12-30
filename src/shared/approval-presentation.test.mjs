@@ -321,15 +321,14 @@ test("groupPendingInboxItems collapses same-channel and same-task pending items 
       updatedAt: 1000,
     },
     {
-      id: "inbox:plan:doc-1:v1",
-      kind: "plan_review",
-      title: "审阅计划：发布前巡检方案",
-      summary: "请审阅计划",
+      id: "inbox:matter:matter-1",
+      kind: "matter_completed",
+      title: "已交付：发布前巡检报告",
+      summary: "已完成巡检",
       status: "pending",
       channelId: "channel:direct:chief",
       rootTaskId: "matter-1",
       agentId: "agent:chief",
-      document: { id: "doc-1", title: "发布前巡检方案" },
       createdAt: 1500,
       updatedAt: 1500,
     },
@@ -388,8 +387,8 @@ test("groupPendingInboxItems collapses same-channel and same-task pending items 
 
   const taskGroup = groups[1];
   assert.equal(taskGroup.decisionCount, 1);
-  assert.equal(taskGroup.planReviewCount, 1);
-  assert.deepEqual(taskGroup.items.map((i) => i.kind), ["decision", "plan_review"]);
+  assert.equal(taskGroup.deliveryCount, 1);
+  assert.deepEqual(taskGroup.items.map((i) => i.kind), ["decision", "matter_completed"]);
   assert.equal(taskGroup.source.kind, "task");
   assert.equal(taskGroup.source.target.approvalId, "ap-task");
 });

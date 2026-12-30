@@ -119,6 +119,7 @@ import { findToolForTrigger } from "../shared/tool-triggers";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
+import { DesktopVoiceBar, useDesktopMicButtonProps } from "../shared/DesktopVoiceBar";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import {
   detectSystemPermissionFromMessage,
@@ -778,11 +779,17 @@ export function Launcher() {
 
   const voice = useVoiceDictation({
     getCurrentText: () => textRef.current,
+    getSelectionRange: () => {
+      const el = inputRef.current;
+      if (!el || document.activeElement !== el) return null;
+      return { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length };
+    },
     onTextChange: (next) => {
       setText(next);
       if (feedback) setFeedback(null);
     },
   });
+  const launcherMicProps = useDesktopMicButtonProps(voice, busy || Boolean(pendingPlaybookVars));
 
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
@@ -3368,7 +3375,7 @@ export function Launcher() {
               )}
             />
           )}
-          {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
+          {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入（Esc 取消还原）", "Click to stop voice input (Esc to cancel)") : tr("语音输入：轻点锁定 · 长按说话", "Voice input: click to lock · hold to speak")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
               type="button"
@@ -3376,9 +3383,9 @@ export function Launcher() {
               data-listening={voice.listening || undefined}
               aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("开始语音输入", "Start voice input")}
               aria-pressed={voice.listening}
-              disabled={busy || Boolean(pendingPlaybookVars)}
+              disabled={busy || Boolean(pendingPlaybookVars) || voice.isTranscribing}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => voice.toggle()}
+              {...launcherMicProps}
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <rect x="5.8" y="2.2" width="4.4" height="7.2" rx="2.2" />
@@ -3439,6 +3446,8 @@ export function Launcher() {
           )}
         </div>
       </div>}
+
+      <DesktopVoiceBar voice={voice} compact />
 
       {!materialPicker && !pendingPlaybookVars && !conversationOpen && !previewAttachment && !pickerOpen && !playbooksDrawerOpen
         && !isCleanScreenshotMode && !draftOrgChanged && !instantLocalResult && <>

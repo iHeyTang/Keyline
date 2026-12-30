@@ -15,11 +15,12 @@ import { useI18n } from "../shared/i18n";
 import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { initThemeRuntime } from "../shared/theme-runtime";
+import { initWindowsDesktopPlatform } from "../shared/windows-platform";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 
 const session = (window.frameElement as RemoteFrame).workbench!;
 selectWebDraftScope(...session.scope);
-if (/^win/i.test(navigator.platform)) document.documentElement.dataset.desktopPlatform = "windows";
+initWindowsDesktopPlatform();
 initI18nSync();
 initThemeRuntime();
 installImePinyinSpaceFix(document);

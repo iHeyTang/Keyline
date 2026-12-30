@@ -2184,7 +2184,7 @@ export default function AgentRuntimeSettings({
                         </button>
                       ) : (
                         <>
-                          {isUnauthenticated && catalogEntry && (
+                          {isUnauthenticated && catalogEntry?.authSpec && (
                             <button
                               type="button"
                               className="rt-pill-btn"
@@ -2195,7 +2195,7 @@ export default function AgentRuntimeSettings({
                               {tr("登录", "Sign In")}
                             </button>
                           )}
-                          {needsApiKeySetup && catalogEntry && (
+                          {(needsApiKeySetup || (isUnauthenticated && !catalogEntry?.authSpec && hasApiKeyPresets)) && catalogEntry && (
                             <button
                               type="button"
                               className="rt-pill-btn"
@@ -2208,7 +2208,9 @@ export default function AgentRuntimeSettings({
                                 isPrimary: true,
                               })}
                             >
-                              {tr("配置 API Key", "Set API Key")}
+                              {hasApiKeyConfigured
+                                ? tr("更新 API Key", "Update API Key")
+                                : tr("配置 API Key", "Set API Key")}
                             </button>
                           )}
                           {isUpdatingThis ? (

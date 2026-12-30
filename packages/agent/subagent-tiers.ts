@@ -14,6 +14,40 @@ import type {
 
 export type SubagentModelTier = "light" | "balanced" | "heavy";
 
+export type SubagentTaskKind =
+  | "search_extract"
+  | "code_review"
+  | "debug_root_cause"
+  | "architecture_design"
+  | "code_edit"
+  | "general";
+
+export const SUBAGENT_TASK_KINDS: readonly SubagentTaskKind[] = [
+  "search_extract",
+  "code_review",
+  "debug_root_cause",
+  "architecture_design",
+  "code_edit",
+  "general",
+] as const;
+
+const TASK_KIND_TO_DEFAULT_TIER: Record<SubagentTaskKind, SubagentModelTier> = {
+  search_extract: "light",
+  code_review: "heavy",
+  debug_root_cause: "heavy",
+  architecture_design: "heavy",
+  code_edit: "balanced",
+  general: "balanced",
+};
+
+export interface SubagentTierCandidate {
+  model?: string;
+  reasoningEffort?: ReasoningEffortLevel;
+  tier: SubagentModelTier;
+  source: SubagentTierResolution["source"];
+  priorQuality: number;
+}
+
 export interface KeylineSubagentCloudModel {
   id: string;
   displayName: string;
@@ -38,9 +72,9 @@ export interface SubagentTierResolution {
  * so host system prompts never drift or bust prompt caches across turns.
  */
 export const SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE =
-  "【双向子代理调度原则】日常对话、常规开发与热缓存内 1–2 轮短收尾留在当前主会话，严禁为短活盲拆子代理。"
-  + "遇到 ≥3 轮只读检索、≥15K 原始日志/大文件或 ≥2K 长输出（3-15-2），或长等待后主上下文厚重的多步机械活时，向下派 `tier: \"light\"` 子代理隔离处理并只回传精炼结论（有写入副作用时避免降到极弱档）。"
-  + "遇到高难架构/迁移/安全决策、排查 1 轮未定位根因或发布前深度核查时，向上派 `tier: \"heavy\"` 子代理（或跨引擎强模型），并只喂 2K–8K 高纯度问题简报与精确文件切片，勿灌原始日志；若任务连续多轮都需重档深推，不自切主模型，向用户建议手动切换。记忆或空间资料库中有指定引擎/模型偏好时，调用时显式传参覆盖。";
+  "【双向子代理调度原则】日常对话与热缓存内 1–2 轮短收尾留在主会话，勿为短活盲拆。"
+  + "遇到 ≥3 轮只读检索、≥15K 原始日志/大文件或 ≥2K 长输出（3-15-2）或厚重上下文机械活时，派 `taskKind: \"search_extract\"` / `tier: \"light\"` 隔离处理并只回传结论（可写任务勿降极弱档）。"
+  + "遇到高难架构/迁移/安全决策、排查 1 轮未定位根因或深度核查时，派 `tier: \"heavy\"` 并只喂 2K–8K 问题简报与精确切片，勿灌原始日志；连续多轮需重档则建议用户手动切换主模型。默认省略 `engine` 由宿主自动择优；仅用户、记忆或资料库明确指定时显式覆盖。";
 
 const TIER_TO_TARGET_EFFORT: Record<SubagentModelTier, ReasoningEffortLevel> = {
   light: "low",
@@ -62,6 +96,49 @@ const MEDIUM_EFFORT_NAME_RE = /\(\s*medium\s*\)|[-_]medium$/i;
 const HIGH_EFFORT_NAME_RE = /\(\s*(?:high|xhigh|max)\s*\)|[-_](?:high|xhigh|max)$/i;
 const HIGH_PREFERRED_NAME_RE = /\(\s*high\s*\)|[-_]high$/i;
 const XHIGH_NAME_RE = /\(\s*(?:xhigh|max)\s*\)|[-_](?:xhigh|max)$/i;
+
+export function normalizeSubagentTaskKind(raw: unknown): SubagentTaskKind | undefined {
+  if (typeof raw !== "string") return undefined;
+  const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!clean) return undefined;
+  if (clean === "search_extract" || clean === "search" || clean === "extract" || clean === "research") {
+    return "search_extract";
+  }
+  if (clean === "code_review" || clean === "review" || clean === "audit" || clean === "verify") {
+    return "code_review";
+  }
+  if (clean === "debug_root_cause" || clean === "debug" || clean === "root_cause" || clean === "troubleshoot") {
+    return "debug_root_cause";
+  }
+  if (clean === "architecture_design" || clean === "architecture" || clean === "design" || clean === "plan") {
+    return "architecture_design";
+  }
+  if (clean === "code_edit" || clean === "edit" || clean === "implement" || clean === "fix") {
+    return "code_edit";
+  }
+  if (clean === "general" || clean === "default") {
+    return "general";
+  }
+  return undefined;
+}
+
+export function normalizeSubagentTaskKindArg(raw: unknown): SubagentTaskKind {
+  if (raw === undefined || raw === null) return "general";
+  if (typeof raw !== "string") {
+    throw new Error(`参数 taskKind 仅支持 ${SUBAGENT_TASK_KINDS.map((k) => `"${k}"`).join("、")}。`);
+  }
+  const clean = raw.trim();
+  if (!clean) return "general";
+  const normalized = normalizeSubagentTaskKind(clean);
+  if (!normalized) {
+    throw new Error(`无效的参数 taskKind「${clean}」，仅支持 ${SUBAGENT_TASK_KINDS.map((k) => `"${k}"`).join("、")}。`);
+  }
+  return normalized;
+}
+
+export function defaultTierForTaskKind(taskKind: SubagentTaskKind): SubagentModelTier {
+  return TASK_KIND_TO_DEFAULT_TIER[taskKind] ?? "balanced";
+}
 
 export function normalizeSubagentTier(raw: unknown): SubagentModelTier | undefined {
   if (typeof raw !== "string") return undefined;
@@ -470,6 +547,185 @@ export function resolveExternalSubagentTierSelection(params: {
     tier: requestedTier,
     source: selectedFromCatalog ? "heuristic" : reasoningEffort && !explicitReasoningEffort ? "effort_fallback" : "default",
   };
+}
+
+function heuristicScoreToPrior(score: number): number {
+  if (score >= 100) return 0.75;
+  if (score >= 85) return 0.72;
+  if (score >= 60) return 0.68;
+  return 0.64;
+}
+
+/**
+ * Enumerates up to `maxCandidates` verified tier-eligible candidates for a single external
+ * provider so the unified cross-engine router can compare candidates across all ready engines
+ * while preserving the write-safety guardrail and zero-config cold-start priors.
+ */
+export function enumerateExternalTierCandidates(params: {
+  targetProvider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind">;
+  requestedTier: SubagentModelTier;
+  explicitReasoningEffort?: ReasoningEffortLevel;
+  defaultModel?: string;
+  defaultReasoningEffort?: ReasoningEffortLevel;
+  catalog?: RuntimeModelCatalog | null;
+  readOnly?: boolean;
+  maxCandidates?: number;
+}): SubagentTierCandidate[] {
+  const {
+    targetProvider,
+    requestedTier,
+    explicitReasoningEffort,
+    defaultModel,
+    defaultReasoningEffort,
+    catalog,
+  } = params;
+  const readOnly = params.readOnly !== false;
+  const maxCandidates = Math.max(1, Math.min(4, params.maxCandidates ?? 2));
+  const configuredModel = parseSubagentModelArg(defaultModel).explicitModel;
+  const targetCatalog = catalog?.providerId === targetProvider.id ? catalog : undefined;
+
+  const clampTierEffort = (modelId?: string) => {
+    if (!providerSupportsReasoningEffort(targetProvider)) return undefined;
+    return clampReasoningEffortForModel(
+      explicitReasoningEffort ?? defaultReasoningEffortForTier(requestedTier) ?? defaultReasoningEffort,
+      resolveModelSupportedReasoningEfforts({ provider: targetProvider, modelId, catalog: targetCatalog }),
+    );
+  };
+
+  const verifiedModels = (targetCatalog?.models ?? []).filter((option) => (
+    option.availableForAutoSelection ?? targetCatalog?.source === "live_cli"
+  ));
+  const nativeDefault = parseSubagentModelArg(
+    targetCatalog?.configuredDefault ?? verifiedModels.find((option) => option.isDefault)?.id,
+  ).explicitModel;
+  const catalogDefaultId = configuredModel ?? nativeDefault;
+  const eligible = verifiedModels.filter((option) => isEligibleAutomaticModel(option, readOnly));
+
+  const scored: Array<{ option: RuntimeModelOption; score: number }> = [];
+  for (const option of eligible) {
+    const score = scoreExternalModelForTier(option, requestedTier, catalogDefaultId);
+    if (score >= 0) {
+      scored.push({ option, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.option.id.localeCompare(b.option.id));
+
+  const out: SubagentTierCandidate[] = [];
+  const seen = new Set<string>();
+  for (const item of scored) {
+    const modelId = item.option.id.trim();
+    const dedupeKey = modelId.toLowerCase();
+    if (!modelId || seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const reasoningEffort = clampTierEffort(modelId);
+    out.push({
+      model: modelId,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      tier: requestedTier,
+      source: "heuristic",
+      priorQuality: heuristicScoreToPrior(item.score),
+    });
+    if (out.length >= maxCandidates) break;
+  }
+
+  if (out.length > 0) {
+    return out;
+  }
+
+  // Fallback to single-provider tier resolution (preserves write-safety & effort fallback).
+  try {
+    const fallback = resolveExternalSubagentTierSelection({
+      targetProvider,
+      requestedTier,
+      explicitReasoningEffort,
+      defaultModel,
+      defaultReasoningEffort,
+      catalog,
+      readOnly,
+    });
+    return [{
+      ...(fallback.model ? { model: fallback.model } : {}),
+      ...(fallback.reasoningEffort ? { reasoningEffort: fallback.reasoningEffort } : {}),
+      tier: requestedTier,
+      source: fallback.source,
+      priorQuality: fallback.source === "effort_fallback" ? 0.64 : 0.60,
+    }];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Enumerates up to `maxCandidates` tier-eligible Keyline AI (`rt:keyline`) candidates with
+ * cold-start prior scores for the unified cross-engine router.
+ */
+export function enumerateKeylineTierCandidates(params: {
+  models: readonly KeylineSubagentCloudModel[];
+  requestedTier: SubagentModelTier;
+  requestedReasoningEffort?: ReasoningEffortLevel;
+  parentModelId?: string;
+  defaultModelId: string;
+  readOnly?: boolean;
+  maxCandidates?: number;
+}): SubagentTierCandidate[] {
+  const { models, requestedTier, requestedReasoningEffort, parentModelId, defaultModelId } = params;
+  const readOnly = params.readOnly !== false;
+  const maxCandidates = Math.max(1, Math.min(4, params.maxCandidates ?? 2));
+  if (models.length === 0) return [];
+  const eligible = models.filter((m) => isEligibleAutomaticModel(m, readOnly));
+  if (eligible.length === 0) return [];
+
+  const out: SubagentTierCandidate[] = [];
+  const seen = new Set<string>();
+  const pushModel = (
+    model: KeylineSubagentCloudModel,
+    source: SubagentTierResolution["source"],
+    priorQuality: number,
+  ) => {
+    const key = model.id.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const reasoningEffort = requestedReasoningEffort ?? clampReasoningEffortForModel(
+      defaultReasoningEffortForTier(requestedTier),
+      keylineSupportedEffortsForModel(model),
+    );
+    out.push({
+      model: model.id,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      tier: requestedTier,
+      source,
+      priorQuality,
+    });
+  };
+
+  try {
+    const primary = resolveKeylineSubagentSelection({
+      models,
+      requestedTier,
+      requestedReasoningEffort,
+      parentModelId,
+      defaultModelId,
+      readOnly,
+    });
+    const primaryPrior = primary.source === "catalog_tier"
+      ? 0.78
+      : primary.source === "heuristic"
+        ? 0.72
+        : primary.source === "effort_fallback"
+          ? 0.64
+          : 0.60;
+    pushModel(primary.model, primary.source, primaryPrior);
+  } catch {
+    return [];
+  }
+
+  for (const m of eligible) {
+    if (out.length >= maxCandidates) break;
+    if (m.tier === requestedTier) {
+      pushModel(m, "catalog_tier", 0.77);
+    }
+  }
+  return out;
 }
 
 // ============================================================================

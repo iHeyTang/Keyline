@@ -15,6 +15,13 @@ export const CONVERSATION_STREAM_MIN_WIDTH = 320;
 export const SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX = 16;
 
 /**
+ * Default inward overshoot (px) past `minWidth` required to trigger the
+ * drag-to-collapse prompt. Keeps minimum-width resizing safe from accidental
+ * triggers without forcing the user to drag far past the edge.
+ */
+export const SIDEBAR_DRAG_COLLAPSE_OVERSHOOT_PX = 48;
+
+/**
  * Computes the raw drag width threshold below which dragging a resizable
  * sidebar enters the collapse-pending state.
  */
@@ -28,9 +35,10 @@ export function resolveSidebarCollapseThreshold(
   if (typeof explicitThreshold === "number" && Number.isFinite(explicitThreshold)) {
     return Math.max(0, Math.min(safeMin - 1, Math.round(explicitThreshold)));
   }
-  if (safeMin <= 80) return Math.max(0, Math.min(safeMin - 1, Math.round(safeMin * 0.5)));
-  const auto = Math.min(safeMin - 80, Math.round(safeMin * 0.65));
-  return Math.max(0, Math.min(safeMin - 1, Math.max(Math.min(120, safeMin - 24), auto)));
+  if (safeMin <= SIDEBAR_DRAG_COLLAPSE_OVERSHOOT_PX * 2) {
+    return Math.max(0, Math.min(safeMin - 1, Math.round(safeMin * 0.5)));
+  }
+  return Math.max(0, Math.min(safeMin - 1, safeMin - SIDEBAR_DRAG_COLLAPSE_OVERSHOOT_PX));
 }
 
 /**

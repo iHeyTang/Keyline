@@ -225,9 +225,15 @@
 
 .kl-layout-mode-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   padding: 12px 14px 14px;
+}
+
+@media (max-width: 640px) {
+  .kl-layout-mode-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .kl-layout-mode-card {
@@ -244,6 +250,52 @@
   border: 1px solid var(--keyline-surface-border);
   background: var(--pp-window-bg, var(--keyline-surface-canvas));
   box-sizing: border-box;
+  overflow: hidden;
+}
+
+.kl-layout-thumb[data-layout-kind="auto"] {
+  padding: 0;
+  gap: 0;
+}
+
+.kl-layout-thumb-half {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  gap: 3px;
+  padding: 6px 4px;
+  box-sizing: border-box;
+}
+
+.kl-layout-thumb-half.is-single {
+  border-right: 1px dashed color-mix(in srgb, var(--keyline-text-primary) 22%, transparent);
+}
+
+.kl-layout-thumb-half.is-single .kl-layout-thumb-rail.is-primary {
+  width: 34%;
+}
+
+.kl-layout-thumb-half.is-dual .kl-layout-thumb-rail.is-primary {
+  width: 24%;
+}
+
+.kl-layout-thumb-half.is-dual .kl-layout-thumb-rail.is-secondary {
+  width: 28%;
+  padding-inline: 2px;
+}
+
+.kl-layout-thumb-half .kl-layout-thumb-rail {
+  padding: 4px 3px;
+  gap: 3px;
+}
+
+.kl-layout-thumb-half .kl-layout-thumb-dot {
+  width: 10px;
+}
+
+.kl-layout-thumb-half .kl-layout-thumb-stage {
+  padding: 3px 2px;
+  gap: 4px;
 }
 
 .kl-layout-thumb-rail {

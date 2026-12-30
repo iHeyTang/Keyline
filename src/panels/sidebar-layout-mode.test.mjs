@@ -4,8 +4,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -13,7 +11,6 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       'export * from "./sidebar-layout-mode.ts";',
-      'export { SidebarLayoutModeToggle } from "./SidebarLayoutModeToggle.tsx";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
@@ -34,15 +31,18 @@ new Function("require", "module", "exports", outputFiles[0].text)(require, mod, 
 
 const {
   DEFAULT_SIDEBAR_LAYOUT_MODE,
+  AUTO_SIDEBAR_DUAL_MIN_WIDTH,
+  AUTO_SIDEBAR_HYSTERESIS_PX,
   UNIFIED_SIDEBAR_DEFAULT_WIDTH,
   UNIFIED_SIDEBAR_MIN_WIDTH,
   UNIFIED_SIDEBAR_MAX_WIDTH,
   parseSidebarLayoutMode,
+  nextSidebarLayoutMode,
+  resolveSidebarLayoutMode,
   clampUnifiedSidebarWidth,
   computeUnifiedSidebarWidthBudget,
   partitionMattersForUnifiedTree,
   resolveUnifiedSpaceExpanded,
-  SidebarLayoutModeToggle,
 } = mod.exports;
 
 function fakeMatter(id, projectId = null) {
@@ -65,12 +65,45 @@ function fakeProject(id, name, archived = false) {
   return { id, name, archived, color: "#3b82f6" };
 }
 
-test("sidebar layout mode defaults to single and validates persisted values", () => {
-  assert.equal(DEFAULT_SIDEBAR_LAYOUT_MODE, "single");
+test("sidebar layout mode defaults to auto, validates persisted values, and resolves width with hysteresis", () => {
+  assert.equal(DEFAULT_SIDEBAR_LAYOUT_MODE, "auto");
+  assert.equal(parseSidebarLayoutMode("auto"), "auto");
   assert.equal(parseSidebarLayoutMode("single"), "single");
   assert.equal(parseSidebarLayoutMode("dual"), "dual");
-  assert.equal(parseSidebarLayoutMode("invalid"), "single");
-  assert.equal(parseSidebarLayoutMode(null), "single");
+  assert.equal(parseSidebarLayoutMode("invalid"), "auto");
+  assert.equal(parseSidebarLayoutMode(null), "auto");
+  assert.equal(nextSidebarLayoutMode("auto"), "single");
+  assert.equal(nextSidebarLayoutMode("single"), "dual");
+  assert.equal(nextSidebarLayoutMode("dual"), "auto");
+
+  // Explicit single/dual ignore container width.
+  assert.equal(resolveSidebarLayoutMode("single", 1600), "single");
+  assert.equal(resolveSidebarLayoutMode("dual", 800), "dual");
+
+  // Auto resolves based on threshold and avoids boundary flicker via hysteresis.
+  assert.equal(resolveSidebarLayoutMode("auto", 0), "single");
+  assert.equal(resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH - 1), "single");
+  assert.equal(resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH), "dual");
+  // Narrowing within hysteresis band stays dual.
+  assert.equal(
+    resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH - AUTO_SIDEBAR_HYSTERESIS_PX, "dual"),
+    "dual",
+  );
+  // Narrowing past hysteresis band switches cleanly to single.
+  assert.equal(
+    resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH - AUTO_SIDEBAR_HYSTERESIS_PX - 1, "dual"),
+    "single",
+  );
+  // Widening from single stays single until reaching AUTO_SIDEBAR_DUAL_MIN_WIDTH.
+  assert.equal(
+    resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH - 1, "single"),
+    "single",
+  );
+  assert.equal(
+    resolveSidebarLayoutMode("auto", AUTO_SIDEBAR_DUAL_MIN_WIDTH, "single"),
+    "dual",
+  );
+
   assert.equal(clampUnifiedSidebarWidth(100), UNIFIED_SIDEBAR_MIN_WIDTH);
   assert.equal(clampUnifiedSidebarWidth(999), UNIFIED_SIDEBAR_MAX_WIDTH);
   assert.equal(clampUnifiedSidebarWidth(Number.NaN), UNIFIED_SIDEBAR_DEFAULT_WIDTH);
@@ -200,20 +233,19 @@ test("partitionMattersForUnifiedTree preserves all active tasks beyond 5 in both
   assert.deepEqual(res.unassigned.waiting.map((m) => m.task.id), ["uw1"]);
 });
 
-test("SidebarLayoutModeToggle renders accessible toggle states for single and dual modes", () => {
-  const singleHtml = renderToStaticMarkup(React.createElement(SidebarLayoutModeToggle, {
-    mode: "single",
-    onToggle: () => {},
-  }));
-  assert.match(singleHtml, /data-sidebar-layout-mode="single"/);
-  assert.match(singleHtml, /aria-pressed="true"/);
+test("topbar keeps a single collapse button without duplicate layout mode toggle", () => {
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const viewsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PaperclipViews.tsx"), "utf8");
 
-  const dualHtml = renderToStaticMarkup(React.createElement(SidebarLayoutModeToggle, {
-    mode: "dual",
-    onToggle: () => {},
-  }));
-  assert.match(dualHtml, /data-sidebar-layout-mode="dual"/);
-  assert.match(dualHtml, /aria-pressed="false"/);
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "src/panels/SidebarLayoutModeToggle.tsx")),
+    false,
+    "Topbar layout mode toggle component must be removed to avoid duplicate sidebar icons",
+  );
+  assert.doesNotMatch(workspaceSrc, /SidebarLayoutModeToggle/);
+  assert.match(workspaceSrc, /className="pp-sidebar-collapse-toggle"/);
+  assert.match(workspaceSrc, /\{isPrimarySidebarCollapsed && !hideSidebar && \(/);
+  assert.match(viewsSrc, /const sidebarToggle = useUnifiedSidebar \? undefined :/);
 });
 
 test("single-sidebar layout integrates cleanly across shell, PaperclipViews, CommandPalette, Settings, and CSS", () => {
@@ -225,7 +257,7 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   const shellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
   const railCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
 
-  assert.match(workspaceSrc, /<SidebarLayoutModeToggle\b/);
+  assert.match(workspaceSrc, /useResolvedSidebarLayoutMode\(sidebarLayoutMode,\s*deskContainerWidth\)/);
   assert.match(workspaceSrc, /data-sidebar-layout=\{isUnifiedDesktopShell \? "single" : "dual"\}/);
   assert.match(workspaceSrc, /className="pp-unified-tasks-slot"/);
   assert.match(workspaceSrc, /className="pp-sidebar-resize-handle"/);
@@ -250,20 +282,23 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /\{!isCompactTree && \(\s*<span className="pp-task-rail-glyph"/s, "Single sidebar task rows must omit redundant leading status glyph");
   assert.match(viewsSrc, /\{!isCompactTree && \(\s*<span className="pp-task-rail-sub">/s, "Single sidebar task rows must omit second-line description and status badge");
 
-  assert.match(paletteSrc, /id: "cmd:toggle-sidebar-layout"/);
+  assert.match(paletteSrc, /id: "cmd:sidebar-layout-auto"/);
+  assert.match(paletteSrc, /id: "cmd:sidebar-layout-single"/);
+  assert.match(paletteSrc, /id: "cmd:sidebar-layout-dual"/);
   assert.match(appearanceSrc, /data-settings-target="sidebar-layout"/);
+  assert.match(appearanceSrc, /mode: "auto"/);
   assert.match(settingsNavSrc, /"sidebar-layout"/);
 
-  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]/);
-  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]\[data-collapsed="true"\]/);
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s*\{\s*width:\s*calc\(var\(--pp-unified-sidebar-width,\s*268px\)\s*-\s*8px\);/s);
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-collapsed="true"\]/);
   assert.match(shellCss, /\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav/);
   assert.match(viewsSrc, /const compactStatusId = isCompactTree \? `\$\{previewIdPrefix\}-\$\{matter\.task\.id\}-status` : undefined;/, "Single sidebar must expose accessible status description linked to focusable title");
   assert.match(viewsSrc, /<span id=\{compactStatusId\} className="pp-sr-only">\{sidebarStatus\.statusLabel\}<\/span>/);
   assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
   assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
   const spaceNodeStart = viewsSrc.indexOf("const renderUnifiedSpaceNode =");
-  const spaceNodeEnd = viewsSrc.indexOf("const unifiedSidebarTreePortal =", spaceNodeStart);
-  assert.ok(spaceNodeStart > 0 && spaceNodeEnd > spaceNodeStart, "renderUnifiedSpaceNode must exist before unifiedSidebarTreePortal");
+  const spaceNodeEnd = viewsSrc.indexOf('return (\n    <div className="pp-unified-tasks-wrap"', spaceNodeStart);
+  assert.ok(spaceNodeStart > 0 && spaceNodeEnd > spaceNodeStart, "renderUnifiedSpaceNode must exist before unified tree return");
   const spaceNodeSrc = viewsSrc.slice(spaceNodeStart, spaceNodeEnd);
   const spaceActionsBlock = spaceNodeSrc.match(/<div className="pp-unified-space-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";
   const spaceActionButtons = Array.from(spaceActionsBlock.matchAll(/<button\b[\s\S]*?<\/button>/g), (m) => m[0]);
@@ -296,6 +331,18 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(shellCss, /\.pp-unified-space-status\s*\{/);
   assert.match(shellCss, /\.pp-unified-space-head:hover\s+\.pp-unified-space-trailing,\s*\.pp-unified-space-head:focus-within\s+\.pp-unified-space-trailing\s*\{\s*display:\s*none;/s);
   assert.match(shellCss, /\.pp-unified-task-status\s*\{/);
+  const unifiedTaskStatusRule = shellCss.match(/^\.pp-unified-task-status\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskStatusRule, /width:\s*16px;/);
+  assert.match(unifiedTaskStatusRule, /height:\s*16px;/);
+  assert.doesNotMatch(unifiedTaskStatusRule, /transition:/, "Unified task status icon must not transition opacity, which triggers WebKit compositor snap on hover leave");
+  const unifiedTaskStatusSvgRule = shellCss.match(/^\.pp-unified-task-status\s+svg\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskStatusSvgRule, /width:\s*14px;/);
+  assert.match(unifiedTaskStatusSvgRule, /height:\s*14px;/);
+  const unifiedTaskMoreSvgRule = shellCss.match(/^\.pp-task-rail-item\.pp-unified-tree-task\s+\.pp-task-rail-more\s*>\s*svg\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskMoreSvgRule, /right:\s*2px;/);
+  assert.match(unifiedTaskMoreSvgRule, /transition:\s*none;/);
+  const unifiedTaskTimeRule = shellCss.match(/^\.pp-task-rail-item\.pp-unified-tree-task\s+\.pp-task-rail-time\s*\{([^}]*)\}/m)?.[1] ?? "";
+  assert.match(unifiedTaskTimeRule, /transition:\s*none;/);
   assert.match(shellCss, /\.pp-unified-task-status\s+\.pp-subtask-status-icon\[data-tone="warn"\]\s*\{[^}]*#b45309/);
   assert.match(shellCss, /\.pp-task-rail-item\.pp-unified-tree-task:is\(:hover,\s*:has\(:focus-visible\),\s*\[data-menu-open="true"\]\)\s*\.pp-task-rail-more\s+\.pp-unified-task-status\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
   assert.doesNotMatch(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\s+\.pp-sidebar-nav-primary\s*\{[^}]*grid-template-columns:\s*repeat\(6/s);
@@ -332,4 +379,58 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   const themeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-system.ts"), "utf8");
   assert.doesNotMatch(themeSrc, /0\s+4px\s+20px\s+rgb\(0\s+0\s+0\s*\/\s*34%\)/);
   assert.doesNotMatch(themeSrc, /0\s+2px\s+14px\s+rgb\(0\s+0\s+0\s*\/\s*5\.5%\)/);
+});
+
+test("single-sidebar keeps consistent width and resize handle across all sections", () => {
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const shellCss = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-shell.css"), "utf8");
+
+  assert.match(
+    workspaceSrc,
+    /style=\{isUnifiedDesktopShell \? \(\{ "--pp-unified-sidebar-width": `\$\{unifiedSidebarBudget\.width\}px` \} as CSSProperties\) : undefined\}/,
+  );
+  assert.match(
+    workspaceSrc,
+    /\{isUnifiedDesktopShell && !isPrimarySidebarCollapsed && \(\s*<div\s+className="pp-sidebar-resize-handle"/s,
+  );
+  assert.doesNotMatch(workspaceSrc, /\bisUnifiedWideSidebar\b|\bdata-sidebar-wide\b|\bdata-wide=\{/);
+  assert.match(
+    shellCss,
+    /\.pp-sidebar\[data-layout-mode="single"\]\s*\{\s*width:\s*calc\(var\(--pp-unified-sidebar-width,\s*268px\)\s*-\s*8px\);/s,
+  );
+  assert.match(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-collapsed="true"\]/);
+  assert.doesNotMatch(shellCss, /\.pp-sidebar\[data-layout-mode="single"\]\[data-wide="true"\]/);
+  const unifiedNavRule = shellCss.match(/\.pp-sidebar\[data-unified-tasks="true"\]\s+\.pp-sidebar-nav\s*\{([^}]*)\}/s)?.[1] ?? "";
+  assert.doesNotMatch(unifiedNavRule, /\bpadding(?:-left|-right|-inline)?\s*:/, "Unified tasks nav must inherit .pp-sidebar-nav horizontal padding (10px) so nav items do not shift when switching sections");
+  assert.match(
+    workspaceSrc,
+    /const showUnifiedSidebarTree = isUnifiedDesktopShell\s*&& !showFirstAgentOnboarding\s*&& activeAgents\.length > 0;/s,
+    "Single-sidebar unified spaces+tasks tree must stay active across all navigation sections, not only section === 'tasks'",
+  );
+  assert.doesNotMatch(
+    workspaceSrc,
+    /showUnifiedTasksSlot/,
+    "Single-sidebar must not gate the unified spaces+tasks tree on section === 'tasks'",
+  );
+  assert.match(
+    workspaceSrc,
+    /<UnifiedSidebarTasksTree\b/,
+    "AgentWorkspaceWindow must mount UnifiedSidebarTasksTree directly inside the single sidebar",
+  );
+  assert.match(
+    workspaceSrc,
+    /activeMatterId=\{section === "tasks"[\s\S]*?\?\s*\(xrayMatterId \?\? selectedTaskId\)\s*:\s*null\}/,
+    "Single-sidebar tree must clear selected task highlight when viewing non-task sections such as Tools",
+  );
+  assert.match(
+    workspaceSrc,
+    /enabled:\s*\(section === "tasks" \|\| showUnifiedSidebarTree\) && activeProjects\.length > 0/,
+    "Task-to-space drag-and-drop must stay enabled across all sections in single-sidebar mode",
+  );
+  const launcherRs = fs.readFileSync(path.join(repoRoot, "src-tauri/src/launcher.rs"), "utf8");
+  assert.match(
+    launcherRs,
+    /fn build_agent_workspace_window[\s\S]*?\.traffic_light_position\(tauri::LogicalPosition::new\(22\.0,\s*23\.0\)\)/,
+    "macOS workspace traffic lights must align vertically with the 42px topbar center when the single sidebar is collapsed",
+  );
 });

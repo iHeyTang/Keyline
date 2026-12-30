@@ -889,19 +889,13 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     kind: "cli_process",
     command: "codebuddy",
     fallbackCommands: ["cbc", "codebuddy-code"],
-    description: "腾讯 WorkBuddy 同源官方终端代理（CodeBuddy CLI），账号与积分互通，支持 stream-json、多轮续接与完整 MCP 注入。",
+    description: "腾讯 WorkBuddy 同源官方终端代理（CodeBuddy CLI），通过 API Key / Auth Token 稳定鉴权，支持 stream-json、多轮续接与完整 MCP 注入。",
     installHint: "npm i -g @tencent-ai/codebuddy-code",
     packageSpec: { manager: "npm", packageName: "@tencent-ai/codebuddy-code", scriptUrl: "https://www.codebuddy.cn/cli/install.sh" },
-    authSpec: {
-      mode: "browser_oauth",
-      logoutTerminalCommand: "codebuddy",
-      hint: "使用 WorkBuddy 账号在浏览器中授权。已登录的 CodeBuddy CLI 会沿用本机账号。",
-      terminalCommand: "codebuddy",
-    },
     usagePageUrl: "https://www.codebuddy.cn/profile/plan",
     multiSlotSpec: {
-      supported: false,
-      unsupportedReason: "CodeBuddy / WorkBuddy 扫码授权绑定本机全局站点会话，暂不支持多账号隔离。",
+      supported: true,
+      oauthUnsupportedNote: "WorkBuddy / CodeBuddy 统一使用 API Key（CODEBUDDY_API_KEY）或 Auth Token（CODEBUDDY_AUTH_TOKEN）鉴权，稳定不掉线且支持多槽位。",
       apiKeyPresets: [
         {
           label: "CodeBuddy API Key",
@@ -917,7 +911,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     supportsMcp: true,
     modelPlaceholder: "选择 WorkBuddy 模型或输入模型 ID（留空沿用默认）",
     modelSuggestions: [],
-    modelHint: "从本机 CodeBuddy CLI 读取模型，留空沿用 WorkBuddy 默认模型。",
+    modelHint: "配置 WorkBuddy API Key 或 Auth Token 后读取模型，留空沿用默认模型。",
   },
   {
     id: "rt:doubao",

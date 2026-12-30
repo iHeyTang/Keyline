@@ -6,4 +6,5 @@ import type { RunTrace, Snapshot } from "../../packages/agent/protocol.ts";
 export const ConversationPagesContext = createContext<{
   readConversationPage(channelId: string, beforeRunId?: string): Promise<Snapshot>;
   readRunTrace(runId: string, scope: { taskId: string } | { channelId: string }): Promise<RunTrace | null>;
+  readToolOutput?(runId: string, toolCallId: string): Promise<{ output: string }>;
 } | null>(null);

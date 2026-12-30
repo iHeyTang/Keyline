@@ -4,6 +4,7 @@ import {
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
   pickOnlinePeerWorkstations,
+  resolveCloudAvatarUrl,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation.ts";
 import { tr } from "../shared/i18n.ts";
@@ -16,6 +17,7 @@ export interface SidebarAccountDockSignedInPresentation {
   displayName: string;
   email: string;
   initial: string;
+  avatarUrl?: string;
   regionLabel: string;
   deviceName: string;
   presenceTone: SidebarAccountPresenceTone;
@@ -91,6 +93,7 @@ export function describeSidebarAccountDock(
   const displayName = (cloudStatus.user.displayName || cloudStatus.user.email || tr("Keyline 用户", "Keyline User")).trim();
   const email = cloudStatus.user.email || "";
   const initial = (displayName || email || "K").slice(0, 1).toUpperCase() || "K";
+  const avatarUrl = resolveCloudAvatarUrl(cloudStatus.serverUrl, cloudStatus.user.avatarUrl);
   const regionLabel = formatCloudRegionLabel(cloudStatus.user.region);
   const deviceName = deviceNameForId(cloudStatus, cloudStatus.deviceId, cloudStatus.deviceName || tr("当前设备", "This device"));
   const onlinePeers = pickOnlinePeerWorkstations(cloudStatus.devices ?? []);
@@ -163,6 +166,7 @@ export function describeSidebarAccountDock(
     displayName,
     email,
     initial,
+    ...(avatarUrl ? { avatarUrl } : {}),
     regionLabel,
     deviceName,
     presenceTone,

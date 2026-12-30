@@ -17,6 +17,7 @@ import { WorkspaceLoading } from "../shared/WorkspaceLoading";
 import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { initThemeRuntime } from "../shared/theme-runtime";
+import { initWindowsDesktopPlatform } from "../shared/windows-platform";
 
 const PINNED_TOOL_PREFIX = "pinned-tool-";
 const PINNED_SHOT_PREFIX = "pinned-shot-";
@@ -152,7 +153,7 @@ if (label === "launcher" || pinned || pinnedShot || label === "agent-workspace")
   document.addEventListener("drop", preventFileNavigation);
 }
 if (isTauri()) {
-  if (/^win/i.test(navigator.platform)) document.documentElement.dataset.desktopPlatform = "windows";
+  initWindowsDesktopPlatform();
   if (label === "launcher" || label === "context") {
     watchPanelMotion(root, label);
   }

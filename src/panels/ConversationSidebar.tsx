@@ -7,11 +7,13 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useDeskSideColumnSlot } from "./DeskHeader";
 import { Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import { useI18n } from "../shared/i18n";
@@ -108,8 +110,8 @@ export interface ConversationSidebarProps {
   onOpenUrlInTab?: (url: string) => void;
   launcherRecommendations?: readonly SidebarLauncherRecommendation[];
   launcherFocusNonce?: number;
-  /** Optional portal slot inside DeskHeader so tabs and extension actions live in the unified topbar. */
-  headerSlot?: HTMLElement | null;
+  /** Renders a dedicated 42px window-aligned topbar inside the right column (default true). Set false only for compact embedded inline headers. */
+  topbarHeader?: boolean;
   /** Whether the sidebar drawer is currently open (kept mounted while false for smooth collapse animation). */
   open?: boolean;
   width?: number;
@@ -136,8 +138,11 @@ export function SidebarExtensionGlyph({
   switch (kind) {
     case "blank":
       return (
-        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
-          <path d="M8 3.2v9.6M3.2 8h9.6" />
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.6" y="2.6" width="4.4" height="4.4" rx="1.1" />
+          <rect x="9" y="2.6" width="4.4" height="4.4" rx="1.1" />
+          <rect x="2.6" y="9" width="4.4" height="4.4" rx="1.1" />
+          <rect x="9" y="9" width="4.4" height="4.4" rx="1.1" />
         </svg>
       );
     case "sidechat":
@@ -455,6 +460,8 @@ export interface ConversationSidebarDrawerProps {
   open: boolean;
   fullscreen?: boolean;
   resizing?: boolean;
+  width?: number;
+  hasPinnedToggle?: boolean;
   children: ReactNode;
 }
 
@@ -462,19 +469,28 @@ export function ConversationSidebarDrawer({
   open,
   fullscreen = false,
   resizing = false,
+  width,
+  hasPinnedToggle = true,
   children,
 }: ConversationSidebarDrawerProps) {
-  return (
+  const sideColumnSlot = useDeskSideColumnSlot();
+  const drawerStyle = width
+    ? ({ "--pp-ws-sidebar-width": `${width}px` } as CSSProperties)
+    : undefined;
+  const drawerNode = (
     <div
       className="pp-ws-drawer"
       data-open={open || undefined}
       data-fullscreen={(open && fullscreen) || undefined}
       data-resizing={resizing || undefined}
+      data-has-pinned={hasPinnedToggle || undefined}
+      style={drawerStyle}
       aria-hidden={!open || undefined}
     >
       {children}
     </div>
   );
+  return sideColumnSlot ? createPortal(drawerNode, sideColumnSlot) : drawerNode;
 }
 
 export interface UseConversationSidebarOptions {
@@ -504,7 +520,6 @@ export function useConversationSidebar({
   const [activeExtensionId, setActiveExtensionIdState] = useState(defaultExtensionId);
   const [fullscreen, setFullscreen] = useState(false);
   const [resizing, setResizing] = useState(false);
-  const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(widthStorageKey));
@@ -567,12 +582,40 @@ export function useConversationSidebar({
     width,
     persistWidth,
     resetWidth,
-    headerSlotEl,
-    setHeaderSlotEl,
   };
 }
 
 const isMacPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+
+export type SidebarTabShortcutAction =
+  | "new-tab"
+  | "focus-launcher"
+  | "close-tab"
+  | "collapse-sidebar"
+  | null;
+
+export function resolveSidebarTabShortcutAction(options: {
+  key: "t" | "w";
+  insideSidebar: boolean;
+  fullscreen: boolean;
+  isEditableTarget: boolean;
+  isLauncherInput: boolean;
+  isSoleBlankTab: boolean;
+  hasActiveTab: boolean;
+  canNewTab: boolean;
+  canCloseTab: boolean;
+  canCollapse: boolean;
+}): SidebarTabShortcutAction {
+  if (!options.insideSidebar && !options.fullscreen) return null;
+  if (options.isEditableTarget && !options.isLauncherInput) return null;
+  if (options.key === "t") {
+    if (options.isSoleBlankTab) return "focus-launcher";
+    return options.canNewTab ? "new-tab" : null;
+  }
+  if (!options.hasActiveTab) return null;
+  if (options.isSoleBlankTab && options.canCollapse) return "collapse-sidebar";
+  return options.canCloseTab ? "close-tab" : null;
+}
 
 export const ConversationSidebar = memo(function ConversationSidebar({
   onWorkbenchSourceChange,
@@ -588,7 +631,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   onOpenUrlInTab,
   launcherRecommendations,
   launcherFocusNonce = 0,
-  headerSlot,
+  topbarHeader = true,
   open = true,
   width,
   minWidth = 280,
@@ -650,7 +693,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     const observer = new ResizeObserver(revealTab);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [open, resolvedActiveId, headerSlot, tabGroup?.tabs.length]);
+  }, [open, resolvedActiveId, topbarHeader, tabGroup?.tabs.length]);
 
   const selectExtension = useCallback((nextId: string) => {
     if (onActiveExtensionChange) onActiveExtensionChange(nextId);
@@ -660,7 +703,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   const asideRef = useRef<HTMLElement>(null);
   const isSplitView = Boolean(fullscreen);
   const canResize = Boolean(onWidthChange && !fullscreen);
-  const usesExternalHeader = headerSlot !== undefined;
+  const usesExternalHeader = topbarHeader !== false;
 
   const activeExtensionCtx = useMemo<ConversationSidebarExtensionContext>(() => ({
     open,
@@ -706,11 +749,30 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   const [draggingResize, setDraggingResize] = useState(false);
   const [collapsePending, setCollapsePending] = useState(false);
 
+  const isSoleBlankTab = Boolean(
+    tabbedMode && tabGroup && tabGroup.tabs.length === 1 && isBlankSidebarTab(tabGroup.tabs[0]),
+  );
+
+  // Hand off focus to the blank launcher search input when closing tabs collapses the strip
+  // back to the sole blank state so keyboard focus never drops to document.body.
+  const prevSoleBlankRef = useRef(isSoleBlankTab);
+  useEffect(() => {
+    const wasSoleBlank = prevSoleBlankRef.current;
+    prevSoleBlankRef.current = isSoleBlankTab;
+    if (open && !wasSoleBlank && isSoleBlankTab) {
+      setInternalFocusNonce((n) => n + 1);
+    }
+  }, [open, isSoleBlankTab]);
+
   const triggerNewTab = useCallback(() => {
+    if (isSoleBlankTab) {
+      setInternalFocusNonce((n) => n + 1);
+      return;
+    }
     if (!onNewTab) return;
     onNewTab();
     setInternalFocusNonce((n) => n + 1);
-  }, [onNewTab]);
+  }, [isSoleBlankTab, onNewTab]);
 
   // Escape & tabbed shortcuts (⌘T new tab, ⌘W close active tab when sidebar is focused outside browser/inputs)
   useEffect(() => {
@@ -751,16 +813,45 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 
       const activeEl = document.activeElement as HTMLElement | null;
       if (activeEl?.closest(".eb-shell") || activeEl?.tagName === "IFRAME") return;
+      const targetEl = (e.target as HTMLElement | null) ?? activeEl;
       const insideSidebar = Boolean(
         (activeEl && asideRef.current?.contains(activeEl))
-        || (activeEl && headerSlot?.contains(activeEl)),
+        || (targetEl && asideRef.current?.contains(targetEl)),
       );
-      if (key === "t" && onNewTab && (insideSidebar || fullscreen)) {
-        e.preventDefault();
+      const isEditableEl = (el: HTMLElement | null): boolean => Boolean(
+        el && (
+          el.tagName === "INPUT"
+          || el.tagName === "TEXTAREA"
+          || el.tagName === "SELECT"
+          || el.isContentEditable
+          || el.closest("[contenteditable='true'], [contenteditable='']")
+        ),
+      );
+      const isLauncherInput = Boolean(
+        insideSidebar && (activeEl?.classList.contains("pp-ws-launcher-input") || targetEl?.classList.contains("pp-ws-launcher-input")),
+      );
+      const action = resolveSidebarTabShortcutAction({
+        key,
+        insideSidebar,
+        fullscreen,
+        isEditableTarget: isEditableEl(targetEl) || isEditableEl(activeEl),
+        isLauncherInput,
+        isSoleBlankTab,
+        hasActiveTab: Boolean(activeTab),
+        canNewTab: Boolean(onNewTab),
+        canCloseTab: Boolean(onCloseTab),
+        canCollapse: Boolean(onCollapse),
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action === "focus-launcher") {
+        setInternalFocusNonce((n) => n + 1);
+      } else if (action === "new-tab") {
         triggerNewTab();
-      } else if (key === "w" && onCloseTab && activeTab && (insideSidebar || fullscreen)) {
-        e.preventDefault();
-        onCloseTab(activeTab.id);
+      } else if (action === "collapse-sidebar") {
+        onCollapse?.();
+      } else if (action === "close-tab" && activeTab) {
+        onCloseTab?.(activeTab.id);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -772,9 +863,10 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     activeExtension,
     tabbedMode,
     activeTab,
+    isSoleBlankTab,
+    onCollapse,
     onNewTab,
     onCloseTab,
-    headerSlot,
     triggerNewTab,
   ]);
 
@@ -850,7 +942,10 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     dragStateRef.current = null;
     document.body.style.cursor = drag.oldCursor;
     document.body.style.userSelect = drag.oldUserSelect;
-    drag.drawerEl?.style.removeProperty("--pp-ws-sidebar-width");
+    drag.drawerEl?.style.setProperty(
+      "--pp-ws-sidebar-width",
+      `${shouldCollapse ? drag.startWidth : drag.currentWidth}px`,
+    );
     setCollapsePending(false);
     setDraggingResize(false);
     onResizingChange?.(false);
@@ -901,6 +996,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   const barControls = (
     <>
       {tabbedMode && tabGroup ? (
+        isSoleBlankTab ? (
+          !usesExternalHeader ? <span aria-hidden="true" /> : null
+        ) : (
         <div className="pp-ws-tabs-group">
           <div
             className="pp-ws-tabs"
@@ -922,7 +1020,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   : "plugin";
               const customTabIcon = !blank ? ext?.renderTabIcon?.(tab) : null;
               const hasCustomTabIcon = customTabIcon !== null && customTabIcon !== undefined && customTabIcon !== false;
-              const canClose = Boolean(onCloseTab) && !(tabGroup.tabs.length === 1 && blank);
+              const canClose = Boolean(onCloseTab);
               const tabStatusDot = !blank
                 ? (ext?.resolveTabStatusDot ? ext.resolveTabStatusDot(tab) : ext?.statusDot)
                 : undefined;
@@ -1004,6 +1102,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
             )} />
           )}
         </div>
+        )
       ) : (
         <div className="pp-ws-tabs" role="tablist" aria-label={tr("侧栏扩展", "Sidebar extensions")}>
           {extensions.map((ext) => {
@@ -1145,8 +1244,6 @@ export const ConversationSidebar = memo(function ConversationSidebar({
       data-collapse-pending={collapsePending || undefined}
       aria-label={tr("{contextLabel} 侧栏", "{contextLabel} sidebar", { contextLabel })}
     >
-      {usesExternalHeader && headerSlot && createPortal(barControls, headerSlot)}
-
       {canResize && (
         <div
           className="pp-ws-resize-handle"
@@ -1179,7 +1276,11 @@ export const ConversationSidebar = memo(function ConversationSidebar({
         </div>
       )}
 
-      {!usesExternalHeader && (
+      {usesExternalHeader ? (
+        <header className="pp-ws-topbar" data-tauri-drag-region>
+          {barControls}
+        </header>
+      ) : (
         <div className="pp-ws-inline-bar">
           {barControls}
         </div>

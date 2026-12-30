@@ -82,7 +82,7 @@ export function StagedUpdateBanner({
   const [position, setPosition] = useState<StagedUpdatePopoverPosition>({
     left: 16,
     bottom: 84,
-    width: 292,
+    width: 312,
     maxHeight: 360,
     placement: "up",
   });
@@ -279,38 +279,52 @@ export function StagedUpdateBanner({
 
           {info.activeItems.length > 0 && (
             <div className="pp-update-popover-work">
-              <div className="pp-update-popover-work-head">
-                <span>
-                  {info.visualState === "ui_only"
-                    ? tr("后台运行中（热切不受影响）", "Running in background (unaffected by hot reload)")
-                    : info.visualState === "broker_safe"
-                      ? tr("运行中（托管保活，更新不中断）", "Running (broker-protected across update)")
-                      : tr("当前进行中", "Currently in progress")}
-                </span>
-                <span className="pp-update-popover-work-count">
-                  {tr("{count} 项", info.activeItems.length === 1 ? "{count} item" : "{count} items", { count: info.activeItems.length })}
-                </span>
-              </div>
+              {(info.visualState === "ui_only" || info.visualState === "broker_safe") && (
+                <div className="pp-update-popover-work-head">
+                  <span>
+                    {info.visualState === "ui_only"
+                      ? tr("热切不影响后台任务", "Unaffected by UI hot reload")
+                      : tr("托管保活，更新不中断", "Protected across restart")}
+                  </span>
+                </div>
+              )}
               <ul className="pp-update-popover-work-list">
-                {info.activeItems.map((item) => (
-                  <li key={`${item.kind}-${item.id}`} className="pp-update-popover-work-item">
-                    <span className="pp-update-popover-work-kind" data-kind={item.kind}>
-                      {item.kindLabel}
-                    </span>
-                    <span className="pp-update-popover-work-title" title={item.title}>
-                      {item.title}
-                    </span>
-                    {item.metaLabel && (
-                      <span
-                        className="pp-update-popover-work-meta"
-                        data-approval={item.waitingApproval ? "true" : undefined}
-                        data-protected={item.brokerProtected ? "true" : undefined}
-                      >
-                        {item.metaLabel}
+                {info.activeItems.map((item) => {
+                  const hasWarningTag = Boolean(item.tags?.some((tag) => tag.tone === "warning"));
+                  const hasInfoTag = Boolean(item.tags?.some((tag) => tag.tone === "info"));
+                  const dotTone = hasWarningTag ? "warning" : (hasInfoTag ? "info" : "neutral");
+                  const visibleTags = item.tags ? item.tags.slice(0, 2) : [];
+                  const overflowTagCount = item.tags && item.tags.length > 2 ? item.tags.length - 2 : 0;
+                  const itemTooltip = item.metaLabel
+                    ? tr("{title}（{meta}）", "{title} ({meta})", { title: item.title, meta: item.metaLabel })
+                    : item.title;
+                  return (
+                    <li key={`${item.kind}-${item.id}`} className="pp-update-popover-work-item" title={itemTooltip}>
+                      <span className="pp-update-popover-work-dot" data-tone={dotTone} aria-hidden="true" />
+                      <span className="pp-update-popover-work-title">
+                        {item.title}
                       </span>
-                    )}
-                  </li>
-                ))}
+                      {visibleTags.length > 0 && (
+                        <span className="pp-update-popover-work-tags">
+                          {visibleTags.map((tag) => (
+                            <span
+                              key={tag.kind}
+                              className="pp-update-popover-work-tag"
+                              data-tone={tag.tone}
+                            >
+                              {tag.label}
+                            </span>
+                          ))}
+                          {overflowTagCount > 0 && (
+                            <span className="pp-update-popover-work-tag" data-tone="neutral">
+                              +{overflowTagCount}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
@@ -349,8 +363,8 @@ export function StagedUpdateBanner({
             </button>
           </div>
 
-          <div className="pp-update-popover-foot">
-            <span className="pp-update-popover-hint">{info.footerHint}</span>
+          <div className={`pp-update-popover-foot${info.footerHint ? "" : " is-compact"}`}>
+            {info.footerHint && <span className="pp-update-popover-hint">{info.footerHint}</span>}
             <button
               type="button"
               className="pp-update-popover-dismiss"

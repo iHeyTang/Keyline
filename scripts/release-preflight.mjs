@@ -13,6 +13,37 @@ const npmRequired = ["bin/npm-cli.js", "package.json", ".keyline-node-release"]
   .map(file => npmDirectory + "/" + file);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }).trimEnd();
 
+export const NODE_22_MIN_MINOR = 19;
+export const NODE_22_MIN_VERSION = `22.${NODE_22_MIN_MINOR}.0`;
+
+export function assertNode22Baseline(version = process.versions.node) {
+  const normalized = String(version || "").trim().replace(/^v/i, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(normalized);
+  if (!match) {
+    throw new Error(`Invalid Node.js version "${version}". Expected Node.js 22.x (>= ${NODE_22_MIN_VERSION}, < 23.0.0).`);
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major !== 22 || minor < NODE_22_MIN_MINOR) {
+    throw new Error(
+      `Unsupported Node.js version v${normalized}: Keyline release and test baseline requires Node.js 22.x (>= ${NODE_22_MIN_VERSION}, < 23.0.0). Switch to Node 22 LTS (e.g. nvm use 22) before running.`,
+    );
+  }
+  return normalized;
+}
+
+export function sanitizeHostEnv(env = process.env, { allowKeyline = [] } = {}) {
+  const allowed = new Set(allowKeyline.map(name => String(name).toUpperCase()));
+  const cleaned = {};
+  for (const [name, value] of Object.entries(env || {})) {
+    if (value === undefined) continue;
+    if (/^npm_config_/i.test(name)) continue;
+    if (/^keyline_/i.test(name) && !allowed.has(name.toUpperCase())) continue;
+    cleaned[name] = value;
+  }
+  return cleaned;
+}
+
 export function releaseTag(previous, next) {
   const version = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
   assert(version.test(next) && version.test(previous), "Expected a stable Keyline version");
@@ -65,11 +96,16 @@ function main([mode, ...targets]) {
     const current = JSON.parse(readFileSync("package.json", "utf8")).version;
     const tag = releaseTag(before, current);
     if (tag) appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + tag + "\n");
+  } else if (mode === "--check-node") {
+    const version = assertNode22Baseline();
+    console.log(`Verified Node.js v${version} matches Keyline Node 22 baseline (>= ${NODE_22_MIN_VERSION})`);
   } else if (mode === "--seal") {
+    assertNode22Baseline();
     assert(targets.length > 0);
     writeFileSync(manifest, JSON.stringify(Object.fromEntries(targets.map(t => [t, fingerprint(t)]))));
   } else {
     assert.equal(mode, "--check");
+    assertNode22Baseline();
     const target = process.env.TAURI_ENV_TARGET_TRIPLE;
     const sealed = JSON.parse(readFileSync(manifest, "utf8"));
     assert.equal(fingerprint(target), sealed[target], "Build output changed after preparation");

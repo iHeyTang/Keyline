@@ -1560,3 +1560,126 @@ test("v41 -> v42 migration adds agent_skills.project_id and backfills single-own
     unregisterUpgraded();
   }
 });
+
+test("v42 -> v43 migration converts legacy matter_documents kind='plan' to 'doc', tightens CHECK, and strips linkedDoc* from execution_plan_json", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mig-v42-v43-");
+  const before = new AgentStore(dir);
+  const unregisterBefore = onCleanup(() => before.close());
+
+  const channel = before.workspace.listChannels()[0];
+  const agent = before.workspace.listAgents()[0];
+  const matter = before.background.createTask({
+    requestId: "mig-v43-matter",
+    title: "迁移测试任务",
+    text: "测试旧 plan 文档迁移",
+    channelId: channel.id,
+    assigneeAgentId: agent.id,
+    taskKind: "matter",
+    matterPhase: "running",
+  }, 1_000);
+
+  // Rewind schema to v42 with legacy CHECK allowing 'plan' and legacy linkedDoc* JSON fields
+  before.db.exec("PRAGMA foreign_keys = OFF;");
+  before.db.exec(`
+    DROP TABLE matter_documents;
+    CREATE TABLE matter_documents (
+      id TEXT PRIMARY KEY,
+      scope_key TEXT NOT NULL,
+      channel_id TEXT REFERENCES channels(id),
+      root_task_id TEXT REFERENCES background_tasks(id),
+      org_id TEXT,
+      doc_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('plan', 'review', 'spec', 'doc')),
+      format TEXT NOT NULL DEFAULT 'markdown' CHECK(format IN ('markdown', 'text', 'json')),
+      content TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'proposed', 'approved', 'changes_requested', 'archived')),
+      author_type TEXT NOT NULL DEFAULT 'agent' CHECK(author_type IN ('user', 'agent', 'system')),
+      author_agent_id TEXT REFERENCES agents(id),
+      source_run_id TEXT REFERENCES runs(id),
+      current_revision INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(scope_key, doc_key)
+    ) STRICT;
+    INSERT INTO matter_documents (
+      id, scope_key, channel_id, root_task_id, org_id, doc_key, title,
+      kind, format, content, status, author_type, author_agent_id,
+      source_run_id, current_revision, created_at, updated_at
+    ) VALUES (
+      'doc-legacy-plan', 'matter:' || '${matter.id}', '${channel.id}', '${matter.id}', NULL,
+      'release-plan.md', '旧版发布方案', 'plan', 'markdown', '# 旧方案', 'draft',
+      'agent', '${agent.id}', NULL, 1, 1000, 1000
+    ), (
+      'doc-legacy-review', 'matter:' || '${matter.id}', '${channel.id}', '${matter.id}', NULL,
+      'review.md', '排查报告', 'review', 'markdown', '# 排查', 'draft',
+      'agent', '${agent.id}', NULL, 1, 1000, 1000
+    );
+    INSERT INTO matter_document_revisions (
+      id, document_id, revision, content, summary, author_type, author_agent_id, created_at
+    ) VALUES (
+      'rev-legacy-plan-1', 'doc-legacy-plan', 1, '# 旧方案', 'init', 'agent', '${agent.id}', 1000
+    );
+  `);
+  before.db.prepare(
+    "UPDATE background_tasks SET execution_plan_json = ? WHERE id = ?",
+  ).run(JSON.stringify({
+    revision: 2,
+    title: "发布步骤",
+    linkedDocId: "doc-legacy-plan",
+    linkedDocKey: "release-plan.md",
+    linkedDocTitle: "旧版发布方案",
+    linkedDocRevision: 1,
+    steps: [{ id: "s1", title: "第一步", status: "completed" }],
+    updatedAt: 2_000,
+  }), matter.id);
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 42;
+    UPDATE schema_meta SET value = '42' WHERE key = 'schema_version';
+    PRAGMA user_version = 42;
+  `);
+  before.db.exec("PRAGMA foreign_keys = ON;");
+  before.close();
+  unregisterBefore();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgraded = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 43).map((m) => m.version),
+    );
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+
+    // Legacy 'plan' document migrated to 'doc' while preserving revisions and other kinds
+    const migratedDoc = upgraded.workspace.getDocument("doc-legacy-plan");
+    assert.equal(migratedDoc?.kind, "doc");
+    assert.equal(migratedDoc?.title, "旧版发布方案");
+    assert.equal(upgraded.workspace.getDocument("doc-legacy-review")?.kind, "review");
+
+    // Tightened CHECK constraint rejects raw 'plan' inserts
+    assert.throws(() => {
+      upgraded.db.exec(`
+        INSERT INTO matter_documents (
+          id, scope_key, doc_key, title, kind, format, content, status, author_type, current_revision, created_at, updated_at
+        ) VALUES (
+          'doc-bad', 'matter:x', 'bad.md', 'bad', 'plan', 'markdown', '', 'draft', 'agent', 1, 1, 1
+        );
+      `);
+    });
+
+    // Persisted execution_plan_json stripped of retired linkedDoc* fields
+    const rawPlanJson = upgraded.db
+      .prepare("SELECT execution_plan_json FROM background_tasks WHERE id = ?")
+      .get(matter.id)?.execution_plan_json;
+    const parsedPlan = JSON.parse(rawPlanJson);
+    assert.equal(parsedPlan.title, "发布步骤");
+    assert.equal("linkedDocId" in parsedPlan, false);
+    assert.equal("linkedDocKey" in parsedPlan, false);
+    assert.equal("linkedDocTitle" in parsedPlan, false);
+    assert.equal("linkedDocRevision" in parsedPlan, false);
+  } finally {
+    upgraded.close();
+    unregisterUpgraded();
+  }
+});

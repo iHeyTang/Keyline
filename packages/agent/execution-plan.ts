@@ -2,9 +2,17 @@ import { createHash } from "node:crypto";
 import {
   boundText,
   type ExecutionPlanStep,
+  type ExecutionPlanStepExecution,
   type ExecutionPlanStepStatus,
   type MatterExecutionPlan,
 } from "./protocol.ts";
+import {
+  defaultTierForTaskKind,
+  normalizeSubagentTaskKind,
+  normalizeSubagentTier,
+  type SubagentModelTier,
+  type SubagentTaskKind,
+} from "./subagent-tiers.ts";
 
 const MAX_PLAN_STEPS = 24;
 const MAX_PLAN_TITLE_BYTES = 120;
@@ -16,16 +24,39 @@ export interface ParsedExecutionPlanItem {
   title: string;
   status: ExecutionPlanStepStatus;
   note?: string;
+  execution?: ExecutionPlanStepExecution;
+  taskKind?: SubagentTaskKind;
+  tier?: SubagentModelTier;
+}
+
+export interface ActivePlanStepRouting {
+  stepId: string;
+  stepTitle: string;
+  taskKind: SubagentTaskKind;
+  tier: SubagentModelTier;
+  readOnly: boolean;
+  hint: string;
+}
+
+export interface ResolvedPlanStepForSubagent {
+  step: ExecutionPlanStep;
+  explicit: boolean;
+  suggestedTaskKind?: SubagentTaskKind;
+  suggestedTier?: SubagentModelTier;
+}
+
+export function normalizeExecutionPlanStepExecution(raw: unknown): ExecutionPlanStepExecution | undefined {
+  if (typeof raw !== "string") return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (clean === "main") return "main";
+  if (clean === "subagent") return "subagent";
+  return undefined;
 }
 
 export interface ParsedExecutionPlanPayload {
   items: ParsedExecutionPlanItem[];
   title?: string;
   explanation?: string;
-  linkedDocId?: string;
-  linkedDocKey?: string;
-  linkedDocTitle?: string;
-  linkedDocRevision?: number;
 }
 
 export interface ExecutionPlanProgressSummary {
@@ -160,7 +191,17 @@ export function parseExecutionPlanItems(raw: unknown): ParsedExecutionPlanItem[]
     const note = rawNote.trim()
       ? boundText(rawNote.replace(/\s+/g, " ").trim(), MAX_STEP_NOTE_BYTES)
       : undefined;
-    out.push({ title, status, ...(note ? { note } : {}) });
+    const execution = normalizeExecutionPlanStepExecution(rec.execution);
+    const taskKind = normalizeSubagentTaskKind(rec.taskKind);
+    const tier = execution === "main" ? undefined : normalizeSubagentTier(rec.tier);
+    out.push({
+      title,
+      status,
+      ...(note ? { note } : {}),
+      ...(execution ? { execution } : {}),
+      ...(taskKind ? { taskKind } : {}),
+      ...(tier ? { tier } : {}),
+    });
   }
   return out;
 }
@@ -211,31 +252,10 @@ export function extractExecutionPlanFromTool(
   const explanation = rawExplanation
     ? boundText(rawExplanation.replace(/\s+/g, " ").trim(), MAX_EXPLANATION_BYTES)
     : undefined;
-  const linkedDocObj = asRecord(unwrappedOutput?.linkedDoc) ?? asRecord(parsedInput?.linkedDoc);
-  const linkedDocId = readTrimmedString(unwrappedOutput, ["linkedDocId"])
-    || readTrimmedString(linkedDocObj, ["id", "documentId"])
-    || readTrimmedString(parsedInput, ["linkedDocId"])
-    || undefined;
-  const linkedDocKey = readTrimmedString(unwrappedOutput, ["linkedDocKey"])
-    || readTrimmedString(linkedDocObj, ["docKey", "key"])
-    || readTrimmedString(parsedInput, ["linkedDocKey"])
-    || undefined;
-  const linkedDocTitle = readTrimmedString(unwrappedOutput, ["linkedDocTitle"])
-    || readTrimmedString(linkedDocObj, ["title"])
-    || readTrimmedString(parsedInput, ["linkedDocTitle"])
-    || undefined;
-  const rawRev = unwrappedOutput?.linkedDocRevision ?? linkedDocObj?.revision ?? linkedDocObj?.currentRevision;
-  const linkedDocRevision = typeof rawRev === "number" && Number.isFinite(rawRev) && rawRev > 0
-    ? Math.floor(rawRev)
-    : undefined;
   return {
     items,
     ...(title ? { title } : {}),
     ...(explanation ? { explanation } : {}),
-    ...(linkedDocId ? { linkedDocId } : {}),
-    ...(linkedDocKey ? { linkedDocKey } : {}),
-    ...(linkedDocTitle ? { linkedDocTitle } : {}),
-    ...(linkedDocRevision ? { linkedDocRevision } : {}),
   };
 }
 
@@ -246,10 +266,6 @@ export function isExecutionPlanSemanticallyEqual(
   if (!a || !b) return false;
   if ((a.title ?? "") !== (b.title ?? "")) return false;
   if ((a.explanation ?? "") !== (b.explanation ?? "")) return false;
-  if ((a.linkedDocId ?? "") !== (b.linkedDocId ?? "")) return false;
-  if ((a.linkedDocKey ?? "") !== (b.linkedDocKey ?? "")) return false;
-  if ((a.linkedDocTitle ?? "") !== (b.linkedDocTitle ?? "")) return false;
-  if ((a.linkedDocRevision ?? 0) !== (b.linkedDocRevision ?? 0)) return false;
   if ((a.chainStartTaskId ?? "") !== (b.chainStartTaskId ?? "")) return false;
   if ((a.updatedByTaskId ?? "") !== (b.updatedByTaskId ?? "")) return false;
   const prevTaskIds = new Set(a.taskIds ?? []);
@@ -260,7 +276,14 @@ export function isExecutionPlanSemanticallyEqual(
   for (let i = 0; i < a.steps.length; i += 1) {
     const sa = a.steps[i]!;
     const sb = b.steps[i]!;
-    if (sa.title !== sb.title || sa.status !== sb.status || (sa.note ?? "") !== (sb.note ?? "")) {
+    if (
+      sa.title !== sb.title
+      || sa.status !== sb.status
+      || (sa.note ?? "") !== (sb.note ?? "")
+      || (sa.execution ?? "") !== (sb.execution ?? "")
+      || (sa.taskKind ?? "") !== (sb.taskKind ?? "")
+      || (sa.tier ?? "") !== (sb.tier ?? "")
+    ) {
       return false;
     }
   }
@@ -274,12 +297,6 @@ export function mergeMatterExecutionPlan(
     taskId?: string;
     agentId?: string;
     chainStartTaskId?: string;
-    linkedDoc?: {
-      id: string;
-      docKey: string;
-      title: string;
-      revision?: number;
-    };
     now?: number;
   },
 ): MatterExecutionPlan {
@@ -327,6 +344,11 @@ export function mergeMatterExecutionPlan(
       ? ctx.taskId
       : (matched?.taskId ?? (item.status !== "pending" ? ctx.taskId : undefined));
     const note = item.note ?? matched?.note;
+    const execution = item.execution ?? matched?.execution;
+    const taskKind = item.taskKind ?? matched?.taskKind;
+    const tier = execution === "main"
+      ? undefined
+      : (item.tier ?? (item.execution === undefined || execution === matched?.execution ? matched?.tier : undefined));
 
     return {
       id,
@@ -336,6 +358,9 @@ export function mergeMatterExecutionPlan(
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(finishedAt !== undefined ? { finishedAt } : {}),
       ...(taskId ? { taskId } : {}),
+      ...(execution ? { execution } : {}),
+      ...(taskKind ? { taskKind } : {}),
+      ...(tier ? { tier } : {}),
     };
   });
 
@@ -345,36 +370,11 @@ export function mergeMatterExecutionPlan(
 
   const title = update.title ?? (sameChain ? prev?.title : undefined);
   const explanation = update.explanation ?? (sameChain ? prev?.explanation : undefined);
-  // Treat proposal-doc linkage as an atomic unit validated by the caller/store:
-  // never mix a partial raw linkedDocId/linkedDocKey with stale metadata from a previous doc.
-  const resolvedLink = ctx.linkedDoc
-    ? {
-        id: ctx.linkedDoc.id,
-        docKey: ctx.linkedDoc.docKey,
-        title: ctx.linkedDoc.title,
-        revision: ctx.linkedDoc.revision,
-      }
-    : (sameChain && prev?.linkedDocId
-        ? {
-            id: prev.linkedDocId,
-            docKey: prev.linkedDocKey,
-            title: prev.linkedDocTitle,
-            revision: prev.linkedDocRevision,
-          }
-        : undefined);
-  const linkedDocId = resolvedLink?.id;
-  const linkedDocKey = resolvedLink?.docKey;
-  const linkedDocTitle = resolvedLink?.title;
-  const linkedDocRevision = resolvedLink?.revision;
 
   return {
     revision: (prev?.revision ?? 0) + 1,
     ...(title ? { title } : {}),
     ...(explanation ? { explanation } : {}),
-    ...(linkedDocId ? { linkedDocId } : {}),
-    ...(linkedDocKey ? { linkedDocKey } : {}),
-    ...(linkedDocTitle ? { linkedDocTitle } : {}),
-    ...(linkedDocRevision ? { linkedDocRevision } : {}),
     steps: nextSteps,
     ...(ctx.taskId ? { updatedByTaskId: ctx.taskId } : prev?.updatedByTaskId && sameChain ? { updatedByTaskId: prev.updatedByTaskId } : {}),
     ...(ctx.agentId ? { updatedByAgentId: ctx.agentId } : prev?.updatedByAgentId && sameChain ? { updatedByAgentId: prev.updatedByAgentId } : {}),
@@ -428,6 +428,68 @@ export function summarizeExecutionPlanProgress(plan?: MatterExecutionPlan | null
   };
 }
 
+export function resolveActivePlanStepRouting(plan?: MatterExecutionPlan | null): ActivePlanStepRouting | undefined {
+  const steps = plan?.steps ?? [];
+  const inProgressSteps = steps.filter((step) => step.status === "in_progress");
+  // Stay consistent with resolvePlanStepForSubagent: never guess a single routing hint when multiple steps run concurrently.
+  if (inProgressSteps.length !== 1) return undefined;
+  const active = inProgressSteps[0]!;
+  if (active.execution !== "subagent") return undefined;
+  const taskKind: SubagentTaskKind = active.taskKind ?? "general";
+  const tier: SubagentModelTier = active.tier ?? defaultTierForTaskKind(taskKind);
+  const readOnly = taskKind !== "code_edit";
+  return {
+    stepId: active.id,
+    stepTitle: active.title,
+    taskKind,
+    tier,
+    readOnly,
+    hint: "该步骤计划由隔离上下文子代理执行；若现场复杂度变化，可直接覆写 tier 或留在主会话完成。",
+  };
+}
+
+export function buildPlanStepAttributionKey(
+  plan: MatterExecutionPlan | undefined | null,
+  stepId: string | undefined,
+): string | undefined {
+  const cleanId = stepId?.trim();
+  if (!cleanId) return undefined;
+  const chainPrefix = plan?.chainStartTaskId?.trim();
+  return chainPrefix ? `${chainPrefix}:${cleanId}` : cleanId;
+}
+
+export function resolvePlanStepForSubagent(
+  plan: MatterExecutionPlan | undefined | null,
+  requestedPlanStepId?: string,
+): ResolvedPlanStepForSubagent | undefined {
+  const steps = plan?.steps ?? [];
+  if (steps.length === 0) return undefined;
+  const cleanId = requestedPlanStepId?.trim();
+  let matched: ExecutionPlanStep | undefined;
+  let explicit = false;
+  if (cleanId) {
+    matched = steps.find((step) => step.id === cleanId);
+    explicit = true;
+  } else {
+    const inProgress = steps.filter((step) => step.status === "in_progress");
+    if (inProgress.length === 1) {
+      matched = inProgress[0];
+    }
+  }
+  if (!matched) return undefined;
+  if (matched.execution !== "subagent") {
+    return { step: matched, explicit };
+  }
+  const suggestedTaskKind: SubagentTaskKind = matched.taskKind ?? "general";
+  const suggestedTier: SubagentModelTier = matched.tier ?? defaultTierForTaskKind(suggestedTaskKind);
+  return {
+    step: matched,
+    explicit,
+    suggestedTaskKind,
+    suggestedTier,
+  };
+}
+
 const STATUS_LABEL_ZH: Record<ExecutionPlanStepStatus, string> = {
   completed: "已完成",
   in_progress: "进行中",
@@ -437,33 +499,39 @@ const STATUS_LABEL_ZH: Record<ExecutionPlanStepStatus, string> = {
 };
 
 /**
- * Compact checkpoint injected on autonomous wakeups / continuation turns ONLY while
- * unfinished steps remain, preventing context loss across long multi-round runs at
- * minimal token overhead (~80-160 tokens).
+ * Compact checkpoint injected on autonomous wakeups / continuation turns for the active turn chain.
+ * Even when all currently listed steps are marked completed, keep injecting the plan while the chain
+ * is still waking up so the agent can append/adjust remaining steps instead of leaving a stale "all done"
+ * checklist on screen while continuing to work.
  */
 export function formatExecutionPlanPromptBlock(plan?: MatterExecutionPlan | null): string | undefined {
   if (!plan || plan.steps.length === 0) return undefined;
   const stats = summarizeExecutionPlanProgress(plan);
-  if (stats.inProgress === 0 && stats.pending === 0 && stats.blocked === 0) {
-    return undefined;
-  }
+  const allStepsClosed = stats.inProgress === 0 && stats.pending === 0 && stats.blocked === 0;
 
-  const header = plan.title?.trim()
-    ? `【当前执行计划「${plan.title.trim()}」（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`
-    : `【当前执行进度（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`;
+  const titlePart = plan.title?.trim() ? `「${plan.title.trim()}」` : "";
+  const header = allStepsClosed
+    ? `【当前推进链计划${titlePart}（已有 ${stats.total} 步已全部标记完成，但本轮尚未最终交付）】`
+    : `【当前推进链计划${titlePart}（共 ${stats.total} 步，已完成 ${stats.completed} 步）】`;
   const lines: string[] = [header];
-  if (plan.linkedDocKey || plan.linkedDocTitle) {
-    const label = plan.linkedDocTitle ? `「${plan.linkedDocTitle}」` : "";
-    const keyPart = plan.linkedDocKey ? `（docKey: ${plan.linkedDocKey}）` : "";
-    lines.push(`关联方案文档：${label}${keyPart}，需核对细节时可调用 matter_doc_read 读取。`);
-  }
   for (const step of plan.steps.slice(0, 14)) {
     const suffix = step.note ? `（${step.note}）` : "";
-    lines.push(`- [${STATUS_LABEL_ZH[step.status]}] ${step.title}${suffix}`);
+    const routingTag = step.execution === "subagent"
+      ? (() => {
+          const tk = step.taskKind ?? "general";
+          const tr = step.tier ?? defaultTierForTaskKind(tk);
+          return ` [subagent · ${tk}/${tr}]`;
+        })()
+      : "";
+    lines.push(`- [${STATUS_LABEL_ZH[step.status]}] ${step.title}${routingTag}${suffix}`);
   }
   if (plan.steps.length > 14) {
     lines.push(`- …其余 ${plan.steps.length - 14} 步略`);
   }
-  lines.push("推进、切换阶段或响应用户调整步骤时，请先用计划工具（matter_plan_update / update_plan / TodoWrite）同步更新状态，避免重复已完成步骤。");
+  if (allStepsClosed) {
+    lines.push("当前计划已有步骤已全部标记完成，但本轮推进仍在继续；若接下来还有新增或后续工作（如核验回调/评审结果、修复问题、重新构建或收尾交付），请先调用步骤进度工具（matter_plan_update / update_plan / TodoWrite）追加或调整计划步骤，让用户实时看到剩余进度。");
+  } else {
+    lines.push("这是当前任务从接单到最终交付的实时计划；推进、进入等待或发现新事项需要调整路径时，请用步骤进度工具（matter_plan_update / update_plan / TodoWrite）同步更新或增改步骤，避免重复已完成步骤。");
+  }
   return lines.join("\n");
 }

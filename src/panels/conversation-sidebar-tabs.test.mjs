@@ -136,7 +136,7 @@ test("multi-tool tabs support both distinct tools and multiple instances of the 
   assert.deepEqual(state.tabs.map((t) => t.tool?.toolId), ["tool-ga", "tool-quote", "tool-quote"]);
 });
 
-test("closing tabs selects neighbor, resets last content tab to blank, and collapses on sole blank tab", () => {
+test("closing tabs selects neighbor and collapses sidebar when closing the sole tab", () => {
   const nextId = makeSeq();
   let state = createInitialSidebarTabGroup("overview", null, nextId);
   state = openExtensionInSidebarTabs(state, { extensionId: "files" }, nextId);
@@ -156,12 +156,13 @@ test("closing tabs selects neighbor, resets last content tab to blank, and colla
   assert.deepEqual(closed.next.tabs.map((t) => t.extensionId), ["overview"]);
   assert.equal(getActiveSidebarExtensionId(closed.next), "overview");
 
-  // Close last content tab (overview) -> transitions to a fresh blank New Tab instead of collapsing
+  // Close sole remaining content tab (overview) -> resets to a fresh blank tab and requests collapsing the sidebar
   closed = closeSidebarTab(closed.next, closed.next.tabs[0].id, nextId);
-  assert.equal(closed.shouldCollapseSidebar, false);
+  assert.equal(closed.shouldCollapseSidebar, true);
+  assert.equal(closed.closedTab?.extensionId, "overview");
   assert.deepEqual(closed.next.tabs.map((t) => t.extensionId), ["blank"]);
 
-  // Closing the sole blank tab requests collapsing the sidebar
+  // Closing the sole blank tab also requests collapsing the sidebar
   const collapse = closeSidebarTab(closed.next, closed.next.tabs[0].id, nextId);
   assert.equal(collapse.shouldCollapseSidebar, true);
 });

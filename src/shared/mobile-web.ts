@@ -64,7 +64,7 @@ export function shouldCloseMobileNavOnClick(target: HTMLElement | null): boolean
   }
   return Boolean(
     interactive.closest(
-      ".pp-nav-item, .pp-sidebar-new-task-btn, .pp-foot-util-btn, .pp-sidebar-project-empty, .pp-project-nav-edit, .pp-sidebar-section-add",
+      ".pp-nav-item, .pp-nav-row-add, .pp-foot-util-btn, .pp-sidebar-project-empty, .pp-project-nav-edit, .pp-sidebar-section-add",
     ),
   );
 }

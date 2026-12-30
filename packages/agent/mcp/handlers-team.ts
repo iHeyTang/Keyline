@@ -108,6 +108,7 @@ import {
   MAX_KTOOL_ARCHIVE_BYTES,
   McpToolDenial,
   UNHANDLED_MCP_TOOL,
+  assertTaskReadableByGrant,
   buildToolCardSnippet,
   formatToolImportApprovalReason,
   isPathInside,
@@ -356,6 +357,47 @@ export async function handleTeamMcpTool(
         return rawEntries.map(({ profile, role }) => formatAgentRow(profile, role));
       }
 
+      case "team_list_active_runs": {
+        const trustScope = grant.externalTrustScope ?? "owner";
+        const orgId = grant.agent.orgId;
+        const requestedAgentRaw = typeof args.agentId === "string" ? args.agentId.trim() : "";
+        let filterAgentId: string | undefined;
+        if (requestedAgentRaw) {
+          const resolved = ws.findAgent(requestedAgentRaw)
+            ?? ws.listAgents(true, orgId).find((a) => a.slug === requestedAgentRaw || a.name === requestedAgentRaw);
+          filterAgentId = resolved?.id ?? requestedAgentRaw;
+        }
+
+        const rawDetails = ctx.callbacks.listActiveRunDetails?.(orgId) ?? [];
+        const scoped = trustScope === "owner"
+          ? rawDetails
+          : rawDetails.filter((item) => item.channelId === grant.channelId);
+        const filtered = filterAgentId
+          ? scoped.filter((item) => item.agentId === filterAgentId)
+          : scoped;
+
+        const byAgent: Record<string, number> = {};
+        const runs = filtered.map((item) => {
+          byAgent[item.agentId] = (byAgent[item.agentId] ?? 0) + 1;
+          return {
+            ...item,
+            isCurrentRun: item.runId === grant.runId,
+          };
+        });
+
+        return {
+          trustScope,
+          total: runs.length,
+          byAgent,
+          runs,
+          ...(trustScope !== "owner"
+            ? {
+                note: "当前为外部渠道，仅返回当前会话内的活跃运行记录；完整组织级运行清单请在 Keyline 主对话（owner 作用域）中查询。",
+              }
+            : {}),
+        };
+      }
+
       case "team_create_task": {
         const title = String(args.title ?? "").trim();
         const text = String(args.text ?? "").trim();
@@ -390,9 +432,7 @@ export async function handleTeamMcpTool(
       case "team_get_task": {
         const taskId = String(args.taskId ?? "").trim();
         const detail = ctx.store.backgroundDetail(taskId, false);
-        if (detail.task.channelId && detail.task.channelId !== grant.channelId) {
-          throw new Error("不能跨频道访问该任务。");
-        }
+        assertTaskReadableByGrant(ctx, grant, detail.task, "不能跨频道访问该任务。");
         return {
           task: detail.task,
           reviews: ws.listReviews(taskId),
@@ -1412,6 +1452,7 @@ export async function handleTeamMcpTool(
             description: "查看 AI 伙伴、发起跨伙伴任务与内部交接",
             unlockedTools: [
               "team_list_agents",
+              "team_list_active_runs",
               "team_create_task",
               "team_get_task",
               "team_send_mail",

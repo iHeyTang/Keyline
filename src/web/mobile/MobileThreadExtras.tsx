@@ -50,18 +50,17 @@ export function MobileInlineDocCard({
 }) {
   const { tr } = useI18n();
   const statusMeta = getMobileDocStatusMeta(doc);
-  const isPlan = doc.kind === "plan";
 
   return (
     <button
       type="button"
-      className={`m-inline-doc-card${isPlan ? " is-plan" : ""}`}
+      className="m-inline-doc-card"
       data-doc-kind={doc.kind}
       data-doc-status={doc.status}
       onClick={() => onOpen(doc)}
     >
-      <span className={`m-inline-doc-badge${isPlan ? " is-plan" : ""}`} aria-hidden="true">
-        {isPlan ? tr("方案", "PROP") : "DOC"}
+      <span className="m-inline-doc-badge" aria-hidden="true">
+        DOC
       </span>
       <div className="m-cell-body">
         <div className="m-inline-doc-head">
@@ -71,9 +70,7 @@ export function MobileInlineDocCard({
           )}
         </div>
         <span className="m-cell-sub">
-          {isPlan
-            ? tr("方案文档 · v{rev}", "Proposal · v{rev}", { rev: doc.currentRevision ?? 1 })
-            : tr("版本 v{rev}", "v{rev}", { rev: doc.currentRevision ?? 1 })}
+          {tr("版本 v{rev}", "v{rev}", { rev: doc.currentRevision ?? 1 })}
           {doc.updatedAt ? ` · ${formatMobileTime(doc.updatedAt)}` : ""}
         </span>
       </div>

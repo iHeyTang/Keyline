@@ -49,7 +49,7 @@ export interface RuntimeInstallNotificationPayload {
   body: string;
   target: {
     section: "settings";
-    settingsPage: "runtimes" | "connections" | "plugins";
+    settingsPage: "runtimes" | "plugins";
     openRuntimeInstallModal?: boolean;
   };
 }
@@ -317,12 +317,9 @@ export function buildRuntimeInstallCompletionNotification(
   const lastItem = snapshot.results[snapshot.results.length - 1]!;
   const lastJob = lastItem.job;
   const allSidecars = snapshot.results.every((item) => Boolean(item.sidecar));
-  const hasConnectorSidecar = snapshot.results.some((item) => Boolean(item.sidecar?.platform));
   const target = {
     section: "settings" as const,
-    settingsPage: allSidecars
-      ? (hasConnectorSidecar ? ("connections" as const) : ("plugins" as const))
-      : ("runtimes" as const),
+    settingsPage: allSidecars ? ("plugins" as const) : ("runtimes" as const),
     openRuntimeInstallModal: true,
   };
 

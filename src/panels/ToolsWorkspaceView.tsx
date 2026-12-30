@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
 import { ToolGlyph } from "./ToolGlyph";
 import type { ShareViewModalTarget } from "./ShareViewModal";
@@ -26,7 +26,7 @@ import { useWindowsWorkspaceLayout } from "./windows-workspace";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
 import type { ToolContextCapture } from "../shared/tool-view-context";
-import { DeskHeader } from "./DeskHeader";
+import { DeskHeader, useDeskContentWidth } from "./DeskHeader";
 import {
   DeskListSidebar,
   DeskListSidebarToggle,
@@ -200,7 +200,9 @@ export function ToolsWorkspaceView({
     openStorageKey: "keyline.paperclip.toolsRailOpen",
     defaultWidth: 256,
   });
+  const deskContentWidth = useDeskContentWidth();
   const [layoutRef, layoutWidth] = useContainerWidth<HTMLDivElement>();
+  const splitWidth = deskContentWidth > 0 ? deskContentWidth : layoutWidth;
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -650,7 +652,7 @@ export function ToolsWorkspaceView({
   const localCaptureRef = useRef<ToolContextCapture>(null);
   const captureContext = toolCaptureRef ?? localCaptureRef;
   const single = useWindowsWorkspaceLayout() === "single" || isMobileWebViewport()
-    || (layoutWidth > 0 && layoutWidth < 330 + TOOL_SIDEBAR_MIN);
+    || (splitWidth > 0 && splitWidth < 330 + TOOL_SIDEBAR_MIN);
   const {
     sidebar,
     extensions,
@@ -708,11 +710,11 @@ export function ToolsWorkspaceView({
 
   // In a narrow window the two sidebars share the same space. Preserve the
   // saved tool list preference when temporarily making room for the task or partner sidebar.
-  const alternate = layoutWidth > 0 && layoutWidth < 210 + 330 + TOOL_SIDEBAR_MIN;
+  const alternate = splitWidth > 0 && splitWidth < 210 + 330 + TOOL_SIDEBAR_MIN;
   const listOpen = rail.open && !(sidebar.open && alternate);
   const fullscreen = sidebar.open && (single || sidebar.fullscreen);
   const paneLayout = solveSplitPaneWidths({
-    containerWidth: layoutWidth,
+    containerWidth: splitWidth,
     centerMin: hasSidebar ? 330 : 400,
     left: { open: listOpen, desired: rail.width, min: 210, max: 380 },
     right: { open: sidebar.open, desired: sidebar.width, min: TOOL_SIDEBAR_MIN, max: 760 },
@@ -746,11 +748,9 @@ export function ToolsWorkspaceView({
             label={tr("工具列表", "Tools List")}
           />
         )}
-        compact={hasSidebar && layoutWidth > 0 && layoutWidth - (sidebar.open ? paneLayout.rightWidth : 0) < 490}
-        sidePane={hasSidebar ? {
-          open: sidebar.open, width: paneLayout.rightWidth, fullscreen,
-          resizing: sidebar.resizing, onSlotChange: sidebar.setHeaderSlotEl,
-        } : undefined}
+        compact={hasSidebar && splitWidth > 0 && splitWidth - (sidebar.open ? paneLayout.rightWidth : 0) < 490}
+        sideOpen={hasSidebar && sidebar.open}
+        sideFullscreen={hasSidebar && fullscreen}
         pinnedActions={hasSidebar && (
           <ConversationSidebarToggle open={sidebar.open} onToggle={() => sidebar.setOpen(!sidebar.open)}
             ariaLabelOpen={tr("展开右侧栏", "Expand right sidebar")}
@@ -1169,7 +1169,7 @@ export function ToolsWorkspaceView({
           )}
         </DeskListSidebar>
 
-        <div className="tools-ws-content" style={{ "--pp-ws-sidebar-width": `${paneLayout.rightWidth}px` } as CSSProperties}>
+        <div className="tools-ws-content">
         <section key="tool-stage" className="tools-ws-stage" inert={fullscreen} aria-label={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool?.title || tr("工具舞台", "Tool Stage"))}>
           {shortcutsActive ? (
             <ShortcutsPanelView
@@ -1314,7 +1314,12 @@ export function ToolsWorkspaceView({
           )}
         </section>
         {hasSidebar && activeTool && (
-          <ConversationSidebarDrawer open={sidebar.open} fullscreen={fullscreen} resizing={sidebar.resizing}>
+          <ConversationSidebarDrawer
+            open={sidebar.open}
+            fullscreen={fullscreen}
+            resizing={sidebar.resizing}
+            width={paneLayout.rightWidth}
+          >
             <ConversationSidebar
               open={sidebar.open}
               contextLabel={activeTool.title}
@@ -1329,7 +1334,6 @@ export function ToolsWorkspaceView({
               onOpenUrlInTab={onOpenUrlInTab}
               launcherRecommendations={launcherRecommendations}
               launcherFocusNonce={launcherFocusNonce}
-              headerSlot={sidebar.headerSlotEl}
               width={paneLayout.rightWidth}
               minWidth={TOOL_SIDEBAR_MIN}
               maxWidth={paneLayout.maxRight}

@@ -293,3 +293,38 @@ test("ConversationSelectionQuoteBar and quote serialization are wired across Tas
   assert.match(sideChatSrc, /quoteToActiveTab/);
   assert.match(sideChatSrc, /prependDraftQuotesToText\(bodyText,\s*submission\.quotes\)/);
 });
+
+test("Sidebar documents, artifacts, workspace files, and project wiki unify on ConversationSelectionQuoteBar", () => {
+  const panelsDir = import.meta.dirname;
+  const docSrc = readFileSync(join(panelsDir, "DocumentSidebar.tsx"), "utf8");
+  const previewSrc = readFileSync(join(panelsDir, "AgentArtifactPreview.tsx"), "utf8");
+  const editorSrc = readFileSync(join(panelsDir, "WorkspaceFileEditor.tsx"), "utf8");
+  const wikiSrc = readFileSync(join(panelsDir, "ProjectWikiView.tsx"), "utf8");
+  const filesExtSrc = readFileSync(join(panelsDir, "ConversationFilesExtension.tsx"), "utf8");
+  const wikiExtSrc = readFileSync(join(panelsDir, "ConversationWikiExtension.tsx"), "utf8");
+  const xraySrc = readFileSync(join(panelsDir, "MatterXrayView.tsx"), "utf8");
+  const workspaceSrc = readFileSync(join(panelsDir, "AgentWorkspaceWindow.tsx"), "utf8");
+
+  // Legacy SelectionAnnotationRegion (+ 批注修订) is replaced by ConversationSelectionQuoteBar.
+  assert.doesNotMatch(docSrc, /SelectionAnnotationRegion/);
+  assert.match(docSrc, /<ConversationSelectionQuoteBar[\s\S]*container=\{bodyScrollEl\}/);
+  assert.match(docSrc, /includeSourceInPrompt:\s*true/);
+
+  assert.doesNotMatch(wikiSrc, /SelectionAnnotationRegion/);
+  assert.match(wikiSrc, /<ConversationSelectionQuoteBar[\s\S]*container=\{readScrollEl\}/);
+  assert.match(wikiSrc, /<WorkspaceFilePreview[\s\S]*onQuoteSelection=\{onQuoteSelection\}/);
+
+  assert.match(previewSrc, /<ConversationSelectionQuoteBar[\s\S]*container=\{contentScrollEl\}/);
+  assert.match(previewSrc, /quoteSourceLabel=\{target\.relativePath \|\| target\.name\}/);
+
+  assert.match(editorSrc, /<ConversationSelectionQuoteBar[\s\S]*container=\{previewPaneEl\}/);
+  assert.match(editorSrc, /<WorkspaceFilePreview[\s\S]*onQuoteSelection=\{onQuoteSelection\}/);
+  assert.match(editorSrc, /className="kfe-quote-btn"/);
+  assert.match(editorSrc, /handleQuoteCodeSelection/);
+
+  assert.match(filesExtSrc, /onQuoteSelection=\{onQuoteSelection\}/);
+  assert.match(wikiExtSrc, /onQuoteSelection=\{onQuoteSelection\}/);
+  assert.match(xraySrc, /useConversationFilesExtension\(\{[\s\S]*onQuoteSelection:\s*handleQuoteSelectionToMainTask/);
+  assert.match(xraySrc, /useConversationWikiExtension\(\{[\s\S]*onQuoteSelection:\s*handleQuoteSelectionToMainTask/);
+  assert.match(workspaceSrc, /useConversationFilesExtension\(\{[\s\S]*onQuoteSelection:\s*handleQuoteSelectionToChat/);
+});

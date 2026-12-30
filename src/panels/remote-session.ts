@@ -23,12 +23,15 @@ export type RemoteFrame = HTMLIFrameElement & { workbench?: RemoteSession };
 // These are account-level operations of the signed-in client, never RPCs on the
 // selected computer. In particular, a remote view cannot start a local sync.
 const ACCOUNT_METHODS = new Set([
-  "cloud_devices_refresh", "cloud_entitlements_get", "cloud_device_remark", "cloud_device_kick", "cloud_auth_logout",
+  "cloud_devices_refresh", "cloud_entitlements_get", "cloud_device_remark", "cloud_profile_update", "cloud_device_kick", "cloud_auth_logout",
   "team_list", "team_create", "team_join", "space_detail_get", "space_members_list", "space_invites_list",
   "space_invite_preview", "space_invite_create", "space_invite_revoke", "space_member_update_role", "space_member_remove",
   "personal_resources",
   "share_view_list_mine", "share_view_update", "share_view_rotate_token", "share_view_delete",
   "space_share_views_list", "space_share_view_pin", "space_share_view_revoke",
+  "marketplace_catalog_list", "marketplace_template_detail", "marketplace_mine_list",
+  "marketplace_library_list", "marketplace_library_record", "marketplace_library_sync", "marketplace_library_remove",
+  "marketplace_toggle_star", "marketplace_update_published", "marketplace_delete_published", "marketplace_report",
 ]);
 
 function record(value: unknown): Params {

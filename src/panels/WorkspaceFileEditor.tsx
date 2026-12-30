@@ -15,6 +15,9 @@ import { renderHighlightedCode } from "../shared/code-highlight";
 import { useI18n } from "../shared/i18n";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentVisual } from "./AgentVisual";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
+import { formatShortcutKey } from "../shared/platform-copy";
 import {
   FileTypeIcon,
   WorkspaceFileActions,
@@ -60,6 +63,7 @@ export interface WorkspaceFileEditorProps {
   onSaved?: (saved: { size: number; updatedAt: number; mtimeMs: number }, fileKey?: string) => void;
   leadingAction?: ReactNode;
   onOpenLink: (href: string) => void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   scrollScopeKey?: string;
   scrollVisible?: boolean;
   reloadNonce?: number;
@@ -160,6 +164,7 @@ export function WorkspaceFileEditor({
   onSaved,
   leadingAction,
   onOpenLink,
+  onQuoteSelection,
   scrollScopeKey,
   scrollVisible = true,
   reloadNonce = 0,
@@ -651,10 +656,30 @@ export function WorkspaceFileEditor({
     }
   }, [handleSave, openFindBar, findOpen]);
 
+  const handleQuoteCodeSelection = useCallback(() => {
+    if (!onQuoteSelection) return;
+    const ta = textareaRef.current;
+    if (!ta || ta.selectionEnd <= ta.selectionStart) return;
+    const selected = content.slice(ta.selectionStart, ta.selectionEnd);
+    if (!selected.trim()) return;
+    onQuoteSelection({
+      text: selected,
+      sourceLabel: target.relativePath || target.name,
+      includeSourceInPrompt: true,
+    });
+  }, [content, onQuoteSelection, target.name, target.relativePath]);
+
   const handleTextareaKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (!effectiveWritable) return;
     if (e.nativeEvent.isComposing) return;
     const ta = e.currentTarget;
+    const mod = isMacPlatform ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "l" && onQuoteSelection && ta.selectionEnd > ta.selectionStart) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleQuoteCodeSelection();
+      return;
+    }
+    if (!effectiveWritable) return;
 
     if (e.key === "Tab") {
       e.preventDefault();
@@ -678,7 +703,7 @@ export function WorkspaceFileEditor({
         setSelectionLength(0);
       });
     }
-  }, [effectiveWritable, content, updateContent]);
+  }, [effectiveWritable, content, updateContent, onQuoteSelection, handleQuoteCodeSelection]);
 
   const syncCaret = useCallback((ta: HTMLTextAreaElement) => {
     setCursorOffset(ta.selectionStart);
@@ -738,6 +763,14 @@ export function WorkspaceFileEditor({
     visible: scrollVisible,
   });
 
+  const [previewPaneEl, setPreviewPaneEl] = useState<HTMLDivElement | null>(null);
+  const bindPreviewPaneRef = useCallback((node: HTMLDivElement | null) => {
+    if (effectiveViewMode === "preview") {
+      editorScrollRef(node);
+    }
+    setPreviewPaneEl(node);
+  }, [editorScrollRef, effectiveViewMode]);
+
   if (loadState === "binary") {
     return (
       <WorkspaceFilePreview
@@ -745,6 +778,7 @@ export function WorkspaceFileEditor({
         compact={compact}
         leadingAction={leadingAction}
         onOpenLink={onOpenLink}
+        onQuoteSelection={onQuoteSelection}
         scrollScopeKey={scrollScopeKey}
         scrollVisible={scrollVisible}
       />
@@ -1140,7 +1174,7 @@ export function WorkspaceFileEditor({
 
             {showPreviewPane && (
               <div
-                ref={effectiveViewMode === "preview" ? editorScrollRef : undefined}
+                ref={bindPreviewPaneRef}
                 className="kfe-preview-pane"
                 data-full-bleed={(lang.isHtml || lang.isCsv || lang.isSvg) || undefined}
               >
@@ -1151,6 +1185,23 @@ export function WorkspaceFileEditor({
         )}
       </div>
 
+      <ConversationSelectionQuoteBar
+        container={previewPaneEl}
+        disabled={!onQuoteSelection || !scrollVisible || !showPreviewPane || loadState !== "ready"}
+        primaryAction={{
+          label: tr("引用", "Quote"),
+          shortcutKey: "L",
+          onSelect: (quotedText) => {
+            if (!onQuoteSelection) return;
+            onQuoteSelection({
+              text: quotedText,
+              sourceLabel: target.relativePath || target.name,
+              includeSourceInPrompt: true,
+            });
+          },
+        }}
+      />
+
       {loadState === "ready" && (
         <footer className="kfe-statusbar">
           <div className="kfe-status-left">
@@ -1159,6 +1210,18 @@ export function WorkspaceFileEditor({
                 {tr("行 {line}, 列 {col}", "Ln {line}, Col {col}", { line: cursorPos.line, col: cursorPos.col })}
                 {selectionLength > 0 ? tr(" (已选 {n})", " ({n} selected)", { n: selectionLength }) : ""}
               </span>
+            )}
+            {showCodePane && selectionLength > 0 && onQuoteSelection && (
+              <button
+                type="button"
+                className="kfe-quote-btn"
+                title={tr("将选中内容引用到主对话 ({shortcut})", "Quote selection into main chat ({shortcut})", { shortcut: formatShortcutKey("L") })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleQuoteCodeSelection}
+              >
+                <span>{tr("引用", "Quote")}</span>
+                <kbd>{formatShortcutKey("L")}</kbd>
+              </button>
             )}
             {jsonValidationError && (
               <span className="kfe-status-item kfe-status-warn" title={jsonValidationError}>

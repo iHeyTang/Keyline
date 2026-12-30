@@ -971,14 +971,42 @@ export class AsyncCommandManager {
     return active.sort((a, b) => a.startedAt - b.startedAt);
   }
 
-  listActiveRunRefs(): Array<{ jobId: string; runId: string; agentId: string; wakeOnComplete: boolean }> {
-    const active: Array<{ jobId: string; runId: string; agentId: string; wakeOnComplete: boolean }> = [];
+  listActiveRunRefs(): Array<{
+    jobId: string;
+    runId: string;
+    agentId: string;
+    channelId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    label: string;
+    command: string;
+    startedAt: number;
+    wakeOnComplete: boolean;
+  }> {
+    const active: Array<{
+      jobId: string;
+      runId: string;
+      agentId: string;
+      channelId: string;
+      taskId?: string;
+      rootTaskId?: string;
+      label: string;
+      command: string;
+      startedAt: number;
+      wakeOnComplete: boolean;
+    }> = [];
     for (const job of this.jobs.values()) {
       if (job.status !== "running") continue;
       active.push({
         jobId: job.jobId,
         runId: job.runId,
         agentId: job.agentId,
+        channelId: job.channelId,
+        ...(job.taskId ? { taskId: job.taskId } : {}),
+        ...(job.rootTaskId ? { rootTaskId: job.rootTaskId } : {}),
+        label: job.label,
+        command: boundText(job.command.replace(/\s+/g, " ").trim(), 160),
+        startedAt: job.startedAt,
         wakeOnComplete: job.wakeOnComplete,
       });
     }

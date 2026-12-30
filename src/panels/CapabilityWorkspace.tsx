@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { CapabilitySnapshot } from "../../packages/agent/plugins/capability-types.ts";
 import { useI18n } from "../shared/i18n";
 import { capabilities, type ConversationScope } from "./capability-rpc";
-import { capabilityStatusLabel, declaredViews, safeCapabilityUrl, viewKey } from "./capability-model";
+import { capabilityStatusLabel, safeCapabilityUrl } from "./capability-model";
 import { CapabilityResult } from "./CapabilityResult";
 import "./capability-panel.css";
 
@@ -28,17 +28,15 @@ export function useCapabilityWorkspace(enabled:boolean, {agentId,channelId,taskI
     void reload();
     const onFocus = () => void reload();
     const unlisten = listen("plugin-capabilities-changed",onFocus);
-    for (const event of ["focus","storage","keyline-views-changed"]) window.addEventListener(event,onFocus);
+    for (const event of ["focus","storage"]) window.addEventListener(event,onFocus);
     return () => {
       ++seq.current;
       void unlisten.then(off => off());
-      for (const event of ["focus","storage","keyline-views-changed"]) window.removeEventListener(event,onFocus);
+      for (const event of ["focus","storage"]) window.removeEventListener(event,onFocus);
     };
   },[enabled,reload]);
   const snapshot = enabled && state?.scope === scope ? state.snapshot : undefined;
-  const views = useMemo(() => snapshot?.plugins.flatMap(declaredViews)
-    .filter(v => localStorage.getItem(viewKey(v)) === "1") ?? [],[snapshot]);
-  return {views,snapshot,scope,reload};
+  return {snapshot,scope,reload};
 }
 
 // The original task owns the review and result even when the plugin has no UI.

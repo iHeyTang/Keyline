@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { PluginUpgradeImpact } from "../panels/PluginUpgradeImpact";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -33,9 +34,14 @@ import { Button, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
 import { resolvePluginVersionState } from "../panels/plugin-version-state";
-import { ViewPreference } from "../panels/CapabilityPanel";
-import { capabilityRiskLabel, declaredViews, viewKey } from "../panels/capability-model";
-import { capabilities } from "../panels/capability-rpc";
+import { PartnerConnectorsSection } from "../panels/PartnerConnectorsSection";
+import { capabilityRiskLabel } from "../panels/capability-model";
+import { accountPlugin } from "../plugins/connector-catalog";
+import {
+  getConnectorStatusMeta,
+  isConnectorUnavailable,
+  usePluginConnections,
+} from "./plugin-connections";
 import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
@@ -162,27 +168,6 @@ function errorText(err: unknown): string {
     return (err as { message: string }).message;
   }
   return translate("操作失败，请稍后重试。", "Operation failed. Please try again later.");
-}
-
-function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: TrFn): string[] {
-  const c = manifest.contributes;
-  const tags: string[] = [];
-  if (c.connectors?.length) tags.push(tr("外部连接器 ×{count}", "Connectors ×{count}", { count: c.connectors.length }));
-  for (const { key, title } of applicationGroups(tr)) {
-    const count = c[key]?.length;
-    if (count) tags.push(title + " ×" + count);
-  }
-  if (c.workspacePanels?.length) tags.push(tr("工作区面板 ×{count}", "Workspace Panels ×{count}", { count: c.workspacePanels.length }));
-  if (c.workspaceHooks?.length) tags.push(tr("工作区钩子 ×{count}", "Workspace Hooks ×{count}", { count: c.workspaceHooks.length }));
-  if (c.workspaceDiff?.length) tags.push(tr("变更审查 ×{count}", "Diff Providers ×{count}", { count: c.workspaceDiff.length }));
-  if (c.executionBackends?.length) tags.push(tr("执行后端 ×{count}", "Execution Backends ×{count}", { count: c.executionBackends.length }));
-  if (c.contextActions?.length) tags.push(tr("上下文接管 ×{count}", "Context Actions ×{count}", { count: c.contextActions.length }));
-  if (c.projectSettings?.length) tags.push(tr("项目设置 ×{count}", "Project Settings ×{count}", { count: c.projectSettings.length }));
-  if (c.statusBadges?.length) tags.push(tr("顶栏徽章 ×{count}", "Header Badges ×{count}", { count: c.statusBadges.length }));
-  if (c.agentTools?.length) tags.push(tr("伙伴工具 ×{count}", "Partner Tools ×{count}", { count: c.agentTools.length }));
-  if (c.microTools?.length) tags.push(tr("小工具 ×{count}", "Micro-Tools ×{count}", { count: c.microTools.length }));
-  if (c.islandWidgets?.length) tags.push(tr("灵动岛组件 ×{count}", "Island Widgets ×{count}", { count: c.islandWidgets.length }));
-  return tags;
 }
 
 function applicationGroups(tr: TrFn) {
@@ -412,6 +397,14 @@ function RefreshGlyph({ spinning }: { spinning?: boolean }) {
 }
 
 export function PluginsSettings({
+  destination,
+  primaryPartner,
+  partnerConnections,
+  onOpenChannel,
+  onOpenNotifications,
+  pendingConnectRequest,
+  onConsumePendingConnect,
+  onClearChannelsTarget,
   onConnectPlatform,
   onOpenMarketplace,
   focusPluginSlug,
@@ -419,6 +412,14 @@ export function PluginsSettings({
   onUpdatePlugin,
   onSharePlugin,
 }: {
+  destination?: { target?: string };
+  primaryPartner?: { id: string; name: string } | null;
+  partnerConnections?: (agentId: string) => (() => void) | undefined;
+  onOpenChannel?: (channelId: string) => void;
+  onOpenNotifications?: () => void;
+  pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
+  onConsumePendingConnect?: () => void;
+  onClearChannelsTarget?: () => void;
   onConnectPlatform?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
   focusPluginSlug?: string;
@@ -428,11 +429,22 @@ export function PluginsSettings({
 }) {
   const { tr, isEn, locale } = useI18n();
   const [rawPlugins, setRawPlugins] = useState<KeylinePluginRecord[] | null>(null);
-  const [panels, setPanels] = useState<{
-    catalog: KeylinePluginRecord[];
-    views: ReturnType<typeof declaredViews>;
-    failed?: boolean;
-  }>();
+  const [channelsViewOpen, setChannelsViewOpen] = useState(() => (
+    destination?.target === "channels" && Boolean(primaryPartner)
+  ));
+  const [pluginFilter, setPluginFilter] = useState<"all" | "connected" | "issues">("all");
+  const connRefreshRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    const target = destination?.target;
+    if (target === "channels" && primaryPartner) {
+      setChannelsViewOpen(true);
+    } else {
+      setChannelsViewOpen(false);
+      if (target !== "accounts") {
+        setPluginFilter("all");
+      }
+    }
+  }, [destination, primaryPartner]);
   const catalogRequest = useRef(0);
   const plugins = useMemo(
     () => (rawPlugins ?? []).map((p) => ({ ...p, manifest: localizePluginManifest(p.manifest, locale) })),
@@ -522,18 +534,6 @@ export function PluginsSettings({
     });
     return () => { active = false; };
   }, [canUpdate, rawPlugins]);
-
-  // Resolve both built-in and installed views from the same capability snapshot.
-  useEffect(() => {
-    if (!isTauri() || !rawPlugins) return;
-    let active = true;
-    void capabilities.list({}).then(snapshot => {
-      if (active) setPanels({ catalog: rawPlugins, views: snapshot.plugins.flatMap(declaredViews) });
-    }).catch(() => {
-      if (active) setPanels({ catalog: rawPlugins, views: [], failed: true });
-    });
-    return () => { active = false; };
-  }, [rawPlugins]);
 
   useEffect(() => {
     let active = true;
@@ -657,6 +657,7 @@ export function PluginsSettings({
       setImportPreview(null);
       setPendingSource(null);
       await loadPlugins({ silent: true });
+      await connRefreshRef.current?.();
       showNotice(translate(
         "已安装插件「{name}」v{version}",
         "Installed plugin \"{name}\" v{version}",
@@ -675,6 +676,7 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_toggle", { slug, enabled });
       await loadPlugins({ silent: true });
+      await connRefreshRef.current?.();
       showNotice(enabled ? translate("已启用插件", "Plugin enabled") : translate("已停用插件", "Plugin disabled"));
     } catch (err) {
       setError(errorText(err));
@@ -694,6 +696,7 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_uninstall", { slug: target.slug, purgeData });
       await loadPlugins({ silent: true });
+      await connRefreshRef.current?.();
       showNotice(translate("已卸载插件「{name}」", "Uninstalled plugin \"{name}\"", { name: target.manifest.name }));
     } catch (err) {
       setError(errorText(err));
@@ -713,9 +716,6 @@ export function PluginsSettings({
   }, []);
 
   const detailPlugin = detailSlug ? plugins.find((p) => p.slug === detailSlug) ?? null : null;
-  const views = panels?.catalog === rawPlugins ? panels.views : [];
-  const builtinViews = views.filter(view => !plugins.some(plugin => plugin.slug === view.slug));
-  const detailViews = views.filter(view => view.slug === detailSlug);
 
   useEffect(() => {
     if (!detailSlug) {
@@ -798,8 +798,168 @@ export function PluginsSettings({
     });
   }, []);
 
+  const handleRefreshAll = useCallback(() => {
+    void loadPlugins({ silent: true, onlyIfChanged: false });
+  }, [loadPlugins]);
+
+  const conn = usePluginConnections({
+    pendingConnectRequest,
+    onConsumePendingConnect,
+    onConnectionsChanged: handleRefreshAll,
+  });
+  connRefreshRef.current = () => conn.loadSummaries();
+
+  const handleConnectPlatformInline = useCallback((platform: ConnectorPlatform) => {
+    if (conn.catalogByPlatform.has(platform)) {
+      conn.openCreateModal(platform);
+      return;
+    }
+    if (onConnectPlatform) {
+      onConnectPlatform(platform);
+      return;
+    }
+    conn.openCreateModal(platform);
+  }, [conn, onConnectPlatform]);
+
+  const endpointsByPluginSlug = useMemo(() => {
+    const platformToSlug = new Map<string, string>();
+    for (const p of plugins) {
+      for (const plat of p.connectorPlatforms ?? []) {
+        platformToSlug.set(plat, p.slug);
+      }
+    }
+    const grouped = new Map<string, typeof conn.summaries>();
+    const orphans: typeof conn.summaries = [];
+    for (const summary of conn.summaries) {
+      const slug = platformToSlug.get(summary.endpoint.platform);
+      if (slug) {
+        const list = grouped.get(slug) ?? [];
+        list.push(summary);
+        grouped.set(slug, list);
+      } else {
+        orphans.push(summary);
+      }
+    }
+    return { grouped, orphans };
+  }, [plugins, conn.summaries]);
+
+  const standaloneByPluginSlug = useMemo(() => {
+    const grouped = new Map<string, typeof conn.standalone>();
+    for (const entry of conn.standalone) {
+      const list = grouped.get(entry.plugin.slug) ?? [];
+      list.push(entry);
+      grouped.set(entry.plugin.slug, list);
+    }
+    return grouped;
+  }, [conn.standalone]);
+
+  const pluginDiagnostics = useMemo(() => {
+    let connectedPlugins = 0;
+    let issuePlugins = 0;
+    let hasConnectablePlugin = false;
+    const bySlug = new Map<string, { hasConnected: boolean; hasIssue: boolean; connectable: boolean }>();
+    for (const plugin of plugins) {
+      const eps = endpointsByPluginSlug.grouped.get(plugin.slug) ?? [];
+      const mcpAccounts = standaloneByPluginSlug.get(plugin.slug) ?? [];
+      const connectable = Boolean(plugin.connectorPlatforms?.length || mcpAccounts.length);
+      if (connectable) hasConnectablePlugin = true;
+      const hasConnected = eps.length > 0 || mcpAccounts.some((a) => Boolean(a.identity?.connected));
+      const hasEndpointIssue = eps.some((item) => {
+        const { status, lastError } = conn.getConnectorStatus(item.endpoint);
+        return Boolean(
+          (item.endpoint.enabled && (status === "error" || status === "reconnecting" || lastError))
+          || (!plugin.enabled && item.endpoint.enabled),
+        );
+      });
+      const hasMcpIssue = mcpAccounts.some((a) => Boolean(a.identity?.error || a.identity?.reauthorize));
+      const hasIssue = Boolean(
+        plugin.lastError
+        || plugin.sidecar?.lastError
+        || (plugin.enabled && plugin.sidecar?.configured && !plugin.sidecar.installed)
+        || hasEndpointIssue
+        || hasMcpIssue,
+      );
+      if (hasConnected) connectedPlugins += 1;
+      if (hasIssue) issuePlugins += 1;
+      bySlug.set(plugin.slug, { hasConnected, hasIssue, connectable });
+    }
+    return {
+      connectedPlugins,
+      issuePlugins,
+      hasConnectablePlugin,
+      bySlug,
+    };
+  }, [plugins, endpointsByPluginSlug, standaloneByPluginSlug, conn]);
+
+  useEffect(() => {
+    if (destination?.target === "accounts" && pluginDiagnostics.connectedPlugins > 0) {
+      setPluginFilter("connected");
+    }
+  }, [destination?.target, pluginDiagnostics.connectedPlugins]);
+
+  useEffect(() => {
+    if (pluginFilter === "connected" && !pluginDiagnostics.hasConnectablePlugin) {
+      setPluginFilter("all");
+    }
+  }, [pluginFilter, pluginDiagnostics.hasConnectablePlugin]);
+
+  const visiblePlugins = useMemo(() => {
+    if (pluginFilter === "all") return plugins;
+    if (pluginFilter === "connected") {
+      return plugins.filter((p) => pluginDiagnostics.bySlug.get(p.slug)?.hasConnected);
+    }
+    return plugins.filter((p) => pluginDiagnostics.bySlug.get(p.slug)?.hasIssue);
+  }, [plugins, pluginFilter, pluginDiagnostics]);
+
+  useEffect(() => {
+    if (pluginFilter === "issues" && pluginDiagnostics.issuePlugins === 0) {
+      setPluginFilter("all");
+    }
+  }, [pluginFilter, pluginDiagnostics.issuePlugins]);
+
   const enabledCount = plugins.filter((p) => p.enabled).length;
   const capabilityOverview = getCapabilityOverview(tr);
+  const showChannelsAction = Boolean(primaryPartner && (conn.connectedCount > 0 || pluginDiagnostics.hasConnectablePlugin));
+
+  if (channelsViewOpen && primaryPartner) {
+    return (
+      <section className="settings-page kplugin-settings-page" aria-labelledby="plugins-channels-heading" data-settings-target="channels">
+        <div className="kplugin-channels-backbar">
+          <button
+            type="button"
+            className="kplugin-tool-btn"
+            onClick={() => {
+              setChannelsViewOpen(false);
+              onClearChannelsTarget?.();
+            }}
+          >
+            ← {tr("返回插件列表", "Back to Plugins")}
+          </button>
+          <div className="kplugin-channels-backbar-copy">
+            <h3 id="plugins-channels-heading">{tr("消息频道与授权", "Channels & Access")}</h3>
+            <span>{tr("管理伙伴在各已连接插件中的私聊、群聊、外发策略与平台操作授权。", "Manage DM/group policies, outbound approvals, and platform permissions for connected plugins.")}</span>
+          </div>
+          {onOpenNotifications && (
+            <button
+              type="button"
+              className="pp-set-inline-btn"
+              onClick={onOpenNotifications}
+            >
+              {tr("手机审批通知 →", "Mobile Approval Notifications →")}
+            </button>
+          )}
+        </div>
+        <PartnerConnectorsSection
+          key={primaryPartner.id}
+          agentId={primaryPartner.id}
+          agentName={primaryPartner.name}
+          onOpenChannel={onOpenChannel}
+          onOpenRemoteApprovalSettings={onOpenNotifications}
+        />
+        {conn.modals}
+      </section>
+    );
+  }
 
   return (
     <section className="settings-page kplugin-settings-page" aria-labelledby="plugins-settings-heading">
@@ -816,14 +976,79 @@ export function PluginsSettings({
         onChange={(e) => { void handleFileChange(e); }}
       />
 
+      {/* Orphan connections whose plugin was uninstalled */}
+      {endpointsByPluginSlug.orphans.length > 0 && (
+        <div className="pp-set-section" data-settings-target="accounts">
+          <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar">
+            <div className="pp-set-section-title-group">
+              <h3>{tr("待恢复的历史连接", "Saved Connections Missing Plugin")}</h3>
+              <span className="pp-set-count-tag">{endpointsByPluginSlug.orphans.length}</span>
+            </div>
+            {onOpenMarketplace && (
+              <div className="pp-set-inline-actions">
+                <button type="button" className="pp-set-inline-btn" onClick={onOpenMarketplace}>
+                  {tr("去广场重装插件 →", "Reinstall from Marketplace →")}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="pp-set-card kplugin-orphan-card">
+            {endpointsByPluginSlug.orphans.map((item) => {
+              const { endpoint } = item;
+              const busy = conn.busyId === endpoint.id;
+              return (
+                <div key={endpoint.id} className="kplugin-conn-row kplugin-orphan-row" data-settings-target={"platform:" + endpoint.platform}>
+                  <div className="kplugin-conn-row-lead">
+                    <span className="kplugin-conn-dot" data-state="offline" aria-hidden="true" />
+                    <div className="kplugin-conn-row-copy">
+                      <div className="kplugin-conn-row-head">
+                        <span className="kplugin-conn-row-name">{endpoint.label}</span>
+                        <span className="kplugin-chip">{conn.getShort(endpoint.platform)}</span>
+                      </div>
+                      <span className="kplugin-conn-row-sub">
+                        {tr("对应插件未安装，原账号与凭据已保留", "Plugin not installed. Your saved account and credentials are preserved.")}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="kplugin-item-trail kplugin-conn-trail">
+                    <div className="kplugin-item-actions">
+                      {onOpenMarketplace && (
+                        <button type="button" className="kplugin-act-btn is-primary" onClick={onOpenMarketplace}>
+                          {tr("去广场安装", "Install Plugin")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="kplugin-act-btn is-danger"
+                        disabled={busy}
+                        onClick={() => conn.requestDelete(item)}
+                      >
+                        {tr("删除", "Delete")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Installed Plugins Section */}
       <div className="pp-set-section" data-settings-target="installed-plugins">
-        <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar">
+        <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar" data-settings-target={endpointsByPluginSlug.orphans.length === 0 ? "accounts" : undefined}>
           <div className="pp-set-section-title-group">
             <h3>{tr("已安装插件", "Installed Plugins")}</h3>
             <span className="pp-set-count-tag">{plugins.length}</span>
             {plugins.length > 0 && (
-              <span className="kplugin-section-sub">{tr("已启用 {count}", "{count} enabled", { count: enabledCount })}</span>
+              <span className="kplugin-section-sub">
+                {conn.connectedCount > 0
+                  ? tr("已启用 {enabled} · 已接入 {connected} 个账号", "{enabled} enabled · {connected} connected", {
+                    enabled: enabledCount,
+                    connected: conn.connectedCount,
+                  })
+                  : tr("已启用 {count}", "{count} enabled", { count: enabledCount })}
+              </span>
             )}
           </div>
           <div className="kplugin-toolbar-actions">
@@ -834,11 +1059,23 @@ export function PluginsSettings({
                 className="kplugin-tool-icon-btn"
                 aria-label={tr("刷新插件列表并检查更新", "Refresh plugin list and check for updates")}
                 disabled={loading || refreshing}
-                onClick={() => { void loadPlugins({ silent: plugins.length > 0 }); }}
+                onClick={() => {
+                  void loadPlugins({ silent: plugins.length > 0 });
+                  void conn.loadSummaries();
+                }}
               >
                 <RefreshGlyph spinning={refreshing || (canUpdate && plugins.length > 0 && !availableUpdates)} />
               </button>
             )} />
+            {showChannelsAction && (
+              <button
+                type="button"
+                className="kplugin-tool-btn"
+                onClick={() => setChannelsViewOpen(true)}
+              >
+                <span>{tr("频道与授权", "Channels & Access")}</span>
+              </button>
+            )}
             {plugins.length > 0 && (
               <>
                 <button
@@ -862,6 +1099,60 @@ export function PluginsSettings({
           </div>
         </div>
 
+        {plugins.length > 0 && (pluginDiagnostics.hasConnectablePlugin || pluginDiagnostics.issuePlugins > 0 || onOpenNotifications) && (
+          <div className="kplugin-filter-bar" data-settings-target="add-connection">
+            <div className="kplugin-filter-chips" role="tablist" aria-label={tr("插件筛选", "Filter plugins")}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={pluginFilter === "all"}
+                className="kplugin-filter-chip"
+                data-active={pluginFilter === "all" ? "true" : undefined}
+                onClick={() => setPluginFilter("all")}
+              >
+                {tr("全部", "All")}
+                <span className="kplugin-filter-count">{plugins.length}</span>
+              </button>
+              {pluginDiagnostics.hasConnectablePlugin && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pluginFilter === "connected"}
+                  className="kplugin-filter-chip"
+                  data-active={pluginFilter === "connected" ? "true" : undefined}
+                  onClick={() => setPluginFilter("connected")}
+                >
+                  {tr("已连接", "Connected")}
+                  <span className="kplugin-filter-count">{pluginDiagnostics.connectedPlugins}</span>
+                </button>
+              )}
+              {pluginDiagnostics.issuePlugins > 0 && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pluginFilter === "issues"}
+                  className="kplugin-filter-chip"
+                  data-tone="warn"
+                  data-active={pluginFilter === "issues" ? "true" : undefined}
+                  onClick={() => setPluginFilter("issues")}
+                >
+                  {tr("需处理", "Needs Attention")}
+                  <span className="kplugin-filter-count">{pluginDiagnostics.issuePlugins}</span>
+                </button>
+              )}
+            </div>
+            {onOpenNotifications && (conn.connectedCount > 0 || pluginDiagnostics.hasConnectablePlugin) && (
+              <button
+                type="button"
+                className="pp-set-inline-btn"
+                onClick={onOpenNotifications}
+              >
+                {tr("手机审批通知 →", "Mobile Approval Notifications →")}
+              </button>
+            )}
+          </div>
+        )}
+
         {updateCheck?.catalog === rawPlugins && updateCheck.failed && (
           <p className="pp-set-desc" role="status">{tr("暂时无法检查插件更新，请稍后刷新。", "Could not check plugin updates. Refresh to retry.")}</p>
         )}
@@ -880,7 +1171,7 @@ export function PluginsSettings({
               </div>
             </div>
           ) : plugins.length === 0 ? (
-            <div className="pp-set-card kplugin-empty-card">
+            <div className="pp-set-card kplugin-empty-card" data-settings-target="add-connection">
               <div className="kplugin-empty-icon" aria-hidden="true">
                 <PlugGlyph size={20} />
               </div>
@@ -913,10 +1204,29 @@ export function PluginsSettings({
                 </button>
               </div>
             </div>
+          ) : visiblePlugins.length === 0 ? (
+            <div className="pp-set-card">
+              <div className="pp-set-row">
+                <div className="pp-set-copy">
+                  <span className="pp-set-label">
+                    {pluginFilter === "connected"
+                      ? tr("暂无已连接账号的插件", "No Connected Plugins Yet")
+                      : tr("当前没有需处理的插件", "All Plugins Look Healthy")}
+                  </span>
+                  <span className="pp-set-desc">
+                    {pluginFilter === "connected"
+                      ? tr("切换到「全部」后，点击支持外部连接的插件即可直接扫码或填写凭证接入。", "Switch to All to connect an installed plugin via QR code or credentials.")
+                      : tr("已安装的插件与连接均处于正常状态。", "All installed plugins and connections are running normally.")}
+                  </span>
+                </div>
+                <button type="button" className="kplugin-act-btn" onClick={() => setPluginFilter("all")}>
+                  {tr("查看全部", "Show All")}
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="pp-set-card kplugin-list-card">
-              {plugins.map((plugin) => {
-                const tags = summarizeContributions(plugin.manifest, tr);
+              {visiblePlugins.map((plugin) => {
                 const busy = busySlug === plugin.slug;
                 const sidecarTarget = sidecarTargetFromPluginRecord(plugin);
                 const sidecarInstalling = isSidecarRunning(installSnapshot, plugin.slug);
@@ -925,11 +1235,19 @@ export function PluginsSettings({
                   ? formatSidecarStatusLabel(plugin.sidecar, sidecarInstalling, sidecarQueued, tr)
                   : null;
                 const primaryConnectorPlatform = plugin.connectorPlatforms?.[0];
+                const pluginEndpoints = endpointsByPluginSlug.grouped.get(plugin.slug) ?? [];
+                const pluginStandaloneAccounts = standaloneByPluginSlug.get(plugin.slug) ?? [];
+                const firstUnconnectedStandalone = pluginStandaloneAccounts.find((entry) => !entry.identity?.connected);
+                const hasConnectedAccounts = pluginEndpoints.length > 0 || pluginStandaloneAccounts.some((entry) => entry.identity?.connected);
                 const iconSrc = plugin.iconDataUrl || makeExtensionMonogramSvg(plugin.manifest.shortName || plugin.manifest.name);
                 const pluginMinAppVersion = extractMinAppVersion({
                   minAppVersion: plugin.manifest.minAppVersion,
                   enginesKeyline: plugin.manifest.engines?.keyline,
                 });
+                const isMinAppVersionIncompatible = Boolean(
+                  pluginMinAppVersion && !satisfiesVersionRequirement(KEYLINE_APP_VERSION, pluginMinAppVersion),
+                );
+                const hasStatusMeta = Boolean(isMinAppVersionIncompatible || sidecarBadge);
                 const hasError = Boolean(plugin.lastError || plugin.sidecar?.lastError);
                 const liveState = !plugin.enabled
                   ? "offline"
@@ -937,11 +1255,17 @@ export function PluginsSettings({
                     ? "warn"
                     : "ready";
 
+                const extraTargets = [
+                  ...(plugin.connectorPlatforms ?? []).map((p) => "platform:" + p),
+                  ...(pluginStandaloneAccounts.length > 0 ? ["plugin-account:" + plugin.slug] : []),
+                ].join(" ");
+
                 return (
                   <div
                     key={plugin.slug}
                     className="kplugin-item"
                     data-settings-target={"plugin:" + plugin.slug}
+                    data-settings-targets={extraTargets || undefined}
                     data-disabled={!plugin.enabled ? "true" : undefined}
                   >
                     <div className="kplugin-item-top">
@@ -999,14 +1323,24 @@ export function PluginsSettings({
                               {tr("安装 {command}", "Install {command}", { command: sidecarTarget.command })}
                             </button>
                           ) : null}
-                          {plugin.enabled && primaryConnectorPlatform && onConnectPlatform && (
+                          {plugin.enabled && primaryConnectorPlatform && (
+                            <button
+                              type="button"
+                              className={hasConnectedAccounts ? "kplugin-act-btn" : "kplugin-act-btn is-primary"}
+                              disabled={busy}
+                              onClick={() => handleConnectPlatformInline(primaryConnectorPlatform)}
+                            >
+                              {hasConnectedAccounts ? tr("+ 添加账号", "+ Add Account") : tr("接入账号", "Connect")}
+                            </button>
+                          )}
+                          {plugin.enabled && !primaryConnectorPlatform && firstUnconnectedStandalone && (
                             <button
                               type="button"
                               className="kplugin-act-btn is-primary"
                               disabled={busy}
-                              onClick={() => onConnectPlatform(primaryConnectorPlatform)}
+                              onClick={() => conn.openStandaloneModal(firstUnconnectedStandalone.plugin.slug, firstUnconnectedStandalone.account.id)}
                             >
-                              {tr("接入", "Connect")}
+                              {firstUnconnectedStandalone.identity?.reauthorize ? tr("修复连接", "Fix") : tr("接入账号", "Connect")}
                             </button>
                           )}
                           {renderUpdate(plugin) ?? (
@@ -1041,36 +1375,217 @@ export function PluginsSettings({
                       </div>
                     </div>
 
-                    <div className="kplugin-item-meta">
-                      <span className="kplugin-chip is-mono">{plugin.slug}</span>
-                      {pluginMinAppVersion && (
-                        <span
-                          className="kplugin-chip is-mono"
-                          data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, pluginMinAppVersion) ? "warn" : undefined}
-                        >
-                          {formatMinAppVersionLabel(pluginMinAppVersion)}
-                        </span>
-                      )}
-                      {tags.map((t) => (
-                        <span key={t} className="kplugin-chip">{t}</span>
-                      ))}
-                      {plugin.connectorPlatforms?.length ? (
-                        <span className="kplugin-chip">
-                          {plugin.connectorEndpointCount
-                            ? tr(
-                                "已接入 {count} 个连接",
-                                plugin.connectorEndpointCount === 1 ? "{count} connection" : "{count} connections",
-                                { count: plugin.connectorEndpointCount },
-                              )
-                            : tr("尚未接入连接", "No connections yet")}
-                        </span>
-                      ) : null}
-                      {sidecarBadge && (
-                        <span className="kplugin-chip" data-tone={sidecarBadge.tone}>
-                          {sidecarBadge.label}
-                        </span>
-                      )}
-                    </div>
+                    {hasStatusMeta && (
+                      <div className="kplugin-item-meta">
+                        {isMinAppVersionIncompatible && pluginMinAppVersion && (
+                          <span className="kplugin-chip is-mono" data-tone="warn">
+                            {formatMinAppVersionLabel(pluginMinAppVersion)}
+                          </span>
+                        )}
+                        {sidecarBadge && (
+                          <span className="kplugin-chip" data-tone={sidecarBadge.tone}>
+                            {sidecarBadge.label}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {(pluginEndpoints.length > 0 || pluginStandaloneAccounts.some((a) => a.identity?.connected || a.identity?.error || a.identity?.reauthorize || a.identity?.pending)) && (
+                      <div className="kplugin-conn-list">
+                        {pluginEndpoints.map((item) => {
+                          const { endpoint, bindings, isRemoteApprovalTarget, hasOwnerDm } = item;
+                          const accountView = accountPlugin(endpoint.platform);
+                          const { status, lastError } = conn.getConnectorStatus(endpoint);
+                          const st = getConnectorStatusMeta(status, tr);
+                          const unavailable = !plugin.enabled || isConnectorUnavailable(endpoint.platform, conn.catalogByPlatform.has(endpoint.platform));
+                          const endpointLiveState = !unavailable && endpoint.enabled ? st.state : "offline";
+                          const epBusy = conn.busyId === endpoint.id;
+                          const actorHandle = accountView?.actorHandle(endpoint) || endpoint.externalActorName;
+                          const activeBindings = bindings.filter((b) => b.enabled);
+                          return (
+                            <div key={endpoint.id} className="kplugin-conn-row-wrap">
+                              <div className="kplugin-conn-row">
+                                <div className="kplugin-conn-row-lead">
+                                  <span className="kplugin-conn-dot" data-state={endpointLiveState} aria-hidden="true" />
+                                  <div className="kplugin-conn-row-copy">
+                                    <div className="kplugin-conn-row-head">
+                                      <span className="kplugin-conn-row-name">{endpoint.label}</span>
+                                      {actorHandle && <span className="pp-conn-handle">@{actorHandle}</span>}
+                                    </div>
+                                    <div className="kplugin-conn-row-sub">
+                                      <span className="pp-conn-status-text" data-state={endpointLiveState}>
+                                        {!plugin.enabled
+                                          ? tr("插件已停用，原账号已保留", "Plugin disabled. Account saved.")
+                                          : unavailable
+                                            ? tr("连接暂不可用", "Connection unavailable")
+                                            : endpoint.enabled ? st.label : tr("已停用", "Disabled")}
+                                      </span>
+                                      {accountView ? <accountView.LiveStats item={item} /> : (
+                                        <>
+                                          {activeBindings.length > 0 ? (
+                                            <span className="pp-conn-live-stat">
+                                              ·{" "}
+                                              {primaryPartner ? (
+                                                <button
+                                                  type="button"
+                                                  className="pp-conn-live-stat-btn"
+                                                  onClick={() => setChannelsViewOpen(true)}
+                                                  title={tr("管理消息频道与外发策略", "Manage channel and reply policies")}
+                                                >
+                                                  {tr("已接入对话 · 配置策略", "Chat active · Policies")}
+                                                </button>
+                                              ) : (
+                                                activeBindings.map((binding, index) => {
+                                                  const open = partnerConnections?.(binding.agentId);
+                                                  return (
+                                                    <Fragment key={binding.bindingId}>
+                                                      {index > 0 && tr("、", ", ")}
+                                                      {open ? (
+                                                        <button
+                                                          type="button"
+                                                          className="pp-conn-live-stat-btn"
+                                                          onClick={open}
+                                                          title={tr("管理外部消息策略", "Manage channel policies")}
+                                                        >
+                                                          {binding.agentName}
+                                                        </button>
+                                                      ) : binding.agentName}
+                                                    </Fragment>
+                                                  );
+                                                })
+                                              )}
+                                            </span>
+                                          ) : (
+                                            <span className="pp-conn-live-stat">
+                                              ·{" "}
+                                              {primaryPartner ? (
+                                                <button
+                                                  type="button"
+                                                  className="pp-conn-live-stat-btn"
+                                                  onClick={() => setChannelsViewOpen(true)}
+                                                  title={tr("前往配置消息频道与授权", "Configure channel policies and access")}
+                                                >
+                                                  {tr("仅账号桥接 · 配置频道", "Account bridge only · Configure")}
+                                                </button>
+                                              ) : tr("仅账号桥接", "Account bridge only")}
+                                            </span>
+                                          )}
+                                          {isRemoteApprovalTarget && (
+                                            <span className="pp-conn-live-stat">· {tr("手机审批通知", "Mobile Approval Notifications")}</span>
+                                          )}
+                                          {!isRemoteApprovalTarget && hasOwnerDm && (
+                                            <span className="pp-conn-live-stat">· {tr("本人私聊已就绪", "Owner DM ready")}</span>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="kplugin-item-trail kplugin-conn-trail">
+                                  <div className="kplugin-item-actions">
+                                    {!unavailable && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="kplugin-act-btn"
+                                          disabled={epBusy}
+                                          onClick={() => { void conn.handleSync(endpoint.id); }}
+                                        >
+                                          {accountView?.syncLabel(tr) ?? (conn.catalogByPlatform.get(endpoint.platform)?.role === "feed"
+                                            ? tr("同步", "Sync")
+                                            : tr("重连", "Reconnect"))}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="kplugin-act-btn is-primary"
+                                          disabled={epBusy}
+                                          onClick={() => conn.openEditModal(endpoint)}
+                                        >
+                                          {tr("配置", "Configure")}
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="kplugin-act-btn is-danger"
+                                      disabled={epBusy}
+                                      onClick={() => conn.requestDelete(item)}
+                                    >
+                                      {tr("删除", "Delete")}
+                                    </button>
+                                  </div>
+                                  <span className="kplugin-trail-sep" aria-hidden="true" />
+                                  <Switch
+                                    checked={!unavailable && endpoint.enabled}
+                                    disabled={unavailable || epBusy}
+                                    onChange={(e) => { void conn.handleToggle(endpoint.id, e.target.checked); }}
+                                    aria-label={tr("切换账号 {name}", "Toggle account {name}", { name: endpoint.label })}
+                                  />
+                                </div>
+                              </div>
+                              {lastError && endpoint.enabled && !unavailable && (
+                                <div className="pp-conn-warn-banner">
+                                  {tr("最近异常：{error}", "Last error: {error}", { error: lastError })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {pluginStandaloneAccounts
+                          .filter((entry) => entry.identity?.connected || entry.identity?.error || entry.identity?.reauthorize || entry.identity?.pending)
+                          .map((entry) => {
+                            const { identity, account: mcpAcc } = entry;
+                            const mcpState = !plugin.enabled
+                              ? "offline"
+                              : (identity?.error || identity?.reauthorize ? "warn" : identity?.connected ? "ready" : "busy");
+                            const source = identity?.source === "codex" ? "Codex" : "Keyline";
+                            return (
+                              <div key={entry.plugin.slug + ":" + mcpAcc.id} className="kplugin-conn-row-wrap">
+                                <div className="kplugin-conn-row">
+                                  <div className="kplugin-conn-row-lead">
+                                    <span className="kplugin-conn-dot" data-state={mcpState} aria-hidden="true" />
+                                    <div className="kplugin-conn-row-copy">
+                                      <div className="kplugin-conn-row-head">
+                                        <span className="kplugin-conn-row-name">{mcpAcc.title || plugin.manifest.name}</span>
+                                        <span className="pp-skill-source">MCP</span>
+                                      </div>
+                                      <div className="kplugin-conn-row-sub">
+                                        <span className="pp-conn-status-text" data-state={mcpState}>
+                                          {!plugin.enabled
+                                            ? tr("插件已停用", "Plugin disabled")
+                                            : identity?.pending
+                                              ? tr("请在浏览器完成授权", "Finish authorization in browser")
+                                              : identity?.error || identity?.reauthorize
+                                                ? tr("连接异常", "Connection issue")
+                                                : tr("已连接", "Connected")}
+                                        </span>
+                                        {identity?.accountLabel && <span className="pp-conn-live-stat">· {identity.accountLabel}</span>}
+                                        <span className="pp-conn-live-stat">· {source}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="kplugin-item-trail kplugin-conn-trail">
+                                    <div className="kplugin-item-actions">
+                                      <button
+                                        type="button"
+                                        className="kplugin-act-btn is-primary"
+                                        disabled={!plugin.enabled}
+                                        onClick={() => conn.openStandaloneModal(entry.plugin.slug, mcpAcc.id)}
+                                      >
+                                        {identity?.connected ? tr("配置", "Configure") : tr("修复", "Fix")}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                                {identity?.error && (
+                                  <div className="pp-conn-warn-banner">{identity.error}</div>
+                                )}
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
 
                     {hasError && (
                       <div className="kplugin-item-error">
@@ -1090,24 +1605,6 @@ export function PluginsSettings({
           )}
         </div>
       </div>
-
-      {panels?.catalog === rawPlugins && panels.failed && (
-        <p className="pp-set-desc" role="alert">
-          {tr("未能读取侧栏面板，请刷新插件列表重试。", "Could not load sidebar panels. Refresh the plugin list to try again.")}
-        </p>
-      )}
-      {builtinViews.length > 0 && (
-        <div className="pp-set-section" data-settings-target="builtin-panels">
-          <div className="pp-set-section-head"><h3>{tr("内置面板", "Built-in Panels")}</h3></div>
-          <div className="pp-set-card">
-            {builtinViews.map(view => (
-              <div className="pp-set-row" key={viewKey(view)}>
-                <ViewPreference view={view} />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Capability overview when no plugins installed yet */}
       {!loading && plugins.length === 0 && (
@@ -1550,16 +2047,16 @@ export function PluginsSettings({
                     >
                       {tr("安装 {command}", "Install {command}", { command: sidecarTarget.command })}
                     </button>
-                  ) : primaryPlatform && onConnectPlatform ? (
+                  ) : primaryPlatform ? (
                     <button
                       type="button"
                       className="kl-pd-primary-btn"
                       onClick={() => {
                         setDetailSlug(null);
-                        onConnectPlatform(primaryPlatform);
+                        handleConnectPlatformInline(primaryPlatform);
                       }}
                     >
-                      {tr("接入连接", "Connect")}
+                      {tr("接入账号", "Connect")}
                     </button>
                   ) : null}
 
@@ -1672,7 +2169,7 @@ export function PluginsSettings({
                   {detailTab === "capabilities" && (
                     <div className="kplugin-detail-caps">
                       {!!c.accounts?.length && (
-                        <p>{tr("在「设置 → 外部连接」连接账号并管理操作授权，配套技能可在「设置 → 技能」中查看。", "Connect accounts and manage operation access in Settings → Connections, and view included skills in Settings → Skills.")}</p>
+                        <p>{tr("可直接在插件卡片中连接账号并管理操作授权，配套技能可在「扩展能力 → 技能」中查看。", "Connect accounts and manage operation access directly from the plugin card, and view included skills in Extensions → Skills.")}</p>
                       )}
                       {applicationGroups(tr).map(({ key, title }) => c[key]?.length ? (
                         <div key={key} className="kplugin-cap-group">
@@ -1896,14 +2393,6 @@ export function PluginsSettings({
 
                 {/* Right Specification, Runtime & Permissions Inspector Sidebar */}
                 <aside className="kl-pd-sidebar">
-                  {detailViews.length > 0 && (
-                    <div className="kl-pd-side-group">
-                      <h4 className="kl-pd-block-heading">{tr("侧栏面板", "Sidebar Panels")}</h4>
-                      <div className="kl-pd-check-rows">
-                        {detailViews.map(view => <ViewPreference key={viewKey(view)} view={view} />)}
-                      </div>
-                    </div>
-                  )}
                   <div className="kl-pd-side-group">
                     <h4 className="kl-pd-block-heading">{tr("安全校验", "Security Checks")}</h4>
                     <div className="kl-pd-check-rows">
@@ -2099,6 +2588,7 @@ export function PluginsSettings({
           </div>
         )}
       </Modal>
+      {conn.modals}
     </section>
   );
 }

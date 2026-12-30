@@ -294,63 +294,6 @@
   color: var(--keyline-text-primary);
 }
 
-/* Floating Selection Annotation Popover for Document & Project Wiki */
-.kl-sel-annot-wrap {
-  position: relative;
-}
-
-.kl-sel-popover {
-  position: fixed;
-  z-index: 1050;
-  transform: translate(-50%, calc(-100% - 8px));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
-  background: var(--keyline-surface-canvas, #ffffff);
-  color: var(--keyline-text-primary);
-  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.24);
-  min-width: 120px;
-  max-width: 340px;
-}
-
-.kl-sel-popover-trigger {
-  appearance: none;
-  border: 0;
-  padding: 4px 10px;
-  border-radius: 7px;
-  background: var(--keyline-accent, #2563eb);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 560;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.kl-sel-popover-trigger:hover {
-  filter: brightness(1.06);
-}
-
-.kl-sel-popover-quote {
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--keyline-text-secondary);
-  border-left: 2px solid var(--keyline-accent, #2563eb);
-  padding-left: 6px;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-.kl-sel-popover-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 /* Embedded browser element picker */
 .kl-browser-picker-bar {
   display: flex;

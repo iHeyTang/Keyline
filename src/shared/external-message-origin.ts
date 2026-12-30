@@ -11,10 +11,10 @@ import {
 } from "../plugins/legacy-message-origin.ts";
 export { cleanExternalChannelTitle, isOpaqueExternalId };
 
-export type ExternalOriginScopeKind = "group" | "dm" | "relay" | "forum";
+export type ExternalOriginScopeKind = "group" | "dm" | "relay" | "forum" | "quick_dispatch";
 
 export interface ExternalOriginBadge {
-  platformKey: ConnectorPlatform | "external";
+  platformKey: ConnectorPlatform | "external" | "quick_dispatch";
   platformLabel: string;
   scopeKind: ExternalOriginScopeKind;
   /** Primary short badge label, e.g. "平台群聊" / "平台私聊" / "平台群接力" */
@@ -53,6 +53,28 @@ function isGenericChatTitle(title: string, sourceKind: ConnectorSourceKind): boo
 }
 
 function buildBadgeFromOrigin(origin: MessageExternalOrigin): ExternalOriginBadge {
+  if (origin.platform === "quick_dispatch" || origin.sourceKind === "quick_dispatch") {
+    const platformLabel = tr("闪派", "Quick Dispatch");
+    const actionLabel = origin.quickActionLabel?.trim();
+    const scopeLabel = actionLabel
+      ? tr("闪派 · {action}", "Quick Dispatch · {action}", { action: actionLabel })
+      : platformLabel;
+    const rawApp = origin.sourceAppName?.trim() || "";
+    const appName = rawApp && !/^keyline(?:\s+dev)?$/i.test(rawApp) ? rawApp : undefined;
+    const tooltipParts = [scopeLabel];
+    if (appName) {
+      tooltipParts.push(tr("来自 {app}", "From {app}", { app: appName }));
+    }
+    return {
+      platformKey: "quick_dispatch",
+      platformLabel,
+      scopeKind: "quick_dispatch",
+      scopeLabel,
+      ...(appName ? { chatName: appName } : {}),
+      tooltip: tooltipParts.join(" · "),
+    };
+  }
+
   const platformKey = resolvePlatformKey(origin.platform, origin.platformLabel);
   const platformLabel = localizePlatformLabel(platformKey, origin.platformLabel);
   const cleanTitle = cleanExternalChannelTitle(

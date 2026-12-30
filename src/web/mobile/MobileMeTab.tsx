@@ -139,7 +139,12 @@ export function MobileMeTab({
       <div className="m-tab-pad m-account-home">
         {session && displayName && (
           <div className="m-account-summary">
-            <MobileUserAvatar name={displayName} />
+            <MobileUserAvatar
+              userId={session?.user.id}
+              name={displayName}
+              email={session?.user.email}
+              avatarUrl={session?.user.avatarUrl}
+            />
             <div className="m-account-identity">
               <p className="m-account-name">{displayName}</p>
               {displayName !== session.user.email && <p className="m-account-email">{session.user.email}</p>}

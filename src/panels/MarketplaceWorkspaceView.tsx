@@ -18,6 +18,8 @@ import type {
 import type {
   MarketplaceCatalogItem,
   MarketplaceCatalogListResult,
+  MarketplaceLibraryItem,
+  MarketplaceLibraryListResult,
   MarketplaceSortMode,
   SpaceTemplateUpdateAvailable,
 } from "../../packages/agent/template-marketplace-client.ts";
@@ -28,9 +30,19 @@ import { PersonalResources } from "./PersonalResources";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import {
-  catalogResources, filterCatalog, indexResources, isCurrentSource, recordCounts, recordResources,
+  catalogResources, filterCatalog, indexResources, isCurrentSource, recordCounts,
   shareFromRecord, type ManagedResource, type ResourceTarget, type WorkspaceResources,
 } from "./marketplace-resources";
+import {
+  buildLibraryViewEntries,
+  filterLibraryEntries,
+  indexLibraryByIdentity,
+  marketplaceIdentityKey,
+  resolveMarketplaceItemState,
+  type LibraryFilterKey,
+  type LibraryViewEntry,
+  type MarketplaceResolvedState,
+} from "./marketplace-state";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import type { TemplateShareInitialSelection } from "./TemplateShareModal";
 import "./marketplace.css";
@@ -181,6 +193,16 @@ function ManageResources({ items, onManage }: {
   );
 }
 
+function isUnsupportedRemoteMethodError(reason: unknown): boolean {
+  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
+  return /无法远程执行此操作|仅限在本机桌面端执行|不支持远程网页调用|unknown.*(?:request|method)|unsupported|not supported/i.test(raw);
+}
+
+function isOfflineRemoteError(reason: unknown): boolean {
+  const raw = reason instanceof Error ? reason.message : String(reason ?? "");
+  return /offline|WORKSTATION_OFFLINE|DEVICE_OFFLINE|离线|未在线/i.test(raw);
+}
+
 export function useMarketplaceInventory(
   enabled: boolean,
   { partners, playbooks, tools, automations }: Omit<WorkspaceResources, "plugins" | "skills">,
@@ -189,20 +211,30 @@ export function useMarketplaceInventory(
 ) {
   const { locale } = useI18n();
   const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
+  const [accountLibrary, setAccountLibrary] = useState<MarketplaceLibraryItem[]>([]);
+  const [librarySupported, setLibrarySupported] = useState(true);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
   const [skills, setSkills] = useState<WorkspaceResources["skills"]>([]);
   const [localLoading, setLocalLoading] = useState(true);
   const [localError, setLocalError] = useState(false);
+  const [deviceOffline, setDeviceOffline] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
   const index = useMemo(() => indexResources({
     partners, playbooks, tools, automations,
-    plugins: plugins.map(p => ({ slug: p.slug, name: localizePluginManifest(p.manifest, locale).name })),
+    plugins: plugins.map(p => ({
+      slug: p.slug,
+      name: localizePluginManifest(p.manifest, locale).name,
+      enabled: p.enabled,
+      version: p.manifest?.version,
+    })),
     skills,
   }, plugins), [partners, playbooks, tools, automations, skills, plugins, locale]);
-  // Receipts and live local resources are independent of search and of cloud availability.
+  // Receipts, live device resources, and cloud account library are independent of catalog search.
   useEffect(() => {
     if (!enabled) {
       setInstalledRecords([]);
+      setAccountLibrary([]);
       setPlugins([]);
       setSkills([]);
       setLocalLoading(true);
@@ -211,22 +243,62 @@ export function useMarketplaceInventory(
     let cancelled = false;
     setLocalLoading(true);
     setLocalError(false);
+    setDeviceOffline(false);
+    setLibraryError(null);
     void Promise.allSettled([
       workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list"),
       workspaceRpc<KeylinePluginRecord[]>("plugins_list"),
-      workspaceRpc<WorkspaceResources["skills"]>("skills_list"),
-    ]).then(([history, pluginList, skillList]) => {
+      workspaceRpc<Array<{ id: string; name: string; enabled?: boolean }>>("skills_list"),
+      workspaceRpc<MarketplaceLibraryListResult>("marketplace_library_list"),
+    ]).then(([history, pluginList, skillList, libRes]) => {
       if (cancelled) return;
       setLocalLoading(false);
       setInstalledRecords(history.status === "fulfilled" ? history.value.records ?? [] : []);
       setPlugins(pluginList.status === "fulfilled" ? pluginList.value.filter(p => p.slug && p.manifest) : []);
-      setSkills(skillList.status === "fulfilled" ? skillList.value.map(({ id, name }) => ({ id, name })) : []);
-      setLocalError([history, pluginList, skillList].some(result => result.status === "rejected"));
+      setSkills(
+        skillList.status === "fulfilled"
+          ? skillList.value.map(({ id, name, enabled: skillEnabled }) => ({
+              id,
+              name,
+              ...(typeof skillEnabled === "boolean" ? { enabled: skillEnabled } : {}),
+            }))
+          : [],
+      );
+      if (libRes.status === "fulfilled") {
+        setAccountLibrary(libRes.value.items ?? []);
+        setLibrarySupported(libRes.value.supported !== false);
+        setLibraryError(libRes.value.cloudError ?? null);
+      } else if (!isUnsupportedRemoteMethodError(libRes.reason)) {
+        setAccountLibrary([]);
+        setLibraryError(libRes.reason instanceof Error ? libRes.reason.message : String(libRes.reason));
+      } else {
+        setAccountLibrary([]);
+        setLibrarySupported(false);
+      }
+
+      const offlineDetected = !isTauri() && (
+        (pluginList.status === "rejected" && isOfflineRemoteError(pluginList.reason))
+        || (skillList.status === "rejected" && isOfflineRemoteError(skillList.reason))
+        || (history.status === "rejected" && isOfflineRemoteError(history.reason))
+      );
+      setDeviceOffline(offlineDetected);
+      const historyFailed = history.status === "rejected" && (isTauri() || !isUnsupportedRemoteMethodError(history.reason));
+      setLocalError(!offlineDetected && (historyFailed || pluginList.status === "rejected" || skillList.status === "rejected"));
     });
     return () => { cancelled = true; };
   }, [enabled, refreshSeq, retrySeq, serverUrl]);
 
-  return { installedRecords, index, localLoading, localError, retry: () => setRetrySeq(n => n + 1) };
+  return {
+    installedRecords,
+    accountLibrary,
+    librarySupported,
+    libraryError,
+    index,
+    localLoading,
+    localError,
+    deviceOffline,
+    retry: () => setRetrySeq(n => n + 1),
+  };
 }
 
 export function teamResourceManager(
@@ -240,13 +312,22 @@ export function teamResourceManager(
   };
 }
 
+export interface MarketplaceDeviceContext {
+  isRemote: boolean;
+  deviceName: string;
+  isHeadlessAdmin: boolean;
+  online: boolean;
+}
+
 export interface MarketplaceWorkspaceViewProps {
   onStart?: LaunchPack;
   inventory: ReturnType<typeof useMarketplaceInventory>;
   serverUrl?: string;
+  deviceContext?: MarketplaceDeviceContext;
   onManage: (target: ResourceTarget) => void;
   cloudSignedIn: boolean;
   canShare?: boolean;
+  canRemoteInstall?: boolean;
   onOpenTeams: () => void;
   directory: ReturnType<typeof useTeamDirectory>;
   refreshSeq: number;
@@ -260,10 +341,12 @@ export interface MarketplaceWorkspaceViewProps {
 export function MarketplaceWorkspaceView({
   inventory,
   serverUrl,
+  deviceContext,
   onManage,
   onStart,
   cloudSignedIn,
   canShare = true,
+  canRemoteInstall = false,
   onOpenTeams,
   directory,
   refreshSeq,
@@ -274,10 +357,24 @@ export function MarketplaceWorkspaceView({
   onOpenCloudSignIn,
 }: MarketplaceWorkspaceViewProps) {
   const { tr } = useI18n();
-  const { installedRecords, index, localLoading, localError, retry } = inventory;
+  const canLocalPack = isTauri();
+  const canInstall = canLocalPack || canRemoteInstall;
+  const {
+    installedRecords,
+    accountLibrary,
+    libraryError,
+    index,
+    localLoading,
+    localError,
+    deviceOffline,
+    retry,
+  } = inventory;
+  const deviceOnline = (deviceContext ? deviceContext.online : true) && !deviceOffline;
   const [tab, setTab] = useState<MarketplaceTab>("discover");
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilterKey>("all");
   const [teamId, setTeamId] = useState("");
   const team = directory.teams.find(t => t.id === teamId) ?? directory.teams[0];
+  const [removeLibraryTarget, setRemoveLibraryTarget] = useState<LibraryViewEntry | null>(null);
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState(initialKind || "all");
   const [categoryFilter, setCategoryFilter] = useState<"all" | KpackCategory>("all");
@@ -441,6 +538,137 @@ export function MarketplaceWorkspaceView({
     }
   };
 
+  const handleAddToLibrary = async (item: MarketplaceCatalogItem) => {
+    if (!cloudSignedIn) {
+      onOpenCloudSignIn?.();
+      return;
+    }
+    setBusySlug(item.slug);
+    setActionError(null);
+    try {
+      await workspaceRpc("marketplace_library_record", {
+        originScope: item.spaceId ? "space" : "public",
+        ...(item.spaceId ? { spaceId: item.spaceId } : {}),
+        slug: item.slug,
+        version: item.version,
+      });
+      setCatalog((prev) =>
+        prev.map((c) => (c.slug === item.slug ? { ...c, acquiredByMe: true, acquiredVersion: item.version } : c)),
+      );
+      retry();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handleRemoveFromLibrary = async (entry: LibraryViewEntry) => {
+    if (!entry.libraryItem?.id) return;
+    setBusySlug(entry.slug);
+    setActionError(null);
+    try {
+      await workspaceRpc("marketplace_library_remove", { id: entry.libraryItem.id });
+      retry();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handleQuickEnable = async (resource: ManagedResource, slugKey: string) => {
+    setBusySlug(slugKey);
+    setActionError(null);
+    try {
+      if (resource.kind === "plugin") {
+        await workspaceRpc("plugin_toggle", { slug: resource.id, enabled: true });
+      } else if (resource.kind === "tool") {
+        await workspaceRpc("tool_set_enabled", { id: resource.id, enabled: true });
+      } else if (resource.kind === "skill") {
+        await workspaceRpc("skill_set_enabled", { id: resource.id, enabled: true });
+      }
+      retry();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const libraryByIdentity = useMemo(() => indexLibraryByIdentity(accountLibrary), [accountLibrary]);
+
+  const libraryView = useMemo(
+    () =>
+      buildLibraryViewEntries({
+        libraryItems: accountLibrary,
+        installedRecords,
+        index,
+        availableUpdates,
+        serverUrl,
+        deviceOnline,
+        canInstall,
+        cloudSignedIn,
+      }),
+    [accountLibrary, installedRecords, index, availableUpdates, serverUrl, deviceOnline, canInstall, cloudSignedIn],
+  );
+
+  const visibleLibraryEntries = useMemo(
+    () => filterLibraryEntries(libraryView.entries, libraryFilter),
+    [libraryView.entries, libraryFilter],
+  );
+
+  const totalUpdateCount = libraryView.counts.updates;
+  const deviceLabel = deviceContext?.isRemote
+    ? deviceContext.deviceName
+    : tr("本机", "This device");
+
+  const renderStateBadge = (state: MarketplaceResolvedState, isOfficial?: boolean) => {
+    if (state.deviceState === "installed") {
+      if (state.updateState === "update_available") {
+        return (
+          <span className="kl-market-badge" data-tone="warn">
+            {state.latestVersion
+              ? tr("可更新 v{v}", "Update v{v}", { v: state.latestVersion })
+              : tr("可更新", "Update")}
+          </span>
+        );
+      }
+      if (state.enabledState === "disabled") {
+        return <span className="kl-market-badge">{tr("已安装 · 已停用", "Installed · Off")}</span>;
+      }
+      if (state.partialInstall) {
+        return <span className="kl-market-badge" data-tone="accent">{tr("已安装（部分）", "Partially Installed")}</span>;
+      }
+      return (
+        <span className="kl-market-badge" data-tone="official">
+          {state.installedVersion
+            ? tr("已安装 v{v}", "Installed v{v}", { v: state.installedVersion })
+            : tr("已安装", "Installed")}
+        </span>
+      );
+    }
+    if (state.deviceState === "unknown_offline" && state.ownership === "acquired") {
+      return <span className="kl-market-badge" data-tone="cloud">{tr("已拥有 · 设备离线", "Owned · Offline")}</span>;
+    }
+    if (state.ownership === "acquired") {
+      if (state.availability === "removed") {
+        return <span className="kl-market-badge">{tr("已拥有 · 原条目下架", "Owned · Removed")}</span>;
+      }
+      if (state.availability === "space_access_lost") {
+        return <span className="kl-market-badge">{tr("团队权限失效", "Access Lost")}</span>;
+      }
+      if (!state.compatible) {
+        return <span className="kl-market-badge" data-tone="warn">{tr("已拥有 · 当前设备不兼容", "Owned · Incompatible")}</span>;
+      }
+      return <span className="kl-market-badge" data-tone="cloud">{tr("☁ 已拥有 · 未安装", "☁ Owned · Not Installed")}</span>;
+    }
+    if (isOfficial) {
+      return <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>;
+    }
+    return null;
+  };
+
   return (
     <div className="kl-market-shell">
       {unpublishTarget && (
@@ -454,6 +682,23 @@ export function MarketplaceWorkspaceView({
           onConfirm={() => {
             setUnpublishTarget(null);
             void handleDeletePublished(unpublishTarget);
+          }}
+        />
+      )}
+      {removeLibraryTarget && (
+        <ConfirmModal
+          open
+          title={tr("从账号持有库移除「{title}」？", "Remove “{title}” from Library?", { title: removeLibraryTarget.title })}
+          description={tr(
+            "这只会将该条目从你的云端「已拥有」列表中隐藏，不会卸载任何设备上已安装的插件、技能或工具。之后在广场重新获取可随时恢复。",
+            "This only hides the item from your cloud account library and will not uninstall anything on your devices. You can re-acquire it anytime.",
+          )}
+          confirmLabel={tr("移出持有库", "Remove from Library")}
+          onCancel={() => setRemoveLibraryTarget(null)}
+          onConfirm={() => {
+            const target = removeLibraryTarget;
+            setRemoveLibraryTarget(null);
+            void handleRemoveFromLibrary(target);
           }}
         />
       )}
@@ -472,13 +717,13 @@ export function MarketplaceWorkspaceView({
           "Discover, get, and share plugins, skills, micro-tools, partners, and automation bundles",
         )}
         actions={tab === "team" ? (
-          team && canShare && isTauri() ? (
+          team && canShare && canLocalPack ? (
             <Button size="small" variant="filled"
               onClick={() => onOpenShare({ defaultVisibility: "space", teamId: team.id })}>
               {tr("分享资源", "Share resources")}
             </Button>
           ) : undefined
-        ) : (
+        ) : canLocalPack ? (
           <div className="kl-market-header-actions">
             <Button size="small" variant="glass" onClick={() => fileInputRef.current?.click()}>
               {tr("导入 .kpack", "Import .kpack")}
@@ -491,7 +736,7 @@ export function MarketplaceWorkspaceView({
               {tr("+ 打包分享 / 发布", "+ Package & Publish")}
             </Button>
           </div>
-        )}
+        ) : undefined}
       />
 
       <div className="kl-market-toolbar">
@@ -533,9 +778,9 @@ export function MarketplaceWorkspaceView({
             data-active={tab === "installed" ? "true" : "false"}
             onClick={() => setTab("installed")}
           >
-            {availableUpdates.length > 0
-              ? tr("获取记录 ({n} 更新)", "History ({n} updates)", { n: availableUpdates.length })
-              : tr("获取记录", "History")}
+            {totalUpdateCount > 0
+              ? tr("我的资源库 ({n} 更新)", "My Library ({n} updates)", { n: totalUpdateCount })
+              : tr("我的资源库", "My Library")}
           </button>
         </div>
 
@@ -573,6 +818,33 @@ export function MarketplaceWorkspaceView({
         )}
       </div>
 
+      {deviceContext?.isRemote && (
+        <div
+          className="kl-market-device-bar"
+          data-tone={!deviceOnline ? "warn" : deviceContext.isHeadlessAdmin ? "accent" : "neutral"}
+        >
+          <span>
+            {!deviceOnline
+              ? tr(
+                  "目标设备「{name}」当前离线 · 账号持有库与广场浏览照常可用，暂无法读取其实时安装态",
+                  "Target device “{name}” is offline · Account library and catalog browsing remain available",
+                  { name: deviceContext.deviceName },
+                )
+              : deviceContext.isHeadlessAdmin
+                ? tr(
+                    "正在管理：{name}（远程安装已开启）· 账号持有库跨设备共享",
+                    "Managing: {name} (Remote install enabled) · Account library synced across devices",
+                    { name: deviceContext.deviceName },
+                  )
+                : tr(
+                    "正在查看：{name} 的安装态（只读）· 账号持有库跨设备共享，可先「加入持有库」再回目标机一键安装",
+                    "Viewing {name} (read-only) · Account library is shared across devices; save items to Library for 1-click install on that device",
+                    { name: deviceContext.deviceName },
+                  )}
+          </span>
+        </div>
+      )}
+
       {(tab === "discover" || tab === "official") && (
         <div className="kl-market-filters">
           <input
@@ -607,8 +879,8 @@ export function MarketplaceWorkspaceView({
             </div>
           ) : team ? (
             <div className="kl-team-body">
-              <TeamResources team={team} canShare={canShare} onInspect={isTauri() ? onOpenInspect : undefined}
-                renderManagement={isTauri() ? teamResourceManager(inventory, onManage, serverUrl) : undefined} />
+              <TeamResources team={team} canShare={canShare} onInspect={canInstall ? onOpenInspect : undefined}
+                renderManagement={teamResourceManager(inventory, onManage, serverUrl)} />
             </div>
           ) : directory.loading ? (
             <div className="kl-market-empty" role="status">{tr("正在读取团队…", "Loading teams…")}</div>
@@ -680,9 +952,22 @@ export function MarketplaceWorkspaceView({
                 const minAppIncompatible = Boolean(
                   minAppVersion && !satisfiesVersionRequirement(KEYLINE_APP_VERSION, minAppVersion),
                 );
-                const { live, localPlugin } = catalogResources(item, installedRecords, index, serverUrl);
-                const resources = localPlugin ? [localPlugin] : live;
-                const isInstalled = resources.length > 0;
+                const libEntry = libraryByIdentity.get(
+                  marketplaceIdentityKey(item.spaceId ? "space" : "public", item.spaceId, item.slug),
+                );
+                const state = resolveMarketplaceItemState({
+                  catalogItem: item,
+                  libraryItem: libEntry,
+                  installedRecords,
+                  index,
+                  availableUpdates,
+                  serverUrl,
+                  deviceOnline,
+                  canInstall,
+                  cloudSignedIn,
+                });
+                const statusBadge = renderStateBadge(state, item.official);
+                const isInstalled = state.deviceState === "installed";
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -695,25 +980,21 @@ export function MarketplaceWorkspaceView({
                       </div>
                       <div className="kl-market-card-head-main">
                         <div className="kl-market-card-title-row">
-                          <button type="button" className="kl-market-card-title kl-market-source-link"
-                            title={item.title} onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>{item.title}</button>
-                          {(isInstalled || item.official) && (
-                            <div className="kl-market-card-status">
-                              {isInstalled ? (
-                                <span className="kl-market-badge" data-tone="official">
-                                  {localPlugin ? tr("已安装", "Installed") : tr("已获取", "Acquired")}
-                                </span>
-                              ) : item.official ? (
-                                <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
-                              ) : null}
-                            </div>
+                          {canInstall ? (
+                            <button type="button" className="kl-market-card-title kl-market-source-link"
+                              title={item.title} onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>{item.title}</button>
+                          ) : (
+                            <span className="kl-market-card-title" title={item.title}>{item.title}</span>
+                          )}
+                          {statusBadge && (
+                            <div className="kl-market-card-status">{statusBadge}</div>
                           )}
                         </div>
                         <div className="kl-market-card-byline">
                           <span className="kl-market-byline-author" title={`@${item.authorName}`}>@{item.authorName}</span>
                           <span className="kl-market-byline-dot" aria-hidden="true">·</span>
                           <span className="kl-market-byline-ver">v{item.version}</span>
-                          {isInstalled && item.official && (
+                          {(isInstalled || state.ownership === "acquired") && item.official && (
                             <>
                               <span className="kl-market-byline-dot" aria-hidden="true">·</span>
                               <span className="kl-market-byline-official">{tr("官方", "Official")}</span>
@@ -788,13 +1069,46 @@ export function MarketplaceWorkspaceView({
                         <Button size="small" variant="text" onClick={() => void handleCopyShare(item)}>
                           {copiedSlug === item.slug ? tr("已复制", "Copied") : tr("分享", "Share")}
                         </Button>
-                        {resources.length > 0 ? (
-                          <ManageResources items={resources} onManage={onManage} />
-                        ) : (
+                        {state.primaryAction === "update" ? (
                           <Button size="small" variant="filled" onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>
-                            {item.kind === "plugin" ? tr("查看并安装", "View & Install") : tr("查看并获取", "View & Get")}
+                            {tr("更新", "Update")}
                           </Button>
-                        )}
+                        ) : state.primaryAction === "enable" && state.resources[0] ? (
+                          <Button
+                            size="small"
+                            variant="glass"
+                            disabled={busySlug === item.slug}
+                            onClick={() => void handleQuickEnable(state.resources[0], item.slug)}
+                          >
+                            {tr("启用", "Enable")}
+                          </Button>
+                        ) : state.primaryAction === "manage" ? (
+                          <ManageResources items={state.resources} onManage={onManage} />
+                        ) : state.primaryAction === "cloud_install" ? (
+                          <Button size="small" variant="filled" onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>
+                            {tr("☁ 安装", "☁ Install")}
+                          </Button>
+                        ) : state.primaryAction === "get" ? (
+                          <Button size="small" variant="filled" onClick={() => onOpenInspect({ slug: item.slug, expectedTemplateId: item.id })}>
+                            {tr("获取", "Get")}
+                          </Button>
+                        ) : state.primaryAction === "add_to_library" ? (
+                          <Button
+                            size="small"
+                            variant="glass"
+                            disabled={busySlug === item.slug}
+                            onClick={() => void handleAddToLibrary(item)}
+                          >
+                            {tr("加入持有库", "Add to Library")}
+                          </Button>
+                        ) : state.primaryAction === "readonly_not_installed" ? (
+                          <span
+                            className="kl-market-readonly-hint"
+                            title={tr("普通桌面设备不支持远程静默安装，请在目标设备上打开「我的资源库」一键安装。", "Desktop devices do not allow silent remote installs. Open My Library on the target device for 1-click install.")}
+                          >
+                            {tr("目标设备未装", "Not on device")}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   </article>
@@ -835,9 +1149,11 @@ export function MarketplaceWorkspaceView({
                   "Package your Partners, Quick Actions, or A2UI Micro-Tools to share via web link or publish to the Marketplace.",
                 )}
               </p>
-              <Button variant="filled" onClick={() => onOpenShare()}>
-                {tr("打包发布模板", "Package & publish template")}
-              </Button>
+              {canLocalPack && (
+                <Button variant="filled" onClick={() => onOpenShare()}>
+                  {tr("打包发布模板", "Package & publish template")}
+                </Button>
+              )}
             </div>
           ) : (
             <div className="kl-market-grid">
@@ -919,112 +1235,283 @@ export function MarketplaceWorkspaceView({
         )}
 
         {tab === "installed" && (
-          localLoading ? (
-            <div className="kl-market-empty">{tr("正在读取获取记录…", "Loading history…")}</div>
-          ) : !installedRecords.length ? (
-            <div className="kl-market-empty">
-              <div className="kl-market-empty-title">{tr("暂无获取记录", "No acquisitions yet")}</div>
-              {tr("从广场、团队或模板包获取资源后，可以在这里查看来源和版本。", "Resources acquired from the marketplace, your teams, or template files will appear here.")}
+          <>
+            {!cloudSignedIn && (
+              <div className="kl-market-banner">
+                <span>
+                  {tr(
+                    "登录 Keyline 账号即可开启跨设备资源持有库，换机或切换电脑时一键重装。",
+                    "Sign in to Keyline Cloud to sync your account library across devices for 1-click reinstall.",
+                  )}
+                </span>
+                {onOpenCloudSignIn && (
+                  <Button size="small" variant="filled" onClick={onOpenCloudSignIn}>
+                    {tr("登录 Keyline", "Sign in")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {libraryError && cloudSignedIn && (
+              <div className="kl-market-banner" data-tone="warn">
+                <span>{tr("云端账号持有库读取失败（{err}），当前先展示本机已装记录。", "Could not load account library ({err}). Showing local device inventory.", { err: libraryError })}</span>
+                <Button size="small" variant="text" onClick={retry}>{tr("重试", "Retry")}</Button>
+              </div>
+            )}
+            <div className="kl-market-library-filters" role="tablist" aria-label={tr("资源库筛选", "Library filters")}>
+              {(
+                [
+                  { id: "all", label: tr("全部已拥有 ({n})", "All Owned ({n})", { n: libraryView.counts.all }) },
+                  {
+                    id: "installed",
+                    label: tr("{device}已装 ({n})", "On {device} ({n})", {
+                      device: deviceLabel,
+                      n: libraryView.counts.installed,
+                    }),
+                  },
+                  { id: "not_installed", label: tr("未装到此设备 ({n})", "Not Installed Here ({n})", { n: libraryView.counts.not_installed }) },
+                  { id: "updates", label: tr("可更新 ({n})", "Updates ({n})", { n: libraryView.counts.updates }) },
+                  { id: "local", label: tr("本地导入 ({n})", "Local Imports ({n})", { n: libraryView.counts.local }) },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className="kl-market-pill"
+                  data-active={libraryFilter === f.id ? "true" : "false"}
+                  onClick={() => setLibraryFilter(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-          ) : (
-            <div className="kl-market-grid">
-              {installedRecords.map(rec => {
-                const { latest, live, localPlugin } = recordResources(rec, index);
-                const resources = localPlugin ? [localPlugin] : live;
-                const installedPlugin = rec.templateKind === "plugin" && latest[0]?.kind === "plugin"
-                  ? index.plugins.get(latest[0].id) : undefined;
-                const icon = installedPlugin?.iconDataUrl;
-                const installedMinAppVersion = installedPlugin
-                  ? extractMinAppVersion({
-                      minAppVersion: installedPlugin.manifest.minAppVersion,
-                      enginesKeyline: installedPlugin.manifest.engines?.keyline,
-                    })
-                  : undefined;
-                const team = rec.originScope === "space";
-                const detached = team && Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
-                const canInspect = isCurrentSource(rec, serverUrl) && !detached && (!team || (cloudSignedIn && rec.originSpaceId));
-                const update = canInspect && team && !localPlugin ? availableUpdates.find(u =>
-                  u.spaceId === rec.originSpaceId && (rec.templateId ? u.templateId === rec.templateId : u.slug === rec.templateSlug)
-                ) : undefined;
-                const source = rec.source === "file" ? tr("本地文件", "Local file")
-                  : team ? rec.originSpaceName || tr("团队分享", "Team share") : tr("广场", "Marketplace");
-                return (
-                  <article key={rec.id} className="kl-market-card">
-                    <div className="kl-market-card-head">
-                      <div className="kl-market-card-icon" data-has-image={icon ? "true" : "false"} aria-hidden="true">
-                        {renderMarketplaceIcon(icon, rec.templateKind)}
-                      </div>
-                      <div className="kl-market-card-head-main">
-                        <div className="kl-market-card-title-row">
-                          <span className="kl-market-card-title" title={rec.templateTitle}>{rec.templateTitle}</span>
-                          {update && (
-                            <div className="kl-market-card-status">
-                              <span className="kl-market-badge" data-tone="warn">{tr("有新版 v{v}", "Update v{v}", { v: update.latestVersion })}</span>
-                            </div>
-                          )}
+
+            {localLoading ? (
+              <div className="kl-market-empty">{tr("正在读取我的资源库…", "Loading My Library…")}</div>
+            ) : !visibleLibraryEntries.length ? (
+              <div className="kl-market-empty">
+                <div className="kl-market-empty-title">
+                  {libraryFilter === "not_installed"
+                    ? tr("账号已拥有的资源均已安装到此设备", "Everything in your library is already installed here")
+                    : libraryFilter === "updates"
+                      ? tr("当前设备上的资源均已是最新版本", "All installed resources are up to date")
+                      : libraryFilter === "local"
+                        ? tr("暂无本地文件导入记录", "No local file imports")
+                        : tr("资源库暂无条目", "Your Library is empty")}
+                </div>
+                {tr("从广场或团队获取资源后，会自动归档至你的账号持有库，支持跨设备随时重装。", "Resources you get from Marketplace or Teams are saved to your account library for 1-click install on any device.")}
+              </div>
+            ) : (
+              <div className="kl-market-grid">
+                {visibleLibraryEntries.map((entry) => {
+                  const { state, record: rec, libraryItem } = entry;
+                  const statusBadge = renderStateBadge(state);
+                  const isTeam = entry.originScope === "space";
+                  const detached = isTeam && (
+                    state.availability === "space_access_lost"
+                    || Boolean(entry.spaceId && detachedSpaceIds.has(entry.spaceId))
+                  );
+                  const canInspectEntry =
+                    canInstall
+                    && state.compatible
+                    && entry.originScope !== "file"
+                    && !detached
+                    && state.availability !== "removed"
+                    && (!isTeam || (cloudSignedIn && Boolean(entry.spaceId)))
+                    && (!rec || isCurrentSource(rec, serverUrl));
+                  const sourceLabel = entry.originScope === "file"
+                    ? tr("本地文件", "Local file")
+                    : isTeam
+                      ? entry.spaceName || tr("团队分享", "Team share")
+                      : tr("公开广场", "Marketplace");
+                  const deviceStateText = state.deviceState === "unknown_offline"
+                    ? tr("{device}离线，暂无法读取安装态", "{device} is offline", { device: deviceLabel })
+                    : state.deviceState === "installed"
+                      ? state.updateState === "update_available" && state.latestVersion
+                        ? tr("{device}已装 v{cur} · 可更新至 v{next}", "On {device}: v{cur} → v{next} available", {
+                            device: deviceLabel,
+                            cur: state.installedVersion || "?",
+                            next: state.latestVersion,
+                          })
+                        : state.enabledState === "disabled"
+                          ? tr("{device}已装{ver} · 已停用", "On {device}{ver} · Disabled", {
+                              device: deviceLabel,
+                              ver: state.installedVersion ? ` v${state.installedVersion}` : "",
+                            })
+                          : state.enabledState === "enabled"
+                            ? tr("{device}已装{ver} · 已启用", "On {device}{ver} · Enabled", {
+                                device: deviceLabel,
+                                ver: state.installedVersion ? ` v${state.installedVersion}` : "",
+                              })
+                            : tr("{device}已装{ver}", "Installed on {device}{ver}", {
+                                device: deviceLabel,
+                                ver: state.installedVersion ? ` v${state.installedVersion}` : "",
+                              })
+                      : tr("{device}未安装", "Not installed on {device}", { device: deviceLabel });
+                  const installedPlugin = entry.kind === "plugin" && state.resources[0]?.kind === "plugin"
+                    ? index.plugins.get(state.resources[0].id)
+                    : undefined;
+                  const installedMinAppVersion = installedPlugin
+                    ? extractMinAppVersion({
+                        minAppVersion: installedPlugin.manifest.minAppVersion,
+                        enginesKeyline: installedPlugin.manifest.engines?.keyline,
+                      })
+                    : undefined;
+
+                  return (
+                    <article key={entry.key} className="kl-market-card">
+                      <div className="kl-market-card-head">
+                        <div
+                          className="kl-market-card-icon"
+                          data-has-image={entry.icon?.startsWith("data:image/") ? "true" : "false"}
+                          aria-hidden="true"
+                        >
+                          {renderMarketplaceIcon(entry.icon, entry.kind)}
                         </div>
-                        <div className="kl-market-card-byline">
-                          {rec.authorName && (
-                            <>
-                              <span className="kl-market-byline-author" title={`@${rec.authorName}`}>@{rec.authorName}</span>
-                              <span className="kl-market-byline-dot" aria-hidden="true">·</span>
-                            </>
-                          )}
-                          <span className="kl-market-byline-ver">v{rec.version}</span>
-                          <span className="kl-market-byline-dot" aria-hidden="true">·</span>
-                          <span className="kl-market-byline-author">{source}</span>
+                        <div className="kl-market-card-head-main">
+                          <div className="kl-market-card-title-row">
+                            <span className="kl-market-card-title" title={entry.title}>{entry.title}</span>
+                            {statusBadge && <div className="kl-market-card-status">{statusBadge}</div>}
+                          </div>
+                          <div className="kl-market-card-byline">
+                            {entry.authorName && (
+                              <>
+                                <span className="kl-market-byline-author" title={`@${entry.authorName}`}>@{entry.authorName}</span>
+                                <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                              </>
+                            )}
+                            <span className="kl-market-byline-ver">
+                              v{state.latestVersion ?? state.installedVersion ?? libraryItem?.acquiredVersion ?? rec?.version ?? "1.0.0"}
+                            </span>
+                            <span className="kl-market-byline-dot" aria-hidden="true">·</span>
+                            <span className="kl-market-byline-author">{sourceLabel}</span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="kl-market-record-meta">
-                      <span>{tr("获取于 {date}", "Acquired {date}", { date: new Date(rec.installedAt).toLocaleString(getIntlLocale()) })}</span>
-                      {rec.previousVersions?.length ? (
-                        <span>{tr("历史版本 {versions}", "Previous versions {versions}", { versions: rec.previousVersions.map(v => "v" + v).join(", ") })}</span>
-                      ) : null}
-                      {rec.remixedFrom && (
-                        <span>{tr("Remix 自 {name}", "Remixed from {name}", { name: rec.remixedFrom.title })}</span>
-                      )}
-                    </div>
-                    <div className="kl-market-chips">
-                      <span className="kl-market-chip" data-kind="true">{getKindLabel(rec.templateKind, tr)}</span>
-                      {summarizeCountsChips(recordCounts(rec), tr, rec.templateKind).map(chip => <span key={chip} className="kl-market-chip">{chip}</span>)}
-                      {installedMinAppVersion && (
-                        <span className="kl-market-chip is-mono">{formatMinAppVersionLabel(installedMinAppVersion)}</span>
-                      )}
-                      {detached && <span className="kl-market-badge">{tr("分享已失效", "Share unavailable")}</span>}
-                      {localPlugin && <span className="kl-market-badge">{tr("本机已另行安装", "Installed separately")}</span>}
-                      {!localError && !resources.length && <span className="kl-market-badge">{tr("当前工作区未找到", "Not in this workspace")}</span>}
-                    </div>
-                    {(canInspect || resources.length > 0) && (
-                      <div className="kl-market-card-footer">
-                        {canInspect && (
-                          <Button size="small" variant="text" onClick={() => onOpenInspect({
-                            slug: update?.slug ?? rec.templateSlug,
-                            spaceId: rec.originSpaceId,
-                            spaceName: rec.originSpaceName,
-                            expectedTemplateId: rec.templateId,
-                          })}>
-                            {resources.length ? tr("查看来源", "View source") : tr("重新获取", "Get again")}
-                          </Button>
+
+                      {entry.summary && <p className="kl-market-card-summary">{entry.summary}</p>}
+
+                      <div className="kl-market-dual-state">
+                        <div className="kl-market-dual-row">
+                          <span className="kl-market-dual-label">{tr("账号持有", "Account")}</span>
+                          <span>
+                            {entry.sourceKind === "local_file"
+                              ? tr("仅本机导入 · {date}", "Local import · {date}", { date: new Date(entry.acquiredAt).toLocaleDateString(getIntlLocale()) })
+                              : entry.lastAcquiredDeviceName
+                                ? tr("已获取 · 上次于「{dev}」({date})", "Owned · last on {dev} ({date})", {
+                                    dev: entry.lastAcquiredDeviceName,
+                                    date: new Date(entry.lastAcquiredAt).toLocaleDateString(getIntlLocale()),
+                                  })
+                                : tr("已获取 · {date}", "Owned · {date}", {
+                                    date: new Date(entry.acquiredAt).toLocaleDateString(getIntlLocale()),
+                                  })}
+                          </span>
+                        </div>
+                        <div className="kl-market-dual-row" data-state={state.deviceState}>
+                          <span className="kl-market-dual-label">{tr("设备状态", "Device")}</span>
+                          <span>{deviceStateText}</span>
+                        </div>
+                      </div>
+
+                      <div className="kl-market-chips">
+                        <span className="kl-market-chip" data-kind="true">{getKindLabel(entry.kind, tr)}</span>
+                        {rec && summarizeCountsChips(recordCounts(rec), tr, entry.kind).map((chip) => (
+                          <span key={chip} className="kl-market-chip">{chip}</span>
+                        ))}
+                        {installedMinAppVersion && (
+                          <span className="kl-market-chip is-mono">{formatMinAppVersionLabel(installedMinAppVersion)}</span>
                         )}
-                        <div className="kl-market-card-actions">
-                          {!(rec.start?.kind === "automation" && resources.every(r => r.kind === "automation")) && (
-                            <PackStartActions start={rec.start} resources={latest} onStart={onStart} compact />
+                        {state.availability === "removed" && (
+                          <span className="kl-market-badge">{tr("原条目已下架，保留快照", "Listing removed")}</span>
+                        )}
+                        {detached && <span className="kl-market-badge">{tr("分享已失效", "Share unavailable")}</span>}
+                      </div>
+
+                      <div className="kl-market-card-footer">
+                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          {canInspectEntry && state.deviceState === "installed" && state.primaryAction !== "update" && (
+                            <Button
+                              size="small"
+                              variant="text"
+                              onClick={() => onOpenInspect({
+                                slug: entry.slug,
+                                spaceId: entry.spaceId,
+                                spaceName: entry.spaceName,
+                                expectedTemplateId: entry.templateId,
+                              })}
+                            >
+                              {state.partialInstall ? tr("补装缺失项", "Install missing") : tr("查看来源", "View source")}
+                            </Button>
                           )}
-                          {latest.length > 0 && (
-                            <Button size="small" variant="text" onClick={() => onOpenShare(shareFromRecord(rec, latest))}>
+                          {libraryItem && (
+                            <Button
+                              size="small"
+                              variant="text"
+                              disabled={busySlug === entry.slug}
+                              onClick={() => setRemoveLibraryTarget(entry)}
+                            >
+                              {tr("移出持有库", "Remove")}
+                            </Button>
+                          )}
+                        </div>
+                        <div className="kl-market-card-actions">
+                          {rec && !(rec.start?.kind === "automation" && state.resources.every((r) => r.kind === "automation")) && (
+                            <PackStartActions start={rec.start} resources={state.latestResources} onStart={onStart} compact />
+                          )}
+                          {canLocalPack && rec && state.latestResources.length > 0 && (
+                            <Button size="small" variant="text" onClick={() => onOpenShare(shareFromRecord(rec, state.latestResources))}>
                               {tr("Remix 分享", "Remix & Share")}
                             </Button>
                           )}
-                          <ManageResources items={resources} onManage={onManage} />
+                          {state.primaryAction === "update" && canInspectEntry ? (
+                            <Button
+                              size="small"
+                              variant="filled"
+                              onClick={() => onOpenInspect({
+                                slug: entry.slug,
+                                spaceId: entry.spaceId,
+                                spaceName: entry.spaceName,
+                                expectedTemplateId: entry.templateId,
+                              })}
+                            >
+                              {tr("更新", "Update")}
+                            </Button>
+                          ) : state.primaryAction === "enable" && state.resources[0] ? (
+                            <Button
+                              size="small"
+                              variant="glass"
+                              disabled={busySlug === entry.slug}
+                              onClick={() => void handleQuickEnable(state.resources[0], entry.slug)}
+                            >
+                              {tr("启用", "Enable")}
+                            </Button>
+                          ) : state.primaryAction === "cloud_install" && canInspectEntry ? (
+                            <Button
+                              size="small"
+                              variant="filled"
+                              onClick={() => onOpenInspect({
+                                slug: entry.slug,
+                                spaceId: entry.spaceId,
+                                spaceName: entry.spaceName,
+                                expectedTemplateId: entry.templateId,
+                              })}
+                            >
+                              {tr("☁ 安装", "☁ Install")}
+                            </Button>
+                          ) : state.resources.length > 0 ? (
+                            <ManageResources items={state.resources} onManage={onManage} />
+                          ) : state.primaryAction === "readonly_not_installed" ? (
+                            <span className="kl-market-readonly-hint">
+                              {tr("目标设备未装", "Not on device")}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -413,12 +413,18 @@ export interface McpBridgeCallbacks {
     grant: McpRunGrant,
     args: { jobId: string; reason?: string },
   ) => { ok: boolean; job?: AsyncSubagentJobSnapshot };
+  onUsageAnalyticsSummary?: (args: {
+    days?: number;
+    todayOnly?: boolean;
+    includeSubagentRouting?: boolean;
+  }) => unknown;
   onRunPiSubagent?: (
     grant: McpRunGrant,
     input: PiSubagentInput,
   ) => Promise<RunEngineSubagentResult>;
   onSubtaskSkipped?: (taskId: string, channelId: string, reason: string) => void;
   listRunningAgentCounts: () => Record<string, number>;
+  listActiveRunDetails?: (orgId?: string) => ActiveRunDetail[];
   getPartnerCapabilities?: (agents: readonly AgentProfile[]) => Record<string, PartnerCapabilityProfile>;
   listRuntimeModels?: (providerId: string, refresh?: boolean) => Promise<RuntimeModelCatalog>;
   getRuntimeQuickHealth?: (provider: RuntimeProviderRecord) => RuntimeQuickHealth;
@@ -715,6 +721,30 @@ export interface McpBridgeCallbacks {
   registerActiveToolGrant?: (grant: McpRunGrant, ctx: McpToolContext) => () => void;
 }
 
+export interface ActiveRunDetail {
+  source: "run" | "async_command" | "async_subagent";
+  kind: "chat" | "task" | "schedule" | "async_command" | "async_subagent";
+  runId: string;
+  jobId?: string;
+  agentId: string;
+  agentName?: string;
+  channelId: string;
+  channelTitle?: string;
+  taskId?: string;
+  rootTaskId?: string;
+  scheduleId?: string;
+  projectId?: string;
+  projectName?: string;
+  title: string;
+  phase: string;
+  startedAt: number;
+  elapsedMs: number;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
+  stopRequested?: boolean;
+  link?: string;
+}
+
 export interface McpToolAnnotations {
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -737,6 +767,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "keyline_toolset_help",
   "keyline_toolset_read",
   "team_list_agents",
+  "team_list_active_runs",
   "runtime_list_providers",
   "runtime_failover_get",
   "team_get_task",
@@ -773,6 +804,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "update_plan",
   "workspace_read_command",
   "project_list",
+  "usage_analytics_summary",
   "project_wiki_list",
   "project_wiki_read",
   "project_wiki_search",
@@ -862,6 +894,66 @@ export function isPathInside(root: string, candidate: string): boolean {
     return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + sep);
   } catch {
     return false;
+  }
+}
+
+export function isExternalChannelGrant(
+  grant: Pick<McpRunGrant, "channelId" | "externalLink" | "piHostMode">,
+): boolean {
+  return Boolean(grant.externalLink) || grant.piHostMode === "external" || grant.channelId.startsWith("ext:");
+}
+
+export function resolveGrantOrgId(
+  ctx: Pick<McpToolContext, "store">,
+  grant: Pick<McpRunGrant, "channelId" | "agent">,
+): string | undefined {
+  return grant.agent.orgId ?? ctx.store.workspace.findChannel(grant.channelId)?.orgId;
+}
+
+export function resolveTaskOrgId(
+  ctx: Pick<McpToolContext, "store">,
+  target: { orgId?: string; channelId?: string },
+): string | undefined {
+  return target.orgId ?? (target.channelId ? ctx.store.workspace.findChannel(target.channelId)?.orgId : undefined);
+}
+
+/**
+ * Unified read boundary for tasks and task artifacts:
+ * - Cross-space (`orgId` mismatch) is always denied.
+ * - External channel grants (`ext:*`, `externalLink`, or `piHostMode === "external"`) stay strictly scoped to their own `channelId`.
+ * - Local workspace grants may read tasks across channels within the same space (`orgId`), e.g. checking a schedule-triggered task from a different local channel.
+ */
+export function assertTaskReadableByGrant(
+  ctx: Pick<McpToolContext, "store">,
+  grant: Pick<McpRunGrant, "channelId" | "agent" | "externalLink" | "piHostMode">,
+  task: { orgId?: string; channelId?: string },
+  errorMessage: string,
+): void {
+  const grantOrgId = resolveGrantOrgId(ctx, grant);
+  const taskOrgId = resolveTaskOrgId(ctx, task);
+  if (grantOrgId && taskOrgId && grantOrgId !== taskOrgId) {
+    throw new Error(errorMessage);
+  }
+  if (!task.channelId || task.channelId === grant.channelId) return;
+  if (isExternalChannelGrant(grant)) {
+    throw new Error(errorMessage);
+  }
+  if (grantOrgId && taskOrgId && grantOrgId === taskOrgId) return;
+  throw new Error(errorMessage);
+}
+
+export function assertScheduleAccessibleByGrant(
+  ctx: Pick<McpToolContext, "store">,
+  grant: Pick<McpRunGrant, "channelId" | "agent" | "externalLink" | "piHostMode">,
+  schedule: { orgId?: string; channelId?: string },
+): void {
+  const grantOrgId = resolveGrantOrgId(ctx, grant);
+  const scheduleOrgId = resolveTaskOrgId(ctx, schedule);
+  if (grantOrgId && scheduleOrgId && grantOrgId !== scheduleOrgId) {
+    throw new Error("不能跨空间操作该定时任务。");
+  }
+  if (isExternalChannelGrant(grant) && schedule.channelId && schedule.channelId !== grant.channelId) {
+    throw new Error("不能跨频道操作该定时任务。");
   }
 }
 

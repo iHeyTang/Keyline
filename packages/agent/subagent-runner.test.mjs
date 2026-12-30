@@ -124,7 +124,9 @@ test("Plan A tool exposure: external CLI sees run_engine_subagent only (never su
   assert.equal(extCatalog.authorizedTools.has("engine_handoff"), false, "engine_handoff must be removed from default catalog");
 
   const runEngineDesc = extCatalog.authorizedTools.get("run_engine_subagent");
-  assert.deepEqual(runEngineDesc.inputSchema.required, ["engine", "prompt"]);
+  assert.deepEqual(runEngineDesc.inputSchema.required, ["prompt"]);
+  assert.ok("engine" in runEngineDesc.inputSchema.properties, "engine remains optional override");
+  assert.ok("taskKind" in runEngineDesc.inputSchema.properties, "taskKind is exposed for unified routing");
 
   const focusedCatalog = buildMcpCatalogForGrant(makeMockGrant({ hotContext: { focusedCoding: true } }), ctx);
   assert.ok(
@@ -159,9 +161,16 @@ test("Plan A tool exposure: external CLI sees run_engine_subagent only (never su
 });
 
 test("Input normalization & provider resolution enforce required fields and bounds", () => {
-  assert.throws(() => normalizeRunEngineSubagentInput({ prompt: "check" }), /engine/);
   assert.throws(() => normalizeRunEngineSubagentInput({ engine: "codex" }), /prompt/);
   assert.throws(() => normalizePiSubagentInput({}), /prompt/);
+
+  const autoNorm = normalizeRunEngineSubagentInput({
+    prompt: "Review diff",
+    taskKind: "code_review",
+  });
+  assert.equal(autoNorm.engine, undefined);
+  assert.equal(autoNorm.taskKind, "code_review");
+  assert.equal(normalizeRunEngineSubagentInput({ engine: "auto", prompt: "Search logs" }).engine, undefined);
 
   const norm = normalizeRunEngineSubagentInput({
     engine: "codex",

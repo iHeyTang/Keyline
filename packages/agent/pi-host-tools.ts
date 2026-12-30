@@ -75,6 +75,7 @@ export const PI_SUBAGENT_DESCRIPTOR: McpToolDescriptor = {
     properties: {
       prompt: { type: "string", description: "必填：自包含子任务说明（目标、范围、输出要求；派 heavy 时只提供精炼问题简报与关键文件切片）。" },
       title: { type: "string", description: "可选：简短自然语言标题，供界面折叠行展示。" },
+      planStepId: { type: "string", description: "可选：关联当前执行计划中的步骤 ID（多步骤并发时显式绑定；省略时仅在存在唯一进行中步骤时自动继承默认档位与归因）。" },
       tier: {
         type: "string",
         enum: ["light", "balanced", "heavy"],

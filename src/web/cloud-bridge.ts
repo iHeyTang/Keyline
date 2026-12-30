@@ -27,6 +27,7 @@ export interface CloudUser {
   id: string;
   email: string;
   displayName: string;
+  avatarUrl?: string;
   plan: string;
   region: string;
 }
@@ -465,6 +466,8 @@ export class CloudWebBridge {
         latest.refreshToken !== this.session.refreshToken
         || latest.accessToken !== this.session.accessToken
         || latest.expiresAt !== this.session.expiresAt
+        || latest.user.displayName !== this.session.user.displayName
+        || latest.user.avatarUrl !== this.session.user.avatarUrl
       ) {
         this.session = latest;
         this.emitState();
@@ -791,6 +794,7 @@ export class CloudWebBridge {
       wsStatus: this.wsStatus,
       devices,
       supportsDeviceRemarks: this.supportsDeviceRemarks,
+      supportsUserProfile: this.supportsUserProfile,
       personalCloudEnabled: this.personalCloudEnabled,
       ...(this.supportsFreeRemoteAccess() ? { freeRemoteAccess: true } : {}),
       supportsPersonalSharing: this.meta?.capabilities?.includes("personal_sharing.v1") === true,
@@ -1907,6 +1911,7 @@ export class CloudWebBridge {
       this.applyDevices(res.devices);
       if (typeof res.personalCloudEnabled === "boolean") this.applyCloudAccess(res.personalCloudEnabled);
       else if (this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
+      void this.refreshProfile();
       this.emitState();
       if (this.session && (!this.ws || this.ws.readyState > WebSocket.OPEN) && !this.wsOpening) {
         if (this.reconnectTimer !== null) {
@@ -1928,6 +1933,65 @@ export class CloudWebBridge {
 
   get supportsDeviceRemarks(): boolean {
     return this.meta?.capabilities?.includes("device_remark.v1") === true;
+  }
+
+  get supportsUserProfile(): boolean {
+    return this.meta?.capabilities?.includes("user_profile.v1") === true;
+  }
+
+  async refreshProfile(): Promise<void> {
+    const session = this.session;
+    if (!session) return;
+    try {
+      const me = await this.authedJson<{ ok: boolean; user: CloudUser }>("/v1/auth/me", {
+        method: "GET",
+        timeoutMs: 10_000,
+      });
+      if (this.session?.user.id !== session.user.id || this.session.deviceId !== session.deviceId) return;
+      if (me?.ok && me.user) {
+        const changed =
+          me.user.displayName !== this.session.user.displayName
+          || me.user.avatarUrl !== this.session.user.avatarUrl;
+        if (changed) {
+          this.session = { ...this.session, user: me.user };
+          this.saveStoredSession(this.session);
+          this.emitState();
+        }
+      }
+    } catch {
+      // Keep cached profile on transient network errors
+    }
+  }
+
+  async updateUserProfile(params: {
+    displayName?: string;
+    avatar?: { dataBase64: string } | null;
+  }): Promise<void> {
+    const session = this.session;
+    if (!session) throw new Error(tr("请先登录 Keyline 账号。", "Please sign in first."));
+    if (!this.supportsUserProfile) {
+      await this.refreshMeta().catch(() => {});
+      if (!this.supportsUserProfile) {
+        throw new Error(tr("当前云服务暂不支持自定义昵称与头像。", "This cloud service does not support profile customization yet."));
+      }
+    }
+    const res = await this.authedJson<{ ok: boolean; user: CloudUser }>("/v1/auth/me", {
+      method: "PATCH",
+      body: JSON.stringify(params),
+      timeoutMs: 15_000,
+    });
+    if (this.session?.user.id !== session.user.id || this.session.deviceId !== session.deviceId) {
+      throw new Error(tr("账号已切换，请重试。", "Account changed. Please try again."));
+    }
+    if (!res?.ok || !res.user) {
+      throw new Error(tr("个人资料未保存，请重试。", "Could not save profile. Please try again."));
+    }
+    this.session = {
+      ...this.session,
+      user: res.user,
+    };
+    this.saveStoredSession(this.session);
+    this.emitState();
   }
 
   async setDeviceRemark(deviceId: string, value: string): Promise<void> {

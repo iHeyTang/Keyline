@@ -24,7 +24,7 @@ export type ToolInternalLinkDestination =
 export function resolveToolInternalLinkDestination(options: {
   toolId?: string;
   matchedTool?: ToolRegistryRecord;
-  section: "chat" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings";
+  section: "lobby" | "chat" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings";
   partnerConfigOpen: boolean;
   directPartnerChat?: boolean;
   mountedMatterId: string | null;
@@ -39,7 +39,7 @@ export function resolveToolInternalLinkDestination(options: {
     if (section === "chat" && !partnerConfigOpen && !options.directPartnerChat) {
       return { kind: "partner_sidebar", toolId: matchedTool.id };
     }
-    if ((section === "tasks" || section === "automations") && mountedMatterId) {
+    if ((section === "lobby" || section === "tasks" || section === "automations") && mountedMatterId) {
       return {
         kind: "matter_sidebar",
         toolId: matchedTool.id,

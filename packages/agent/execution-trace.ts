@@ -1345,6 +1345,44 @@ export interface ParseStructuredCliLineOptions {
 }
 
 /**
+ * Known CLI JSONL / stream-json frame `type` values that carry no visible action
+ * on their own (heartbeat, lifecycle markers, metadata) and should still be treated
+ * as recognized protocol frames rather than plain text.
+ * Unknown `type` values (e.g. A2UI `"Card"`, JSON schema `"object"`, user payloads)
+ * must return `null` so plain-text streams never swallow Markdown JSON lines.
+ */
+const SILENT_PROTOCOL_FRAME_TYPES: ReadonlySet<string> = new Set([
+  "ping",
+  "keep_alive",
+  "keepalive",
+  "heartbeat",
+  "metadata",
+  "message_start",
+  "message_delta",
+  "message_stop",
+  "message_end",
+  "content_block_start",
+  "content_block_stop",
+  "agent_start",
+  "agent_end",
+  "turn_start",
+  "turn_end",
+  "tool_execution_update",
+  "progress",
+  "auth_status",
+  "control_request",
+  "control_response",
+  "hook_started",
+  "hook_progress",
+  "hook_response",
+  "auto_compaction_start",
+  "auto_compaction_end",
+  "auto_retry_start",
+  "auto_retry_end",
+  "stream_event",
+]);
+
+/**
  * Parse a single structured JSON line from Codex CLI, Claude Code CLI, Gemini CLI,
  * ACP JSON-RPC, or compatible JSONL engines into unified actions.
  * Returns null if the line is not recognized JSON.
@@ -2102,13 +2140,17 @@ export function parseStructuredCliLine(
   if (topSessionId) {
     actions.push({ type: "session", sessionId: topSessionId, model: topModel });
   }
-  if (typeof obj.text === "string" && obj.text) {
+  if ((!type || topSessionId) && typeof obj.text === "string" && obj.text) {
     actions.push({ type: "text_delta", text: obj.text, isAgentMessage: true });
     return actions;
   }
 
   // Recognized JSON frame even if no visible action (e.g. ping / metadata / content_block_stop)
-  if (type || obj.jsonrpc === "2.0" || topSessionId) {
+  if (
+    (type && SILENT_PROTOCOL_FRAME_TYPES.has(type))
+    || obj.jsonrpc === "2.0"
+    || topSessionId
+  ) {
     return actions;
   }
   return null;

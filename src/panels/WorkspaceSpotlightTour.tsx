@@ -90,13 +90,18 @@ export function WorkspaceSpotlightTour({
     },
     {
       id: "desktop",
-      targetSelector: '[data-tour-target="guide"]',
+      targetSelector: "",
       tag: tr("桌面全局呼出", "Anywhere on Desktop"),
       title: tr("不用切回窗口，随时唤出 Keyline", "Summon Keyline Over Any App"),
       body: tr(
-        "在任意软件上方按 {combo} 就能呼出浮窗闪派，选中文字长按右键可呼出随境菜单。随时点左下角「指南」回看核心概念与快捷键。",
-        "Press {combo} over any app for Quick Dispatch, or hold right-click on selected text for the Context Panel. Reopen Guide here anytime.",
-        { combo: comboText },
+        "在任意软件上方按 {combo} 就能呼出浮窗闪派，选中文字长按右键可呼出随境菜单。随时按 {guideShortcut}、在命令面板搜索「指南」或从已登录账号菜单打开「使用指南」。",
+        "Press {combo} over any app for Quick Dispatch, or hold right-click on selected text for the Context Panel. Press {guideShortcut}, search Guide in Command Palette, or open User Guide from the signed-in account menu.",
+        {
+          combo: comboText,
+          guideShortcut: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent || "")
+            ? "⌘/"
+            : "Ctrl+/",
+        },
       ),
     },
   ], [comboText, tr]);
@@ -108,7 +113,7 @@ export function WorkspaceSpotlightTour({
   }, [open]);
 
   const measure = useCallback(() => {
-    if (!open || typeof document === "undefined") {
+    if (!open || typeof document === "undefined" || !currentStep.targetSelector) {
       setRect(null);
       return;
     }

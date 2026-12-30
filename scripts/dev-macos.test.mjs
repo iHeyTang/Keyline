@@ -226,7 +226,11 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
   assert.equal(brokerSafeCopy.showDrainButton, true);
   assert.equal(brokerSafeCopy.activeItems[0]?.brokerProtected, true);
   assert.equal(brokerSafeCopy.activeItems[0]?.waitingApproval, true);
-  assert.match(brokerSafeCopy.activeItems[0]?.metaLabel ?? "", /待审批.*20分钟.*保活/);
+  assert.deepEqual(brokerSafeCopy.activeItems[0]?.tags, [
+    { kind: "approval", label: "待审批", tone: "warning" },
+  ]);
+  assert.equal(brokerSafeCopy.activeItems[0]?.metaLabel, "待审批");
+  assert.doesNotMatch(brokerSafeCopy.activeItems[0]?.metaLabel ?? "", /保活|分钟/);
 
   const waitingApprovalBusyCopy = describeStagedUpdateBanner({
     stagedUpdate: baseStaged,
@@ -247,7 +251,7 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
   });
   assert.equal(waitingApprovalBusyCopy.visualState, "busy");
   assert.equal(waitingApprovalBusyCopy.statusBadge, "1 项待审批");
-  assert.match(waitingApprovalBusyCopy.activeItems[0]?.metaLabel ?? "", /待审批.*5分钟/);
+  assert.equal(waitingApprovalBusyCopy.activeItems[0]?.metaLabel, "待审批");
 
   const releaseCopy = describeStagedUpdateBanner({
     stagedUpdate: { ...baseStaged, source: "release_updater", version: "0.5.0" },
@@ -319,7 +323,49 @@ test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, an
   assert.equal(browserBusyCopy.stripTag, "网页中");
   assert.equal(browserBusyCopy.statusBadge, "网页会话中");
   assert.deepEqual(browserBusyCopy.activeItems, [
-    { id: "b1", kind: "browser", kindLabel: "网页", title: "Google Docs" },
+    {
+      id: "b1",
+      kind: "browser",
+      kindLabel: "网页",
+      title: "Google Docs",
+      tags: [{ kind: "browser", label: "浏览器", tone: "info" }],
+      metaLabel: "浏览器",
+    },
+  ]);
+
+  const mergedOccupanciesCopy = describeStagedUpdateBanner({
+    stagedUpdate: baseStaged,
+    workStatus: {
+      ...baseWork,
+      uiCoupledBusy: true,
+      activeBrowserTabs: 1,
+      runningAsyncCommands: 1,
+      activeItems: [
+        {
+          kind: "matter",
+          id: "m-browser",
+          title: "排查飞书多维表格同步异常",
+          occupancies: ["browser", "async_command"],
+        },
+        {
+          kind: "matter",
+          id: "m-takeover",
+          title: "确认 FDE 控制台配置",
+          occupancies: ["browser_takeover", "browser"],
+        },
+      ],
+    },
+    canApplyNow: true,
+    readyForDrainSwap: false,
+  });
+  assert.equal(mergedOccupanciesCopy.visualState, "busy");
+  assert.equal(mergedOccupanciesCopy.footerHint, "");
+  assert.deepEqual(mergedOccupanciesCopy.activeItems[0]?.tags, [
+    { kind: "browser", label: "浏览器", tone: "info" },
+    { kind: "async_command", label: "命令", tone: "neutral" },
+  ]);
+  assert.deepEqual(mergedOccupanciesCopy.activeItems[1]?.tags, [
+    { kind: "browser_takeover", label: "待接管", tone: "warning" },
   ]);
 
   assert.equal(
@@ -355,7 +401,7 @@ test("computeStagedUpdatePopoverPosition opens upward in place from sidebar foot
   );
   assert.equal(desktop.placement, "up");
   assert.equal(desktop.left, 18);
-  assert.equal(desktop.width, 292);
+  assert.equal(desktop.width, 312);
   assert.equal(desktop.bottom, 130);
   assert.equal(desktop.maxHeight, 420);
 

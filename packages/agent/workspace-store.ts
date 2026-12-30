@@ -652,7 +652,7 @@ export class WorkspaceStore {
         org_id TEXT,
         doc_key TEXT NOT NULL,
         title TEXT NOT NULL,
-        kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('plan', 'review', 'spec', 'doc')),
+        kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('review', 'spec', 'doc')),
         format TEXT NOT NULL DEFAULT 'markdown' CHECK(format IN ('markdown', 'text', 'json')),
         content TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'proposed', 'approved', 'changes_requested', 'archived')),
@@ -3521,6 +3521,57 @@ export class WorkspaceStore {
     return { resetCount: Number(result.changes) };
   }
 
+  getLatestActiveSessionForTask(taskId: string): {
+    id: string;
+    channelId: string;
+    agentId: string;
+    runtimeProviderId: string;
+    contextInputTokens: number | null;
+    contextWindowTokens: number | null;
+    contextTurnCount: number;
+    updatedAt: number;
+  } | undefined {
+    const tid = assertId(taskId, "任务标识");
+    return this.db.prepare(`
+      SELECT
+        id,
+        channel_id AS channelId,
+        agent_id AS agentId,
+        runtime_provider_id AS runtimeProviderId,
+        context_input_tokens AS contextInputTokens,
+        context_window_tokens AS contextWindowTokens,
+        context_turn_count AS contextTurnCount,
+        updated_at AS updatedAt
+      FROM channel_sessions
+      WHERE task_id = ? AND status = 'active'
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `).get(tid) as {
+      id: string;
+      channelId: string;
+      agentId: string;
+      runtimeProviderId: string;
+      contextInputTokens: number | null;
+      contextWindowTokens: number | null;
+      contextTurnCount: number;
+      updatedAt: number;
+    } | undefined;
+  }
+
+  resetTaskSessions(taskId: string, at = Date.now()): { resetCount: number } {
+    const tid = assertId(taskId, "任务标识");
+    const rows = this.db.prepare(
+      "SELECT runtime_provider_id AS providerId, external_session_id AS externalSessionId FROM channel_sessions WHERE task_id = ? AND status = 'active'",
+    ).all(tid) as Array<{ providerId: string; externalSessionId: string }>;
+    const result = this.db.prepare(
+      "UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE task_id = ? AND status = 'active'",
+    ).run(at, tid);
+    for (const row of rows) {
+      evictDeliveredSystemContextDigest(row.providerId, row.externalSessionId);
+    }
+    return { resetCount: Number(result.changes) };
+  }
+
   // --- Agent Mailbox ---
 
   private resolveRootTaskId(taskId?: string | null, explicitRootTaskId?: string | null): string | null {
@@ -4696,11 +4747,10 @@ export class WorkspaceStore {
     const docKey = String(input.docKey ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 80);
     if (!docKey) throw new Error("文档标识（docKey）不能为空。");
     const title = boundText(String(input.title ?? docKey).trim() || docKey, 160);
-    const kind: MatterDocumentKind = (["plan", "review", "spec", "doc"] as const).includes(input.kind as MatterDocumentKind)
+    const kind: MatterDocumentKind = (["review", "spec", "doc"] as const).includes(input.kind as MatterDocumentKind)
       ? input.kind as MatterDocumentKind
-      : (docKey === "plan" || docKey.startsWith("plan.") ? "plan"
-        : docKey.includes("review") ? "review"
-          : docKey.includes("spec") ? "spec" : "doc");
+      : (docKey.includes("review") ? "review"
+        : docKey.includes("spec") ? "spec" : "doc");
     const format: MatterDocumentFormat = (["markdown", "text", "json"] as const).includes(input.format as MatterDocumentFormat)
       ? input.format as MatterDocumentFormat : "markdown";
     const content = boundText(String(input.content ?? ""), 256 * 1024);
@@ -5134,7 +5184,7 @@ export class WorkspaceStore {
     return out;
   }
 
-  getUsageAnalytics(days = 30, now = Date.now()): {
+  getUsageAnalytics(days = 30, now = Date.now(), options?: { sinceMs?: number; todayOnly?: boolean }): {
     days: number;
     since: number;
     totals: {
@@ -5190,7 +5240,10 @@ export class WorkspaceStore {
     }[];
   } {
     const clampedDays = Math.max(1, Math.min(365, Math.round(days) || 30));
-    const since = now - clampedDays * 24 * 60 * 60 * 1000;
+    const explicitSince = typeof options?.sinceMs === "number" && Number.isFinite(options.sinceMs)
+      ? Math.max(0, Math.min(now, Math.floor(options.sinceMs)))
+      : undefined;
+    const since = explicitSince ?? (now - clampedDays * 24 * 60 * 60 * 1000);
 
     const totalRow = this.db.prepare(`SELECT
       COUNT(*) AS runs,
@@ -5205,7 +5258,7 @@ export class WorkspaceStore {
       COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
       FROM usage_ledger u
       LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
-      WHERE u.created_at >= ?`).get(since) as {
+      WHERE u.created_at >= ? AND u.created_at <= ?`).get(since, now) as {
       runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
       cachedInputTokens: number | null; cacheReadInputTokens: number | null; cacheReadReportedRuns: number;
       cacheWriteTokens: number | null; cacheWriteReportedRuns: number;
@@ -5228,9 +5281,9 @@ export class WorkspaceStore {
       COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
       FROM usage_ledger u
       LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
-      WHERE u.created_at >= ?
+      WHERE u.created_at >= ? AND u.created_at <= ?
       GROUP BY date
-      ORDER BY date ASC`).all(since) as {
+      ORDER BY date ASC`).all(since, now) as {
       date: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
     }[];
 
@@ -5243,27 +5296,30 @@ export class WorkspaceStore {
       estimatedCostUsd: number;
     }[] = [];
     if (clampedDays === 1) {
+      const HOUR_MS = 60 * 60 * 1000;
       const hourRows = this.db.prepare(`SELECT
-        strftime('%Y-%m-%d %H:00', u.created_at / 1000, 'unixepoch', 'localtime') AS hour,
+        CAST(u.created_at / 3600000 AS INTEGER) * 3600000 AS bucketMs,
         COUNT(*) AS runs,
         COALESCE(SUM(${LEDGER_EFFECTIVE_INPUT_SQL}), 0) AS inputTokens,
         COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
         COALESCE(SUM(u.estimated_cost_usd), 0) AS estimatedCostUsd
         FROM usage_ledger u
         LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
-        WHERE u.created_at >= ?
-        GROUP BY hour
-        ORDER BY hour ASC`).all(since) as {
-        hour: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
+        WHERE u.created_at >= ? AND u.created_at <= ?
+        GROUP BY bucketMs
+        ORDER BY bucketMs ASC`).all(since, now) as {
+        bucketMs: number; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number;
       }[];
-      const byHourKey = new Map(hourRows.map((r) => [String(r.hour), r]));
-      const endHour = new Date(now);
-      endHour.setMinutes(0, 0, 0);
+      const byBucketMs = new Map(hourRows.map((r) => [Number(r.bucketMs), r]));
+      const endBucketMs = Math.floor(now / HOUR_MS) * HOUR_MS;
+      const startBucketMs = options?.todayOnly
+        ? Math.floor(since / HOUR_MS) * HOUR_MS
+        : endBucketMs - 23 * HOUR_MS;
       const pad2 = (v: number) => String(v).padStart(2, "0");
-      for (let offset = 23; offset >= 0; offset -= 1) {
-        const d = new Date(endHour.getTime() - offset * 60 * 60 * 1000);
+      for (let bucketMs = startBucketMs; bucketMs <= endBucketMs; bucketMs += HOUR_MS) {
+        const d = new Date(bucketMs);
         const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:00`;
-        const row = byHourKey.get(key);
+        const row = byBucketMs.get(bucketMs);
         byHour.push({
           hour: key,
           label: `${pad2(d.getHours())}:00`,
@@ -5284,9 +5340,9 @@ export class WorkspaceStore {
       COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
       FROM usage_ledger u
       LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
-      WHERE u.created_at >= ? AND u.provider_id IS NOT NULL AND TRIM(u.provider_id) != ''
+      WHERE u.created_at >= ? AND u.created_at <= ? AND u.provider_id IS NOT NULL AND TRIM(u.provider_id) != ''
       GROUP BY u.provider_id
-      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
+      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since, now) as {
       providerId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
     }[];
 
@@ -5299,9 +5355,9 @@ export class WorkspaceStore {
       COALESCE(SUM(u.duration_ms), 0) AS totalDurationMs
       FROM usage_ledger u
       LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
-      WHERE u.created_at >= ? AND u.agent_id IS NOT NULL AND TRIM(u.agent_id) != ''
+      WHERE u.created_at >= ? AND u.created_at <= ? AND u.agent_id IS NOT NULL AND TRIM(u.agent_id) != ''
       GROUP BY u.agent_id
-      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as {
+      ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since, now) as {
       agentId: string; runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
     }[];
 
@@ -5318,9 +5374,9 @@ export class WorkspaceStore {
         FROM usage_ledger u
         LEFT JOIN runtime_providers rp ON rp.id = u.provider_id
         LEFT JOIN background_tasks bt ON bt.id = u.root_task_id
-        WHERE u.created_at >= ?
+        WHERE u.created_at >= ? AND u.created_at <= ?
         GROUP BY projectId
-        ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since) as typeof projectRows;
+        ORDER BY estimatedCostUsd DESC, (inputTokens + outputTokens) DESC, runs DESC`).all(since, now) as typeof projectRows;
     } catch {
       projectRows = [];
     }

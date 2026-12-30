@@ -261,7 +261,7 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
 
   // Task topbar, Info tab status label, two-step confirmation for task state mutations, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
   const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
-  assert.match(xraySrc, /const showComposerShelve = !embedded && !composerStateTone && canShelveMatter\(interactionState\) && Boolean\(onSetDisposition\);/);
+  assert.match(xraySrc, /const showComposerShelve = !isGlobalLobby && !embedded && !composerStateTone && canShelveMatter\(interactionState\) && Boolean\(onSetDisposition\);/);
   assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
   assert.match(viewsSrc, /onConfirm=\{\(\) => runQuickDisposition\(ctxMatter\.task\.id,\s*kind === "shelve" \? "waiting"/);
   assert.match(xraySrc, /openActionConfirm\("shelve",\s*e\.currentTarget\)/);

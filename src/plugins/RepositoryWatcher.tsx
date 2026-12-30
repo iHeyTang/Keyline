@@ -216,7 +216,7 @@ export function useRepositoryWatcher({
                           openConnections();
                         }}
                       >
-                        {tr("前往外部连接 →", "Go to Connections →")}
+                        {tr("前往扩展能力 →", "Go to Extensions →")}
                       </Button>
                     </div>
                   </div>

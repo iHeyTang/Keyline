@@ -15,12 +15,14 @@ import {
   clearDeliveredSystemContextCache,
   composeSystemInstructions,
   composeTurnPrompt,
+  createMarkdownFenceTracker,
   detectCliInteractiveProtocol,
   resolveCliHelpProbeTimeoutMs,
   discoverRuntimeModels,
   extractAcpUsage,
   extractCliErrorMessage,
   formatCliFailureMessage,
+  isAcpRuntimeBusinessFailure,
   prepareSafeArgPrompt,
   probeAgyModels,
   probeCodexAppServerModels,
@@ -384,7 +386,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   assert.equal(catalog.note, undefined);
   assert.doesNotMatch(JSON.stringify(catalog), /test@example/);
   const guest = await discoverRuntimeModels({ ...provider, config: { env: { HOME: dir, SIGNED_IN: "" } } });
-  assert.match(guest.note, /登录 WorkBuddy/);
+  assert.match(guest.note, /WorkBuddy API Key/);
 
   // When a local session file exists, model discovery forces CODEBUDDY_CREDENTIALS_IN_MEMORY=1
   // so it never triggers an immediate refresh-token rotation while still reflecting signed-in state.
@@ -3420,4 +3422,224 @@ test("buildCliProcessArgs applies stripped-down lightweight flags in quickMode f
   assert.ok(codexQuickArgs.includes('model_reasoning_summary="none"'));
   assert.ok(codexQuickArgs.includes('web_search="disabled"'));
   assert.ok(codexQuickArgs.includes("--ephemeral"));
+});
+
+test("isAcpRuntimeBusinessFailure distinguishes auth/quota RPC errors from ACP startup failures", () => {
+  assert.equal(
+    isAcpRuntimeBusinessFailure("Authentication required (-32000): 401 Authentication required. Please use /login command"),
+    true,
+  );
+  assert.equal(isAcpRuntimeBusinessFailure("登录已失效，请重新授权"), true);
+  assert.equal(isAcpRuntimeBusinessFailure("HTTP 429 rate_limit exceeded"), true);
+  assert.equal(isAcpRuntimeBusinessFailure("unknown option '--acp'"), false);
+  assert.equal(isAcpRuntimeBusinessFailure("spawn ENOENT"), false);
+  assert.equal(isAcpRuntimeBusinessFailure(""), false);
+});
+
+test("CodeBuddy upgrades non-interactive runs to warm ACP pool and does not fall back on 401 auth errors", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-codebuddy-acp-");
+  const spawnLog = join(dir, "spawns.log");
+  const command = join(dir, "codebuddy");
+  writeFileSync(
+    command,
+    `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("Usage: codebuddy [options]\\n  --acp  Start ACP stdio mode");
+  process.exit(0);
+}
+appendFileSync(process.env.MOCK_SPAWN_LOG, JSON.stringify({ pid: process.pid, args }) + "\\n");
+if (!args.includes("--acp")) {
+  console.log(JSON.stringify({ type: "result", result: "print-fallback" }));
+  process.exit(0);
+}
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } }));
+  } else if (msg.method === "session/prompt") {
+    if (process.env.MOCK_FAIL_401 === "1") {
+      console.log(JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: {
+          code: -32000,
+          message: "401 Authentication required. Please use /login command to sign in to your account",
+        },
+      }));
+    } else {
+      console.log(JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok-acp" } } },
+      }));
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+    }
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  clearCliInteractiveProtocolCache();
+  const adapter = new CliProcessAdapter();
+  t.after(() => {
+    adapter.dispose();
+    clearCliInteractiveProtocolCache();
+  });
+
+  const makeReq = (runId, fail401 = false) => ({
+    runId,
+    channelId: "ch-1",
+    cwd: dir,
+    taskDir: join(dir, runId),
+    prompt: "hello",
+    systemContext: "",
+    timeoutMs: 10_000,
+    signal: new AbortController().signal,
+    agent: { id: "agent-1", name: "Test", role: "Test", systemPrompt: "" },
+    provider: {
+      id: "rt:codebuddy",
+      name: "WorkBuddy CLI",
+      preset: "codebuddy",
+      kind: "cli_process",
+      command,
+      config: {
+        ...BUILTIN_CLI_PRESETS.codebuddy.config,
+        env: {
+          MOCK_SPAWN_LOG: spawnLog,
+          HOME: dir,
+          ...(fail401 ? { MOCK_FAIL_401: "1" } : {}),
+        },
+      },
+    },
+  });
+
+  // 1. Two non-interactive runs (no onPermissionRequest) reuse one warm ACP worker.
+  const ev1 = [];
+  await adapter.run(makeReq("run-1", false), (e) => ev1.push(e));
+  assert.ok(ev1.some((e) => e.type === "completed" && e.finalText.includes("ok-acp")));
+
+  const ev2 = [];
+  await adapter.run(makeReq("run-2", false), (e) => ev2.push(e));
+  assert.ok(ev2.some((e) => e.type === "completed" && e.finalText.includes("ok-acp")));
+
+  const spawnsAfterWarm = readFileSync(spawnLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(spawnsAfterWarm.length, 1, "two non-interactive CodeBuddy runs should reuse one warm ACP process");
+  assert.ok(spawnsAfterWarm[0].args.includes("--acp"));
+
+  // 2. When ACP returns a 401/-32000 auth error, never fall back to print mode or poison ACP cache.
+  const ev3 = [];
+  await adapter.run(makeReq("run-3", true), (e) => ev3.push(e));
+  const failed = ev3.find((e) => e.type === "failed");
+  assert.ok(failed, "401 error should surface directly as failed");
+  assert.match(failed.error, /401|Authentication required/i);
+
+  const spawnsAfter401 = readFileSync(spawnLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(
+    spawnsAfter401.some((s) => !s.args.includes("--acp")),
+    false,
+    "401 auth error must not trigger an immediate print-mode fallback spawn",
+  );
+  assert.deepEqual(detectCliInteractiveProtocol(command, "codebuddy"), { kind: "acp", baseArgs: ["--acp"] });
+});
+
+test("createMarkdownFenceTracker tracks CommonMark code fences without false positives on inline backticks", () => {
+  const tracker = createMarkdownFenceTracker();
+  assert.equal(tracker.observeLine("普通文本 `inline` 和 ```not-a-fence```"), false);
+  assert.equal(tracker.isInsideFence(), false);
+
+  assert.equal(tracker.observeLine("```a2ui"), false);
+  assert.equal(tracker.isInsideFence(), true);
+  assert.equal(tracker.observeLine('{"type":"Card","title":"test"}'), true);
+  assert.equal(tracker.observeLine("```"), false);
+  assert.equal(tracker.isInsideFence(), false);
+
+  // Longer fence containing shorter fence markers
+  assert.equal(tracker.observeLine("````markdown\r"), false);
+  assert.equal(tracker.observeLine("```json"), true);
+  assert.equal(tracker.observeLine('{"type":"session","session_id":"inside"}'), true);
+  assert.equal(tracker.observeLine("```"), true);
+  assert.equal(tracker.observeLine("````"), false);
+  assert.equal(tracker.isInsideFence(), false);
+
+  // Tilde fence
+  assert.equal(tracker.observeLine("~~~json"), false);
+  assert.equal(tracker.observeLine('{"type":"ping"}'), true);
+  assert.equal(tracker.observeLine("~~~"), false);
+  assert.equal(tracker.isInsideFence(), false);
+});
+
+test("CliProcessAdapter plain_text mode preserves inline a2ui/json fenced blocks while still sniffing protocol frames outside fences", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-plain-text-a2ui-"));
+  const cardJson = JSON.stringify({
+    type: "Card",
+    title: "补充任务目标",
+    actions: [{ label: "就在本任务继续", variant: "glass", prompt: "我补充一下这个任务的具体需求：" }],
+  });
+  const fencedProtocolExample = JSON.stringify({
+    type: "session",
+    session_id: "example-inside-fence",
+  });
+  const scriptPath = join(dir, "emit-plain-text.cjs");
+  writeFileSync(scriptPath, `
+    console.log(${JSON.stringify(JSON.stringify({ type: "session", session_id: "real-plain-sess-1" }))});
+    console.log("在的。当前任务「uu」还没有具体目标。");
+    console.log("");
+    console.log("\`\`\`a2ui");
+    console.log(${JSON.stringify(cardJson)});
+    console.log("\`\`\`");
+    console.log("");
+    console.log("\`\`\`json");
+    console.log(${JSON.stringify(fencedProtocolExample)});
+    console.log('{"type":"ping"}');
+    console.log("\`\`\`");
+  `);
+  const events = [];
+  const adapter = new CliProcessAdapter();
+  try {
+    await adapter.run({
+      runId: "run-plain-text-a2ui",
+      channelId: "channel:default",
+      agent: { id: "agent:test", name: "Test", runtimeOverride: {} },
+      provider: {
+        id: "prov-plain-test",
+        name: "Plain Text Test",
+        kind: "cli_process",
+        command: process.execPath,
+        config: {
+          argsTemplate: [scriptPath],
+          promptMode: "stdin",
+          outputMode: "plain_text",
+        },
+        available: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      cwd: dir,
+      prompt: "hi",
+      systemContext: "",
+      attachments: [],
+      taskDir: dir,
+      timeoutMs: 15_000,
+      signal: new AbortController().signal,
+    }, (ev) => events.push(ev));
+
+    const bound = events.find((e) => e.type === "session_bound");
+    assert.equal(bound?.externalSessionId, "real-plain-sess-1", "protocol frame outside fence should bind session");
+
+    const completed = events.find((e) => e.type === "completed");
+    assert.ok(completed, "run should complete");
+    assert.equal(completed.finalText.includes("real-plain-sess-1"), false, "outside protocol frame must not leak into finalText");
+    assert.ok(completed.finalText.includes("```a2ui\n" + cardJson + "\n```"), "a2ui Card JSON line must be preserved verbatim");
+    assert.ok(completed.finalText.includes(fencedProtocolExample), "protocol-shaped JSON inside ```json fence must not be swallowed");
+    assert.ok(completed.finalText.includes('{"type":"ping"}'), "silent-frame-shaped JSON inside ```json fence must not be swallowed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

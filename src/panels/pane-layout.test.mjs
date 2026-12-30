@@ -222,10 +222,10 @@ test("useContainerWidth measures border-box width and compact header CSS does no
 });
 
 test("drag-to-collapse threshold and hysteresis behave predictably across sidebar min widths", () => {
-  assert.equal(resolveSidebarCollapseThreshold(280), 182);
-  assert.equal(resolveSidebarCollapseThreshold(285), 185);
-  assert.equal(resolveSidebarCollapseThreshold(200), 120);
-  assert.equal(resolveSidebarCollapseThreshold(100), 76);
+  assert.equal(resolveSidebarCollapseThreshold(280), 232);
+  assert.equal(resolveSidebarCollapseThreshold(285), 237);
+  assert.equal(resolveSidebarCollapseThreshold(200), 152);
+  assert.equal(resolveSidebarCollapseThreshold(100), 52);
   assert.equal(resolveSidebarCollapseThreshold(80), 40);
   assert.equal(resolveSidebarCollapseThreshold(1), 0);
   assert.equal(resolveSidebarCollapseThreshold(Number.NaN), 0);
@@ -242,19 +242,19 @@ test("drag-to-collapse threshold and hysteresis behave predictably across sideba
     true,
   );
 
-  // Entering collapse-pending requires pulling down to or below threshold (182px for minWidth 280).
+  // Entering collapse-pending requires pulling down to or below threshold (232px for minWidth 280, 48px past minWidth).
   assert.equal(evaluateSidebarDragCollapse({ rawWidth: 280, minWidth: 280, currentlyPending: false }), false);
-  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 183, minWidth: 280, currentlyPending: false }), false);
-  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 182, minWidth: 280, currentlyPending: false }), true);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 233, minWidth: 280, currentlyPending: false }), false);
+  assert.equal(evaluateSidebarDragCollapse({ rawWidth: 232, minWidth: 280, currentlyPending: false }), true);
   assert.equal(evaluateSidebarDragCollapse({ rawWidth: 90, minWidth: 280, currentlyPending: false }), true);
 
   // Pulling back wider applies hysteresis so tiny hand jitter never flickers.
   assert.equal(
-    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX, minWidth: 280, currentlyPending: true }),
+    evaluateSidebarDragCollapse({ rawWidth: 232 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX, minWidth: 280, currentlyPending: true }),
     true,
   );
   assert.equal(
-    evaluateSidebarDragCollapse({ rawWidth: 182 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX + 1, minWidth: 280, currentlyPending: true }),
+    evaluateSidebarDragCollapse({ rawWidth: 232 + SIDEBAR_DRAG_COLLAPSE_HYSTERESIS_PX + 1, minWidth: 280, currentlyPending: true }),
     false,
   );
 });

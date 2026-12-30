@@ -1,32 +1,59 @@
-import { createContext, useContext, type CSSProperties, type ReactNode, type Ref } from "react";
+import { createContext, useContext, useMemo, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 
-const DeskHeaderSlotContext = createContext<HTMLElement | null>(null);
+interface DeskHeaderContextValue {
+  headerSlot: HTMLElement | null;
+  sideColumnSlot: HTMLElement | null;
+  pinnedSlot: HTMLElement | null;
+  contentColumnWidth: number;
+}
+
+const DeskHeaderSlotContext = createContext<DeskHeaderContextValue>({
+  headerSlot: null,
+  sideColumnSlot: null,
+  pinnedSlot: null,
+  contentColumnWidth: 0,
+});
 
 export function useDeskHeaderSlot(): HTMLElement | null {
-  return useContext(DeskHeaderSlotContext);
+  return useContext(DeskHeaderSlotContext).headerSlot;
+}
+
+export function useDeskSideColumnSlot(): HTMLElement | null {
+  return useContext(DeskHeaderSlotContext).sideColumnSlot;
+}
+
+export function useDeskContentWidth(): number {
+  return useContext(DeskHeaderSlotContext).contentColumnWidth;
 }
 
 export function DeskHeaderProvider({
   slot,
+  sideColumnSlot = null,
+  pinnedSlot = null,
+  contentColumnWidth = 0,
   children,
 }: {
   slot: HTMLElement | null;
+  sideColumnSlot?: HTMLElement | null;
+  pinnedSlot?: HTMLElement | null;
+  contentColumnWidth?: number;
   children: ReactNode;
 }) {
+  const value = useMemo<DeskHeaderContextValue>(
+    () => ({
+      headerSlot: slot,
+      sideColumnSlot,
+      pinnedSlot,
+      contentColumnWidth,
+    }),
+    [slot, sideColumnSlot, pinnedSlot, contentColumnWidth],
+  );
   return (
-    <DeskHeaderSlotContext.Provider value={slot}>
+    <DeskHeaderSlotContext.Provider value={value}>
       {children}
     </DeskHeaderSlotContext.Provider>
   );
-}
-
-export interface DeskHeaderSidePane {
-  open: boolean;
-  width: number;
-  fullscreen?: boolean;
-  resizing?: boolean;
-  onSlotChange: (el: HTMLDivElement | null) => void;
 }
 
 export interface DeskHeaderProps {
@@ -36,11 +63,13 @@ export interface DeskHeaderProps {
   subtitle?: ReactNode;
   /** Optional portal host replacing the default title + drag spacer inside `.pp-shell-main-head` (e.g. browser tab strip). */
   onMainSlotChange?: (el: HTMLDivElement | null) => void;
-  /** Group 1: Follows the primary content/conversation stream (pushed left when right sidebar opens). */
+  /** Primary column header actions (stay inside the left/main column topbar). */
   actions?: ReactNode;
-  /** Group 3 host: Aligned with the right sidebar; animates smoothly open/closed in sync with the drawer. */
-  sidePane?: DeskHeaderSidePane;
-  /** Group 2: Fixed at the far right of the topbar regardless of sidebar state. */
+  /** Whether the right side column is currently open (adjusts right padding for pinned toggle). */
+  sideOpen?: boolean;
+  /** Whether the right side column is currently covering the workspace in fullscreen mode. */
+  sideFullscreen?: boolean;
+  /** Fixed at the top-right corner of the workspace column regardless of right sidebar state. */
   pinnedActions?: ReactNode;
   /** Optional ref for observing the main header width above the conversation stream. */
   mainHeadRef?: Ref<HTMLDivElement>;
@@ -50,8 +79,8 @@ export interface DeskHeaderProps {
 
 /**
  * Declares the active view's title and view-specific entry actions inside
- * Keyline's unified top window header bar. All non-interactive space across
- * the entire top bar remains a continuous native macOS window drag region.
+ * Keyline's primary column topbar. All non-interactive space across the topbar
+ * remains a continuous native macOS window drag region.
  */
 export function DeskHeader({
   leading,
@@ -60,79 +89,59 @@ export function DeskHeader({
   subtitle,
   onMainSlotChange,
   actions,
-  sidePane,
+  sideOpen = false,
+  sideFullscreen = false,
   pinnedActions,
   mainHeadRef,
   compact = false,
 }: DeskHeaderProps) {
-  const slot = useContext(DeskHeaderSlotContext);
-  if (!slot) return null;
+  const { headerSlot, pinnedSlot } = useContext(DeskHeaderSlotContext);
+  if (!headerSlot) return null;
 
-  const sideOpen = Boolean(sidePane?.open);
-  const sideFullscreen = Boolean(sideOpen && sidePane?.fullscreen);
-  const sideResizing = Boolean(sidePane?.resizing);
-  const sideStyle = sidePane?.width
-    ? ({ "--pp-header-side-width": `${sidePane.width}px` } as CSSProperties)
-    : undefined;
+  const isSideFullscreen = Boolean(sideOpen && sideFullscreen);
+  const pinnedTarget = pinnedSlot ?? headerSlot;
 
-  return createPortal(
+  return (
     <>
-      <div
-        ref={mainHeadRef}
-        className="pp-shell-main-head"
-        data-side-open={sideOpen || undefined}
-        data-side-fullscreen={sideFullscreen || undefined}
-        data-has-pinned={Boolean(pinnedActions) || undefined}
-        data-resizing={sideResizing || undefined}
-        data-compact={compact || undefined}
-        aria-hidden={sideFullscreen || undefined}
-      >
-        {leading && <div className="pp-shell-header-leading">{leading}</div>}
-        {onMainSlotChange ? (
-          <div
-            className="pp-shell-main-slot"
-            ref={onMainSlotChange}
-            data-tauri-drag-region
-          />
-        ) : (
-          <>
-            <div className="pp-shell-title-group">
-              <div className="pp-shell-title-row">
-                <h1 className="pp-shell-title">{title}</h1>
-                {badge}
-              </div>
-              {subtitle && <p className="pp-shell-subtitle">{subtitle}</p>}
-            </div>
-            <div className="pp-shell-drag-spacer" data-tauri-drag-region aria-hidden="true" />
-          </>
-        )}
-        {actions && <div className="pp-shell-header-actions">{actions}</div>}
-      </div>
-
-      {sidePane && (
+      {createPortal(
         <div
-          className="pp-shell-side-shell"
-          data-open={sideOpen || undefined}
-          data-fullscreen={sideFullscreen || undefined}
-          data-resizing={sideResizing || undefined}
+          ref={mainHeadRef}
+          className="pp-shell-main-head"
+          data-side-open={sideOpen || undefined}
+          data-side-fullscreen={isSideFullscreen || undefined}
           data-has-pinned={Boolean(pinnedActions) || undefined}
-          style={sideStyle}
-          aria-hidden={!sideOpen || undefined}
+          data-compact={compact || undefined}
+          aria-hidden={isSideFullscreen || undefined}
         >
-          <div
-            className="pp-shell-side-slot"
-            ref={sidePane.onSlotChange}
-            data-tauri-drag-region
-          />
-        </div>
+          {leading && <div className="pp-shell-header-leading">{leading}</div>}
+          {onMainSlotChange ? (
+            <div
+              className="pp-shell-main-slot"
+              ref={onMainSlotChange}
+              data-tauri-drag-region
+            />
+          ) : (
+            <>
+              <div className="pp-shell-title-group">
+                <div className="pp-shell-title-row">
+                  <h1 className="pp-shell-title">{title}</h1>
+                  {badge}
+                </div>
+                {subtitle && <p className="pp-shell-subtitle">{subtitle}</p>}
+              </div>
+              <div className="pp-shell-drag-spacer" data-tauri-drag-region aria-hidden="true" />
+            </>
+          )}
+          {actions && <div className="pp-shell-header-actions">{actions}</div>}
+        </div>,
+        headerSlot,
       )}
-
-      {pinnedActions && (
+      {pinnedActions && createPortal(
         <div className="pp-shell-pinned-actions">
           {pinnedActions}
-        </div>
+        </div>,
+        pinnedTarget,
       )}
-    </>,
-    slot,
+    </>
   );
 }

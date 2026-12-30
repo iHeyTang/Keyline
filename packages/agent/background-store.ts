@@ -9,7 +9,7 @@ import {
   type AutomationRuleKind, type AutomationTaskCursor, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
-  type MatterDisposition, type MatterExecutionPlan, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
+  type MatterDisposition, type MatterExecutionPlan, type MatterPhase, type MatterRole, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
   type ReasoningEffortLevel, type RunStatus, type RuntimeRoutingMeta, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type TaskTargetNodeSpec, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -17,7 +17,7 @@ import {
 export type BackgroundTaskInput = Pick<BackgroundTask,
   "orgId" | "projectId" | "title" | "titleSource" | "text" | "sourceRunId" | "sourceMessageId" | "channelId" | "assigneeAgentId" |
   "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
-  "taskKind" | "rootTaskId" | "matterPhase" | "disposition" |
+  "taskKind" | "matterRole" | "sourceMatterId" | "rootTaskId" | "matterPhase" | "disposition" |
   "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "targetNode" | "maxReviewRounds" | "priority"
 > & {
@@ -39,7 +39,7 @@ interface WorkRun {
 type TaskRow = Omit<BackgroundTask,
   "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "reviewerRuntimeProviderId" | "reviewerModel" | "parentTaskId" |
-  "taskKind" | "rootTaskId" | "matterPhase" |
+  "taskKind" | "matterRole" | "sourceMatterId" | "rootTaskId" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" | "executionPlan" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "reasoningEffort" | "runtimeProviderId" | "runtimeModel" | "runtimeRoutingMeta" | "targetNode" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
@@ -62,6 +62,8 @@ type TaskRow = Omit<BackgroundTask,
   reviewerModel: string | null;
   parentTaskId: string | null;
   taskKind: TaskKind | null;
+  matterRole: MatterRole | null;
+  sourceMatterId: string | null;
   rootTaskId: string | null;
   matterPhase: MatterPhase | null;
   disposition: MatterDisposition | null;
@@ -150,7 +152,7 @@ const DISCUSSION_ONLY = "(background_tasks.mode IS 'foreground' AND substr(backg
 const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS projectId, title, title_source AS titleSource, text, status, run_id AS runId, source_run_id AS sourceRunId,
   channel_id AS channelId, assignee_agent_id AS assigneeAgentId,
   reviewer_runtime_provider_id AS reviewerRuntimeProviderId, reviewer_model AS reviewerModel, parent_task_id AS parentTaskId,
-  task_kind AS taskKind, root_task_id AS rootTaskId, matter_phase AS matterPhase,
+  task_kind AS taskKind, matter_role AS matterRole, source_matter_id AS sourceMatterId, root_task_id AS rootTaskId, matter_phase AS matterPhase,
   disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
   waiting_meta_json AS waitingMetaJson,
   working_ledger_json AS workingLedgerJson,
@@ -299,7 +301,7 @@ function taskFromRow({
   scheduleListMode,
   requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, reviewerRuntimeProviderId, reviewerModel, parentTaskId,
-  taskKind, rootTaskId, matterPhase,
+  taskKind, matterRole, sourceMatterId, rootTaskId, matterPhase,
   disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, executionPlanJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, reasoningEffort, runtimeProviderId, runtimeModel, runtimeRoutingMetaJson, targetNodeJson, reviewRound, maxReviewRounds, priority,
@@ -329,6 +331,8 @@ function taskFromRow({
     ...(reviewerModel ? { reviewerModel } : {}),
     ...(parentTaskId ? { parentTaskId } : {}),
     ...(taskKind ? { taskKind } : {}),
+    ...(matterRole === "global_lobby" ? { matterRole } : {}),
+    ...(sourceMatterId ? { sourceMatterId } : {}),
     ...(rootTaskId ? { rootTaskId } : {}),
     ...(matterPhase ? { matterPhase } : {}),
     ...(disposition ? { disposition } : {}),
@@ -542,7 +546,7 @@ export class BackgroundStore {
     this.db = db;
   }
 
-  initialize() {
+  initialize(options?: { deferPostV11Indexes?: boolean }) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS task_schedules (
         id TEXT PRIMARY KEY,
@@ -602,6 +606,8 @@ export class BackgroundStore {
         max_review_rounds INTEGER NOT NULL DEFAULT 3,
         priority INTEGER NOT NULL DEFAULT 0,
         task_kind TEXT NOT NULL DEFAULT 'matter',
+        matter_role TEXT NOT NULL DEFAULT 'standard',
+        source_matter_id TEXT,
         root_task_id TEXT,
         matter_phase TEXT,
         progress_done INTEGER NOT NULL DEFAULT 0,
@@ -701,6 +707,12 @@ export class BackgroundStore {
       CREATE INDEX IF NOT EXISTS task_schedules_org_idx ON task_schedules(org_id, enabled, next_at);
       CREATE INDEX IF NOT EXISTS task_schedules_channel_idx ON task_schedules(channel_id, enabled, next_at);
     `);
+    if (!options?.deferPostV11Indexes) {
+      this.db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_background_tasks_global_lobby ON background_tasks(org_id) WHERE matter_role = 'global_lobby' AND org_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_background_tasks_source_matter ON background_tasks(source_matter_id) WHERE source_matter_id IS NOT NULL;
+      `);
+    }
   }
 
   task(id: string) {
@@ -712,6 +724,55 @@ export class BackgroundStore {
   findTask(id: string) {
     const row = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks WHERE id = ?`).get(id) as TaskRow | undefined;
     return row ? taskFromRow(row) : undefined;
+  }
+
+  findGlobalLobbyMatter(orgId: string) {
+    const row = this.db.prepare(
+      `SELECT ${taskColumns} FROM background_tasks WHERE org_id = ? AND matter_role = 'global_lobby' LIMIT 1`,
+    ).get(orgId) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
+  }
+
+  ensureGlobalLobbyMatter(params: {
+    orgId: string;
+    title?: string;
+    channelId?: string;
+    assigneeAgentId?: string | null;
+    at: number;
+  }): BackgroundTask {
+    const existing = this.findGlobalLobbyMatter(params.orgId);
+    if (existing) return existing;
+    const id = randomUUID();
+    const requestId = `global-lobby:${params.orgId}`;
+    const channelId = params.channelId ?? DEFAULT_CHANNEL_ID;
+    const resolvedOrgId = params.orgId;
+    let effectiveAssignee = params.assigneeAgentId ?? null;
+    if (!effectiveAssignee) {
+      const orgPrimary = (this.db.prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1").get(resolvedOrgId) as { id: string } | undefined)?.id;
+      const anyPrimary = (this.db.prepare("SELECT id FROM agents WHERE archived = 0 ORDER BY (id = ?) DESC, created_at ASC LIMIT 1").get(DEFAULT_AGENT_ID) as { id: string } | undefined)?.id;
+      effectiveAssignee = orgPrimary ?? anyPrimary ?? DEFAULT_AGENT_ID;
+    }
+    this.db.prepare(`INSERT OR IGNORE INTO background_tasks
+      (id, org_id, project_id, request_id, title, title_source, text, attachments, status,
+       channel_id, assignee_agent_id, task_kind, matter_role, source_matter_id, root_task_id,
+       matter_phase, disposition, last_viewed_at, progress_done, progress_total,
+       recovery_attempts, max_recovery_attempts, workspace_mode, execution_safety_mode,
+       max_review_rounds, priority, created_at, updated_at)
+      VALUES (?, ?, NULL, ?, ?, 'user', '', '[]', 'completed', ?, ?, 'matter', 'global_lobby', NULL, ?, 'completed', 'in_progress', ?, 0, 1, 0, 3, 'shared', ?, 3, 0, ?, ?)`)
+      .run(
+        id,
+        resolvedOrgId,
+        requestId,
+        boundText(params.title?.trim() || "对话", 120),
+        channelId,
+        effectiveAssignee,
+        id,
+        params.at,
+        DEFAULT_EXECUTION_SAFETY_MODE,
+        params.at,
+        params.at,
+      );
+    return this.findGlobalLobbyMatter(params.orgId) ?? this.findRequest(requestId)!;
   }
 
   visibleTask(id: string) {
@@ -739,6 +800,8 @@ export class BackgroundStore {
     } = input;
     const id = input.queuedMatterId ?? randomUUID();
     const taskKind: TaskKind = input.taskKind ?? (parentTaskId ? "subtask" : "matter");
+    const matterRole: MatterRole = input.matterRole ?? "standard";
+    const sourceMatterId = input.sourceMatterId?.trim() || null;
     let resolvedRootTaskId = input.rootTaskId ?? null;
     let resolvedOrgId: string | null = orgId ?? null;
     let resolvedProjectId: string | null = projectId?.trim() || null;
@@ -823,17 +886,17 @@ export class BackgroundStore {
     const inserted = this.db.prepare(`INSERT INTO background_tasks
       (id, org_id, project_id, request_id, title, title_source, text, attachments, status, source_run_id, source_message_id,
        channel_id, assignee_agent_id, reviewer_runtime_provider_id, reviewer_model, parent_task_id,
-       task_kind, root_task_id, matter_phase, disposition,
+       task_kind, matter_role, source_matter_id, root_task_id, matter_phase, disposition,
        last_delivered_at, closed_at,
        progress_done, progress_total, recovery_attempts, max_recovery_attempts, boss_summary,
        workspace_mode, workspace_path, execution_safety_mode, reasoning_effort, runtime_provider_id, runtime_model, runtime_routing_meta_json, target_node_json, max_review_rounds, priority,
        schedule_id, scheduled_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(request_id) DO NOTHING`)
       .run(id, resolvedOrgId, resolvedProjectId, requestId, title, titleSource ?? null, text, JSON.stringify(attachments), sourceRunId ?? null,
         sourceMessageId ?? null, channelId, effectiveAssignee ?? null,
         reviewerRuntimeProviderId?.trim() || null, reviewerModel?.trim() || null, parentTaskId ?? null,
-        taskKind, resolvedRootTaskId, matterPhase, disposition,
+        taskKind, matterRole, sourceMatterId, resolvedRootTaskId, matterPhase, disposition,
         lastDeliveredAt, closedAt,
         progressTotal, Math.max(1, Math.min(10, Math.round(maxRecoveryAttempts))), bossSummary ?? null,
         workspaceMode, workspacePath ?? null, resolvedSafetyMode, resolvedReasoningEffort, resolvedRuntimeProviderId, resolvedRuntimeModel,

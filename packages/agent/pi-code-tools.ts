@@ -131,7 +131,7 @@ export const codeReadTools: McpToolDescriptor[] = [
   {
     name: "update_plan",
     description:
-      "记录或更新当前任务在对话流中的实时执行计划与步骤进度（无副作用）。开始多步执行或切换阶段时调用，支持附带简洁 title、结果备注 note 与已过目方案文档 linkedDocKey；不要用写方案文档代替实时执行进度。",
+      "记录或更新当前任务在对话流中的实时步骤进度（无副作用）。多步执行或切换阶段时调用，支持附带简洁 title 与步骤备注 note。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -139,8 +139,6 @@ export const codeReadTools: McpToolDescriptor[] = [
       properties: {
         title: { type: "string", maxLength: 120 },
         explanation: { type: "string", maxLength: 400 },
-        linkedDocKey: { type: "string", maxLength: 160 },
-        linkedDocId: { type: "string", maxLength: 120 },
         items: {
           type: "array",
           minItems: 1,
@@ -1322,12 +1320,6 @@ export function workspaceUpdatePlan(args: Record<string, unknown>) {
   const explanation = typeof args.explanation === "string" && args.explanation.trim()
     ? boundText(args.explanation.trim(), 400)
     : undefined;
-  const linkedDocKey = typeof args.linkedDocKey === "string" && args.linkedDocKey.trim()
-    ? args.linkedDocKey.trim()
-    : undefined;
-  const linkedDocId = typeof args.linkedDocId === "string" && args.linkedDocId.trim()
-    ? args.linkedDocId.trim()
-    : undefined;
   const completed = items.filter((i) => i.status === "completed").length;
   const inProgress = items.find((i) => i.status === "in_progress")?.step;
   const remaining = items.filter((i) => i.status === "pending" || i.status === "blocked").length;
@@ -1338,8 +1330,6 @@ export function workspaceUpdatePlan(args: Record<string, unknown>) {
     ok: true,
     ...(title ? { title } : {}),
     ...(explanation ? { explanation } : {}),
-    ...(linkedDocKey ? { linkedDocKey } : {}),
-    ...(linkedDocId ? { linkedDocId } : {}),
     items,
     summary: `${completed}/${items.length} 已完成`,
     progressSummary: summaryParts.join("｜"),

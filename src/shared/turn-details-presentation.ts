@@ -48,7 +48,7 @@ export interface TurnDetailsViewModel {
 
 export interface TurnDetailsInput {
   status: RunStatus;
-  runtimeKind?: RuntimeKind | "builtin_api";
+  runtimeKind?: Run["runtimeKind"];
   runtimeProviderId?: string;
   runtimeModel?: string;
   reasoningEffort?: ReasoningEffortLevel;
@@ -161,7 +161,7 @@ export function resolveTurnProvider(
 
 function resolveEngineLabel(
   provider: RuntimeProviderRecord | undefined,
-  runtimeKind: RuntimeKind | "builtin_api" | undefined,
+  runtimeKind: Run["runtimeKind"],
   runtimeProviderId: string | undefined,
 ): string | undefined {
   const providerName = provider?.name?.trim();
@@ -169,6 +169,8 @@ function resolveEngineLabel(
   if (runtimeKind === "acp_local") return tr("ACP 本地代理", "Local ACP Agent");
   if (runtimeKind === "cli_process") return tr("CLI 本地引擎", "Local CLI Runtime");
   if (runtimeKind === "builtin_api") return tr("内置模型", "Built-in Model");
+  if (runtimeKind === "quick_dispatch") return tr("闪派直出", "Quick Dispatch");
+  if (runtimeKind === "local_ocr") return tr("本机识别", "On-device OCR");
   const fallbackId = runtimeProviderId?.trim();
   return fallbackId || undefined;
 }

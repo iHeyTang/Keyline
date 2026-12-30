@@ -5,6 +5,8 @@ import type { Artifact } from "../../packages/agent/protocol.ts";
 import { formatArtifactProvenanceTooltip } from "../../packages/agent/media-provenance.ts";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
+import type { DraftQuoteLike } from "../shared/conversation-selection-quote";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
@@ -2449,6 +2451,7 @@ interface PreviewProps {
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   scrollScopeKey?: string;
   scrollVisible?: boolean;
 }
@@ -2459,6 +2462,7 @@ export function AgentArtifactPreview({
   leadingAction,
   onClose,
   onOpenLink,
+  onQuoteSelection,
   scrollScopeKey,
   scrollVisible = true,
 }: PreviewProps) {
@@ -2473,6 +2477,8 @@ export function AgentArtifactPreview({
       compact={compact}
       leadingAction={leadingAction}
       onClose={onClose}
+      onQuoteSelection={onQuoteSelection}
+      quoteSourceLabel={artifact.name}
       streamUrl={artifactStreamUrl(artifact)}
       posterUrl={supportsNativeVideoPoster(artifact.name) ? artifactPosterUrl(artifact) : undefined}
       loadBlob={(signal) => readAgentArtifactBlob(artifact, signal)}
@@ -2501,6 +2507,7 @@ export function WorkspaceFilePreview({
   leadingAction,
   onClose,
   onOpenLink,
+  onQuoteSelection,
   scrollScopeKey,
   scrollVisible = true,
 }: {
@@ -2509,6 +2516,7 @@ export function WorkspaceFilePreview({
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
   scrollScopeKey?: string;
   scrollVisible?: boolean;
 }) {
@@ -2533,6 +2541,8 @@ export function WorkspaceFilePreview({
       compact={compact}
       leadingAction={leadingAction}
       onClose={onClose}
+      onQuoteSelection={onQuoteSelection}
+      quoteSourceLabel={target.relativePath || target.name}
       subtitlePrefix={!compact && target.relativePath !== target.name ? target.relativePath : undefined}
       streamUrl={streamUrl}
       posterUrl={supportsNativeVideoPoster(target.name) ? workspaceFilePosterUrl(target) : undefined}
@@ -3043,6 +3053,8 @@ function FilePreviewCore({
   compact = false,
   leadingAction,
   onClose,
+  onQuoteSelection,
+  quoteSourceLabel,
   subtitlePrefix,
   streamUrl,
   posterUrl,
@@ -3062,6 +3074,8 @@ function FilePreviewCore({
   compact?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
+  onQuoteSelection?: (quote: DraftQuoteLike) => void;
+  quoteSourceLabel?: string;
   subtitlePrefix?: string;
   streamUrl: string;
   posterUrl?: string;
@@ -3604,6 +3618,7 @@ function FilePreviewCore({
     && effectivePreview.kind !== "error"
     && effectivePreview.kind !== "unsupported",
   );
+  const [contentScrollEl, setContentScrollEl] = useState<HTMLDivElement | null>(null);
   const contentScrollRef = usePersistentScrollPosition<HTMLDivElement>({
     storageKey: fileViewScopeKey && !isFullBleed && !isMediaStage
       ? `${fileViewScopeKey}::content:${contentViewVariant}`
@@ -3611,6 +3626,10 @@ function FilePreviewCore({
     ready: contentPreviewReady,
     visible: scrollVisible,
   });
+  const bindContentScrollRef = useCallback((node: HTMLDivElement | null) => {
+    contentScrollRef(node);
+    setContentScrollEl(node);
+  }, [contentScrollRef]);
   const csvTableVisible = Boolean(
     effectivePreview?.kind === "text"
     && effectiveTextKind === "csv"
@@ -3802,7 +3821,7 @@ function FilePreviewCore({
         </div>
       </header>
       <div
-        ref={contentScrollRef}
+        ref={bindContentScrollRef}
         className="agent-file-content"
         data-image={isMediaStage || undefined}
         data-full-bleed={isFullBleed || undefined}
@@ -3974,6 +3993,30 @@ function FilePreviewCore({
           </article>
         )}
       </div>
+      <ConversationSelectionQuoteBar
+        container={contentScrollEl}
+        disabled={
+          !onQuoteSelection
+          || !scrollVisible
+          || !effectivePreview
+          || isMediaStage
+          || effectivePreview.kind === "pdf"
+          || effectivePreview.kind === "unsupported"
+          || effectivePreview.kind === "error"
+        }
+        primaryAction={{
+          label: tr("引用", "Quote"),
+          shortcutKey: "L",
+          onSelect: (quotedText) => {
+            if (!onQuoteSelection) return;
+            onQuoteSelection({
+              text: quotedText,
+              sourceLabel: quoteSourceLabel || name,
+              includeSourceInPrompt: true,
+            });
+          },
+        }}
+      />
     </section>
   );
 }

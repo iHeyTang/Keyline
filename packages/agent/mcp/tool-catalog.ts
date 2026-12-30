@@ -57,7 +57,7 @@ const DEFER_ON_GREETING = new Set([
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "skill_read",
+  "team_list_agents", "team_list_active_runs", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "skill_read",
   "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
@@ -71,7 +71,7 @@ const DEFER_ON_FOCUSED_CODING = new Set([
   "project_wiki_list", "project_wiki_read", "space_list_linked", "space_read_digest", "space_read_wiki", "channel_read_digest",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents",
+  "team_list_agents", "team_list_active_runs",
   "partner_list_channel_threads", "partner_search_channel_history",
   "workspace_create_temp_file", "workspace_cleanup_temp_file",
 ]);
@@ -1137,8 +1137,22 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "team_list_agents",
-        description: "List partners in this organization with roleTitle, skills, MCP servers, connectors, runtime/model, health, and active load.",
+        description: "List partners in this organization with roleTitle, skills, MCP servers, connectors, runtime/model, health, and active load (use team_list_active_runs for per-run task breakdown).",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      },
+      { expose: true },
+    );
+    register(
+      {
+        name: "team_list_active_runs",
+        description: "List currently active runs (live chats, tasks/matters, scheduled runs, and wake-on-complete async commands/subagents) with titles, phases, and links, matching team_list_agents activeRuns.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            agentId: { type: "string", description: "Optional partner ID or slug to filter active runs." },
+          },
+          additionalProperties: false,
+        },
       },
       { expose: true },
     );
@@ -1195,13 +1209,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "run_engine_subagent",
-        description: `Run a self-contained subtask on another locally ready execution engine (such as Codex, Claude Code, or Antigravity) while keeping this main conversation on its locked model and session. Always specify \`engine\` (required). For same-engine parallel search or context isolation, use your own built-in native subagent instead—call \`run_engine_subagent\` only when delegating to a different local engine. Keep 1–2 turn hot-cache wrap-ups on the main thread; pass \`tier: "light"\` for 3-15-2 dirty-log search or cold-cache mechanical steps, and \`tier: "heavy"\` for high-stakes architecture/migration/security review, fail-once root-cause debugging, or pre-release deep audit (feed only a 2K–8K distilled problem brief, never raw logs). Zero-config 3-layer tier resolution applies automatically (explicit \`model\` overrides \`tier\`, with \`reasoningEffort\` fallback when no distinct tier model is discovered). Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
+        description: `Run a self-contained subtask on Keyline's unified local engine & model pool while keeping this main conversation on its locked model and session. Omit \`engine\` (or pass \`"auto"\`) by default so the host automatically picks the best locally ready engine and model for \`taskKind\` + \`tier\` (learning silently from real outcomes with quality-first guardrails); specify \`engine\` or \`model\` only as an explicit override (e.g. when honoring user, memory, or space wiki preferences). Keep 1–2 turn hot-cache wrap-ups on the main thread; pass \`taskKind: "search_extract"\` / \`tier: "light"\` for 3-15-2 dirty-log search or cold-cache mechanical steps, and \`taskKind: "code_review" | "debug_root_cause" | "architecture_design"\` / \`tier: "heavy"\` for high-stakes review, root-cause debugging, or architecture work (feed only a 2K–8K distilled problem brief, never raw logs). Defaults to \`readOnly: true\`. Supports both synchronous return (fast/focused tasks) and explicit \`async: true\` (large reviews or parallel subagents—runs as an independent timeline node and auto-wakes this locked model/session on completion). On clients with a short MCP call deadline (e.g. Antigravity), long synchronous runs automatically detach losslessly to background after \`syncWaitSec\` (default 120s) without interrupting progress.${readyEngineSummary}`,
         inputSchema: {
           type: "object",
           properties: {
             engine: {
               type: "string",
-              description: "Required target local engine key/name or provider ID (e.g. 'codex', 'claude-code', 'antigravity', 'keyline-ai').",
+              description: "Optional explicit target local engine key/name or provider ID override (e.g. 'codex', 'claude-code', 'antigravity', 'keyline-ai'). Omit or pass 'auto' to let the host auto-select from all locally ready engines.",
             },
             prompt: {
               type: "string",
@@ -1211,14 +1225,23 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               type: "string",
               description: "Optional short natural-language title for live progress display (e.g. '核查认证模块改动').",
             },
+            planStepId: {
+              type: "string",
+              description: "Optional step ID from the active matter_plan_update checklist. When omitted, the host automatically binds the sole in_progress plan step (if any) for default taskKind/tier inheritance and precise rework attribution; explicit taskKind/tier/model always take precedence.",
+            },
+            taskKind: {
+              type: "string",
+              enum: ["search_extract", "code_review", "debug_root_cause", "architecture_design", "code_edit", "general"],
+              description: "Optional semantic task category used by the host router and local online scorer (defaults to 'general'; also infers a sensible default tier when `tier` is omitted).",
+            },
             tier: {
               type: "string",
               enum: ["light", "balanced", "heavy"],
-              description: "Optional semantic capability tier ('light' for dirty-log/read-only offload or mechanical steps, 'balanced' for standard work, 'heavy' for deep reasoning/root-cause/audit). Zero-config auto-resolved per target engine; explicit `model` takes precedence.",
+              description: "Optional semantic capability tier ('light' for dirty-log/read-only offload or mechanical steps, 'balanced' for standard work, 'heavy' for deep reasoning/root-cause/audit). Overrides the default tier inferred from `taskKind`; explicit `model` takes precedence.",
             },
             model: {
               type: "string",
-              description: "Optional explicit model ID override for the target engine (takes precedence over `tier`; use when honoring user, memory, or space wiki model preferences).",
+              description: "Optional explicit model ID override (takes precedence over `tier`; when `engine` is omitted, matches ready local engines offering this model).",
             },
             reasoningEffort: {
               type: "string",
@@ -1264,7 +1287,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               description: "Optional note echoed back when an async or detached subagent finishes and wakes this turn.",
             },
           },
-          required: ["engine", "prompt"],
+          required: ["prompt"],
           additionalProperties: false,
         },
         annotations: {
@@ -1504,14 +1527,14 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "matter_doc_read",
-        description: "Read a versioned Matter document (`plan`, `review.md`, `spec.md`) by `documentId` or `docKey`; omit both to list documents.",
+        description: "Read a versioned Matter document by `documentId` or `docKey`; omit both to list documents.",
         inputSchema: {
           type: "object",
           properties: {
             documentId: { type: "string" },
             docKey: { type: "string" },
             rootTaskId: { type: "string" },
-            kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+            kind: { type: "string", enum: ["doc", "spec", "review"] },
           },
           additionalProperties: false,
         },
@@ -1522,13 +1545,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "matter_doc_write",
-        description: "Create or update a versioned Matter document for user review or reference (e.g. `plan` for long-form design/release proposals to present to the user, `review`, `spec`, or `doc`). Do NOT use this as a live step progress tracker; use `matter_plan_update` / `update_plan` for in-thread execution progress.",
+        description: "Create or update a versioned Matter document (Markdown/text/JSON) shown as a regular document card in the reply for the user to click and read (use for long proposals, design specs, reviews, or detailed reports).",
         inputSchema: {
           type: "object",
           properties: {
             docKey: { type: "string" },
             title: { type: "string" },
-            kind: { type: "string", enum: ["plan", "review", "spec", "doc"] },
+            kind: { type: "string", enum: ["doc", "spec", "review"] },
             format: { type: "string", enum: ["markdown", "text", "json"] },
             content: { type: "string" },
             status: { type: "string", enum: ["draft", "archived"] },
@@ -1549,14 +1572,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "matter_plan_update",
-          description: "Update the live in-thread Execution Plan card shown directly in the conversation stream (updates task progress state only; no filesystem or external side effects). Call before starting multi-step work (>=3 steps or long-running work) and at each stage transition so the user can see what you plan to do and where you are now. Pass `linkedDocKey` or `linkedDocId` when executing an approved proposal document (`matter_doc_write` with kind `plan`).",
+          description: "Update the live user-facing execution plan for the current turn chain (from receiving the user's message until final delivery; updates runtime progress state only with no filesystem or external side effects). Cover the full path including async waits/reviews/verification, and dynamically append or adjust steps whenever the plan changes mid-run. Optionally annotate steps that should run in an isolated subagent via `execution: \"subagent\"`, `taskKind`, and `tier`; when such a step becomes `in_progress`, the tool receipt returns `activeStepRouting` as a soft default (explicit overrides always allowed).",
           inputSchema: {
             type: "object",
             properties: {
-              title: { type: "string", maxLength: 120, description: "Concise plan title shown on the live card (e.g. 'FDE 服务端正式发布')." },
-              explanation: { type: "string", maxLength: 280, description: "Optional brief note on this plan update or replanning reason." },
-              linkedDocKey: { type: "string", maxLength: 160, description: "Optional docKey of the proposal document this execution plan implements." },
-              linkedDocId: { type: "string", maxLength: 120, description: "Optional documentId of the proposal document this execution plan implements." },
+              title: { type: "string", maxLength: 120, description: "Optional concise checklist title." },
+              explanation: { type: "string", maxLength: 280, description: "Optional brief note on this progress update." },
               steps: {
                 type: "array",
                 minItems: 1,
@@ -1567,6 +1588,21 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                     title: { type: "string", minLength: 1, maxLength: 180 },
                     status: { type: "string", enum: ["pending", "in_progress", "completed", "blocked", "skipped"] },
                     note: { type: "string", maxLength: 200, description: "Optional brief outcome or blocker note." },
+                    execution: {
+                      type: "string",
+                      enum: ["main", "subagent"],
+                      description: "Optional planned execution locus: 'main' (default, keep in hot-cache main thread) or 'subagent' (isolated context).",
+                    },
+                    taskKind: {
+                      type: "string",
+                      enum: ["search_extract", "code_review", "debug_root_cause", "architecture_design", "code_edit", "general"],
+                      description: "Optional semantic task category (reuses run_engine_subagent taskKind).",
+                    },
+                    tier: {
+                      type: "string",
+                      enum: ["light", "balanced", "heavy"],
+                      description: "Optional capability tier override when execution='subagent' (defaults from taskKind when omitted).",
+                    },
                   },
                   required: ["title", "status"],
                   additionalProperties: false,
@@ -3169,6 +3205,29 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           type: "object",
           properties: { includeArchived: { type: "boolean" } },
           additionalProperties: false,
+        },
+      },
+      { expose: exposeProjectAdmin, toolset: "project_admin" },
+    );
+
+    register(
+      {
+        name: "usage_analytics_summary",
+        description: "Read-only global usage & subagent routing analytics from Keyline's local ledger (tokens, cache hit stats, estimated cost, 0-token tool runs, breakdowns by day/hour/provider/agent/project, and subagent tier/plan-step/rework telemetry). Pass `todayOnly: true` for today's local calendar day (since 00:00), or `days` (1-365, default 7) for a rolling window.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            days: { type: "number", minimum: 1, maximum: 365 },
+            todayOnly: { type: "boolean" },
+            includeSubagentRouting: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
         },
       },
       { expose: exposeProjectAdmin, toolset: "project_admin" },

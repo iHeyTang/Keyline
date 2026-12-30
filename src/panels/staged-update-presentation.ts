@@ -99,11 +99,18 @@ export function describeSidebarAppUpdate(notice: SidebarAppUpdateNotice): Staged
   };
 }
 
+export interface StagedUpdateActiveItemTag {
+  kind: "approval" | "browser_takeover" | "browser" | "async_command" | "async_subagent";
+  label: string;
+  tone: "warning" | "info" | "neutral";
+}
+
 export interface StagedUpdateActiveItemView {
   id: string;
   kind: RuntimeWorkActiveItem["kind"];
   kindLabel: string;
   title: string;
+  tags?: StagedUpdateActiveItemTag[];
   metaLabel?: string;
   brokerProtected?: boolean;
   waitingApproval?: boolean;
@@ -170,6 +177,8 @@ function formatActiveItemKind(kind: RuntimeWorkActiveItem["kind"]): string {
       return tr("任务", "Task");
     case "async_command":
       return tr("命令", "Command");
+    case "async_subagent":
+      return tr("子代理", "Subagent");
     case "browser":
       return tr("网页", "Web");
     default:
@@ -177,36 +186,30 @@ function formatActiveItemKind(kind: RuntimeWorkActiveItem["kind"]): string {
   }
 }
 
-function formatElapsedCompact(startedAt?: number, now = Date.now()): string | undefined {
-  if (!startedAt || !Number.isFinite(startedAt) || startedAt <= 0) return undefined;
-  const elapsedSec = Math.max(0, Math.floor((now - startedAt) / 1_000));
-  if (elapsedSec < 60) {
-    return tr("{n}秒", "{n}s", { n: Math.max(1, elapsedSec) });
+function buildActiveItemTags(item: RuntimeWorkActiveItem): StagedUpdateActiveItemTag[] {
+  const tags: StagedUpdateActiveItemTag[] = [];
+  if (item.waitingApprovalTitle) {
+    tags.push({ kind: "approval", label: tr("待审批", "Approval"), tone: "warning" });
   }
-  const mins = Math.floor(elapsedSec / 60);
-  if (mins < 60) {
-    return tr("{n}分钟", "{n}m", { n: mins });
+  const occupancies = item.occupancies ?? [];
+  const hasTakeover = occupancies.includes("browser_takeover");
+  const hasBrowser = occupancies.includes("browser") || (item.kind === "browser" && !hasTakeover);
+  if (hasTakeover) {
+    tags.push({ kind: "browser_takeover", label: tr("待接管", "Takeover"), tone: "warning" });
+  } else if (hasBrowser) {
+    tags.push({ kind: "browser", label: tr("浏览器", "Browser"), tone: "info" });
   }
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0
-    ? tr("{h}小时{m}分", "{h}h {m}m", { h: hours, m: remMins })
-    : tr("{h}小时", "{h}h", { h: hours });
+  if (occupancies.includes("async_command") || (item.kind === "async_command" && occupancies.length === 0)) {
+    tags.push({ kind: "async_command", label: tr("命令", "Cmd"), tone: "neutral" });
+  }
+  if (occupancies.includes("async_subagent") || (item.kind === "async_subagent" && occupancies.length === 0)) {
+    tags.push({ kind: "async_subagent", label: tr("子代理", "Subagent"), tone: "neutral" });
+  }
+  return tags;
 }
 
-function formatActiveItemMeta(item: RuntimeWorkActiveItem, now: number): string | undefined {
-  const parts: string[] = [];
-  if (item.waitingApprovalTitle) {
-    parts.push(tr("待审批", "Approval"));
-  }
-  const elapsed = formatElapsedCompact(item.startedAt, now);
-  if (elapsed) {
-    parts.push(elapsed);
-  }
-  if (item.brokerProtected) {
-    parts.push(tr("保活", "Live"));
-  }
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+function formatActiveItemMeta(tags: StagedUpdateActiveItemTag[]): string | undefined {
+  return tags.length > 0 ? tags.map((tag) => tag.label).join(" · ") : undefined;
 }
 
 export function formatPlannedRestartResumeWhisper(summary: PlannedRestartResumeSummary): string {
@@ -262,7 +265,7 @@ export function computeStagedUpdatePopoverPosition(
 ): StagedUpdatePopoverPosition {
   const edgeGap = options?.edgeGap ?? 12;
   const gap = options?.gap ?? 8;
-  const preferredWidth = options?.preferredWidth ?? 292;
+  const preferredWidth = options?.preferredWidth ?? 312;
   const maxPopoverHeight = options?.maxPopoverHeight ?? 420;
   const width = Math.min(preferredWidth, Math.max(220, Math.floor(viewport.width - edgeGap * 2)));
   const maxLeft = Math.max(edgeGap, Math.floor(viewport.width - width - edgeGap));
@@ -293,15 +296,16 @@ export function computeStagedUpdatePopoverPosition(
 export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): StagedUpdateBannerPresentation {
   const staged = updateState.stagedUpdate!;
   const work = updateState.workStatus;
-  const now = Date.now();
   const activeCount = work.activeItems.length;
   const activeItems: StagedUpdateActiveItemView[] = work.activeItems.map((item) => {
-    const metaLabel = formatActiveItemMeta(item, now);
+    const tags = buildActiveItemTags(item);
+    const metaLabel = formatActiveItemMeta(tags);
     return {
       id: item.id,
       kind: item.kind,
       kindLabel: formatActiveItemKind(item.kind),
       title: item.title,
+      ...(tags.length > 0 ? { tags } : {}),
       ...(metaLabel ? { metaLabel } : {}),
       ...(item.brokerProtected ? { brokerProtected: true } : {}),
       ...(item.waitingApprovalTitle ? { waitingApproval: true } : {}),
@@ -309,11 +313,11 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
   });
   const totalAiRuns = work.activeForegroundRuns + work.activeBackgroundRuns;
   const hasUnprotectedCommand = work.activeItems.some(
-    (item) => item.kind === "async_command" && item.brokerProtected === false,
+    (item) => (item.unprotectedCommandCount ?? 0) > 0 || (item.kind === "async_command" && item.brokerProtected === false),
   );
   const restartWarning = hasUnprotectedCommand ? tr(
-    "建议选择「空闲时更新」。立即重启后，Keyline 无法继续跟踪后台命令。进程可能仍在运行，请先核实执行结果，避免重复执行。",
-    "Choose Update When Idle. Restarting now stops tracking background commands. They may keep running, so check their results before running them again.",
+    "建议选择「空闲时更新」。立即重启将无法继续跟踪后台命令，请先核实结果避免重复执行。",
+    "Choose Update When Idle. Restarting now stops tracking background commands; verify results before re-running.",
   ) : undefined;
   const allBusyProtectedByBroker = Boolean(
     work.busy
@@ -321,6 +325,7 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     && !staged.uiOnly
     && !work.uiCoupledBusy
     && work.activeZeroTokenTasks === 0
+    && (work.runningAsyncSubagents ?? 0) === 0
     && (
       (totalAiRuns > 0 && (work.brokerProtectedRuns ?? 0) >= totalAiRuns)
       || (totalAiRuns === 0 && work.runningAsyncCommands > 0)
@@ -372,17 +377,14 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
         : tr("{version} · 0 中断热切", "{version} · Zero-downtime swap", { version: versionTag }),
       explanation: activeCount > 0
         ? tr(
-          "本次仅包含界面改动，直接热切不会中断后台运行中的 {count} 项工作。",
-          activeCount === 1
-            ? "This update only changes the UI. Hot-swapping won't interrupt the 1 running background task."
-            : "This update only changes the UI. Hot-swapping won't interrupt the {count} running background tasks.",
-          { count: activeCount },
+          "仅界面更新，直接热切不会中断后台运行中的任务。",
+          "UI-only update. Hot-swapping won't interrupt running background tasks.",
         )
         : tr(
-          "本次仅包含界面改动，可直接热切至新版本，无需重启后台服务。",
-          "This update only changes the UI. You can hot-swap immediately without restarting background services.",
+          "仅界面更新，可直接热切至新版本，无需重启后台。",
+          "UI-only update. Hot-swap immediately without restarting background services.",
         ),
-      footerHint: tr("不中断后台任务", "Background tasks uninterrupted"),
+      footerHint: "",
       activeItems,
       tooltip,
       applyLabel: tr("热切界面", "Hot-Swap UI"),
@@ -412,20 +414,14 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       ),
       explanation: staged.uiOnly
         ? tr(
-          "已开启空闲自动更新，当前 {count} 个内置浏览器会话结束后将自动切换界面。",
-          waitingCount === 1
-            ? "Auto-update when idle is armed. The UI will switch automatically once the 1 built-in browser session ends."
-            : "Auto-update when idle is armed. The UI will switch automatically once all {count} built-in browser sessions end.",
-          { count: waitingCount },
+          "已预约空闲更新，当前浏览器会话结束后将自动切换界面。",
+          "Auto-update is armed and will switch the UI once the browser session ends.",
         )
         : tr(
-          "已开启空闲自动更新，当前 {count} 项工作全部完成后将自动平滑重启并切换。",
-          waitingCount === 1
-            ? "Auto-update when idle is armed. Keyline will smoothly restart and update once the 1 active item finishes."
-            : "Auto-update when idle is armed. Keyline will smoothly restart and update once all {count} active items finish.",
-          { count: waitingCount },
+          "已预约空闲更新，当前工作完成后将自动切换。",
+          "Auto-update is armed and will switch automatically once active work finishes.",
         ),
-      footerHint: tr("完成后自动切换", "Switches automatically when done"),
+      footerHint: "",
       activeItems,
       tooltip,
       applyLabel: staged.uiOnly
@@ -453,10 +449,10 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       statusBadge: tr("网页会话中", "Browser Active"),
       detail: tr("浏览器会话中 · 暂不打断", "Browser session active · Deferred"),
       explanation: tr(
-        "当前有内置浏览器会话正在运行，已暂缓自动切换。可预约空闲后自动更新，或现在立即重启。",
-        "A built-in browser session is currently running, so automatic switching is paused. You can schedule an update when idle or restart now.",
+        "内置浏览器会话运行中，建议空闲时更新，或立即重启切换。",
+        "A built-in browser session is active. Update when idle or restart now.",
       ),
-      footerHint: tr("新包已暂存本地", "Update staged locally"),
+      footerHint: "",
       activeItems,
       tooltip,
       applyLabel: tr("立即重启", "Restart Now"),
@@ -486,13 +482,10 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
         )
         : tr("{version} · 可无感更新", "{version} · Zero-loss update ready", { version: versionTag }),
       explanation: tr(
-        "当前 {count} 项工作由常驻执行托管层保活，立即更新切换引擎不会中断思考、命令或待审批操作；也可预约空闲后再切换。",
-        activeCount === 1
-          ? "The active task is protected by the persistent Runtime Broker. Updating now swaps the engine without interrupting thinking, commands, or pending approvals."
-          : "All {count} active items are protected by the persistent Runtime Broker. Updating now swaps the engine without interrupting thinking, commands, or pending approvals.",
-        { count: Math.max(1, activeCount) },
+        "当前工作已托管保活，可直接无感更新重启，不中断任务与审批。",
+        "Active work is broker-protected. Restart now without interrupting tasks or pending approvals.",
       ),
-      footerHint: tr("进程与审批跨重启存活", "Processes & approvals survive restart"),
+      footerHint: "",
       activeItems,
       tooltip,
       applyLabel: tr("无感更新重启", "Zero-Loss Restart"),
@@ -522,10 +515,10 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
         ? tr("{count} 项进行中 · 暂不打断", "{count} active · Not interrupting", { count: activeCount })
         : tr("任务进行中 · 暂不打断", "Tasks active · Not interrupting"),
       explanation: restartWarning ?? tr(
-        "检测到进行中的工作，暂不自动打断。推荐选择「空闲时更新」（0 中断）；立即更新会中止当前推理/命令并失效待审批项，重启后按断点摘要自动续跑（已写盘改动与 worktree 保留）。",
-        "Active work detected. Prefer \"Update When Idle\" for zero interruption; interrupting now stops in-flight turns/commands and expires pending approvals, then auto-resumes from a checkpoint brief (disk edits & worktree preserved).",
+        "有任务运行中，建议空闲时更新；立即更新会中断当前进度，重启后自动续跑。",
+        "Work is running. Update when idle for zero interruption, or interrupt now and auto-resume after restart.",
       ),
-      footerHint: tr("建议空闲时更新（0 中断）", "Update when idle for zero interruption"),
+      footerHint: "",
       activeItems,
       tooltip,
       applyLabel: tr("中断并更新", "Interrupt & Update"),
@@ -548,10 +541,10 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     statusBadge: tr("空闲可切换", "Ready to Switch"),
     detail: tr("{version} · 空闲可切换", "{version} · Idle & ready", { version: versionTag }),
     explanation: tr(
-      "当前没有进行中的任务，可随时平滑重启并切换到新版本。",
-      "No active tasks right now. You can smoothly restart and switch to the new version anytime.",
+      "当前无进行中任务，可随时重启切换至新版本。",
+      "No active tasks right now. Restart anytime to switch to the new version.",
     ),
-    footerHint: tr("新包已暂存本地", "Update staged locally"),
+    footerHint: "",
     activeItems,
     tooltip,
     applyLabel: tr("立即更新重启", "Update & Restart"),

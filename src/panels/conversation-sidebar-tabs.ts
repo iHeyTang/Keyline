@@ -585,8 +585,9 @@ export function bindFilesStateToSidebarTab(
 
 /**
  * Closes a tab by id:
- * - Closing the last content tab resets the strip to a single blank "New Tab" launcher.
- * - Closing the sole blank tab requests collapsing the sidebar.
+ * - Closing the only tab (content or blank) requests collapsing the sidebar;
+ *   if it was a content tab, the strip is also reset to a single blank "New Tab"
+ *   launcher so reopening the sidebar starts fresh.
  * - Closing one of multiple tabs activates the right neighbor (or left if it was last).
  */
 export function closeSidebarTab(
@@ -611,7 +612,7 @@ export function closeSidebarTab(
         tabs: [{ id: blankId, extensionId: BLANK_SIDEBAR_EXTENSION_ID }],
         activeTabId: blankId,
       },
-      shouldCollapseSidebar: false,
+      shouldCollapseSidebar: true,
       closedTab,
     };
   }

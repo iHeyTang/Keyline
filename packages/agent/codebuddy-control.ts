@@ -1,11 +1,20 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeModelOption } from "./protocol.ts";
 import { spawnRuntime } from "./runtime-command.ts";
-
-export type CodeBuddySite = "internal" | "external";
+export {
+  CODEBUDDY_API_KEY_PORTAL_URLS,
+  detectCodeBuddyCredentialEnvVar,
+  getCodeBuddyApiKeyPortalUrl,
+  parseCodeBuddyCredentialInput,
+  readCodeBuddySiteFromEnv,
+  type CodeBuddyCredentialEnvVar,
+  type CodeBuddySite,
+  type ParsedCodeBuddyCredential,
+} from "./codebuddy-auth-config.ts";
+import type { CodeBuddySite } from "./codebuddy-auth-config.ts";
 
 export interface LocalCodeBuddyAccountInfo {
   uid?: string;
@@ -29,7 +38,7 @@ export interface LocalCodeBuddyAccountInfo {
 }
 
 export type LocalCodeBuddySession =
-  | { kind: "api_key"; source: "api_key" | "auth_token" }
+  | { kind: "api_key"; source: "api_key" | "auth_token"; credentialDigest?: string }
   | { kind: "in_memory" }
   | { kind: "logged_out" }
   | { kind: "missing" }
@@ -177,7 +186,11 @@ function digestCredentialMaterial(value: unknown): string | undefined {
  * automatically clears as soon as the user re-authenticates or the CLI rotates tokens.
  */
 export function codeBuddySessionFingerprint(local: LocalCodeBuddySession): string | undefined {
-  if (local.kind === "api_key") return `api_key:${local.source}`;
+  if (local.kind === "api_key") {
+    return local.credentialDigest
+      ? `api_key:${local.source}:${local.credentialDigest}`
+      : `api_key:${local.source}`;
+  }
   if (local.kind !== "session") return undefined;
   const s = local.session;
   return [
@@ -204,10 +217,18 @@ export function readLocalCodeBuddySession(
   options: { platform?: NodeJS.Platform; nowMs?: number } = {},
 ): LocalCodeBuddySession {
   if (env.CODEBUDDY_API_KEY?.trim()) {
-    return { kind: "api_key", source: "api_key" };
+    return {
+      kind: "api_key",
+      source: "api_key",
+      credentialDigest: digestCredentialMaterial(env.CODEBUDDY_API_KEY),
+    };
   }
   if (env.CODEBUDDY_AUTH_TOKEN?.trim()) {
-    return { kind: "api_key", source: "auth_token" };
+    return {
+      kind: "api_key",
+      source: "auth_token",
+      credentialDigest: digestCredentialMaterial(env.CODEBUDDY_AUTH_TOKEN),
+    };
   }
   if (env.CODEBUDDY_CREDENTIALS_IN_MEMORY === "1") {
     return { kind: "in_memory" };
@@ -302,6 +323,280 @@ export function readLocalCodeBuddyAuthStatus(
   if (local.kind === "logged_out") return "unauthenticated";
   if (local.kind === "session") return local.session.authenticated ? "authenticated" : "unauthenticated";
   return undefined;
+}
+
+/**
+ * CodeBuddy CLI triggers `[AuthRefresh] trigger=immediate` on cold process start
+ * whenever >30s have elapsed since `lastRefreshTime`. We guard with a slightly
+ * tighter 25s window so concurrent cold starts serialize until the first process
+ * finishes rotating and persisting the single-use refresh token.
+ */
+export const CODEBUDDY_REFRESH_COOLDOWN_GUARD_MS = 25_000;
+export const CODEBUDDY_COLD_START_REFRESH_GRACE_MS = 3_500;
+const CODEBUDDY_COLD_START_POLL_INTERVAL_MS = 120;
+
+export interface CodeBuddyColdStartLease {
+  readonly authPath?: string;
+  /** True when this cold start is expected to trigger CodeBuddy's immediate refresh rotation. */
+  readonly expectedRefresh: boolean;
+  readonly acquiredAt: number;
+  /**
+   * Called right after the child process is spawned so the gate starts watching
+   * the credential file in the background without blocking the spawned process.
+   */
+  markSpawned(): void;
+  /**
+   * Releases the gate early (e.g. spawn failed or process exited before refresh).
+   */
+  release(options?: { immediate?: boolean }): void;
+}
+
+interface CodeBuddyCredentialSnapshot {
+  mtimeMs?: number;
+  lastRefreshTime?: number;
+  credentialDigest?: string;
+}
+
+export interface CodeBuddyColdStartGateDeps {
+  now?: () => number;
+  platform?: NodeJS.Platform;
+  readSession?: (env: NodeJS.ProcessEnv, options?: { platform?: NodeJS.Platform; nowMs?: number }) => LocalCodeBuddySession;
+  statMtimeMs?: (path: string) => number | undefined;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  cooldownGuardMs?: number;
+  refreshWaitMs?: number;
+  pollIntervalMs?: number;
+}
+
+function defaultStatMtimeMs(path: string): number | undefined {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function normalizeAuthGateKey(authPath: string, platform: NodeJS.Platform): string {
+  return platform === "win32" || platform === "darwin" ? authPath.toLowerCase() : authPath;
+}
+
+export class CodeBuddyColdStartGate {
+  private readonly queues = new Map<string, Promise<void>>();
+  private readonly now: () => number;
+  private readonly platform: NodeJS.Platform;
+  private readonly readSession: NonNullable<CodeBuddyColdStartGateDeps["readSession"]>;
+  private readonly statMtimeMs: NonNullable<CodeBuddyColdStartGateDeps["statMtimeMs"]>;
+  private readonly sleep: NonNullable<CodeBuddyColdStartGateDeps["sleep"]>;
+  private readonly cooldownGuardMs: number;
+  private readonly refreshWaitMs: number;
+  private readonly pollIntervalMs: number;
+
+  constructor(deps: CodeBuddyColdStartGateDeps = {}) {
+    this.now = deps.now ?? (() => Date.now());
+    this.platform = deps.platform ?? process.platform;
+    this.readSession = deps.readSession ?? readLocalCodeBuddySession;
+    this.statMtimeMs = deps.statMtimeMs ?? defaultStatMtimeMs;
+    this.sleep = deps.sleep ?? defaultSleep;
+    this.cooldownGuardMs = deps.cooldownGuardMs ?? CODEBUDDY_REFRESH_COOLDOWN_GUARD_MS;
+    this.refreshWaitMs = deps.refreshWaitMs ?? CODEBUDDY_COLD_START_REFRESH_GRACE_MS;
+    this.pollIntervalMs = deps.pollIntervalMs ?? CODEBUDDY_COLD_START_POLL_INTERVAL_MS;
+  }
+
+  private captureSnapshot(env: NodeJS.ProcessEnv, authPath: string): {
+    needsRefresh: boolean;
+    snapshot: CodeBuddyCredentialSnapshot;
+  } {
+    const nowMs = this.now();
+    const local = this.readSession(env, { platform: this.platform, nowMs });
+    if (local.kind !== "session" || !local.session.refreshUsable) {
+      return { needsRefresh: false, snapshot: {} };
+    }
+    const lastRefresh = local.session.lastRefreshTime;
+    const withinCooldown = typeof lastRefresh === "number"
+      && Number.isFinite(lastRefresh)
+      && nowMs - lastRefresh >= 0
+      && nowMs - lastRefresh < this.cooldownGuardMs;
+    return {
+      needsRefresh: !withinCooldown,
+      snapshot: {
+        mtimeMs: this.statMtimeMs(authPath),
+        lastRefreshTime: lastRefresh,
+        credentialDigest: local.session.credentialDigest,
+      },
+    };
+  }
+
+  private hasCredentialRotated(
+    env: NodeJS.ProcessEnv,
+    authPath: string,
+    before: CodeBuddyCredentialSnapshot,
+  ): boolean {
+    const currentMtime = this.statMtimeMs(authPath);
+    if (currentMtime !== undefined && before.mtimeMs !== undefined && currentMtime > before.mtimeMs) {
+      return true;
+    }
+    const local = this.readSession(env, { platform: this.platform, nowMs: this.now() });
+    if (local.kind !== "session") return true;
+    if (
+      local.session.lastRefreshTime !== undefined
+      && local.session.lastRefreshTime !== before.lastRefreshTime
+    ) {
+      return true;
+    }
+    if (
+      local.session.credentialDigest !== undefined
+      && local.session.credentialDigest !== before.credentialDigest
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  async acquire(
+    env: NodeJS.ProcessEnv,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<CodeBuddyColdStartLease> {
+    const acquiredAt = this.now();
+    const noopLease: CodeBuddyColdStartLease = {
+      expectedRefresh: false,
+      acquiredAt,
+      markSpawned() {},
+      release() {},
+    };
+    if (
+      env.CODEBUDDY_CREDENTIALS_IN_MEMORY === "1"
+      || env.CODEBUDDY_API_KEY?.trim()
+      || env.CODEBUDDY_AUTH_TOKEN?.trim()
+    ) {
+      return noopLease;
+    }
+
+    const authPath = resolveCodeBuddyAuthFilePath(env, this.platform);
+    const initial = this.captureSnapshot(env, authPath);
+    const gateKey = normalizeAuthGateKey(authPath, this.platform);
+    if (!initial.needsRefresh && !this.queues.has(gateKey)) {
+      return noopLease;
+    }
+
+    const prev = this.queues.get(gateKey) ?? Promise.resolve();
+    let releaseTail!: () => void;
+    const tail = new Promise<void>((resolve) => {
+      releaseTail = resolve;
+    });
+    const nextChain = prev.catch(() => {}).then(() => tail);
+    this.queues.set(gateKey, nextChain);
+
+    const finalizeSlot = () => {
+      releaseTail();
+      if (this.queues.get(gateKey) === nextChain) {
+        this.queues.delete(gateKey);
+      }
+    };
+
+    try {
+      if (options.signal) {
+        await Promise.race([
+          prev.catch(() => {}),
+          new Promise<void>((resolve) => {
+            if (options.signal!.aborted) return resolve();
+            options.signal!.addEventListener("abort", () => resolve(), { once: true });
+          }),
+        ]);
+      } else {
+        await prev.catch(() => {});
+      }
+    } catch {
+      // ignore prior gate errors
+    }
+
+    if (options.signal?.aborted) {
+      finalizeSlot();
+      return noopLease;
+    }
+
+    // Re-check after acquiring the turn: the previous cold start may have just
+    // rotated and persisted fresh credentials within the cooldown window.
+    const current = this.captureSnapshot(env, authPath);
+    if (!current.needsRefresh) {
+      finalizeSlot();
+      return {
+        authPath,
+        expectedRefresh: false,
+        acquiredAt: this.now(),
+        markSpawned() {},
+        release() {},
+      };
+    }
+
+    let settled = false;
+    let watchStarted = false;
+    const watchAbort = new AbortController();
+
+    const finishNow = () => {
+      if (settled) return;
+      settled = true;
+      watchAbort.abort();
+      finalizeSlot();
+    };
+
+    const startWatch = () => {
+      if (settled || watchStarted) return;
+      watchStarted = true;
+      const deadline = this.now() + this.refreshWaitMs;
+      void (async () => {
+        try {
+          while (!settled && this.now() < deadline) {
+            if (this.hasCredentialRotated(env, authPath, current.snapshot)) {
+              break;
+            }
+            const remaining = deadline - this.now();
+            await this.sleep(Math.min(this.pollIntervalMs, Math.max(0, remaining)), watchAbort.signal);
+          }
+        } finally {
+          finishNow();
+        }
+      })();
+    };
+
+    return {
+      authPath,
+      expectedRefresh: true,
+      acquiredAt: this.now(),
+      markSpawned: startWatch,
+      release: (releaseOpts) => {
+        if (releaseOpts?.immediate) {
+          finishNow();
+          return;
+        }
+        startWatch();
+      },
+    };
+  }
+}
+
+const defaultCodeBuddyColdStartGate = new CodeBuddyColdStartGate();
+
+export function acquireCodeBuddyColdStartGate(
+  env: NodeJS.ProcessEnv,
+  options?: { signal?: AbortSignal },
+): Promise<CodeBuddyColdStartLease> {
+  return defaultCodeBuddyColdStartGate.acquire(env, options);
 }
 
 interface CodeBuddyInfo {

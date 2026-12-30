@@ -4,9 +4,14 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import {
+  CodeBuddyColdStartGate,
   codeBuddySessionFingerprint,
+  detectCodeBuddyCredentialEnvVar,
+  getCodeBuddyApiKeyPortalUrl,
   inspectCodeBuddy,
   logoutCodeBuddy,
+  parseCodeBuddyCredentialInput,
+  readCodeBuddySiteFromEnv,
   readLocalCodeBuddyAuthStatus,
   readLocalCodeBuddySession,
   resolveCodeBuddyAuthFilePath,
@@ -108,30 +113,25 @@ function finished(service, job) {
   });
 }
 
-test("WorkBuddy keeps account and model metadata private and reuses an existing login", async t => {
-  const { command, env, service, provider, requests, start } = fixture(t, "ready");
-  assert.deepEqual(await inspectCodeBuddy(command, env), {
+test("WorkBuddy keeps account and model metadata private during control inspection and sign-in", async t => {
+  const { command, env, requests } = fixture(t, "ready");
+  const info = await inspectCodeBuddy(command, env);
+  assert.deepEqual(info, {
     authenticated: true, currentModelId: "fast", models: [{ id: "fast", displayName: "Fast", isDefault: true }],
   });
-  const status = await service.checkAuthStatus(provider, true);
-  assert.equal(status.status, "authenticated");
-  const job = await finished(service, start());
-  assert.equal(job.status, "succeeded");
-  assert.doesNotMatch(JSON.stringify({ status, job }), /secret-do-not-forward|private@example/);
-  assert.deepEqual(requests().map(r => r.subtype), ["initialize", "initialize", "initialize"]);
+  await signInCodeBuddy(command, env, {
+    signal: new AbortController().signal, site: "internal", onUrl: () => {},
+  });
+  assert.doesNotMatch(JSON.stringify(info), /secret-do-not-forward|private@example/);
+  assert.deepEqual(requests().map(r => r.subtype), ["initialize", "initialize"]);
 });
 
 for (const site of ["internal", "external"]) {
-  test("WorkBuddy signs in via the browser at the " + site + " site", async t => {
-    const { service, provider, requests, start } = fixture(t, site === "internal" ? "success" : "links");
-    const initial = site === "internal" ? start() : start(site);
-    assert.equal(initial.mode, "browser_oauth");
-    assert.equal(initial.opensBrowser, true);
-    const job = await finished(service, initial);
-    assert.equal(job.status, "succeeded", job.error);
-    assert.equal(job.authUrl, undefined);
-    assert.deepEqual(job.logs, []);
-    assert.equal((await service.checkAuthStatus(provider)).status, "authenticated");
+  test("WorkBuddy low-level signInCodeBuddy supports the " + site + " site", async t => {
+    const { command, env, requests } = fixture(t, site === "internal" ? "success" : "links");
+    await signInCodeBuddy(command, env, {
+      signal: new AbortController().signal, site, onUrl: () => {},
+    });
     assert.deepEqual(requests(), [
       { type: "control_request", subtype: "initialize" },
       { type: "control_request", subtype: "authenticate", methodId: "external", environment: site },
@@ -149,55 +149,49 @@ test("WorkBuddy only offers the HTTPS authorization callback, ignoring all diagn
 });
 
 for (const [mode, reason] of [["rejected", "a negative response"], ["denied", "a negative callback"], ["no-result", "no result"]]) {
-  test("WorkBuddy fails login on " + reason + " even when the CLI exits cleanly", async t => {
-    const { service, start } = fixture(t, mode);
-    const job = await finished(service, start());
-    assert.equal(job.status, "failed");
-    assert.match(job.error, /授权未完成/);
-    assert.doesNotMatch(JSON.stringify(job), /secret-do-not-forward|unrelated.invalid/);
+  test("WorkBuddy signInCodeBuddy fails on " + reason + " even when the CLI exits cleanly", async t => {
+    const { command, env } = fixture(t, mode);
+    await assert.rejects(
+      () => signInCodeBuddy(command, env, { signal: new AbortController().signal, site: "internal", onUrl: () => {} }),
+      /授权未完成/,
+    );
   });
 }
 
-test("cancelling WorkBuddy login closes the process and clears the retry URL", async t => {
-  const { service, start, children } = fixture(t, "pending");
-  const { jobId } = start();
-  assert.equal(await waitFor(() => service.getLoginJob(jobId).authUrl), "https://login.example.com/authorize");
+test("cancelling WorkBuddy signInCodeBuddy closes the child process", async t => {
+  const { command, env, children } = fixture(t, "pending");
+  const controller = new AbortController();
+  const seenUrls = [];
+  const pending = signInCodeBuddy(command, env, {
+    signal: controller.signal, site: "internal", onUrl: url => seenUrls.push(url),
+  });
+  assert.equal(await waitFor(() => seenUrls[0]), "https://login.example.com/authorize");
   assert.equal(children().length, 1);
-  assert.equal(service.cancelLoginJob(jobId).status, "cancelled");
+  controller.abort();
+  await assert.rejects(() => pending, /已取消登录/);
   await waitFor(() => children().length === 0);
-  const job = service.getLoginJob(jobId);
-  assert.equal(job.status, "cancelled");
-  assert.equal(job.authUrl, undefined);
-  assert.deepEqual(job.logs, []);
 });
 
 for (const mode of ["junk", "invalid"]) {
-  test("WorkBuddy reports unknown status for " + mode + " initialization data", async t => {
-    const { service, provider, requests } = fixture(t, mode);
-    const result = await service.checkAuthStatus(provider, true);
-    assert.equal(result.status, "unknown");
-    assert.doesNotMatch(JSON.stringify(result), /secret-do-not-forward/);
+  test("WorkBuddy inspectCodeBuddy rejects " + mode + " initialization data without leaking internals", async t => {
+    const { command, env, requests } = fixture(t, mode);
+    await assert.rejects(() => inspectCodeBuddy(command, env), /无法读取 WorkBuddy 登录状态/);
     assert.deepEqual(requests().map(r => r.subtype), ["initialize"]);
   });
 }
 
-test("WorkBuddy logout clears signed-in session and reauth forces logout before browser sign-in", async t => {
+test("WorkBuddy logoutCodeBuddy clears signed-in session and reauth forces logout before sign-in", async t => {
   const readyFix = fixture(t, "ready");
   await logoutCodeBuddy(readyFix.command, readyFix.env);
   assert.deepEqual(readyFix.requests().map(r => r.subtype), ["initialize", "logout"]);
-
-  const serviceLogout = fixture(t, "ready");
-  const out = await serviceLogout.service.logout("codebuddy", serviceLogout.provider);
-  assert.equal(out.loggedOut, true);
-  assert.equal((await serviceLogout.service.checkAuthStatus(serviceLogout.provider)).status, "unauthenticated");
-  assert.deepEqual(serviceLogout.requests().map(r => r.subtype), ["initialize", "logout"]);
 
   const failFix = fixture(t, "logout-fail");
   await assert.rejects(() => logoutCodeBuddy(failFix.command, failFix.env), /退出登录失败/);
 
   const reauthFix = fixture(t, "ready-reauth");
-  const job = await finished(reauthFix.service, reauthFix.start("external", { reauth: true }));
-  assert.equal(job.status, "succeeded", job.error);
+  await signInCodeBuddy(reauthFix.command, reauthFix.env, {
+    signal: new AbortController().signal, site: "external", reauth: true, onUrl: () => {},
+  });
   assert.deepEqual(reauthFix.requests(), [
     { type: "control_request", subtype: "initialize" },
     { type: "control_request", subtype: "logout" },
@@ -236,8 +230,17 @@ test("WorkBuddy resolves cross-platform auth paths and reads local credentials r
   assert.equal(readLocalCodeBuddyAuthStatus({ ...fix.env, CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" }, { nowMs: now }), undefined);
 
   const authCheck = await fix.service.checkAuthStatus(fix.provider, true);
-  assert.equal(authCheck.status, "authenticated");
-  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when local credentials exist");
+  assert.equal(authCheck.status, "unauthenticated");
+  assert.match(authCheck.detail ?? "", /API Key|Auth Token/);
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when checking local credentials");
+
+  const apiKeyProvider = {
+    ...fix.provider,
+    config: { env: { ...fix.provider.config.env, CODEBUDDY_API_KEY: "ck_live_key_123" } },
+  };
+  const apiKeyAuthCheck = await fix.service.checkAuthStatus(apiKeyProvider, true);
+  assert.equal(apiKeyAuthCheck.status, "authenticated");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when API key is configured");
 
   // Encrypted field wrappers ($wbEncrypted) are recognized as usable credentials
   writeFileSync(authPath, JSON.stringify({
@@ -279,14 +282,18 @@ test("WorkBuddy readLocalCodeBuddySession and billing endpoint allowlist enforce
   const authPath = resolveCodeBuddyAuthFilePath(env);
 
   assert.deepEqual(readLocalCodeBuddySession(env, { nowMs: now }), { kind: "missing" });
-  assert.deepEqual(readLocalCodeBuddySession({ ...env, CODEBUDDY_API_KEY: "sk-1" }, { nowMs: now }), {
-    kind: "api_key",
-    source: "api_key",
-  });
-  assert.deepEqual(readLocalCodeBuddySession({ ...env, CODEBUDDY_AUTH_TOKEN: "tok-1" }, { nowMs: now }), {
-    kind: "api_key",
-    source: "auth_token",
-  });
+  const apiKeySession = readLocalCodeBuddySession({ ...env, CODEBUDDY_API_KEY: "sk-1" }, { nowMs: now });
+  assert.equal(apiKeySession.kind, "api_key");
+  if (apiKeySession.kind === "api_key") {
+    assert.equal(apiKeySession.source, "api_key");
+    assert.ok(apiKeySession.credentialDigest && apiKeySession.credentialDigest.length === 16);
+  }
+  const authTokenSession = readLocalCodeBuddySession({ ...env, CODEBUDDY_AUTH_TOKEN: "tok-1" }, { nowMs: now });
+  assert.equal(authTokenSession.kind, "api_key");
+  if (authTokenSession.kind === "api_key") {
+    assert.equal(authTokenSession.source, "auth_token");
+    assert.ok(authTokenSession.credentialDigest && authTokenSession.credentialDigest.length === 16);
+  }
 
   mkdirSync(dirname(authPath), { recursive: true });
   writeFileSync(authPath, JSON.stringify({
@@ -348,88 +355,49 @@ test("WorkBuddy readLocalCodeBuddySession and billing endpoint allowlist enforce
   assert.equal(resolveCodeBuddyBillingEndpoint("toString"), null);
 });
 
-test("WorkBuddy runtime 401 invalidation overrides stale local session, forces reauth on login, and clears when session rotates", async t => {
+test("WorkBuddy runtime 401 invalidation overrides revoked API Key and clears when key rotates", async t => {
   const fix = fixture(t, "ready-reauth");
-  const authPath = resolveCodeBuddyAuthFilePath(fix.env);
-  const futureExp = Date.now() + 3_600_000;
-  mkdirSync(dirname(authPath), { recursive: true });
-  writeFileSync(authPath, JSON.stringify({
-    account: { uid: "uid-revoked" },
-    auth: {
-      accessToken: "revoked-access-token",
-      refreshToken: "revoked-refresh-token",
-      sessionState: "sid-revoked-1",
-      lastRefreshTime: Date.now() - 10_000,
-      domain: "www.codebuddy.cn",
-      expiresAt: futureExp,
-      refreshExpiresAt: futureExp + 3_600_000,
-    },
-  }));
+  const providerV1 = {
+    ...fix.provider,
+    config: { env: { ...fix.provider.config.env, CODEBUDDY_API_KEY: "ck_revoked_key_1", CODEBUDDY_INTERNET_ENVIRONMENT: "internal" } },
+  };
+  const providerV2 = {
+    ...fix.provider,
+    config: { env: { ...fix.provider.config.env, CODEBUDDY_API_KEY: "ck_fresh_key_2", CODEBUDDY_INTERNET_ENVIRONMENT: "internal" } },
+  };
 
-  // Before 401: local file reports authenticated without spawning CLI
-  const before = await fix.service.checkAuthStatus(fix.provider, true);
+  // Before 401: configured API key reports authenticated without spawning CLI
+  const before = await fix.service.checkAuthStatus(providerV1, true);
   assert.equal(before.status, "authenticated");
   assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false);
 
   // Report live 401 revocation: status must become unauthenticated with detail even on forced re-check
-  const initialSession = readLocalCodeBuddySession(fix.env);
+  const initialSession = readLocalCodeBuddySession(providerV1.config.env);
   assert.ok(codeBuddySessionFingerprint(initialSession));
-  fix.service.reportRuntimeAuthFailure(fix.provider, "登录已失效，请重新授权");
-  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), true);
+  fix.service.reportRuntimeAuthFailure(providerV1, "API Key 已失效，请重新配置");
+  assert.equal(fix.service.hasRuntimeAuthInvalidation(providerV1.id), true);
 
-  const after401 = await fix.service.checkAuthStatus(fix.provider, true);
+  const after401 = await fix.service.checkAuthStatus(providerV1, true);
   assert.equal(after401.status, "unauthenticated");
-  assert.equal(after401.detail, "登录已失效，请重新授权");
+  assert.equal(after401.detail, "API Key 已失效，请重新配置");
   assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "invalidated status check must not spawn codebuddy CLI");
 
-  // Starting normal login (without explicit reauth: true) while invalidated must force logout -> authenticate
-  const job = await finished(fix.service, fix.start("internal"));
-  assert.equal(job.status, "succeeded", job.error);
-  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), false);
-  assert.deepEqual(fix.requests(), [
-    { type: "control_request", subtype: "initialize" },
-    { type: "control_request", subtype: "logout" },
-    { type: "control_request", subtype: "authenticate", methodId: "external", environment: "internal" },
-  ]);
-
-  // Report 401 again, then simulate external CLI re-login writing a fresh session fingerprint
-  fix.service.reportRuntimeAuthFailure(fix.provider, "登录已失效，请重新授权");
-  assert.equal((await fix.service.checkAuthStatus(fix.provider, true)).status, "unauthenticated");
-
-  writeFileSync(authPath, JSON.stringify({
-    account: { uid: "uid-revoked" },
-    auth: {
-      accessToken: "fresh-access-token",
-      refreshToken: "fresh-refresh-token",
-      sessionState: "sid-fresh-2",
-      lastRefreshTime: Date.now(),
-      domain: "www.codebuddy.cn",
-      expiresAt: futureExp + 60_000,
-      refreshExpiresAt: futureExp + 3_660_000,
-    },
-  }));
-  const recovered = await fix.service.checkAuthStatus(fix.provider, true);
+  // Replacing the API key changes the fingerprint -> clears invalidation automatically
+  const recovered = await fix.service.checkAuthStatus(providerV2, true);
   assert.equal(recovered.status, "authenticated");
-  assert.equal(fix.service.hasRuntimeAuthInvalidation(fix.provider.id), false);
+  assert.equal(fix.service.hasRuntimeAuthInvalidation(providerV2.id), false);
 });
 
-test("WorkBuddy runtime auth invalidation persists across RuntimeLifecycleService restarts without storing secrets and clears on fresh login", async t => {
+test("WorkBuddy runtime auth invalidation persists across RuntimeLifecycleService restarts without storing secrets and clears when API Key rotates", async t => {
   const fix = fixture(t, "ready-reauth");
-  const authPath = resolveCodeBuddyAuthFilePath(fix.env);
-  const futureExp = Date.now() + 3_600_000;
-  mkdirSync(dirname(authPath), { recursive: true });
-  writeFileSync(authPath, JSON.stringify({
-    account: { uid: "uid-persist" },
-    auth: {
-      accessToken: "super-secret-revoked-access-token",
-      refreshToken: "super-secret-revoked-refresh-token",
-      sessionState: "sid-persist-1",
-      lastRefreshTime: Date.now() - 10_000,
-      domain: "www.codebuddy.cn",
-      expiresAt: futureExp,
-      refreshExpiresAt: futureExp + 3_600_000,
-    },
-  }));
+  const providerV1 = {
+    ...fix.provider,
+    config: { env: { ...fix.provider.config.env, CODEBUDDY_API_KEY: "ck_super_secret_revoked_key" } },
+  };
+  const providerV2 = {
+    ...fix.provider,
+    config: { env: { ...fix.provider.config.env, CODEBUDDY_AUTH_TOKEN: "fresh-auth-token-after-restart" } },
+  };
 
   let updates = 0;
   const serviceA = new RuntimeLifecycleService({
@@ -439,16 +407,16 @@ test("WorkBuddy runtime auth invalidation persists across RuntimeLifecycleServic
   });
   t.after(() => serviceA.shutdown());
 
-  assert.equal(serviceA.reportRuntimeAuthFailure(fix.provider, "WorkBuddy 登录会话已过期，请重新登录"), true);
+  assert.equal(serviceA.reportRuntimeAuthFailure(providerV1, "WorkBuddy API Key 已失效，请更新"), true);
   assert.equal(updates, 1);
   // Reporting identical failure again for the same revoked fingerprint must be idempotent
-  assert.equal(serviceA.reportRuntimeAuthFailure(fix.provider, "WorkBuddy 登录会话已过期，请重新登录"), false);
+  assert.equal(serviceA.reportRuntimeAuthFailure(providerV1, "WorkBuddy API Key 已失效，请更新"), false);
   assert.equal(updates, 1);
 
   const persistedPath = join(fix.dir, "runtime-auth-invalidations.json");
   assert.equal(existsSync(persistedPath), true);
   const persistedRaw = readFileSync(persistedPath, "utf8");
-  assert.doesNotMatch(persistedRaw, /super-secret-revoked-access-token|super-secret-revoked-refresh-token/);
+  assert.doesNotMatch(persistedRaw, /ck_super_secret_revoked_key/);
 
   // Simulate app restart: shutdown serviceA (must keep persisted file), boot fresh serviceB
   serviceA.shutdown();
@@ -460,27 +428,202 @@ test("WorkBuddy runtime auth invalidation persists across RuntimeLifecycleServic
   });
   t.after(() => serviceB.shutdown());
 
-  assert.equal(serviceB.hasRuntimeAuthInvalidation(fix.provider.id), true);
-  const afterRestart = await serviceB.checkAuthStatus(fix.provider, true);
+  assert.equal(serviceB.hasRuntimeAuthInvalidation(providerV1.id), true);
+  const afterRestart = await serviceB.checkAuthStatus(providerV1, true);
   assert.equal(afterRestart.status, "unauthenticated");
-  assert.equal(afterRestart.detail, "WorkBuddy 登录会话已过期，请重新登录");
+  assert.equal(afterRestart.detail, "WorkBuddy API Key 已失效，请更新");
   assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "restarted check must not spawn codebuddy CLI");
 
-  // External re-login writes a new session fingerprint -> clears both memory & disk invalidation
-  writeFileSync(authPath, JSON.stringify({
-    account: { uid: "uid-persist" },
-    auth: {
-      accessToken: "fresh-access-token-after-restart",
-      refreshToken: "fresh-refresh-token-after-restart",
-      sessionState: "sid-persist-2",
-      lastRefreshTime: Date.now(),
-      domain: "www.codebuddy.cn",
-      expiresAt: futureExp + 60_000,
-      refreshExpiresAt: futureExp + 3_660_000,
-    },
-  }));
-  const recovered = await serviceB.checkAuthStatus(fix.provider, true);
+  // Updating credential to a fresh key/token -> clears both memory & disk invalidation
+  const recovered = await serviceB.checkAuthStatus(providerV2, true);
   assert.equal(recovered.status, "authenticated");
-  assert.equal(serviceB.hasRuntimeAuthInvalidation(fix.provider.id), false);
+  assert.equal(serviceB.hasRuntimeAuthInvalidation(providerV2.id), false);
   assert.equal(existsSync(persistedPath), false);
+});
+
+test("WorkBuddy credential parser auto-detects API Key vs Auth Token, strips shell syntax, and maps official portal URLs", () => {
+  assert.equal(getCodeBuddyApiKeyPortalUrl("internal"), "https://www.codebuddy.cn/profile/keys");
+  assert.equal(getCodeBuddyApiKeyPortalUrl("external"), "https://www.codebuddy.ai/profile/keys");
+  assert.equal(readCodeBuddySiteFromEnv({ CODEBUDDY_INTERNET_ENVIRONMENT: "external" }), "external");
+  assert.equal(readCodeBuddySiteFromEnv({ CODEBUDDY_INTERNET_ENVIRONMENT: "internal" }), "internal");
+  assert.equal(readCodeBuddySiteFromEnv({}, "external"), "external");
+
+  assert.equal(detectCodeBuddyCredentialEnvVar("ck_abc123"), "CODEBUDDY_API_KEY");
+  assert.equal(detectCodeBuddyCredentialEnvVar("pt_xyz789"), "CODEBUDDY_API_KEY");
+  assert.equal(detectCodeBuddyCredentialEnvVar("eyJhbGciOiJIUzI1NiJ9.payload.sig"), "CODEBUDDY_AUTH_TOKEN");
+
+  const apiKeyParsed = parseCodeBuddyCredentialInput('  export CODEBUDDY_API_KEY="ck_live_123"  ', "internal");
+  assert.deepEqual(apiKeyParsed, {
+    ok: true,
+    envVar: "CODEBUDDY_API_KEY",
+    token: "ck_live_123",
+    site: "internal",
+    envPatch: {
+      CODEBUDDY_API_KEY: "ck_live_123",
+      CODEBUDDY_AUTH_TOKEN: null,
+      CODEBUDDY_INTERNET_ENVIRONMENT: "internal",
+    },
+  });
+
+  const tokenParsed = parseCodeBuddyCredentialInput("Bearer my-auth-token-999", "external");
+  assert.deepEqual(tokenParsed, {
+    ok: true,
+    envVar: "CODEBUDDY_AUTH_TOKEN",
+    token: "my-auth-token-999",
+    site: "external",
+    envPatch: {
+      CODEBUDDY_AUTH_TOKEN: "my-auth-token-999",
+      CODEBUDDY_API_KEY: null,
+      CODEBUDDY_INTERNET_ENVIRONMENT: "external",
+    },
+  });
+
+  const psParsed = parseCodeBuddyCredentialInput("$env:CODEBUDDY_AUTH_TOKEN='ps-token-1'", "internal");
+  assert.equal(psParsed.ok, true);
+  if (psParsed.ok) {
+    assert.equal(psParsed.envVar, "CODEBUDDY_AUTH_TOKEN");
+    assert.equal(psParsed.token, "ps-token-1");
+  }
+
+  assert.equal(parseCodeBuddyCredentialInput("   ", "internal").ok, false);
+  assert.equal(parseCodeBuddyCredentialInput("ck_bad\nline", "internal").ok, false);
+  assert.equal(parseCodeBuddyCredentialInput("ck_bad with space", "internal").ok, false);
+});
+
+test("CodeBuddyColdStartGate fast-paths in-memory, API-key, missing, and fresh-cooldown sessions", async () => {
+  let clock = 100_000;
+  let sessionState = {
+    kind: "session",
+    session: {
+      uid: "u1",
+      lastRefreshTime: clock - 10_000,
+      credentialDigest: "digest-1",
+      tokenEncrypted: false,
+      accessExpired: false,
+      refreshUsable: true,
+      authenticated: true,
+    },
+  };
+  const gate = new CodeBuddyColdStartGate({
+    now: () => clock,
+    platform: "darwin",
+    readSession: () => sessionState,
+    statMtimeMs: () => clock - 10_000,
+  });
+
+  const baseEnv = { HOME: "/tmp/codebuddy-gate-fast" };
+  // Within 25s cooldown -> immediate pass-through
+  const fresh = await gate.acquire(baseEnv);
+  assert.equal(fresh.expectedRefresh, false);
+
+  // In-memory / API key -> immediate pass-through even when stale
+  clock += 40_000;
+  assert.equal((await gate.acquire({ ...baseEnv, CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" })).expectedRefresh, false);
+  assert.equal((await gate.acquire({ ...baseEnv, CODEBUDDY_API_KEY: "sk-test" })).expectedRefresh, false);
+
+  // Missing session -> immediate pass-through
+  sessionState = { kind: "missing" };
+  assert.equal((await gate.acquire(baseEnv)).expectedRefresh, false);
+});
+
+test("CodeBuddyColdStartGate serializes concurrent cold starts until credential file rotates", async () => {
+  let clock = 200_000;
+  let mtime = 100_000;
+  let lastRefresh = 100_000;
+  let digest = "old-digest";
+
+  const gate = new CodeBuddyColdStartGate({
+    now: () => clock,
+    platform: "darwin",
+    readSession: () => ({
+      kind: "session",
+      session: {
+        uid: "u1",
+        lastRefreshTime: lastRefresh,
+        credentialDigest: digest,
+        tokenEncrypted: false,
+        accessExpired: false,
+        refreshUsable: true,
+        authenticated: true,
+      },
+    }),
+    statMtimeMs: () => mtime,
+    sleep: async (ms) => {
+      await wait(10);
+      clock += ms;
+    },
+    cooldownGuardMs: 25_000,
+    refreshWaitMs: 3_000,
+    pollIntervalMs: 50,
+  });
+
+  const env = { HOME: "/tmp/codebuddy-gate-concurrent" };
+  const order = [];
+
+  const first = await gate.acquire(env);
+  assert.equal(first.expectedRefresh, true);
+  order.push("first-acquired");
+  first.markSpawned();
+
+  const secondPromise = gate.acquire(env).then((lease) => {
+    order.push(`second-acquired:${lease.expectedRefresh}`);
+    return lease;
+  });
+
+  // Before credentials rotate, second caller must stay queued.
+  await wait(25);
+  assert.deepEqual(order, ["first-acquired"]);
+
+  // Simulate first process persisting rotated credentials.
+  mtime = clock + 10;
+  lastRefresh = clock;
+  digest = "new-digest";
+
+  const second = await secondPromise;
+  assert.equal(second.expectedRefresh, false, "second caller should see fresh cooldown after rotation");
+  assert.deepEqual(order, ["first-acquired", "second-acquired:false"]);
+});
+
+test("CodeBuddyColdStartGate wakes queued caller immediately when first process exits early or waiter aborts", async () => {
+  let clock = 300_000;
+  const gate = new CodeBuddyColdStartGate({
+    now: () => clock,
+    platform: "darwin",
+    readSession: () => ({
+      kind: "session",
+      session: {
+        uid: "u1",
+        lastRefreshTime: 100_000,
+        credentialDigest: "same-digest",
+        tokenEncrypted: false,
+        accessExpired: false,
+        refreshUsable: true,
+        authenticated: true,
+      },
+    }),
+    statMtimeMs: () => 100_000,
+    cooldownGuardMs: 25_000,
+    refreshWaitMs: 3_500,
+    pollIntervalMs: 100,
+  });
+
+  const env = { HOME: "/tmp/codebuddy-gate-early-exit" };
+  const first = await gate.acquire(env);
+  assert.equal(first.expectedRefresh, true);
+  first.markSpawned();
+
+  const ac = new AbortController();
+  const abortedWaiter = gate.acquire(env, { signal: ac.signal });
+  const thirdWaiter = gate.acquire(env);
+
+  ac.abort();
+  const abortedLease = await abortedWaiter;
+  assert.equal(abortedLease.expectedRefresh, false);
+
+  const startedAt = Date.now();
+  first.release({ immediate: true });
+  const thirdLease = await thirdWaiter;
+  assert.equal(thirdLease.expectedRefresh, true);
+  assert.ok(Date.now() - startedAt < 500, "queued waiter must wake immediately on early exit");
+  thirdLease.release({ immediate: true });
 });

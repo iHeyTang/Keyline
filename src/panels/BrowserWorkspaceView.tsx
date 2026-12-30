@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -46,7 +45,7 @@ import {
   reconcileSidebarTabs,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
-import { DeskHeader } from "./DeskHeader";
+import { DeskHeader, useDeskContentWidth } from "./DeskHeader";
 import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -117,7 +116,9 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
   onWorkbenchSourceChange,
 }: BrowserWorkspaceViewProps) {
   const { tr } = useI18n();
+  const deskContentWidth = useDeskContentWidth();
   const [contentRef, contentWidth] = useContainerWidth<HTMLDivElement>();
+  const splitWidth = deskContentWidth > 0 ? deskContentWidth : contentWidth;
   const [headerMainSlotEl, setHeaderMainSlotEl] = useState<HTMLDivElement | null>(null);
   const [displayedTab, setDisplayedTab] = useState<Pick<BrowserTabSnapshot, "tabId" | "url"> | null>(null);
   const [tabGroup, setTabGroup] = useState<SidebarTabGroupState>(() => createInitialSidebarTabGroup("blank"));
@@ -141,7 +142,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
 
   const paneLayout = useMemo(
     () => solveSplitPaneWidths({
-      containerWidth: contentWidth,
+      containerWidth: splitWidth,
       centerMin: CONVERSATION_STREAM_MIN_WIDTH,
       right: {
         open: sidebar.open && !sidebar.fullscreen,
@@ -149,7 +150,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
         min: TOOL_SIDEBAR_MIN,
       },
     }),
-    [contentWidth, sidebar.open, sidebar.fullscreen, sidebar.width],
+    [splitWidth, sidebar.open, sidebar.fullscreen, sidebar.width],
   );
 
   const roster = useMemo(
@@ -589,13 +590,8 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
       <DeskHeader
         leading={headerLeading}
         onMainSlotChange={setHeaderMainSlotEl}
-        sidePane={{
-          open: sidebar.open,
-          width: paneLayout.rightWidth,
-          fullscreen: sidebar.fullscreen,
-          resizing: sidebar.resizing,
-          onSlotChange: sidebar.setHeaderSlotEl,
-        }}
+        sideOpen={sidebar.open}
+        sideFullscreen={sidebar.fullscreen}
         pinnedActions={(
           <ConversationSidebarToggle
             open={sidebar.open}
@@ -609,7 +605,6 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
       <div
         ref={contentRef}
         className="pp-browser-ws-content"
-        style={{ "--pp-ws-sidebar-width": `${paneLayout.rightWidth}px` } as CSSProperties}
       >
         <div className="pp-browser-ws-main">
           <EmbeddedBrowserView
@@ -631,6 +626,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
           open={sidebar.open}
           fullscreen={sidebar.fullscreen}
           resizing={sidebar.resizing}
+          width={paneLayout.rightWidth}
         >
           <ConversationSidebar
             open={sidebar.open}
@@ -644,7 +640,6 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
             onOpenUrlInTab={openUrlInMainBrowser}
             launcherRecommendations={launcherRecommendations}
             launcherFocusNonce={launcherFocusNonce}
-            headerSlot={sidebar.headerSlotEl}
             width={paneLayout.rightWidth}
             minWidth={TOOL_SIDEBAR_MIN}
             maxWidth={paneLayout.maxRight}

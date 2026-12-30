@@ -251,7 +251,7 @@ export function ConversationSelectionQuoteBar({
     document.addEventListener("mouseup", onMouseUp, true);
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("keyup", onKeyUp);
-    container.addEventListener("scroll", onScrollOrResize, { passive: true });
+    container.addEventListener("scroll", onScrollOrResize, { passive: true, capture: true });
     window.addEventListener("resize", onScrollOrResize, { passive: true });
     window.addEventListener("keydown", onKeyDownCapture, true);
 
@@ -264,7 +264,7 @@ export function ConversationSelectionQuoteBar({
       document.removeEventListener("mouseup", onMouseUp, true);
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("keyup", onKeyUp);
-      container.removeEventListener("scroll", onScrollOrResize);
+      container.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
       window.removeEventListener("keydown", onKeyDownCapture, true);
     };

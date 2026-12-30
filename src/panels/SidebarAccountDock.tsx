@@ -9,6 +9,8 @@ import {
 } from "./staged-update-presentation";
 import { describeSidebarAccountDock } from "./sidebar-account-presentation";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import { UserMofliAvatar } from "../shared/UserMofliAvatar";
+import { UserProfileModal } from "../shared/UserProfileModal";
 import { useI18n } from "../shared/i18n";
 import "./sidebar-account-dock.css";
 
@@ -24,9 +26,9 @@ export interface SidebarAccountDockProps {
   onSignIn?: () => void;
   onOpenAccountSettings: () => void;
   onOpenServices: () => void;
-  onOpenResources: () => void;
   onOpenTeams: () => void;
-  onOpenBackupSettings: () => void;
+  onOpenGuide?: () => void;
+  guideShortcut?: string;
 }
 
 export function SidebarAccountDock({
@@ -37,13 +39,15 @@ export function SidebarAccountDock({
   onSignIn,
   onOpenAccountSettings,
   onOpenServices,
-  onOpenResources,
   onOpenTeams,
-  onOpenBackupSettings,
+  onOpenGuide,
+  guideShortcut,
 }: SidebarAccountDockProps) {
   const { tr, isEn } = useI18n();
   const view = describeSidebarAccountDock(cloudStatus);
   const [open, setOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFeedback, setRefreshFeedback] = useState<"" | "ok" | "error">("");
   const [loggingOut, setLoggingOut] = useState(false);
@@ -60,9 +64,16 @@ export function SidebarAccountDock({
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
 
+  const signedInAvatarUrl = view?.signedIn ? view.avatarUrl : undefined;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [signedInAvatarUrl]);
+
   useEffect(() => {
     if (!view || !view.signedIn) {
       setOpen(false);
+      setProfileModalOpen(false);
       setConfirmLogout(false);
     }
   }, [view]);
@@ -243,6 +254,9 @@ export function SidebarAccountDock({
     ? { left: `${position.left}px`, bottom: `${position.bottom}px`, width: `${position.width}px`, maxHeight: `${position.maxHeight}px` }
     : { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px`, maxHeight: `${position.maxHeight}px` };
 
+  const showAvatarImage = Boolean(view.avatarUrl) && !avatarFailed;
+  const canEditProfile = cloudStatus?.supportsUserProfile !== false;
+
   const popoverNode = open ? (
     <div
       ref={popoverRef}
@@ -253,21 +267,86 @@ export function SidebarAccountDock({
       data-placement={position.placement}
       style={popoverStyle}
     >
-      <div className="pp-account-pop-head">
-        <span className="pp-account-dock-badge is-signed-in is-lg" aria-hidden="true">
-          {view.initial}
-          <span className={`pp-account-dock-dot is-${view.presenceTone}`} />
-        </span>
-        <div className="pp-account-pop-identity">
-          <div className="pp-account-pop-name-row">
-            <span className="pp-account-pop-name">{view.displayName}</span>
-            <span className="pp-account-pop-region">{view.regionLabel}</span>
+      {canEditProfile ? (
+        <button
+          type="button"
+          className="pp-account-pop-head is-editable"
+          title={tr("自定义昵称和头像", "Customize name and avatar")}
+          onClick={() => {
+            setOpen(false);
+            setProfileModalOpen(true);
+          }}
+        >
+          <span className={`pp-account-dock-badge is-signed-in is-lg${showAvatarImage ? "" : " is-mofli"}`} aria-hidden="true">
+            {showAvatarImage ? (
+              <span className="pp-account-dock-avatar-clip">
+                <img
+                  className="pp-account-dock-avatar-img"
+                  src={view.avatarUrl}
+                  alt=""
+                  onError={() => setAvatarFailed(true)}
+                />
+              </span>
+            ) : (
+              <UserMofliAvatar
+                userId={cloudStatus?.user?.id}
+                displayName={view.displayName}
+                email={view.email}
+                size="md"
+                className="pp-account-dock-mofli"
+              />
+            )}
+            <span className={`pp-account-dock-dot is-${view.presenceTone}`} />
+          </span>
+          <div className="pp-account-pop-identity">
+            <div className="pp-account-pop-name-row">
+              <span className="pp-account-pop-name">{view.displayName}</span>
+              <span className="pp-account-pop-region">{view.regionLabel}</span>
+            </div>
+            {view.email && (
+              <div className="pp-account-pop-email" title={view.email}>{view.email}</div>
+            )}
           </div>
-          {view.email && (
-            <div className="pp-account-pop-email" title={view.email}>{view.email}</div>
-          )}
+          <span className="pp-account-pop-edit-icon" aria-hidden="true">
+            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11.3 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.7l-3 .7.7-3 8-8Z" />
+            </svg>
+          </span>
+        </button>
+      ) : (
+        <div className="pp-account-pop-head">
+          <span className={`pp-account-dock-badge is-signed-in is-lg${showAvatarImage ? "" : " is-mofli"}`} aria-hidden="true">
+            {showAvatarImage ? (
+              <span className="pp-account-dock-avatar-clip">
+                <img
+                  className="pp-account-dock-avatar-img"
+                  src={view.avatarUrl}
+                  alt=""
+                  onError={() => setAvatarFailed(true)}
+                />
+              </span>
+            ) : (
+              <UserMofliAvatar
+                userId={cloudStatus?.user?.id}
+                displayName={view.displayName}
+                email={view.email}
+                size="md"
+                className="pp-account-dock-mofli"
+              />
+            )}
+            <span className={`pp-account-dock-dot is-${view.presenceTone}`} />
+          </span>
+          <div className="pp-account-pop-identity">
+            <div className="pp-account-pop-name-row">
+              <span className="pp-account-pop-name">{view.displayName}</span>
+              <span className="pp-account-pop-region">{view.regionLabel}</span>
+            </div>
+            {view.email && (
+              <div className="pp-account-pop-email" title={view.email}>{view.email}</div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="pp-account-pop-status">
         <div className="pp-account-pop-status-row">
@@ -276,6 +355,33 @@ export function SidebarAccountDock({
           <span className="pp-account-pop-device" title={view.deviceName}>
             {tr("本机「{name}」", "This device: {name}", { name: view.deviceName })}
           </span>
+          <button
+            type="button"
+            className={`pp-account-pop-refresh-btn${refreshFeedback ? ` is-${refreshFeedback}` : ""}`}
+            aria-label={tr("刷新在线状态", "Refresh Online Status")}
+            title={
+              refreshing
+                ? tr("正在刷新在线状态…", "Refreshing online status…")
+                : refreshFeedback === "ok"
+                  ? tr("在线状态已刷新", "Online status refreshed")
+                  : refreshFeedback === "error"
+                    ? tr("刷新失败，点击重试", "Refresh failed, click to retry")
+                    : tr("刷新在线状态", "Refresh Online Status")
+            }
+            disabled={refreshing || loggingOut}
+            onClick={() => void handleRefresh()}
+          >
+            {refreshFeedback === "ok" ? (
+              <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m3.5 8.4 3 3 6-6.4" />
+              </svg>
+            ) : (
+              <svg className={refreshing ? "pp-account-spin" : undefined} width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+                <path d="M13.5 2.8v2.7h-2.7" />
+              </svg>
+            )}
+          </button>
         </div>
         {view.onlinePeerCount > 0 && (
           <div className="pp-account-pop-peers">
@@ -325,34 +431,33 @@ export function SidebarAccountDock({
           data-mobile-nav-close="true"
           onClick={() => {
             setOpen(false);
+            onOpenAccountSettings();
+          }}
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="8" cy="5.2" r="2.6" />
+            <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+          </svg>
+          <span className="pp-account-pop-item-label">{tr("账号与设备", "Account & Devices")}</span>
+          <span className="pp-account-pop-item-end">›</span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          className="pp-account-pop-item"
+          data-mobile-nav-close="true"
+          onClick={() => {
+            setOpen(false);
             onOpenServices();
           }}
         >
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
           </svg>
-          <span className="pp-account-pop-item-label">{tr("权益与用量", "Benefits & Usage")}</span>
+          <span className="pp-account-pop-item-label">{tr("余额与用量", "Balance & Usage")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
-
-        {cloudStatus?.supportsPersonalSharing === true && (
-          <button
-            type="button"
-            role="menuitem"
-            className="pp-account-pop-item"
-            data-mobile-nav-close="true"
-            onClick={() => {
-              setOpen(false);
-              onOpenResources();
-            }}
-          >
-            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2.5 7V6a2 2 0 0 1 2-2H9l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7ZM3 10.5h18" />
-            </svg>
-            <span className="pp-account-pop-item-label">{tr("我的共享资源", "My Shared Resources")}</span>
-            <span className="pp-account-pop-item-end">›</span>
-          </button>
-        )}
 
         <button
           type="button"
@@ -373,66 +478,29 @@ export function SidebarAccountDock({
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
-        <div className="pp-account-pop-divider" role="separator" />
-
-        <button
-          type="button"
-          role="menuitem"
-          className="pp-account-pop-item"
-          data-mobile-nav-close="true"
-          onClick={() => {
-            setOpen(false);
-            onOpenAccountSettings();
-          }}
-        >
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="8" cy="5.2" r="2.6" />
-            <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
-          </svg>
-          <span className="pp-account-pop-item-label">{tr("账号与我的设备", "Account & My Devices")}</span>
-          <span className="pp-account-pop-item-end">›</span>
-        </button>
-
-        <button
-          type="button"
-          role="menuitem"
-          className="pp-account-pop-item"
-          data-mobile-nav-close="true"
-          onClick={() => {
-            setOpen(false);
-            onOpenBackupSettings();
-          }}
-        >
-          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="2.5" y="3.5" width="19" height="5" rx="1" />
-            <path d="M4.5 8.5v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-10M10 13h4" />
-          </svg>
-          <span className="pp-account-pop-item-label">{tr("备份与恢复", "Backup & Restore")}</span>
-          <span className="pp-account-pop-item-end">›</span>
-        </button>
-
-        <button
-          type="button"
-          role="menuitem"
-          className="pp-account-pop-item"
-          disabled={refreshing || loggingOut}
-          onClick={() => void handleRefresh()}
-        >
-          <svg className={refreshing ? "pp-account-spin" : undefined} width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-            <path d="M13.5 2.8v2.7h-2.7" />
-          </svg>
-          <span className="pp-account-pop-item-label">{tr("刷新在线状态", "Refresh Online Status")}</span>
-          {(refreshing || refreshFeedback) && (
-            <span className="pp-account-pop-item-meta">
-              {refreshing
-                ? tr("刷新中…", "Refreshing…")
-                : refreshFeedback === "ok"
-                  ? tr("已刷新", "Refreshed")
-                  : tr("刷新失败", "Refresh failed")}
-            </span>
-          )}
-        </button>
+        {onOpenGuide && (
+          <button
+            type="button"
+            role="menuitem"
+            className="pp-account-pop-item"
+            data-mobile-nav-close="true"
+            onClick={() => {
+              setOpen(false);
+              onOpenGuide();
+            }}
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
+              <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
+            </svg>
+            <span className="pp-account-pop-item-label">{tr("使用指南", "User Guide")}</span>
+            {guideShortcut ? (
+              <span className="pp-account-pop-item-meta">{guideShortcut}/</span>
+            ) : (
+              <span className="pp-account-pop-item-end">›</span>
+            )}
+          </button>
+        )}
 
         <div className="pp-account-pop-divider" role="separator" />
 
@@ -480,8 +548,25 @@ export function SidebarAccountDock({
             data-active={isAccountSettingsActive || undefined}
             onClick={() => setOpen((prev) => !prev)}
           >
-            <span className="pp-account-dock-badge is-signed-in" aria-hidden="true">
-              {view.initial}
+            <span className={`pp-account-dock-badge is-signed-in${showAvatarImage ? "" : " is-mofli"}`} aria-hidden="true">
+              {showAvatarImage ? (
+                <span className="pp-account-dock-avatar-clip">
+                  <img
+                    className="pp-account-dock-avatar-img"
+                    src={view.avatarUrl}
+                    alt=""
+                    onError={() => setAvatarFailed(true)}
+                  />
+                </span>
+              ) : (
+                <UserMofliAvatar
+                  userId={cloudStatus?.user?.id}
+                  displayName={view.displayName}
+                  email={view.email}
+                  size={compact ? "xs" : "sm"}
+                  className="pp-account-dock-mofli"
+                />
+              )}
               <span className={`pp-account-dock-dot is-${view.presenceTone}`} />
             </span>
             <span className="pp-account-dock-copy">
@@ -503,6 +588,15 @@ export function SidebarAccountDock({
         )}
       />
       {popoverNode && typeof document !== "undefined" ? createPortal(popoverNode, document.body) : popoverNode}
+      {profileModalOpen && cloudStatus?.user && (
+        <UserProfileModal
+          open={profileModalOpen}
+          user={cloudStatus.user}
+          serverUrl={cloudStatus.serverUrl}
+          onClose={() => setProfileModalOpen(false)}
+          onSaved={onCloudStatusChange}
+        />
+      )}
     </>
   );
 }

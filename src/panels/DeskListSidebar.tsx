@@ -181,10 +181,12 @@ export function DeskListSidebarToggle({
   open,
   onToggle,
   label,
+  className,
 }: {
   open: boolean;
   onToggle: () => void;
   label?: string;
+  className?: string;
 }) {
   const { tr } = useI18n();
   const resolvedLabel = label ?? tr("列表", "list");
@@ -212,7 +214,7 @@ export function DeskListSidebarToggle({
         <button
           {...props}
           type="button"
-          className="pp-topbar-icon-btn pp-list-rail-toggle"
+          className={className ? `pp-topbar-icon-btn pp-list-rail-toggle ${className}` : "pp-topbar-icon-btn pp-list-rail-toggle"}
           data-active={open || undefined}
           aria-pressed={open}
           aria-label={tip}

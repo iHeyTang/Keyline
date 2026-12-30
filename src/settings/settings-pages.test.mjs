@@ -21,7 +21,7 @@ const { outputFiles } = await build({
       'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
       'export { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";',
       'export { AppearanceSettings } from "./AppearanceSettings";',
-      'export { ConnectionsSettings } from "./ConnectionsSettings";',
+      'export { PluginsSettings } from "./PluginsSettings";',
       'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
       'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
       'export { SettingsRail } from "./SettingsRail";',
@@ -37,7 +37,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
-const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, ConnectionsSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, PluginsSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -310,7 +310,7 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(memoryCss, /\.pp-set-card\s*>\s*\.pp-memory-panel\[data-compact\]\s*\{[^}]*padding:\s*14px 16px;/);
   assert.match(partnerHtml, /自定义指令|Custom Instructions/);
   assert.match(partnerHtml, /长期记忆|Long-Term Memory/);
-  assert.match(partnerHtml, /前往「AI 与模型」修改|Change in AI & Models/);
+  assert.doesNotMatch(partnerHtml, /前往「AI 与模型」修改|Change in AI &amp; Models|当前全局主力引擎/);
   assert.doesNotMatch(partnerHtml, /专属提示词|能力与安全档位|工作区与记忆|协作与权限|快捷呼出|移除伙伴|角色定位/);
 
   // Unified single-partner memory panel has no partner-private vs global split
@@ -351,7 +351,11 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(collapsedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="false"/);
   assert.match(collapsedRail, /我的伙伴|My Partner/);
   assert.match(collapsedRail, /AI 与模型|AI &amp; Models/);
-  assert.doesNotMatch(collapsedRail, /扩展能力|Extensions/);
+  assert.match(collapsedRail, />通用<|>General</);
+  assert.match(collapsedRail, />外观<|>Appearance</);
+  assert.doesNotMatch(collapsedRail, /通用与外观|General &amp; Appearance/);
+  assert.match(collapsedRail, /扩展能力|Extensions/);
+  assert.doesNotMatch(collapsedRail, /外部连接|Connections/);
   assert.doesNotMatch(collapsedRail, /数据与浏览器|Data &amp; Browser/);
 
   const guestRail = renderToStaticMarkup(createElement(SettingsRail, {
@@ -517,12 +521,19 @@ test("progressive disclosure collapses empty custom themes and runtime assistant
   assert.doesNotMatch(permSrc, /<SettingsHeading[\s\S]*?actions=/);
   assert.match(permSrc, /未能读取系统权限状态|Could not read system permission status/);
 
-  // ConnectionsSettings keeps data-settings-target="accounts" strictly on the section (not duplicated on the tab button)
-  const connHtml = renderToStaticMarkup(createElement(ConnectionsSettings, {
+  // PluginsSettings hosts plugin connections inline and opens full-width channels sub-view when targeted
+  const pluginsHtml = renderToStaticMarkup(createElement(PluginsSettings, {
     primaryPartner: { id: "agent:main", name: "Keyline" },
   }));
-  assert.equal(connHtml.split('data-settings-target="accounts"').length - 1, 1);
-  assert.doesNotMatch(connHtml, /role="tab"[^>]*data-settings-target=/);
+  assert.equal(pluginsHtml.split('data-settings-target="accounts"').length - 1, 1);
+  assert.doesNotMatch(pluginsHtml, /role="tab"[^>]*data-settings-target=/);
+
+  const channelsHtml = renderToStaticMarkup(createElement(PluginsSettings, {
+    destination: { target: "channels" },
+    primaryPartner: { id: "agent:main", name: "Keyline" },
+  }));
+  assert.match(channelsHtml, /data-settings-target="channels"/);
+  assert.match(channelsHtml, /返回插件列表|Back to Plugins/);
 
   const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
   assert.match(workspaceSrc, /const resolvedSettingsLocation = useMemo\(\(\) => resolveSettingsLocation\(settingsLocation\), \[settingsLocation\]\);/);

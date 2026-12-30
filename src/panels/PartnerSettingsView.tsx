@@ -12,7 +12,6 @@ import type {
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
-import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { useI18n } from "../shared/i18n";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
@@ -25,10 +24,8 @@ import {
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerMemoryPanel, type MemoryScopeFilter } from "./PartnerMemoryPanel";
 import { RevisionHistory } from "./ProactiveRevision";
-import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   isExternalRuntimeProvider,
-  providerDisplayLabel,
   readAgentPickerModelValue,
   readAgentReasoningEffortOverride,
   sortRuntimeProvidersByReadiness,
@@ -154,10 +151,9 @@ export function PartnerSettingsView({
   onClose,
   onSavedAgent,
   onSaveAgent,
-  onOpenRuntimeSettings,
   onShareAgent,
 }: PartnerSettingsViewProps) {
-  const { tr, locale, isEn } = useI18n();
+  const { tr, locale } = useI18n();
   const externalProviders = useMemo(
     () => sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider)),
     [providers],
@@ -354,15 +350,6 @@ export function PartnerSettingsView({
     }
   };
 
-  const effortLabel = effectiveEffort
-    ? formatReasoningEffortLabel(effectiveEffort, isEn ? "en" : "zh")
-    : "";
-  const runtimeSummaryParts = [
-    boundProvider ? providerDisplayLabel(boundProvider) : (effectiveProviderId || tr("未配置", "Not configured")),
-    effectiveModel || tr("引擎默认模型", "Engine default model"),
-    effortLabel,
-  ].filter(Boolean);
-
   const stageNode = (
     <section
       className="pp-partner-stage"
@@ -404,7 +391,7 @@ export function PartnerSettingsView({
             </div>
           ) : (
             <>
-              {/* Section 1: 伙伴形象 & 主力引擎摘要 */}
+              {/* Section 1: 伙伴形象 */}
               <div
                 ref={appearanceSectionRef}
                 data-settings-target="appearance"
@@ -482,35 +469,6 @@ export function PartnerSettingsView({
                         }));
                       }}
                     />
-                  </div>
-                )}
-
-                {onOpenRuntimeSettings && (
-                  <div className="pp-set-card" style={{ marginTop: 10 }}>
-                    <div style={{ padding: "11px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                        {boundProvider && <RuntimeEngineIcon provider={boundProvider} size={18} />}
-                        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
-                            {runtimeSummaryParts.join(" · ")}
-                          </span>
-                          <span className="pp-set-hint">
-                            {tr(
-                              "当前全局主力引擎；空间与单次任务均可按需独立切换。",
-                              "Current global primary runtime; individual Spaces and tasks can override anytime.",
-                            )}
-                          </span>
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="glass"
-                        size="small"
-                        onClick={onOpenRuntimeSettings}
-                      >
-                        {tr("前往「AI 与模型」修改 →", "Change in AI & Models →")}
-                      </Button>
-                    </div>
                   </div>
                 )}
               </div>

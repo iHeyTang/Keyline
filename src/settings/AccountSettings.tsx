@@ -4,6 +4,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button, Modal, TextField } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import { UserMofliAvatar } from "../shared/UserMofliAvatar";
+import { UserProfileModal } from "../shared/UserProfileModal";
 import {
   pickRemoteApproveOptionId,
   pickRemoteRejectOptionId,
@@ -17,6 +19,7 @@ import {
   formatCloudWsStatusLabel,
   isRemoteAccessBlocked,
   otherComputers,
+  resolveCloudAvatarUrl,
   summarizeAvailableDeviceEngines,
   type CloudDeviceView,
   type CloudRemoteApprovalView,
@@ -47,11 +50,6 @@ function formatRelativeTime(ts?: number): string {
   const diffHr = Math.round(diffMin / 60);
   if (diffHr < 24) return trCurrent("{n} 小时前", "{n}h ago", { n: diffHr });
   return new Date(ts).toLocaleString(getIntlLocale());
-}
-
-function deriveAccountInitial(displayName?: string, email?: string): string {
-  const raw = (displayName || email || "K").trim();
-  return raw ? raw.slice(0, 1).toUpperCase() : "K";
 }
 
 function DeviceRemarkEditor({ device, onClose, onSaved }: {
@@ -166,6 +164,8 @@ export function AccountSettings({
   const [busy, setBusy] = useState(false);
   const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
   const [remarkTarget, setRemarkTarget] = useState<{ deviceId: string; account: string }>();
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const showNotice = useNotice();
   const setError = useNotice("error");
   const cloudStatusRef = useRef<CloudStatusSnapshotView | null>(initialCloudStatus ?? null);
@@ -345,6 +345,10 @@ export function AccountSettings({
   };
 
   const signedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const profileAvatarUrl = resolveCloudAvatarUrl(cloudStatus?.serverUrl, cloudStatus?.user?.avatarUrl);
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profileAvatarUrl]);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const account = cloudStatus?.serverUrl + "/" + cloudStatus?.user?.id;
@@ -457,8 +461,23 @@ export function AccountSettings({
           <SettingsGroup>
             <div className="sync-hero">
               <div className="sync-hero-main">
-                <div className="account-avatar-badge is-signed-in" aria-hidden="true">
-                  {deriveAccountInitial(cloudStatus?.user?.displayName, cloudStatus?.user?.email)}
+                <div className={`account-avatar-badge is-signed-in${profileAvatarUrl && !avatarFailed ? "" : " is-mofli"}`} aria-hidden="true">
+                  {profileAvatarUrl && !avatarFailed ? (
+                    <img
+                      className="account-avatar-img"
+                      src={profileAvatarUrl}
+                      alt=""
+                      onError={() => setAvatarFailed(true)}
+                    />
+                  ) : (
+                    <UserMofliAvatar
+                      userId={cloudStatus?.user?.id}
+                      displayName={cloudStatus?.user?.displayName}
+                      email={cloudStatus?.user?.email}
+                      size="md"
+                      className="account-avatar-mofli"
+                    />
+                  )}
                 </div>
                 <div className="sync-hero-copy">
                   <div className="sync-hero-title-row">
@@ -481,6 +500,11 @@ export function AccountSettings({
                 </div>
               </div>
               <div className="sync-hero-actions">
+                {cloudStatus?.supportsUserProfile !== false && (
+                  <Button variant="capsule" size="small" disabled={busy} onClick={() => setProfileModalOpen(true)}>
+                    {tr("编辑资料", "Edit Profile")}
+                  </Button>
+                )}
                 <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRefreshDevices()}>
                   {tr("刷新状态", "Refresh")}
                 </Button>
@@ -615,7 +639,19 @@ export function AccountSettings({
             </SettingsGroup>
           )}
 
-          {editingDevice && (
+          {profileModalOpen && cloudStatus?.user && (
+        <UserProfileModal
+          open={profileModalOpen}
+          user={cloudStatus.user}
+          serverUrl={cloudStatus.serverUrl}
+          onClose={() => setProfileModalOpen(false)}
+          onSaved={(next) => {
+            applyCloudStatus(next, { userAction: true });
+            showNotice(tr("已更新个人资料。", "Profile updated."));
+          }}
+        />
+      )}
+      {editingDevice && (
             <DeviceRemarkEditor
               device={editingDevice}
               onClose={() => setRemarkTarget(undefined)}

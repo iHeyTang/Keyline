@@ -11,6 +11,7 @@ import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migrati
 import { repairDanglingPartnerRefs } from "./repair-dangling-partner-refs.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
+import { SUBAGENT_ROUTING_SCHEMA_V45 } from "../subagent-telemetry.ts";
 
 /**
  * Single ordered registry of all local SQLite migrations for Keyline.
@@ -1313,6 +1314,222 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         const remaining = currentIds.filter((sid) => !migrated.has(sid));
         updateProjSkills.run(JSON.stringify(remaining), now, projId);
       }
+    },
+  },
+  {
+    version: 43,
+    name: "0043_remove_matter_doc_plan_kind",
+    mode: "fk_off_rebuild",
+    up({ db }) {
+      const hasTable = (table: string) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+
+      // 1. Rebuild `matter_documents` to drop `'plan'` from the CHECK constraint
+      //    and migrate all historical `'plan'` rows to regular `'doc'`.
+      if (hasTable("matter_documents")) {
+        const existingCols = new Set(
+          (db.prepare("PRAGMA table_info(matter_documents)").all() as Array<{ name: string }>).map((c) => c.name),
+        );
+        const orgExpr = existingCols.has("org_id") ? "org_id" : "NULL";
+        db.exec(`
+          CREATE TABLE matter_documents__new (
+            id TEXT PRIMARY KEY,
+            scope_key TEXT NOT NULL,
+            channel_id TEXT REFERENCES channels(id),
+            root_task_id TEXT REFERENCES background_tasks(id),
+            org_id TEXT,
+            doc_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'doc' CHECK(kind IN ('review', 'spec', 'doc')),
+            format TEXT NOT NULL DEFAULT 'markdown' CHECK(format IN ('markdown', 'text', 'json')),
+            content TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'proposed', 'approved', 'changes_requested', 'archived')),
+            author_type TEXT NOT NULL DEFAULT 'agent' CHECK(author_type IN ('user', 'agent', 'system')),
+            author_agent_id TEXT REFERENCES agents(id),
+            source_run_id TEXT REFERENCES runs(id),
+            current_revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(scope_key, doc_key)
+          ) STRICT;
+
+          INSERT INTO matter_documents__new (
+            id, scope_key, channel_id, root_task_id, org_id, doc_key, title,
+            kind, format, content, status, author_type, author_agent_id,
+            source_run_id, current_revision, created_at, updated_at
+          )
+          SELECT
+            id, scope_key, channel_id, root_task_id, ${orgExpr}, doc_key, title,
+            CASE WHEN kind IN ('review', 'spec', 'doc') THEN kind ELSE 'doc' END,
+            format, content, status, author_type, author_agent_id,
+            source_run_id, current_revision, created_at, updated_at
+          FROM matter_documents;
+
+          DROP TABLE matter_documents;
+          ALTER TABLE matter_documents__new RENAME TO matter_documents;
+
+          CREATE INDEX IF NOT EXISTS matter_docs_channel_idx ON matter_documents(channel_id, updated_at DESC);
+          CREATE INDEX IF NOT EXISTS matter_docs_root_idx ON matter_documents(root_task_id, updated_at DESC);
+          CREATE INDEX IF NOT EXISTS matter_docs_status_idx ON matter_documents(kind, status, updated_at DESC);
+          CREATE INDEX IF NOT EXISTS matter_docs_org_idx ON matter_documents(org_id, updated_at DESC);
+        `);
+      }
+
+      // 2. Strip retired linkedDoc* fields from persisted `background_tasks.execution_plan_json`.
+      if (hasTable("background_tasks")) {
+        const bgCols = db.prepare("PRAGMA table_info(background_tasks)").all() as Array<{ name: string }>;
+        if (bgCols.some((c) => c.name === "execution_plan_json")) {
+          const rows = db.prepare(
+            "SELECT id, execution_plan_json FROM background_tasks WHERE execution_plan_json IS NOT NULL AND execution_plan_json != ''",
+          ).all() as Array<{ id: string; execution_plan_json: string }>;
+          const updateStmt = db.prepare(
+            "UPDATE background_tasks SET execution_plan_json = ? WHERE id = ?",
+          );
+          for (const row of rows) {
+            try {
+              const parsed = JSON.parse(row.execution_plan_json) as Record<string, unknown>;
+              if (
+                parsed
+                && typeof parsed === "object"
+                && !Array.isArray(parsed)
+                && ("linkedDocId" in parsed || "linkedDocKey" in parsed || "linkedDocTitle" in parsed || "linkedDocRevision" in parsed)
+              ) {
+                delete parsed.linkedDocId;
+                delete parsed.linkedDocKey;
+                delete parsed.linkedDocTitle;
+                delete parsed.linkedDocRevision;
+                updateStmt.run(JSON.stringify(parsed), row.id);
+              }
+            } catch {
+              // Ignore malformed legacy JSON
+            }
+          }
+        }
+      }
+    },
+  },
+  {
+    version: 44,
+    name: "0044_add_project_lobby_matter_role",
+    mode: "transactional",
+    up({ db }) {
+      const hasBg = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'background_tasks'").get(),
+      );
+      if (!hasBg) return;
+      const cols = new Set(
+        (db.prepare("PRAGMA table_info(background_tasks)").all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      if (!cols.has("matter_role")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN matter_role TEXT NOT NULL DEFAULT 'standard';");
+      }
+      if (!cols.has("source_matter_id")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN source_matter_id TEXT;");
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_background_tasks_project_lobby
+          ON background_tasks(project_id)
+          WHERE matter_role = 'project_lobby' AND project_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_background_tasks_source_matter
+          ON background_tasks(source_matter_id)
+          WHERE source_matter_id IS NOT NULL;
+      `);
+    },
+  },
+  {
+    version: 45,
+    name: "0045_subagent_routing_learning",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(SUBAGENT_ROUTING_SCHEMA_V45);
+    },
+  },
+  {
+    version: 46,
+    name: "0046_global_lobby_matter_role",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = (table: string): boolean => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+      );
+      if (!hasTable("background_tasks")) return;
+      db.exec("DROP INDEX IF EXISTS idx_background_tasks_project_lobby;");
+      const tableCols = (table: string): Set<string> => (
+        hasTable(table)
+          ? new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name))
+          : new Set<string>()
+      );
+      const runsCols = tableCols("runs");
+      const mailCols = tableCols("agent_mailbox");
+      const docCols = tableCols("matter_documents");
+      const approvalCols = tableCols("approval_requests");
+      const sessionCols = tableCols("channel_sessions");
+      const legacyLobbies = db.prepare(
+        "SELECT id FROM background_tasks WHERE matter_role = 'project_lobby'",
+      ).all() as Array<{ id: string }>;
+      for (const row of legacyLobbies) {
+        const runRefCols = ["background_task_id", "foreground_task_id", "topic_id"].filter((c) => runsCols.has(c));
+        const runCount = runRefCols.length > 0
+          ? Number(
+              (db.prepare(
+                `SELECT COUNT(*) AS cnt FROM runs WHERE ${runRefCols.map((c) => `${c} = ?`).join(" OR ")}`,
+              ).get(...runRefCols.map(() => row.id)) as { cnt: number } | undefined)?.cnt ?? 0,
+            )
+          : 0;
+        const mailCount = mailCols.has("task_id") && mailCols.has("root_task_id")
+          ? Number((db.prepare("SELECT COUNT(*) AS cnt FROM agent_mailbox WHERE task_id = ? OR root_task_id = ?").get(row.id, row.id) as { cnt: number } | undefined)?.cnt ?? 0)
+          : 0;
+        const docCount = docCols.has("root_task_id")
+          ? Number((db.prepare("SELECT COUNT(*) AS cnt FROM matter_documents WHERE root_task_id = ?").get(row.id) as { cnt: number } | undefined)?.cnt ?? 0)
+          : 0;
+        const approvalCount = approvalCols.has("task_id")
+          ? Number((db.prepare("SELECT COUNT(*) AS cnt FROM approval_requests WHERE task_id = ?").get(row.id) as { cnt: number } | undefined)?.cnt ?? 0)
+          : 0;
+        const childCount = Number(
+          (db.prepare("SELECT COUNT(*) AS cnt FROM background_tasks WHERE parent_task_id = ? OR (root_task_id = ? AND id != ?)").get(row.id, row.id, row.id) as { cnt: number } | undefined)?.cnt ?? 0,
+        );
+        if (runCount === 0 && mailCount === 0 && docCount === 0 && approvalCount === 0 && childCount === 0) {
+          if (sessionCols.has("task_id")) {
+            db.prepare("DELETE FROM channel_sessions WHERE task_id = ?").run(row.id);
+          }
+          db.prepare("DELETE FROM background_tasks WHERE id = ?").run(row.id);
+        } else {
+          db.prepare("UPDATE background_tasks SET matter_role = 'standard' WHERE id = ?").run(row.id);
+        }
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_background_tasks_global_lobby
+          ON background_tasks(org_id)
+          WHERE matter_role = 'global_lobby' AND org_id IS NOT NULL;
+      `);
+    },
+  },
+  {
+    version: 47,
+    name: "0047_subagent_plan_step_routing",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_routing_runs'").get(),
+      );
+      if (!hasTable) return;
+      const cols = new Set(
+        (db.prepare("PRAGMA table_info(subagent_routing_runs)").all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      if (!cols.has("plan_step_id")) {
+        db.exec("ALTER TABLE subagent_routing_runs ADD COLUMN plan_step_id TEXT");
+      }
+      if (!cols.has("plan_suggested_tier")) {
+        db.exec("ALTER TABLE subagent_routing_runs ADD COLUMN plan_suggested_tier TEXT");
+      }
+      if (!cols.has("tier_override_direction")) {
+        db.exec("ALTER TABLE subagent_routing_runs ADD COLUMN tier_override_direction TEXT");
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS subagent_routing_runs_plan_step_idx
+          ON subagent_routing_runs(root_task_id, plan_step_id, finished_at DESC);
+      `);
     },
   },
 ];
