@@ -3439,7 +3439,7 @@ test("isAcpRuntimeBusinessFailure distinguishes auth/quota RPC errors from ACP s
 test("CodeBuddy upgrades non-interactive runs to warm ACP pool and does not fall back on 401 auth errors", async (t) => {
   const { dir } = createTemporaryDirectory(t, "keyline-codebuddy-acp-");
   const spawnLog = join(dir, "spawns.log");
-  const command = join(dir, "codebuddy");
+  const command = join(dir, process.platform === "win32" ? "codebuddy.mjs" : "codebuddy");
   writeFileSync(
     command,
     `#!/usr/bin/env node

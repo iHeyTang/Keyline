@@ -24,11 +24,15 @@ import { defaultTierForTaskKind, normalizeSubagentTaskKindArg } from "./subagent
 function createTempStore(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-subagent-learning-"));
   const store = new AgentStore(dir);
+  const extraStores = [];
   t.after(() => {
+    for (const extra of extraStores) {
+      try { extra.close(); } catch { /* ignore */ }
+    }
     try { store.close(); } catch { /* ignore */ }
     rmSync(dir, { recursive: true, force: true });
   });
-  return { dir, store };
+  return { dir, store, trackStore: (s) => { extraStores.push(s); return s; } };
 }
 
 const CODEX_PROVIDER = {
@@ -506,7 +510,7 @@ test("Phase 2 closed-loop telemetry: rework escalation, degenerate output, non-m
 });
 
 test("v44 -> v45 migration creates subagent routing learning tables cleanly", (t) => {
-  const { dir, store } = createTempStore(t);
+  const { dir, store, trackStore } = createTempStore(t);
   store.db.exec(`
     DROP TABLE IF EXISTS subagent_routing_runs;
     DROP TABLE IF EXISTS subagent_arm_stats;
@@ -516,8 +520,7 @@ test("v44 -> v45 migration creates subagent routing learning tables cleanly", (t
   `);
   store.close();
 
-  const upgraded = new AgentStore(dir);
-  t.after(() => upgraded.close());
+  const upgraded = trackStore(new AgentStore(dir));
   assert.ok(upgraded.migrationReport.appliedVersions.includes(45));
   assert.ok(upgraded.migrationReport.appliedVersions.includes(47));
   assert.equal(upgraded.migrationReport.toVersion, LATEST_LOCAL_SCHEMA_VERSION);
@@ -543,7 +546,7 @@ test("v44 -> v45 migration creates subagent routing learning tables cleanly", (t
 });
 
 test("v46 -> v47 migration adds plan_step_id columns/index and supports deterministic plan-step rework attribution", (t) => {
-  const { dir, store } = createTempStore(t);
+  const { dir, store, trackStore } = createTempStore(t);
   // Simulate a v46 DB where subagent_routing_runs exists without v47 columns
   store.db.exec(`
     DROP INDEX IF EXISTS subagent_routing_runs_plan_step_idx;
@@ -581,8 +584,7 @@ test("v46 -> v47 migration adds plan_step_id columns/index and supports determin
   `);
   store.close();
 
-  const upgraded = new AgentStore(dir);
-  t.after(() => upgraded.close());
+  const upgraded = trackStore(new AgentStore(dir));
   assert.deepEqual(upgraded.migrationReport.appliedVersions, [47]);
   assert.equal(upgraded.migrationReport.toVersion, LATEST_LOCAL_SCHEMA_VERSION);
 

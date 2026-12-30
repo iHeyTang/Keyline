@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync as fsExistsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, delimiter, resolve } from "node:path";
+import { dirname, join, delimiter, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { assertNode22Baseline, sanitizeHostEnv } from "./release-preflight.mjs";
@@ -62,10 +62,10 @@ export function resolveLlvmRcBinDir(envPath = "", {
   if (platform !== "darwin") return null;
   const dirs = String(envPath || "").split(delimiter).filter(Boolean);
   for (const dir of dirs) {
-    if (existsSync(join(dir, "llvm-rc"))) return dir;
+    if (existsSync(join(dir, "llvm-rc")) || existsSync(posix.join(dir, "llvm-rc"))) return dir;
   }
   for (const candidate of HOMEBREW_LLVM_BIN_DIRS) {
-    if (existsSync(join(candidate, "llvm-rc"))) return candidate;
+    if (existsSync(posix.join(candidate, "llvm-rc")) || existsSync(join(candidate, "llvm-rc"))) return candidate;
   }
   return null;
 }

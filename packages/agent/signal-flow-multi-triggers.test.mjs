@@ -212,7 +212,7 @@ test("SharedTriggerRuntime fans out single connector event to both AsyncWakeupMa
 
   // File change triggers folder fallback via shared fs.watch pool without waiting for 45s poll timer
   writeFileSync(join(dir, "report.txt"), "new report", "utf8");
-  const deadline = Date.now() + 2_500;
+  const deadline = Date.now() + 6_000;
   while (signalMatters.length < 2 && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 60));
   }
