@@ -76,10 +76,12 @@ export function resolveCargoXwinBinDir(envPath = "", {
 } = {}) {
   const dirs = String(envPath || "").split(delimiter).filter(Boolean);
   for (const dir of dirs) {
-    if (existsSync(join(dir, "cargo-xwin"))) return dir;
+    if (existsSync(join(dir, "cargo-xwin")) || existsSync(posix.join(dir, "cargo-xwin"))) return dir;
   }
   const cargoBin = join(homeDir, ".cargo", "bin");
-  if (existsSync(join(cargoBin, "cargo-xwin"))) return cargoBin;
+  if (existsSync(join(cargoBin, "cargo-xwin")) || existsSync(posix.join(homeDir.replace(/\\/g, "/"), ".cargo", "bin", "cargo-xwin"))) {
+    return cargoBin;
+  }
   return null;
 }
 
@@ -113,19 +115,18 @@ export function buildCrossCheckTauriConfig({
   existsSync = fsExistsSync,
 } = {}) {
   const isWindows = target.includes("windows");
-  const binaryPath = join(repoRoot, "src-tauri", "binaries", `keyline-node-${target}${isWindows ? ".exe" : ""}`);
-  const distIndex = join(repoRoot, "dist", "index.html");
-  const runtimeDir = join(repoRoot, "src-tauri", "runtime-dist");
+  const hasAsset = (...segments) =>
+    existsSync(join(repoRoot, ...segments)) || existsSync(posix.join(repoRoot.replace(/\\/g, "/"), ...segments));
 
   const config = {};
-  if (!existsSync(distIndex)) {
+  if (!hasAsset("dist", "index.html")) {
     config.build = { frontendDist: "." };
   }
   const bundle = {};
-  if (!existsSync(binaryPath)) {
+  if (!hasAsset("src-tauri", "binaries", `keyline-node-${target}${isWindows ? ".exe" : ""}`)) {
     bundle.externalBin = [];
   }
-  if (!existsSync(runtimeDir)) {
+  if (!hasAsset("src-tauri", "runtime-dist")) {
     bundle.resources = {};
   }
   if (Object.keys(bundle).length > 0) {

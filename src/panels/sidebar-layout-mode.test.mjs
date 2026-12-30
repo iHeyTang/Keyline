@@ -297,7 +297,7 @@ test("single-sidebar layout integrates cleanly across shell, PaperclipViews, Com
   assert.match(viewsSrc, /className="pp-unified-space-trailing"/, "Single sidebar spaces must group trailing count and status dot on the right rail");
   assert.match(viewsSrc, /className="pp-unified-space-status"/, "Single sidebar spaces must render active status dot on the right rail and omit idle dots");
   const spaceNodeStart = viewsSrc.indexOf("const renderUnifiedSpaceNode =");
-  const spaceNodeEnd = viewsSrc.indexOf('return (\n    <div className="pp-unified-tasks-wrap"', spaceNodeStart);
+  const spaceNodeEnd = viewsSrc.indexOf('<div className="pp-unified-tasks-wrap"', spaceNodeStart);
   assert.ok(spaceNodeStart > 0 && spaceNodeEnd > spaceNodeStart, "renderUnifiedSpaceNode must exist before unified tree return");
   const spaceNodeSrc = viewsSrc.slice(spaceNodeStart, spaceNodeEnd);
   const spaceActionsBlock = spaceNodeSrc.match(/<div className="pp-unified-space-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";

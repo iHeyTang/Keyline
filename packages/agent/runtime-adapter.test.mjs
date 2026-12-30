@@ -3488,11 +3488,7 @@ rl.on("line", (line) => {
 
   clearCliInteractiveProtocolCache();
   const adapter = new CliProcessAdapter();
-  t.after(() => {
-    adapter.dispose();
-    clearCliInteractiveProtocolCache();
-  });
-
+  try {
   const makeReq = (runId, fail401 = false) => ({
     runId,
     channelId: "ch-1",
@@ -3547,6 +3543,10 @@ rl.on("line", (line) => {
     "401 auth error must not trigger an immediate print-mode fallback spawn",
   );
   assert.deepEqual(detectCliInteractiveProtocol(command, "codebuddy"), { kind: "acp", baseArgs: ["--acp"] });
+  } finally {
+    adapter.dispose();
+    clearCliInteractiveProtocolCache();
+  }
 });
 
 test("createMarkdownFenceTracker tracks CommonMark code fences without false positives on inline backticks", () => {
