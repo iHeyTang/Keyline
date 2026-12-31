@@ -746,11 +746,41 @@ static CGImageRef keylineResolveCachedPillIcon(
 
 @end
 
+// Non-activating NSPanel subclasses are required on macOS so the Dynamic Island
+// (both the compact notch pill and the expanded WebView stage) stays visible
+// inside native Full-Screen Spaces (NSWindowCollectionBehaviorFullScreenAuxiliary
+// is ignored by WindowServer for plain NSWindow instances).
+@interface KeylineIslandPillPanel : NSPanel
+@end
+
+@implementation KeylineIslandPillPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return frameRect;
+}
+@end
+
+@interface KeylineIslandStagePanel : NSPanel
+@end
+
+@implementation KeylineIslandStagePanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return frameRect;
+}
+@end
+
 // Global Dynamic Island native state (all access on AppKit main thread)
+static __weak NSWindow *gTauriIslandWindow = nil;
+static KeylineIslandStagePanel *gStagePanel = nil;
 static __weak NSWindow *gIslandWindow = nil;
 static KeylineIslandBackdropView *gBackdropView = nil;
 static CAShapeLayer *gWebMaskLayer = nil;
-static NSWindow *gPillWindow = nil;
+static KeylineIslandPillPanel *gPillWindow = nil;
 static KeylineIslandPillView *gPillView = nil;
 
 static BOOL gIslandEnabled = NO;
@@ -793,6 +823,9 @@ static id gLocalMouseMonitor = nil;
 static id gAppActiveObserver = nil;
 static id gAppResignObserver = nil;
 static id gScreenParamsObserver = nil;
+static id gActiveSpaceObserver = nil;
+static id gEnterFullScreenObserver = nil;
+static id gExitFullScreenObserver = nil;
 
 static KeylineIslandHoverCallback gHoverCallback = NULL;
 static KeylineIslandPointerCallback gPointerCallback = NULL;
@@ -979,27 +1012,42 @@ static void keylineSyncPillViewProps(KeylineIslandPillView *view) {
     [view setNeedsDisplay:YES];
 }
 
-static void keylineEnsurePillWindow(void) {
-    if (gPillWindow) return;
-    NSRect initFrame = NSMakeRect(0.0, 0.0, 240.0, 25.0);
-    gPillWindow = [[NSWindow alloc] initWithContentRect:initFrame
-                                              styleMask:NSWindowStyleMaskBorderless
-                                                backing:NSBackingStoreBuffered
-                                                  defer:NO];
-    gPillWindow.releasedWhenClosed = NO;
-    gPillWindow.opaque = NO;
-    gPillWindow.backgroundColor = [NSColor clearColor];
-    gPillWindow.hasShadow = NO;
-    gPillWindow.animationBehavior = NSWindowAnimationBehaviorNone;
-    gPillWindow.hidesOnDeactivate = NO;
-    gPillWindow.excludedFromWindowsMenu = YES;
-    gPillWindow.movableByWindowBackground = NO;
-    gPillWindow.ignoresMouseEvents = YES;
-    gPillWindow.level = NSMainMenuWindowLevel + 3;
-    gPillWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+static NSWindowCollectionBehavior keylineIslandCollectionBehavior(void) {
+    return NSWindowCollectionBehaviorCanJoinAllSpaces
         | NSWindowCollectionBehaviorFullScreenAuxiliary
         | NSWindowCollectionBehaviorStationary
         | NSWindowCollectionBehaviorIgnoresCycle;
+}
+
+static void keylineApplyPanelOverlayAttrs(NSPanel *panel, NSWindowLevel level, BOOL ignoresMouseEvents) {
+    if (!panel) return;
+    panel.releasedWhenClosed = NO;
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = NO;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.floatingPanel = YES;
+    panel.becomesKeyOnlyIfNeeded = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.worksWhenModal = YES;
+    panel.excludedFromWindowsMenu = YES;
+    panel.movableByWindowBackground = NO;
+    panel.ignoresMouseEvents = ignoresMouseEvents;
+    panel.level = level;
+    panel.collectionBehavior = keylineIslandCollectionBehavior();
+}
+
+static void keylineEnsurePillWindow(void) {
+    if (gPillWindow) {
+        keylineApplyPanelOverlayAttrs(gPillWindow, NSMainMenuWindowLevel + 3, YES);
+        return;
+    }
+    NSRect initFrame = NSMakeRect(0.0, 0.0, 240.0, 25.0);
+    gPillWindow = [[KeylineIslandPillPanel alloc] initWithContentRect:initFrame
+                                                            styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:NO];
+    keylineApplyPanelOverlayAttrs(gPillWindow, NSMainMenuWindowLevel + 3, YES);
 
     gPillView = [[KeylineIslandPillView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 240.0, 25.0)];
     gPillView.drawsPillBackground = YES;
@@ -1019,15 +1067,58 @@ static void keylineEnsurePillWindow(void) {
     gPillWindow.contentView = gPillView;
 }
 
-static void keylineEnsureBackdropHierarchy(NSWindow *win) {
-    if (!win) return;
-    if ([win.contentView isKindOfClass:[KeylineIslandRootView class]] && gBackdropView != nil) {
+static void keylineSilenceCarrierWindow(NSWindow *carrierWin) {
+    if (!carrierWin || carrierWin == gStagePanel || carrierWin == gPillWindow) return;
+    carrierWin.excludedFromWindowsMenu = YES;
+    carrierWin.ignoresMouseEvents = YES;
+    carrierWin.alphaValue = 0.0;
+    [carrierWin orderOut:nil];
+}
+
+static void keylineEnsureBackdropHierarchy(NSWindow *carrierWin) {
+    if (!carrierWin) return;
+    if (!gStagePanel) {
+        NSRect initFrame = carrierWin.frame;
+        if (initFrame.size.width < 100.0 || initFrame.size.height < 100.0) {
+            initFrame = NSMakeRect(0.0, 0.0, gRequestedStageW, gRequestedStageH);
+        }
+        gStagePanel = [[KeylineIslandStagePanel alloc] initWithContentRect:initFrame
+                                                                 styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                                   backing:NSBackingStoreBuffered
+                                                                     defer:NO];
+        gStagePanel.acceptsMouseMovedEvents = YES;
+    }
+    keylineApplyPanelOverlayAttrs(gStagePanel, NSMainMenuWindowLevel + 4, gStagePanel.ignoresMouseEvents);
+    gIslandWindow = gStagePanel;
+
+    if (carrierWin == gStagePanel) {
         return;
     }
-    NSView *existingContent = win.contentView;
-    if (!existingContent) return;
+    if (gTauriIslandWindow == carrierWin
+        && [gStagePanel.contentView isKindOfClass:[KeylineIslandRootView class]]
+        && gBackdropView != nil) {
+        keylineSilenceCarrierWindow(carrierWin);
+        return;
+    }
+
+    gTauriIslandWindow = carrierWin;
+    NSView *existingContent = carrierWin.contentView;
+    if (!existingContent) {
+        keylineSilenceCarrierWindow(carrierWin);
+        return;
+    }
 
     NSRect bounds = existingContent.bounds;
+    if (bounds.size.width < 20.0 || bounds.size.height < 20.0) {
+        bounds = NSMakeRect(0.0, 0.0, gStagePanel.frame.size.width, gStagePanel.frame.size.height);
+    }
+
+    // Detach the Tauri WebView container from the plain NSWindow carrier before mounting it
+    // inside our non-activating NSPanel so AppKit transfers window ownership cleanly.
+    NSView *placeholder = [[NSView alloc] initWithFrame:bounds];
+    carrierWin.contentView = placeholder;
+    keylineSilenceCarrierWindow(carrierWin);
+
     KeylineIslandRootView *root = [[KeylineIslandRootView alloc] initWithFrame:bounds];
     root.wantsLayer = YES;
     root.layer.backgroundColor = [NSColor clearColor].CGColor;
@@ -1057,7 +1148,7 @@ static void keylineEnsureBackdropHierarchy(NSWindow *win) {
     [root addSubview:backdrop];
     [webHost addSubview:existingContent];
     [root addSubview:webHost positioned:NSWindowAbove relativeTo:backdrop];
-    win.contentView = root;
+    gStagePanel.contentView = root;
 
     // Copy initial pill overlay state
     keylineEnsurePillWindow();
@@ -1079,6 +1170,20 @@ static void keylineEnsureBackdropHierarchy(NSWindow *win) {
     backdrop.currentExpandedStyle = NO;
     [backdrop syncSublayerFrames];
     [backdrop applyStaticPathForCurrentState];
+    keylineInstallAcceptsFirstMouseForViewTree(gStagePanel.contentView);
+}
+
+static NSWindow *keylineResolveStageWindow(void *ns_window_ptr) {
+    if (ns_window_ptr) {
+        NSWindow *incoming = (__bridge NSWindow *)ns_window_ptr;
+        if (incoming != gStagePanel) {
+            keylineEnsureBackdropHierarchy(incoming);
+        }
+    }
+    if (gStagePanel) {
+        gIslandWindow = gStagePanel;
+    }
+    return gIslandWindow;
 }
 
 static void keylineAnchorPillToScreen(NSScreen *screen) {
@@ -1434,6 +1539,59 @@ static void keylineEnsureMouseMonitorsInstalled(void) {
                 keylineSyncIslandScreenIfNeeded(YES);
             }];
     }
+    void (^reassertForActiveSpace)(void) = ^{
+        if (!gIslandEnabled) return;
+        keylineSilenceCarrierWindow(gTauriIslandWindow);
+        if (gPillWindow) {
+            keylineApplyPanelOverlayAttrs(gPillWindow, NSMainMenuWindowLevel + 3, YES);
+        }
+        if (gStagePanel) {
+            keylineApplyPanelOverlayAttrs(gStagePanel, NSMainMenuWindowLevel + 4, gStagePanel.ignoresMouseEvents);
+        }
+        NSScreen *screen = keylineResolveIslandScreen(gFollowCursorDisplay ? 1 : 0);
+        if (screen) {
+            keylineAnchorBothToScreen(screen);
+        }
+        if (gStageActive && gStagePanel) {
+            [gStagePanel orderFrontRegardless];
+        } else if (gPillWindow) {
+            [gPillWindow orderFrontRegardless];
+        }
+        keylineUpdateIslandHitState(YES);
+    };
+    void (^scheduleReassertForSpaceTransition)(void) = ^{
+        reassertForActiveSpace();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(160 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            reassertForActiveSpace();
+        });
+    };
+    if (!gActiveSpaceObserver) {
+        gActiveSpaceObserver = [[NSWorkspace sharedWorkspace].notificationCenter
+            addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                scheduleReassertForSpaceTransition();
+            }];
+    }
+    if (!gEnterFullScreenObserver) {
+        gEnterFullScreenObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSWindowDidEnterFullScreenNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                scheduleReassertForSpaceTransition();
+            }];
+    }
+    if (!gExitFullScreenObserver) {
+        gExitFullScreenObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSWindowDidExitFullScreenNotification
+            object:nil
+            queue:[NSOperationQueue mainQueue]
+            usingBlock:^(__unused NSNotification *note) {
+                scheduleReassertForSpaceTransition();
+            }];
+    }
 }
 
 void keyline_island_set_callbacks(
@@ -1466,17 +1624,13 @@ void keyline_island_set_hover_config(int hover_to_expand, int hover_delay_ms) {
 }
 
 void keyline_island_set_follow_cursor(void *ns_window_ptr, int follow_cursor) {
-    if (ns_window_ptr) {
-        gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
-    }
+    keylineResolveStageWindow(ns_window_ptr);
     gFollowCursorDisplay = follow_cursor != 0;
     keylineSyncIslandScreenIfNeeded(YES);
 }
 
 void keyline_island_set_enabled(void *ns_window_ptr, int enabled, int initial_boot) {
-    if (ns_window_ptr) {
-        gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
-    }
+    keylineResolveStageWindow(ns_window_ptr);
     ++gHoverTimerToken;
     ++gStageToken;
     gIslandEnabled = enabled != 0;
@@ -1488,6 +1642,7 @@ void keyline_island_set_enabled(void *ns_window_ptr, int enabled, int initial_bo
         gPointerInteractive = NO;
         if (gPillWindow) [gPillWindow orderOut:nil];
         if (gIslandWindow) [gIslandWindow orderOut:nil];
+        keylineSilenceCarrierWindow(gTauriIslandWindow);
         keylineUpdateIslandHitState(YES);
         return;
     }
@@ -1497,9 +1652,7 @@ void keyline_island_set_enabled(void *ns_window_ptr, int enabled, int initial_bo
         keylineAnchorBothToScreen(screen);
     }
     keylineEnsurePillWindow();
-    if (gIslandWindow) {
-        keylineEnsureBackdropHierarchy(gIslandWindow);
-    }
+    keylineSilenceCarrierWindow(gTauriIslandWindow);
     [gPillWindow orderFrontRegardless];
 
     if (initial_boot && gIslandWindow) {
@@ -1537,11 +1690,8 @@ void keyline_island_morph_stage(
     double bot_r,
     int animated
 ) {
-    if (ns_window_ptr) {
-        gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
-    }
+    keylineResolveStageWindow(ns_window_ptr);
     if (!gIslandEnabled || !gIslandWindow) return;
-    keylineEnsureBackdropHierarchy(gIslandWindow);
 
     if (mode == 2) {
         gRememberedExpandedW = MAX(320.0, MIN(width, 760.0));
@@ -1756,31 +1906,14 @@ void keyline_island_sync_pill(
 
 void keyline_island_configure_window(void *ns_window_ptr) {
     if (!ns_window_ptr) return;
-    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
-    gIslandWindow = win;
+    NSWindow *carrierWin = (__bridge NSWindow *)ns_window_ptr;
 
-    NSWindowCollectionBehavior behavior = win.collectionBehavior
-        | NSWindowCollectionBehaviorCanJoinAllSpaces
-        | NSWindowCollectionBehaviorFullScreenAuxiliary
-        | NSWindowCollectionBehaviorStationary
-        | NSWindowCollectionBehaviorIgnoresCycle;
-    behavior &= ~(NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorTransient);
-    win.collectionBehavior = behavior;
-    win.level = NSMainMenuWindowLevel + 4;
-    win.opaque = NO;
-    win.backgroundColor = [NSColor clearColor];
-    win.hasShadow = NO;
-    win.animationBehavior = NSWindowAnimationBehaviorNone;
-    win.hidesOnDeactivate = NO;
-    win.excludedFromWindowsMenu = YES;
-    win.movableByWindowBackground = NO;
-    win.acceptsMouseMovedEvents = YES;
-    win.ignoresMouseEvents = YES;
-
-    keylineSwizzleConstrainFrameOnWindow(win);
     keylineEnsurePillWindow();
-    keylineEnsureBackdropHierarchy(win);
-    keylineInstallAcceptsFirstMouseForViewTree(win.contentView);
+    keylineEnsureBackdropHierarchy(carrierWin);
+    if (gStagePanel) {
+        keylineSwizzleConstrainFrameOnWindow(gStagePanel);
+        keylineInstallAcceptsFirstMouseForViewTree(gStagePanel.contentView);
+    }
     keylineEnsureMouseMonitorsInstalled();
     keylineUpdateIslandHitState(YES);
 }
@@ -1793,9 +1926,9 @@ void keyline_island_set_hit_rect(
     double h,
     int expanded
 ) {
-    if (ns_window_ptr) {
-        gIslandWindow = (__bridge NSWindow *)ns_window_ptr;
-        keylineInstallAcceptsFirstMouseForViewTree(gIslandWindow.contentView);
+    NSWindow *stageWin = keylineResolveStageWindow(ns_window_ptr);
+    if (stageWin) {
+        keylineInstallAcceptsFirstMouseForViewTree(stageWin.contentView);
     }
     gHitX = x;
     gHitY = y;
@@ -1866,8 +1999,7 @@ int keyline_island_set_frame_top_center(
     int follow_cursor
 ) {
     if (!ns_window_ptr) return 0;
-    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
-    gIslandWindow = win;
+    keylineResolveStageWindow(ns_window_ptr);
     gFollowCursorDisplay = follow_cursor != 0;
     gRequestedStageW = width;
     gRequestedStageH = height;

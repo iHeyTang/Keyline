@@ -870,3 +870,18 @@ test("summarizeRuntimeQuotaRings cleans CodeBuddy/WorkBuddy fallback labels and 
   assert.equal(live[0]?.valueText, "70%");
   assert.equal(live[0]?.percent, 70);
 });
+
+test("macOS Dynamic Island uses non-activating NSPanels and reasserts on Space/Full-Screen transitions", () => {
+  const islandObjc = fs.readFileSync(
+    new URL("../../src-tauri/src/platform/macos/island.m", import.meta.url),
+    "utf8",
+  );
+  assert.match(islandObjc, /@interface KeylineIslandPillPanel\s*:\s*NSPanel/);
+  assert.match(islandObjc, /@interface KeylineIslandStagePanel\s*:\s*NSPanel/);
+  assert.match(islandObjc, /NSWindowStyleMaskNonactivatingPanel/);
+  assert.match(islandObjc, /NSWindowCollectionBehaviorCanJoinAllSpaces/);
+  assert.match(islandObjc, /NSWindowCollectionBehaviorFullScreenAuxiliary/);
+  assert.match(islandObjc, /NSWorkspaceActiveSpaceDidChangeNotification/);
+  assert.match(islandObjc, /NSWindowDidEnterFullScreenNotification/);
+  assert.match(islandObjc, /NSWindowDidExitFullScreenNotification/);
+});
