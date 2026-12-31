@@ -795,3 +795,40 @@ test("External MCP dispatch reads the model from the real JSONL CLI transport", 
     return payload.status === "running" && payload.model === "runtime-confirmed";
   }));
 });
+
+test("MCP timeout resumes verification once under the live grant, preserving both usage rows", {timeout:25000}, async t=>{
+  const provider={id:"rt:agy",name:"Antigravity",preset:"agy",kind:"acp_local",command:process.execPath,available:true,config:{model:"gemini-standard"}};
+  const {dir,engine,call,usage}=await openSubagentMcp(t,{provider});
+  writeFileSync(join(dir,"result.ts"),"export const result=1;");
+  engine.listRuntimeModels=async()=>({providerId:provider.id,source:"live_cli",models:[{id:"gemini-standard",displayName:"Gemini Standard",isDefault:true}]});
+  const launches=[];
+  engine.adapterFor=()=>({async run(req,emit){
+    launches.push(req);
+    emit({type:"tool_start",id:"one",name:"read",label:"read"});
+    emit({type:"tool_end",id:"one",name:"read",status:"completed"});
+    emit({type:"usage",usage:{inputTokens:80,cachedInputTokens:50,outputTokens:10,costUsd:0.1}});
+    if(launches.length===1) {
+      await new Promise(resolve=>req.signal.addEventListener("abort",resolve,{once:true}));
+      throw new Error("adapter aborted");
+    }
+    emit({type:"completed",finalText:"verified result=1"});
+  }});
+  const result=await call("run_engine_subagent",{engine:provider.id,model:"gemini-standard",timeoutSec:15,readOnly:false,
+    prompt:"inspect result",paths:["result.ts"],workUnit:{id:"result",deliverables:["result.ts"],checks:["result=1"],
+    autoContinue:true,budgetSec:60,tokenBudget:500,costBudgetUsd:1}});
+  assert.equal(result.output,"verified result=1");
+  assert.equal(launches.length,2);
+  assert.equal(launches[1].agent.executionSafetyMode,"readonly");
+  assert.equal(launches[1].mcpEndpoint,undefined);
+  assert.equal(launches[1].resumeSessionId,undefined);
+  assert.equal(usage.mock.calls.length,2);
+  const checkpoint=(await call("engine_subagent_status",{jobId:result.attemptId})).checkpoint;
+  assert.equal(checkpoint.relation,"continue");
+  assert.equal((await call("engine_subagent_status",{jobId:checkpoint.prior})).checkpoint.state,"timed_out");
+  const outcomes=()=>engine.store.subagentRouting.work.summary(0,Date.now());
+  assert.equal(outcomes().timeoutResumed,1);
+  assert.equal(outcomes().timeoutReused,0);
+  assert.equal(outcomes().attempts,2);
+  const review=await call("engine_subagent_review",{attemptId:result.attemptId,decision:"accepted",evidence:"result.ts verified result=1"});
+  assert.equal(review.recorded,true);
+});

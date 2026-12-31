@@ -372,16 +372,6 @@
   box-sizing: border-box;
 }
 
-.pp-xray-embedded .pp-task-thread-composer .kl-quiet-squad-card,
-.pp-xray-embedded .pp-task-thread-composer .kl-learning-receipts {
-  max-width: 100%;
-}
-
-.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .kl-quiet-squad-card,
-.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .kl-learning-receipts {
-  max-width: 820px;
-}
-
 .kl-quiet-squad-card[data-running] {
   border-color: color-mix(in srgb, var(--keyline-accent, #007aff) 36%, var(--pp-hairline-strong, rgb(0 0 0 / 9%)));
 }

@@ -13,7 +13,7 @@ import {
 import { AgentEngine } from "./engine.ts";
 import { formatApprovalDecisionOutcome } from "./execution-trace.ts";
 import { buildLedgerDecisionFromApproval } from "./matter-ledger.ts";
-import { CUSTOM_DECISION_OPTION_ID } from "./protocol.ts";
+import { CUSTOM_DECISION_OPTION_ID, DECLINE_PROPOSALS_OPTION_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
@@ -42,8 +42,25 @@ test("normalizeStructuredDecisionOptions synthesizes defaults when omitted and b
   assert.equal(singleOption[0].id, "allow_iso");
   assert.equal(singleOption[0].recommended, true);
   assert.equal(singleOption[0].tone, "primary");
-  assert.equal(singleOption[1].id, "reject");
+  assert.equal(singleOption[1].id, DECLINE_PROPOSALS_OPTION_ID);
   assert.equal(singleOption[1].tone, "destructive");
+});
+
+test("normalizeStructuredDecisionOptions adds one explicit exit to multi-option decisions", () => {
+  const choices = Array.from({ length: 8 }, (_, index) => ({
+    id: `option_${index + 1}`,
+    label: `方案 ${index + 1}`,
+  }));
+  const normalized = normalizeStructuredDecisionOptions(choices, { questionKind: "choice" });
+  assert.deepEqual(normalized.map(({ id }) => id), [...choices.map(({ id }) => id), DECLINE_PROPOSALS_OPTION_ID]);
+  assert.equal(normalized.at(-1).label, "不采用以上方案");
+  assert.equal(normalized.at(-1).tone, "destructive");
+  assert.deepEqual(normalizeStructuredDecisionOptions(normalized), normalized);
+
+  const existingExit = { id: "cancel", label: "取消", tone: "destructive" };
+  const withExit = normalizeStructuredDecisionOptions([...choices.slice(0, 2), existingExit]);
+  assert.deepEqual(withExit.map(({ id }) => id), ["option_1", "option_2", "cancel"]);
+  assert.deepEqual(withExit.at(-1), existingExit);
 });
 
 test("buildDecisionPreferenceMemoryEntry, ledger, and trace format custom_input decisions without false preset labels", () => {
@@ -120,6 +137,10 @@ test("boss_ask_decision preserves long recommendations, ensures unified options,
         title: "是否允许补齐隔离预发配置？",
         summary: "请确认预发环境配置策略。",
         recommendation: longRecommendation,
+        options: [
+          { id: "isolate", label: "隔离预发" },
+          { id: "defer", label: "等预发维护完成" },
+        ],
         reversibility: "two_way",
       },
     },
@@ -133,7 +154,8 @@ test("boss_ask_decision preserves long recommendations, ensures unified options,
     await new Promise((r) => setTimeout(r, 15));
   }
   assert.ok(pending, "should create pending decision card");
-  assert.equal(pending.options.length, 2, "omitted options should synthesize clean default options");
+  assert.deepEqual(pending.options.map(({ id }) => id), ["isolate", "defer", DECLINE_PROPOSALS_OPTION_ID]);
+  assert.equal(pending.options.at(-1).label, "不采用以上方案");
   assert.equal(
     pending.detail.recommendation,
     longRecommendation,
@@ -186,7 +208,7 @@ test("Matter escalation custom_input resumes work with custom prompt, ledger, an
     ],
   });
   assert.equal(approval.options.length, 2, "single-option judgment escalation should backfill a non-cancel reject option");
-  assert.equal(approval.options[1].id, "reject");
+  assert.equal(approval.options[1].id, DECLINE_PROPOSALS_OPTION_ID);
 
   const resolved = await engine.handle("approval_resolve", {
     approvalId: approval.id,
@@ -214,6 +236,63 @@ test("Matter escalation custom_input resumes work with custom prompt, ledger, an
   assert.ok(mail);
   assert.equal(mail.subject, "老板已自定义拍板");
   assert.equal(mail.metadata?.customInput, true);
+});
+
+test("declining proposals keeps a matter active without requeueing the declined step", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-decline-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  seedTestTeam(store.workspace);
+  const engine = new AgentEngine(store, async () => null, () => {});
+  onCleanup(() => engine.close());
+
+  const matter = store.createBackgroundTask({
+    requestId: "req-matter-decline",
+    title: "安排更新",
+    text: "安排更新，并继续已授权的检查",
+    channelId: "channel:general",
+    assigneeAgentId: "agent:coder",
+  });
+  const step = store.createBackgroundTask({
+    requestId: "req-matter-decline-step",
+    title: "调整交付时间",
+    text: "应用已核对的改动",
+    channelId: "channel:general",
+    parentTaskId: matter.id,
+    rootTaskId: matter.id,
+    taskKind: "subtask",
+    assigneeAgentId: "agent:coder",
+  });
+  store.background.finishQueued(step.id, "failed", Date.now(), "等待拍板");
+  const approval = engine.orchestrator.escalateMatterToBoss({
+    rootTaskId: matter.id,
+    taskId: step.id,
+    ownerAgentId: "agent:coder",
+    title: "这次更新怎么安排？",
+    summary: "请选择这项改动的交付时间。",
+    options: [
+      ...Array.from({ length: 8 }, (_, index) => ({ id: `date_${index}`, label: `日期 ${index}` })),
+      { id: DECLINE_PROPOSALS_OPTION_ID, label: "跳过这项改动" },
+    ],
+  });
+  const persisted = store.workspace.listApprovals({ rootTaskId: matter.id, status: "pending" })
+    .find(({ id }) => id === approval.id);
+  assert.equal(persisted.options.length, 9);
+  assert.equal(persisted.options.at(-1).label, "跳过这项改动");
+
+  const resolved = await engine.handle("approval_resolve", {
+    approvalId: approval.id,
+    status: "rejected",
+    chosenOptionId: DECLINE_PROPOSALS_OPTION_ID,
+  });
+
+  assert.equal(resolved.status, "rejected");
+  assert.equal(resolved.chosenOptionId, DECLINE_PROPOSALS_OPTION_ID);
+  assert.equal(store.background.task(step.id).status, "failed");
+  assert.equal(store.background.task(matter.id).matterPhase, "running");
+  const followup = store.listFollowupsForMatter(matter.id, false)
+    .find(({ title }) => title === `承接拍板：${approval.title}`);
+  assert.match(followup.text, /只继续任务中其他已获授权的工作/);
 });
 
 test("detached ephemeral_secret resolution inside a Matter forwards secretFiles paths into the continuation turn", async (t) => {

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
-export const CURRENT_SYNC_SCHEMA_VERSION = 3;
-export const CURRENT_SYNC_MAX_READER_VERSION = 3;
+export const CURRENT_SYNC_SCHEMA_VERSION = 4;
+export const CURRENT_SYNC_MAX_READER_VERSION = 4;
 
 export class SyncSchemaTooNewError extends Error {
   readonly code = "SYNC_SCHEMA_TOO_NEW" as const;

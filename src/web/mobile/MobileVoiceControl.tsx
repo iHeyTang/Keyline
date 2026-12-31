@@ -6,9 +6,9 @@ type MobileVoiceController = ReturnType<typeof useMobileCloudVoice>;
 
 function MicGlyph() {
   return (
-    <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="6.5" y="2.5" width="5" height="8" rx="2.5" />
-      <path d="M4 8.75a5 5 0 0 0 10 0M9 13.75v2M6.5 15.75h5" />
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="7" y="2.4" width="6" height="9.6" rx="3" />
+      <path d="M4.3 9.8a5.7 5.7 0 0 0 11.4 0M10 15.5v2.3M7.2 17.8h5.6" />
     </svg>
   );
 }

@@ -136,6 +136,16 @@ test("pet and island retain display controls and link to notification settings w
     assert.match(html, /当前隐藏|On · (Desktop Pet|Dynamic Island) hidden/);
     assert.doesNotMatch(html, /id="(desktop-pet-bubble-notifications|desktop-notifications-enabled|dynamic-island-alerts)"|测试通知|Send Test/);
   }
+  const petHtml = renderToStaticMarkup(createElement(DesktopPetSettings, {
+    primaryPartner: { id: "agent:chief", name: "幕僚长", isSecretary: true },
+    onOpenNotifications() {},
+    onOpenPartnerSettings() {},
+  }));
+  assert.ok(petHtml.includes('data-settings-target="desktop-pet-partner"'));
+  assert.match(petHtml, /幕僚长/);
+  assert.match(petHtml, /编辑伙伴形象|Edit Partner/);
+  assert.doesNotMatch(petHtml, /id="desktop-pet-name"/);
+
   const islandHtml = renderToStaticMarkup(createElement(DynamicIslandSettings, { onOpenNotifications() {} }));
   assert.ok(islandHtml.includes('id="dynamic-island-quota-engine"'));
   assert.match(islandHtml, /自动跟随主力引擎|Auto-follow active engine/);

@@ -1725,14 +1725,12 @@ function probeCodexAppServer(
       }
     });
 
+    const finishWithAvailableData = () => {
+      finish(gotAccount || gotRateLimits ? { account: accountRes, rateLimits: rateLimitsRes } : null);
+    };
     child.once("error", () => finish(null));
-    child.once("exit", () => {
-      if (gotAccount || gotRateLimits) {
-        finish({ account: accountRes, rateLimits: rateLimitsRes });
-      } else {
-        finish(null);
-      }
-    });
+    child.stdin.on("error", finishWithAvailableData);
+    child.once("exit", finishWithAvailableData);
 
     writeFrame({
       jsonrpc: "2.0",
@@ -1757,7 +1755,7 @@ function isAlertActive(alert: RuntimeRateLimitAlert | undefined, now: number): a
   if (alert.resetsAt !== undefined) {
     return alert.resetsAt > now;
   }
-  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS;
+  return alert.untilRefresh === true || now - alert.detectedAt < ALERT_FALLBACK_TTL_MS;
 }
 
 function normalizeModelAlertKey(model?: string | null): string {
@@ -1952,6 +1950,26 @@ export class RuntimeQuotaService {
     this.persistStreamState();
   }
 
+  /** Feedback from an actual subagent request, before its parent can dispatch again. */
+  recordSubagentFailure(providerId: string, model: string | undefined, error: string, cooldownMs: number) {
+    const now = this.nowFn();
+    const hard = /额度已用尽|配额已用尽|额度已用完|insufficient[_ ]quota|credits? (?:exhausted|depleted)|余额不足|积分不足/i.test(error);
+    const parsed = detectRateLimitFromErrorText(error, now);
+    if (!hard && !parsed && !/\b429\b/.test(error)) return;
+    const scoped = /(?:model[-_ ](?:quota|limit)|模型.{0,8}(?:限额|额度|配额))/i.test(error);
+    const retry = /retry-after\s*[:=]\s*(\d{1,7})\b/i.exec(error);
+    const resetsAt = parsed?.resetsAt ?? (retry ? now + Number(retry[1]) * 1000
+      : hard ? undefined : now + Math.max(1000, cooldownMs));
+    const key = scoped || !hard ? model : undefined;
+    const state = this.streamStateByProvider.get(providerId);
+    const prior = key ? activeModelRateLimitAlert(state, key, now) : activeRateLimitAlert(state, now);
+    if (prior?.untilRefresh || (prior?.resetsAt && resetsAt && prior.resetsAt > resetsAt)) return;
+    this.recordRateLimitAlert(providerId, {
+      message: hard ? "额度已用尽，等待额度刷新或重新授权" : "请求被限流，等待恢复",
+      detectedAt: now, resetsAt, ...(hard && !resetsAt ? { untilRefresh: true } : {}),
+    }, undefined, { model: key });
+  }
+
   recordRateLimitAlert(
     providerId: string,
     alert: RuntimeRateLimitAlert,
@@ -1984,10 +2002,12 @@ export class RuntimeQuotaService {
     this.persistStreamState();
   }
 
-  clearRateLimitAlert(providerId: string, options?: { model?: string }): void {
+  clearRateLimitAlert(providerId: string, options?: { model?: string; startedAt?: number }): void {
     const existing = this.streamStateByProvider.get(providerId);
     if (!existing) return;
     const modelKey = normalizeModelAlertKey(options?.model);
+    if (options?.startedAt !== undefined && Math.max(existing.rateLimitAlert?.detectedAt ?? 0,
+      latestActiveModelRateLimitAlert(existing, this.nowFn())?.alert.detectedAt ?? 0) > options.startedAt) return;
     if (modelKey) {
       const hasModelAlert = Boolean(existing.rateLimitAlertsByModel?.[modelKey]);
       if (!hasModelAlert && !existing.rateLimitAlert && !existing.limitReached) return;
@@ -2028,7 +2048,7 @@ export class RuntimeQuotaService {
    * pre-flight failover decisions. Uses live cached snapshots + persisted stream
    * rate-limit alerts without spawning external CLI probes.
    */
-  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn(), model?: string): RuntimeQuickHealth {
+  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn(), model?: string, slotOnly = false): RuntimeQuickHealth {
     if (!provider) {
       return {
         providerId: "",
@@ -2051,7 +2071,7 @@ export class RuntimeQuotaService {
     const codexObservation = readCodexAccess(cached, streamState, now);
     const codexAccess = codexObservation?.access;
     const creditsAvailable = codexAccess === "credits";
-    const alert = quotaAlert(streamState, now, creditsAvailable, model);
+    const alert = quotaAlert(slotOnly ? { ...streamState, rateLimitAlertsByModel: undefined } : streamState, now, creditsAvailable, model);
     const streamWindows = activeStreamWindows(streamState, now);
     const cachedWindows = cached?.windows.filter((window) =>
       window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
@@ -2549,6 +2569,17 @@ export class RuntimeQuotaService {
         }),
       ])
         .then((snapshot) => {
+          const hard = this.streamStateByProvider.get(provider.id)?.rateLimitAlert;
+          if (hard?.untilRefresh && snapshot.checkedAt > hard.detectedAt
+            && snapshot.coverage === "live_quota" && !snapshot.limitReached && snapshot.windows.length
+            && snapshot.windows.every(w => w.usedPercent >= 0 && w.usedPercent < 100 && w.status !== "limit_reached")) {
+            const current = this.streamStateByProvider.get(provider.id);
+            if (current) {
+              this.streamStateByProvider.set(provider.id, { ...current, rateLimitAlert: undefined });
+              this.persistStreamState();
+              snapshot.rateLimitAlert = undefined;
+            }
+          }
           this.snapshotCache.set(provider.id, snapshot);
           return snapshot;
         })

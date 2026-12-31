@@ -1,4 +1,5 @@
 import { DIRECT_WORKSPACE_COMMAND_MAP, downloadArtifactInBrowser, pickBrowserFiles } from "../shared/remote-commands.ts";
+import { webRandomUuid } from "./random-uuid.ts";
 import { normalizeTeamCode, teamFilesRpc } from "../../packages/agent/team-relay.ts";
 import { cloudBridge } from "./cloud-bridge.ts";
 import {
@@ -403,7 +404,7 @@ export async function invoke<T = unknown>(
     const attachments = message.attachments ? await prepareWebAttachments(message.attachments) : [];
     assertCurrent();
     return cloudBridge.invokeCloudWorkspaceRpc<T>("matter_create", {
-      requestId: message.requestId || crypto.randomUUID(),
+      requestId: message.requestId || webRandomUuid(),
       text: message.text || "",
       attachments,
       ...(req.title ? { title: req.title } : {}),

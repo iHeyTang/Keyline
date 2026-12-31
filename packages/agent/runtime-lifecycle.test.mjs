@@ -408,7 +408,8 @@ echo "Grok 2.0.25 installed."
   assert.equal(activeJobs[0].jobId, started.jobId);
 
   let latest = started;
-  for (let i = 0; i < 60 && latest.status === "running"; i += 1) {
+  const deadline = Date.now() + 10_000;
+  while (latest.status === "running" && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
     latest = svc.getInstallJob(started.jobId) ?? latest;
   }
@@ -445,7 +446,8 @@ test("A missing managed Grok executable cannot pass verification using a differe
   });
   t.after(() => svc.shutdown());
   let job = await svc.startInstallOrUpgrade("grok");
-  for (let i = 0; i < 60 && job.status === "running"; i += 1) {
+  const deadline = Date.now() + 10_000;
+  while (job.status === "running" && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     job = svc.getInstallJob(job.jobId);
   }

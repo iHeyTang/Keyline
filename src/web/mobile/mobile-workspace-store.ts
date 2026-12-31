@@ -1,4 +1,5 @@
 import { detectArtifactPreviewKind } from "../../panels/artifact-preview-model.ts";
+import { webRandomUuid } from "../random-uuid.ts";
 import { mobileDraftImages, MAX_MOBILE_MEDIA_PREVIEW_BYTES } from "./mobile-attachment-source.ts";
 import { downloadArtifactInBrowser } from "../../shared/remote-commands.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -18,6 +19,7 @@ import type {
   MatterWaitingMeta,
   MatterXray,
   Organization,
+  PartnerIdentitySummary,
   ReasoningEffortLevel,
   Snapshot,
   StagedActionRecord,
@@ -44,6 +46,10 @@ import {
   type DeviceScopedMatter,
 } from "../../shared/device-bundle-cache.ts";
 import {
+  reconcileAllDevicesPartners,
+  type PartnerDivergenceState,
+} from "./partner-convergence.ts";
+import {
   cloudBridge,
   isDesktopWorkstationDevice,
   type CloudDevice,
@@ -54,6 +60,7 @@ import {
 import { ALL_WORKSTATIONS_ID, shortComputerName } from "../../shared/workstation-presentation.ts";
 import { mobileDraftKey, type MobileSession } from "./mobile-session.ts";
 import { mobileBundleReader } from "./mobile-bundle-reader.ts";
+import { invokeMobileDeviceWorkspace, type DeviceScopedChannel } from "./mobile-device-routing.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
 import type { MobileUploadedAttachment } from "./MobilePrimitives.tsx";
 
@@ -70,6 +77,10 @@ export interface MobileDeviceSummary {
   projects: TaskProject[];
   agents: AgentProfile[];
   secretaryAgentId?: string;
+  orgId?: string | null;
+  channels: DeviceScopedChannel[];
+  liveRuns: LiveRunSummary[];
+  activeAsyncCommands: ActiveAsyncCommandSummary[];
 }
 
 interface WorkspaceBundlePayload {
@@ -88,6 +99,12 @@ interface WorkspaceBundlePayload {
   legacyChatCount?: number;
   providers?: CompactProviderLike[];
   workspaceOffline?: boolean;
+}
+
+function invokeForTask<T = unknown>(method: string, args: Record<string, unknown>, deviceId?: string) {
+  const taskId = args.taskId ?? args.rootTaskId;
+  const owner = typeof taskId === "string" ? cloudBridge.resolveDeviceIdForItem("task", taskId) : undefined;
+  return invokeMobileDeviceWorkspace<T>(method, args, deviceId ?? owner);
 }
 
 function summarizeDeviceBundle(
@@ -120,6 +137,10 @@ function summarizeDeviceBundle(
     projects,
     agents,
     secretaryAgentId: bundle?.secretaryAgentId,
+    orgId: bundle?.activeOrgId,
+    channels: (bundle?.channels ?? []).map(channel => ({ ...channel, sourceDeviceId: device.deviceId })),
+    liveRuns: opts.online && bundle && "liveRuns" in bundle ? bundle.liveRuns ?? [] : [],
+    activeAsyncCommands: opts.online && bundle && "activeAsyncCommands" in bundle ? bundle.activeAsyncCommands ?? [] : [],
   };
 }
 
@@ -134,7 +155,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const [projects, setProjects] = useState<TaskProject[]>([]);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [secretaryAgentId, setSecretaryAgentId] = useState<string | undefined>(undefined);
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channels, setChannels] = useState<DeviceScopedChannel[]>([]);
   const [matters, setMatters] = useState<DeviceScopedMatter[]>([]);
   const [bundleApprovals, setBundleApprovals] = useState<ApprovalRequest[]>([]);
   const [liveRuns, setLiveRuns] = useState<LiveRunSummary[]>([]);
@@ -146,6 +167,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const [undoneLearningKeys, setUndoneLearningKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [deviceSummaries, setDeviceSummaries] = useState<Record<string, MobileDeviceSummary>>({});
   const [offlineCachedAt, setOfflineCachedAt] = useState<number | undefined>(undefined);
+  const [partnerDivergence, setPartnerDivergence] = useState<PartnerDivergenceState | null>(null);
+  const [convergingPartner, setConvergingPartner] = useState(false);
+  const [primaryPartnerDeviceId, setPrimaryPartnerDeviceId] = useState<string | undefined>(undefined);
+  const silentAdoptAttemptedRef = useRef(new Set<string>());
   const showNotice = useNotice();
 
   const reader = useMemo(() => mobileBundleReader<WorkspaceBundlePayload>(
@@ -227,14 +252,11 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         const mergedMatters: DeviceScopedMatter[] = [];
         const mergedApprovals: ApprovalRequest[] = [];
         const mergedProjects: TaskProject[] = [];
-        const mergedAgents: AgentProfile[] = [];
-        const mergedChannels: Channel[] = [];
+        const mergedChannels: DeviceScopedChannel[] = [];
         const mergedLiveRuns: LiveRunSummary[] = [];
         const mergedAsyncCommands: ActiveAsyncCommandSummary[] = [];
-        const mergedByAgent: Record<string, number> = {};
         const nextSummaries: Record<string, MobileDeviceSummary> = {};
         const seenProjects = new Set<string>();
-        const seenAgents = new Set<string>();
         const seenChannels = new Set<string>();
         const seenApprovals = new Set<string>();
 
@@ -243,6 +265,22 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
           : undefined)
           ?? results.find(r => !r.offline && r.bundle)
           ?? results.find(r => r.bundle);
+
+        const reconciled = reconcileAllDevicesPartners({
+          entries: results
+            .filter((entry): entry is typeof entry & { bundle: WorkspaceBundlePayload } => Boolean(entry.bundle))
+            .map((entry) => ({
+              deviceId: entry.computer.deviceId,
+              deviceName: entry.name,
+              offline: entry.offline,
+              agents: entry.bundle.agents ?? [],
+              secretaryAgentId: entry.bundle.secretaryAgentId,
+              channels: entry.bundle.channels ?? [],
+              matters: entry.bundle.matters ?? [],
+              activeRunCountsByAgent: entry.bundle.activeRunCounts?.byAgent,
+            })),
+          preferredDeviceId: snap.defaultWorkstation?.deviceId ?? primary?.computer.deviceId,
+        });
 
         for (const entry of results) {
           const b = entry.bundle;
@@ -263,7 +301,22 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
             cachedAt: entry.cachedAt,
           };
           for (const matter of b.matters ?? []) {
-            mergedMatters.push(tagMatterWithDevice(matter, tag));
+            const mappedOwner = matter.ownerAgentId
+              ? (reconciled.primaryAgentAliases.get(matter.ownerAgentId) ?? matter.ownerAgentId)
+              : matter.ownerAgentId;
+            const mappedAssignee = matter.task?.assigneeAgentId
+              ? (reconciled.primaryAgentAliases.get(matter.task.assigneeAgentId) ?? matter.task.assigneeAgentId)
+              : matter.task?.assigneeAgentId;
+            mergedMatters.push(tagMatterWithDevice(
+              mappedOwner !== matter.ownerAgentId || mappedAssignee !== matter.task?.assigneeAgentId
+                ? {
+                  ...matter,
+                  ...(mappedOwner ? { ownerAgentId: mappedOwner } : {}),
+                  task: { ...matter.task, ...(mappedAssignee ? { assigneeAgentId: mappedAssignee } : {}) },
+                }
+                : matter,
+              tag,
+            ));
           }
           if (!entry.offline) {
             for (const ap of b.approvals ?? []) {
@@ -277,9 +330,6 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
             }
             for (const run of b.liveRuns ?? []) mergedLiveRuns.push(run);
             for (const cmd of b.activeAsyncCommands ?? []) mergedAsyncCommands.push(cmd);
-            for (const [agId, count] of Object.entries(b.activeRunCounts?.byAgent ?? {})) {
-              mergedByAgent[agId] = (mergedByAgent[agId] ?? 0) + count;
-            }
           }
           for (const proj of b.projects ?? []) {
             if (!seenProjects.has(proj.id)) {
@@ -287,16 +337,12 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
               mergedProjects.push(proj);
             }
           }
-          for (const ag of b.agents ?? []) {
-            if (!seenAgents.has(ag.id)) {
-              seenAgents.add(ag.id);
-              mergedAgents.push(ag);
-            }
-          }
           for (const ch of b.channels ?? []) {
             if (!seenChannels.has(ch.id)) {
               seenChannels.add(ch.id);
-              mergedChannels.push(ch);
+              // Keep each channel's original primaryAgentId intact so cross-device routing
+              // (external chats / direct channels) always sends the owning device's real agentId.
+              mergedChannels.push({ ...ch, sourceDeviceId: entry.computer.deviceId });
             }
           }
         }
@@ -305,23 +351,63 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
           - (a.lastDeliveredAt ?? a.task.updatedAt ?? a.task.createdAt ?? 0));
 
         setDeviceSummaries(nextSummaries);
+        setPartnerDivergence(reconciled.divergence);
+        setPrimaryPartnerDeviceId(reconciled.primaryDeviceId);
         applyBundle({
           organizations: primary?.bundle?.organizations ?? [],
           activeOrgId: primary?.bundle?.activeOrgId ?? null,
           projects: mergedProjects,
-          agents: mergedAgents,
-          secretaryAgentId: primary?.bundle?.secretaryAgentId,
+          agents: reconciled.mergedAgents,
+          secretaryAgentId: reconciled.primaryAgent?.id ?? primary?.bundle?.secretaryAgentId,
           channels: mergedChannels,
           matters: mergedMatters,
           approvals: mergedApprovals,
           liveRuns: mergedLiveRuns,
           activeAsyncCommands: mergedAsyncCommands,
-          activeRunCounts: { total: mergedLiveRuns.length, byAgent: mergedByAgent },
+          activeRunCounts: { total: mergedLiveRuns.length, byAgent: reconciled.mergedActiveRunCountsByAgent },
           providers: primary?.bundle?.providers ?? [],
           legacyMigratableChannelIds: primary?.bundle?.legacyMigratableChannelIds,
         });
+
+        // Zero-prompt silent convergence when one online device only holds an unbound default shell.
+        if (reconciled.silentAdoptPlan) {
+          const plan = reconciled.silentAdoptPlan;
+          const planKey = `${plan.sourceDeviceId}->${plan.targetDeviceIds.slice().sort().join(",")}`;
+          if (!silentAdoptAttemptedRef.current.has(planKey)) {
+            silentAdoptAttemptedRef.current.add(planKey);
+            void (async () => {
+              try {
+                const res = await cloudBridge.invokeDeviceWorkspaceRpc<{ summary?: PartnerIdentitySummary | null }>(
+                  plan.sourceDeviceId,
+                  "partner_identity_summary",
+                  {},
+                );
+                const summary = res?.summary;
+                if (!summary) return;
+                await Promise.allSettled(
+                  plan.targetDeviceIds.map((targetId) =>
+                    cloudBridge.invokeDeviceWorkspaceRpc(targetId, "partner_identity_adopt", {
+                      onlyIfUnbound: true,
+                      canonicalId: summary.canonicalId,
+                      identityRevision: summary.identityRevision,
+                      name: summary.name,
+                      description: summary.description,
+                      avatar: summary.avatar,
+                      systemPrompt: summary.systemPrompt,
+                    }),
+                  ),
+                );
+              } catch {
+                // Silent best-effort; manual convergence remains available if an older host rejects the RPC.
+              }
+            })();
+          }
+        }
         return;
       }
+
+      setPartnerDivergence(null);
+      setPrimaryPartnerDeviceId(snap.workstation?.deviceId);
 
       const workstation = snap.workstation;
       const deviceId = workstation?.deviceId;
@@ -563,7 +649,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       cloudBridge.setPreferredDispatchDevice(params.targetDeviceId.trim());
     }
     const payload = {
-      requestId: crypto.randomUUID(),
+      requestId: webRandomUuid(),
       text: params.text,
       ...(params.ownerAgentId ? { ownerAgentId: params.ownerAgentId } : {}),
       ...(params.projectId ? { projectId: params.projectId } : {}),
@@ -585,6 +671,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
           queued?: boolean;
         }>("matter_create", payload);
     const taskId = res?.task?.id || res?.matter?.task?.id || "";
+    if (taskId && targetDeviceId) {
+      cloudBridge.registerBundleItems(targetDeviceId, { matters: [{ task: { id: taskId } }] });
+    }
     const queued = Boolean(res?.queued);
     showToast(
       queued
@@ -596,8 +685,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return { taskId, queued };
   }, [queuedMessage, refreshWorkspace, showToast, tr]);
 
-  const fetchMatterXray = useCallback(async (taskId: string, before?: string): Promise<MatterXray> => {
-    return cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: before ? { before } : {} });
+  const fetchMatterXray = useCallback(async (taskId: string, before?: string, deviceId?: string): Promise<MatterXray> => {
+    return invokeForTask<MatterXray>("matter_xray", { taskId, threadPage: before ? { before } : {} }, deviceId);
   }, []);
 
   const instructMatter = useCallback(async (params: {
@@ -605,11 +694,12 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     text: string;
     attachments?: MobileUploadedAttachment[];
     deliveryMode?: MatterInstructionDeliveryMode;
+    deviceId?: string;
     runtimeProviderId?: string | null;
     runtimeModel?: string | null;
     reasoningEffort?: ReasoningEffortLevel | null;
   }) => {
-    const res = await cloudBridge.invokeCloudWorkspaceRpc<{ queued?: boolean }>("matter_instruct", {
+    const res = await invokeForTask<{ queued?: boolean }>("matter_instruct", {
       taskId: params.taskId,
       instruction: params.text,
       text: params.text,
@@ -618,7 +708,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
-    });
+    }, params.deviceId);
     if (res?.queued) {
       showToast(queuedMessage, "info");
     }
@@ -631,7 +721,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     runtimeModel?: string | null;
     reasoningEffort?: ReasoningEffortLevel | null;
   }) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_runtime", {
+    await invokeForTask("matter_set_runtime", {
       taskId: params.taskId,
       ...(params.runtimeProviderId !== undefined ? { runtimeProviderId: params.runtimeProviderId } : {}),
       ...(params.runtimeModel !== undefined ? { runtimeModel: params.runtimeModel } : {}),
@@ -653,36 +743,17 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace]);
 
-  const retryMatterWithRuntime = useCallback(async (params: {
-    taskId: string;
-    runtimeProviderId: string;
-    runtimeModel?: string;
-    reasoningEffort?: ReasoningEffortLevel;
-    instruction?: string;
-  }) => {
-    const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
-      taskId: params.taskId,
-      runtimeProviderId: params.runtimeProviderId,
-      ...(params.runtimeModel ? { runtimeModel: params.runtimeModel } : {}),
-      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
-      ...(params.instruction?.trim() ? { instruction: params.instruction.trim() } : {}),
-    });
-    showToast(tr("已切换引擎重新作答", "Re-answering with selected engine"), "ok");
-    void refreshWorkspace({ silent: true });
-    return res;
-  }, [refreshWorkspace, showToast, tr]);
-
   const renameMatter = useCallback(async (taskId: string, title: string) => {
     const clean = title.trim();
     if (!clean) return;
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_rename", { taskId, title: clean });
+    await invokeForTask("matter_rename", { taskId, title: clean });
     setMatters((prev) => prev.map((m) => (m.task.id === taskId ? { ...m, task: { ...m.task, title: clean } } : m)));
     showToast(tr("任务已重命名", "Task renamed"), "ok");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
   const setMatterProject = useCallback(async (taskId: string, projectId: string | null) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_project", { taskId, projectId });
+    await invokeForTask("matter_set_project", { taskId, projectId });
     setMatters((prev) => prev.map((m) => (
       m.task.id === taskId ? { ...m, task: { ...m.task, projectId: projectId ?? undefined } } : m
     )));
@@ -694,7 +765,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const setMatterOwner = useCallback(async (taskId: string, ownerAgentId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_owner", { taskId, ownerAgentId });
+    await invokeForTask("matter_set_owner", { taskId, ownerAgentId });
     setMatters((prev) => prev.map((m) => (
       m.task.id === taskId
         ? { ...m, ownerAgentId, task: { ...m.task, assigneeAgentId: ownerAgentId } }
@@ -705,26 +776,26 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const deleteMatter = useCallback(async (taskId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_delete", { taskId });
+    await invokeForTask("matter_delete", { taskId });
     setMatters((prev) => prev.filter((m) => m.task.id !== taskId));
     showToast(tr("任务已删除", "Task deleted"), "info");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
   const stopMatter = useCallback(async (taskId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_stop_turn", { taskId });
+    await invokeForTask("matter_stop_turn", { taskId });
     showToast(tr("已发送停止指令", "Stop requested"), "info");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
   const retryTask = useCallback(async (taskId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("background_retry", { taskId });
+    await invokeForTask("background_retry", { taskId });
     showToast(tr("已重新发起执行", "Retry started"), "info");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
   const retryMatterWithProvider = useCallback(async (taskId: string, runtimeProviderId: string) => {
-    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
+    const xray = await invokeForTask<MatterXray>("matter_retry_with_runtime", {
       taskId,
       runtimeProviderId,
       threadPage: {},
@@ -735,7 +806,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const prioritizeMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
-    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_prioritize_followup", {
+    const xray = await invokeForTask<MatterXray>("matter_prioritize_followup", {
       taskId,
       threadPage: {},
     });
@@ -745,7 +816,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const cancelMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
-    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_cancel_followup", {
+    const xray = await invokeForTask<MatterXray>("matter_cancel_followup", {
       taskId,
       threadPage: {},
     });
@@ -775,17 +846,17 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return res;
   }, [refreshWorkspace]);
 
-  const triggerWakeupWatchNow = useCallback(async (watchId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_trigger_now", { watchId });
+  const triggerWakeupWatchNow = useCallback(async (watchId: string, deviceId?: string) => {
+    await invokeMobileDeviceWorkspace("wakeup_watch_trigger_now", { watchId }, deviceId);
     showToast(tr("已立即触发唤醒", "Wakeup triggered"), "info");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const cancelWakeupWatch = useCallback(async (watchId: string, triggerId?: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", {
+  const cancelWakeupWatch = useCallback(async (watchId: string, triggerId?: string, deviceId?: string) => {
+    await invokeMobileDeviceWorkspace("wakeup_watch_cancel", {
       watchId,
       ...(triggerId ? { triggerId } : {}),
-    });
+    }, deviceId);
     showToast(
       triggerId ? tr("已停用该触发通道", "Trigger channel disabled") : tr("已取消异步监听", "Async watch cancelled"),
       "info",
@@ -794,7 +865,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const patchMatterLedger = useCallback(async (taskId: string, patch: MatterLedgerPatchInput): Promise<MatterXray> => {
-    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_ledger_patch", {
+    const xray = await invokeForTask<MatterXray>("matter_ledger_patch", {
       taskId,
       patch,
       threadPage: {},
@@ -804,24 +875,18 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace]);
 
   const reconcileMatterLedger = useCallback(async (taskId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_ledger_reconcile", { taskId });
+    await invokeForTask("matter_ledger_reconcile", { taskId });
     showToast(tr("已更新任务总览", "Task overview refreshed"), "ok");
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const fetchChannelDocuments = useCallback(async (channelId: string): Promise<MatterDocument[]> => {
-    const docs = await cloudBridge.invokeCloudWorkspaceRpc<MatterDocument[]>("doc_list", {
-      channelId,
-      limit: 60,
-    });
+  const fetchChannelDocuments = useCallback(async (channelId: string, deviceId?: string): Promise<MatterDocument[]> => {
+    const docs = await invokeMobileDeviceWorkspace<MatterDocument[]>("doc_list", { channelId, limit: 60 }, deviceId);
     return Array.isArray(docs) ? docs : [];
   }, []);
 
-  const fetchDocument = useCallback(async (id: string, rootTaskId?: string): Promise<MatterDocument | null> => {
-    return cloudBridge.invokeCloudWorkspaceRpc<MatterDocument | null>("doc_get", {
-      id,
-      ...(rootTaskId ? { rootTaskId } : {}),
-    });
+  const fetchDocument = useCallback(async (id: string, rootTaskId?: string, deviceId?: string): Promise<MatterDocument | null> => {
+    return invokeForTask<MatterDocument | null>("doc_get", { id, ...(rootTaskId ? { rootTaskId } : {}) }, deviceId);
   }, []);
 
   const setDocumentStatus = useCallback(async (
@@ -907,7 +972,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [showToast, tr]);
 
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
+    await invokeForTask("matter_set_disposition", {
       taskId, disposition, source: "mobile",
       ...(disposition === "waiting" && waitingMeta ? { waitingMeta } : {}),
     });
@@ -946,7 +1011,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     reviewId: string;
     action: "revise" | "accept";
   }): Promise<MatterXray | unknown> => {
-    const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray | unknown>("matter_review_action", {
+    const res = await invokeForTask<MatterXray | unknown>("matter_review_action", {
       taskId: params.taskId,
       reviewId: params.reviewId,
       action: params.action,
@@ -1052,7 +1117,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const markMatterViewed = useCallback(async (taskId: string) => {
     try {
-      const updated = await cloudBridge.invokeCloudWorkspaceRpc<MatterSummary | null>("matter_mark_viewed", { taskId });
+      const updated = await invokeForTask<MatterSummary | null>("matter_mark_viewed", { taskId });
       const viewedAt = updated?.lastViewedAt;
       if (!viewedAt || updated?.task?.id !== taskId) return;
       // Only merge the receipt. A newer reply can arrive while the request is in flight.
@@ -1063,46 +1128,52 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
   }, []);
 
-  const markChannelViewed = useCallback(async (channelId: string, upTo?: number) => {
+  const markChannelViewed = useCallback(async (channelId: string, upTo?: number, deviceId?: string) => {
     try {
-      const updated = await cloudBridge.invokeCloudWorkspaceRpc<Channel | null>("channel_mark_viewed", {
-        channelId,
-        ...(upTo ? { upTo } : {}),
-      });
+      const updated = await invokeMobileDeviceWorkspace<Channel | null>("channel_mark_viewed", { channelId, ...(upTo ? { upTo } : {}) }, deviceId);
       const viewedAt = updated?.lastViewedAt;
       if (!viewedAt || updated?.id !== channelId) return;
-      setChannels(prev => prev.map(ch => ch.id === channelId && (ch.lastViewedAt ?? 0) < viewedAt
-        ? { ...ch, lastViewedAt: viewedAt } : ch));
+      const updateReceipt = (channels: DeviceScopedChannel[]) => channels.map(ch =>
+        ch.id === channelId && (!deviceId || !ch.sourceDeviceId || ch.sourceDeviceId === deviceId)
+          && (ch.lastViewedAt ?? 0) < viewedAt ? { ...ch, lastViewedAt: viewedAt } : ch);
+      setChannels(updateReceipt);
+      if (deviceId) {
+        setDeviceSummaries(prev => {
+          const summary = prev[deviceId];
+          return summary ? { ...prev, [deviceId]: { ...summary, channels: updateReceipt(summary.channels) } } : prev;
+        });
+      }
     } catch {
       // ignore non-critical channel view ack error
     }
   }, []);
 
-  const fetchChannelSnapshot = useCallback(async (channelId: string, beforeRunId?: string): Promise<Snapshot> => {
-    return cloudBridge.invokeCloudWorkspaceRpc<Snapshot>("snapshot", { channelId, conversationPage: true, beforeRunId });
+  const fetchChannelSnapshot = useCallback(async (channelId: string, beforeRunId?: string, deviceId?: string): Promise<Snapshot> => {
+    return invokeMobileDeviceWorkspace<Snapshot>("snapshot", { channelId, conversationPage: true, beforeRunId }, deviceId);
   }, []);
 
   const sendDirectMessage = useCallback(async (params: {
     channelId: string;
+    deviceId?: string;
     agentId?: string;
     text: string;
     attachments?: MobileUploadedAttachment[];
   }) => {
-    const res = await cloudBridge.invokeCloudWorkspaceRpc<{ queued?: boolean }>("send", {
-      requestId: crypto.randomUUID(),
+    const res = await invokeMobileDeviceWorkspace<{ queued?: boolean }>("send", {
+      requestId: webRandomUuid(),
       channelId: params.channelId,
       ...(params.agentId ? { agentId: params.agentId } : {}),
       text: params.text,
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
-    });
+    }, params.deviceId);
     if (res?.queued) {
       showToast(queuedMessage, "info");
     }
     void refreshWorkspace({ silent: true });
   }, [queuedMessage, refreshWorkspace, showToast]);
 
-  const stopDirectRun = useCallback(async (channelId: string) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("stop", { channelId });
+  const stopDirectRun = useCallback(async (channelId: string, deviceId?: string) => {
+    await invokeMobileDeviceWorkspace("stop", { channelId }, deviceId);
     showToast(tr("已发送停止指令", "Stop requested"), "info");
   }, [showToast, tr]);
 
@@ -1140,7 +1211,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   }, [refreshWorkspace, showToast, tr]);
 
   const downloading = useRef(new Set<string>());
-  const downloadArtifact = useCallback(async (artifactId: string, fallbackName?: string) => {
+  const downloadArtifact = useCallback(async (artifactId: string, fallbackName?: string, deviceId?: string) => {
     const ensureCurrent = cloudBridge.captureWorkstation();
     const download = async () => {
       if (!mounted.current || downloading.current.has(artifactId)) return;
@@ -1149,7 +1220,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         ensureCurrent();
         const name = await downloadArtifactInBrowser(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
           ensureCurrent();
-          const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
+          const result = await invokeMobileDeviceWorkspace<T>(method, args, deviceId);
           ensureCurrent();
           return result;
         }, fallbackName);
@@ -1196,20 +1267,122 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: false });
   }, [refreshWorkspace]);
 
+  const convergePrimaryPartner = useCallback(async (sourceDeviceId: string) => {
+    const divergence = partnerDivergence;
+    if (!divergence || convergingPartner) return false;
+    const sourceEntry = divergence.candidates.find((c) => c.deviceId === sourceDeviceId);
+    if (!sourceEntry) return false;
+    if (sourceEntry.offline) {
+      showToast(
+        tr("「{device}」当前离线，请在其在线时再以此设备为准统一。", "“{device}” is offline. Bring it online first to use it as the primary identity.", {
+          device: sourceEntry.deviceName,
+        }),
+        "error",
+      );
+      return false;
+    }
+    setConvergingPartner(true);
+    try {
+      const summaryRes = await cloudBridge.invokeDeviceWorkspaceRpc<{ summary?: PartnerIdentitySummary | null }>(
+        sourceDeviceId,
+        "partner_identity_summary",
+        sourceEntry.agent.orgId ? { orgId: sourceEntry.agent.orgId } : {},
+      );
+      const summary = summaryRes?.summary;
+      if (!summary || summary.agentId !== sourceEntry.agent.id
+        || (sourceEntry.agent.identityRevision != null && summary.identityRevision !== sourceEntry.agent.identityRevision)) {
+        showToast(tr("未能读取该设备的伙伴档案，请确认电脑端已更新。", "Could not read partner profile from this computer."), "error");
+        return false;
+      }
+      const otherEntries = divergence.candidates.filter((c) => c.deviceId !== sourceDeviceId
+        && c.agent.canonicalId !== summary.canonicalId);
+      const onlineTargets = otherEntries.filter((c) => !c.offline);
+      const offlineTargets = otherEntries.filter((c) => c.offline);
+      if (onlineTargets.length === 0) {
+        showToast(tr("其他设备当前离线，上线后即可自动或手动完成统一。", "Other computers are offline. Reconnect them to finish unifying."), "info");
+        return false;
+      }
+      const adoptResults = await Promise.allSettled(
+        onlineTargets.map((target) =>
+          cloudBridge.invokeDeviceWorkspaceRpc(target.deviceId, "partner_identity_adopt", {
+            ...(target.agent.orgId ? { orgId: target.agent.orgId } : {}),
+            expectedAgentId: target.agent.id,
+            expectedCanonicalId: target.agent.canonicalId,
+            expectedRevision: target.agent.identityRevision,
+            canonicalId: summary.canonicalId,
+            identityRevision: summary.identityRevision,
+            name: summary.name,
+            description: summary.description,
+            avatar: summary.avatar,
+            systemPrompt: summary.systemPrompt,
+          }),
+        ),
+      );
+      const succeeded = adoptResults.filter((r) => r.status === "fulfilled").length;
+      if (succeeded === 0) {
+        showToast(tr("目标设备暂不支持一键统一，请先更新该电脑上的 Keyline。", "Target computer needs a Keyline update before unifying."), "error");
+        return false;
+      }
+      await refreshWorkspace({ silent: true });
+      const outstandingCount = offlineTargets.length + onlineTargets.length - succeeded;
+      showToast(
+        outstandingCount > 0
+          ? tr("已更新 {done} 台设备，另有 {n} 台待统一。", "Updated {done} computers. {n} still need to be unified.", {
+              done: succeeded,
+              n: outstandingCount,
+            })
+          : tr("已将所有在线设备统一为「{name}」，历史任务与对话均已保留。", "Unified all online computers to “{name}”. All history and tasks are preserved.", {
+              name: summary.name,
+            }),
+        "ok",
+      );
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : tr("统一伙伴失败，请稍后重试。", "Failed to unify partner."), "error");
+      return false;
+    } finally {
+      setConvergingPartner(false);
+    }
+  }, [partnerDivergence, convergingPartner, refreshWorkspace, showToast, tr]);
+
+  const createConversation = useCallback(async (deviceId: string, agentId: string, title: string, orgId?: string | null) => {
+    const channel = await invokeMobileDeviceWorkspace<Channel>("channel_create", {
+      id: `channel:topic:${webRandomUuid()}`,
+      kind: "direct",
+      title,
+      primaryAgentId: agentId,
+      ...(orgId ? { orgId } : {}),
+    }, deviceId);
+    cloudBridge.registerBundleItems(deviceId, { channels: [channel] });
+    void refreshWorkspace({ silent: true });
+    return channel;
+  }, [refreshWorkspace]);
+
   return {
     bridge,
     loading,
     refreshing,
-    draftSlot: (kind: "new" | "chat" | "task", id: string) => ({
+    draftSlot: (kind: "new" | "chat" | "task", id: string, deviceId?: string) => ({
       cache: session.drafts,
-      key: mobileDraftKey(bridge.workstation?.deviceId ?? ALL_WORKSTATIONS_ID, activeOrgId, kind, id),
+      key: mobileDraftKey(deviceId ?? bridge.workstation?.deviceId ?? ALL_WORKSTATIONS_ID,
+        (deviceId ? deviceSummaries[deviceId]?.orgId : undefined) ?? activeOrgId, kind, id),
     }),
     isAllDevicesMode,
     hasAnyWorkstation,
     anyWorkstationOnline,
     defaultDispatchDevice,
+    createConversation,
+    resolveTaskDevice: (taskId: string) => cloudBridge.resolveDeviceIdForItem("task", taskId),
+    resolveChatDevice: (channelId: string, agentId?: string) => bridge.workstation?.deviceId
+      ?? channels.find(channel => channel.id === channelId)?.sourceDeviceId
+      ?? cloudBridge.resolveDeviceIdForItem("channel", channelId)
+      ?? cloudBridge.resolveDeviceIdForItem("agent", agentId),
     deviceSummaries,
     offlineCachedAt,
+    partnerDivergence,
+    convergingPartner,
+    primaryPartnerDeviceId,
+    convergePrimaryPartner,
     setPreferredDispatchDevice: (deviceId: string) => cloudBridge.setPreferredDispatchDevice(deviceId),
     selectAllDevices: () => cloudBridge.selectAllWorkstations(),
     availableOrganizations,
@@ -1252,7 +1425,6 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     setMatterProject,
     setMatterOwner,
     setMatterRuntime,
-    retryMatterWithRuntime,
     deleteMatter,
     stopMatter,
     retryTask,

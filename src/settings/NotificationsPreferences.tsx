@@ -92,11 +92,9 @@ export function NotificationsPreferences({
   const [overlayPriority, setOverlayPriority] = useState<IslandOverlayPriority>("island_first");
   const [petVisible, setPetVisible] = useState(false);
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
-    name: "Keyline",
     showOnStartup: true,
     bubbleNotifications: true,
     size: DESKTOP_PET_DEFAULT_SIZE,
-    mofli: undefined,
   });
   const [islandVisible, setIslandVisible] = useState(false);
   const [islandSettings, setIslandSettings] = useState<DynamicIslandSettingsRecord>(() => defaultDynamicIslandSettings());
@@ -498,11 +496,9 @@ export function NotificationsPreferences({
                 setError("");
                 void invoke<DesktopPetSettingsRecord>("desktop_pet_save_settings", {
                   settings: {
-                    name: nextSettings.name?.trim() || "Keyline",
                     showOnStartup: Boolean(nextSettings.showOnStartup),
                     bubbleNotifications: nextVal,
                     size: clampDesktopPetSize(nextSettings.size),
-                    ...(nextSettings.mofli ? { mofli: nextSettings.mofli } : {}),
                   },
                 })
                   .then((saved) => {

@@ -1702,3 +1702,39 @@ test("AgentStore startup recovery heals orphaned running subagent tool rows on a
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("failure accounting survives sync and async endings and explicit cancellation", async t => {
+  const dataDir=mkdtempSync(join(tmpdir(),"keyline-failed-accounting-"));
+  t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+  const grant=makeMockGrant({cwd:dataDir,taskDir:dataDir});
+  const targetProvider={id:"rt:codex",preset:"codex",kind:"cli_process",command:"codex",available:true,name:"Codex"};
+  for(const mode of ["sync","async","cancel"]){
+    const terminal=[];
+    const manager=new AsyncSubagentManager({logDir:join(dataDir,"log")});
+    const finished=Promise.withResolvers();
+    const run=manager.startOrWait({
+      dataDir,grant,targetProvider,resolvedAgent:grant.agent,effectiveSafetyMode:"readonly",documents:[],
+      input:normalizeRunEngineSubagentInput({prompt:"check",async:mode!=="sync"}),
+      adapter:{async run(req,emit){
+        emit({type:"usage",usage:{inputTokens:15,cachedInputTokens:10,outputTokens:3}});
+        if(mode==="cancel")await new Promise(resolve=>req.signal.addEventListener("abort",resolve,{once:true}));
+        else emit({type:"failed",error:"429 额度已用尽"});
+      }},
+      touchRunTimeout(){},onProgress(){},onRunFinished(e){terminal.push(e);finished.resolve();}
+    });
+    if(mode==="sync")await assert.rejects(run,/429/);
+    else {const res=await run;if(mode==="cancel")manager.cancel(res.jobId);}
+    await finished.promise;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(terminal.length,1);
+    assert.equal(terminal[0].status,mode==="cancel"?"cancelled":"failed");
+    assert.equal(terminal[0].usage.inputTokens,15);
+    manager.close();
+  }
+});
+test("acceptance tool is scoped to the writable owner and never exposed to nested runs",()=>{
+  for(const [override,visible] of [[{},true],[{executionSafetyMode:"readonly"},false],[{piSubagentDepth:1},false],[{externalTrustScope:"peer"},false]]){
+    const catalog=buildMcpCatalogForGrant(makeMockGrant(override),makeMockMcpCtx());
+    assert.equal(catalog.authorizedTools.has("engine_subagent_review"),visible);
+  }
+});

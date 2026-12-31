@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { AgentProfile, Channel, ExternalChannelLink } from "../../../packages/agent/protocol.ts";
+import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { formatExternalChannelBadge } from "../../shared/external-message-origin.ts";
@@ -135,13 +136,11 @@ export function MobilePartnerProfileContent({
           dotState={partner.liveStatus.isBusy ? "busy" : undefined}
         />
         <div className="m-partner-profile-head-copy">
-          <div className="m-partner-hero-title-row">
-            <strong className="m-partner-profile-name">{partner.agent.name}</strong>
-            <span className="m-pill is-accent">{tr("工作区伙伴", "Workspace Partner")}</span>
-            <span className={`m-pill ${partner.liveStatus.badgeLabel ? liveStatusToneClass(partner.liveStatus) : "is-ready"}`}>
-              {partner.liveStatus.badgeLabel || tr("随时待命", "Ready")}
-            </span>
-          </div>
+          <strong className="m-partner-profile-name">{partner.agent.name}</strong>
+          <span className="m-partner-profile-status">
+            <span className={`m-live-dot${partner.liveStatus.isBusy ? " is-busy" : ""}`} aria-hidden="true" />
+            <span>{partner.liveStatus.badgeLabel || tr("随时待命", "Ready")}</span>
+          </span>
         </div>
       </div>
 
@@ -392,7 +391,7 @@ export function MobilePartnerProfileSheet({
   partner: MobilePartnerRowViewModel | null;
   store: MobileWorkspaceStore;
   onClose: () => void;
-  onStartTask: (agentId: string) => void;
+  onStartTask?: (agentId: string) => void;
   onOpenChat?: (target: MobileChatTarget) => void;
 }) {
   const { tr } = useI18n();
@@ -402,24 +401,40 @@ export function MobilePartnerProfileSheet({
     [store.pendingApprovals],
   );
 
+  const handlePrimaryAction = () => {
+    if (!partner) return;
+    onClose();
+    if (onOpenChat) {
+      const directCh = findCanonicalDirectChannel(store.channels ?? [], partner.agent.id);
+      const channelId = directCh?.id
+        ?? (partner.agent.id.startsWith("agent:") ? `channel:${partner.agent.id.slice("agent:".length)}` : `channel:${partner.agent.id}`);
+      onOpenChat({
+        channelId,
+        agentId: partner.agent.id,
+        title: partner.agent.name || tr("伙伴", "Partner"),
+        subtitle: partner.agent.description,
+      });
+      return;
+    }
+    onStartTask?.(partner.agent.id);
+  };
+
   return (
     <MobileBottomSheet
       open={Boolean(partner)}
       title={partner?.agent.name}
-      subtitle={tr("工作区伙伴", "Workspace Partner")}
+      subtitle={tr("伙伴资料", "Partner Profile")}
       onClose={onClose}
-      footer={partner ? (
+      footer={partner && (onOpenChat || onStartTask) ? (
         <div className="m-partner-profile-footer">
           <button
             type="button"
             className="m-btn m-btn-primary m-btn-block"
-            onClick={() => {
-              const targetId = partner.agent.id;
-              onClose();
-              onStartTask(targetId);
-            }}
+            onClick={handlePrimaryAction}
           >
-            {tr("发起新任务", "Start Task with {name}", { name: partner.agent.name })}
+            {onOpenChat
+              ? tr("进入对话", "Open Chat")
+              : tr("发起新任务", "Start Task with {name}", { name: partner.agent.name })}
           </button>
         </div>
       ) : undefined}

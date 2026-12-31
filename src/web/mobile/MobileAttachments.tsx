@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Artifact } from "../../../packages/agent/protocol.ts";
 import { detectArtifactPreviewKind, formatArtifactDetails, inferPreviewMimeType } from "../../panels/artifact-preview-model.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -94,58 +94,294 @@ function AttachmentImage({ item, online, selected, viewerOpen, attempt, onOpen, 
   );
 }
 
-function MobileImageViewer({ items, active, image, online, onMove, onClose, onDownload, onRetry }: {
+function ViewerIcon({ kind }: { kind: "close" | "prev" | "next" }) {
+  const size = kind === "close" ? 20 : 24;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {kind === "close" ? (
+        <path d="M18 6 6 18M6 6l12 12" />
+      ) : kind === "prev" ? (
+        <path d="m14.5 6.5-5.5 5.5 5.5 5.5" />
+      ) : (
+        <path d="m9.5 6.5 5.5 5.5-5.5 5.5" />
+      )}
+    </svg>
+  );
+}
+
+const VIEWER_SLIDE_GAP = 16;
+const VIEWER_TRANSITION_MS = 280;
+const VIEWER_DISMISS_TRANSITION_MS = 200;
+const VIEWER_BACKDROP_MAX_BLUR = 24;
+
+type ViewerDismissState = "idle" | "dragging" | "snapping" | "closing";
+
+function MobileImageViewer({ items, active, images, online, onMove, onClose, onRetry }: {
   items: Attachment[];
   active: Attachment;
-  image?: ImageState;
+  images: Record<string, ImageState | undefined>;
   online: boolean;
-  onRetry: () => void;
+  onRetry: (id: string) => void;
   onMove: (id: string) => void;
   onClose: () => void;
-  onDownload?: () => void;
 }) {
   const { tr } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const touch = useRef<{ x: number; y: number } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const touch = useRef<{ x: number; y: number; time: number; axis: "x" | "y" | null } | null>(null);
   const suppressTapUntil = useRef(0);
+  const transitionTimer = useRef<number | null>(null);
+  const pendingTargetRef = useRef<string | null>(null);
+  const closingRef = useRef(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const showControls = controlsVisible || !image?.url;
+  const [dragOffset, setDragOffset] = useState(0);
+  const [animating, setAnimating] = useState(false);
+  const [dismissOffset, setDismissOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dismissState, setDismissState] = useState<ViewerDismissState>("idle");
+
   const index = items.findIndex(({ id }) => id === active.id);
-  const move = (delta: number) => {
-    const next = items[index + delta];
-    if (next) onMove(next.id);
+  const prevItem = index > 0 ? items[index - 1] : undefined;
+  const nextItem = index >= 0 && index < items.length - 1 ? items[index + 1] : undefined;
+  const activeImage = images[active.id];
+  const showControls = (controlsVisible || !activeImage?.url) && dismissState === "idle";
+
+  const clearTimer = () => {
+    if (transitionTimer.current !== null) {
+      window.clearTimeout(transitionTimer.current);
+      transitionTimer.current = null;
+    }
   };
+
+  const commitTransition = () => {
+    clearTimer();
+    const targetId = pendingTargetRef.current;
+    pendingTargetRef.current = null;
+    setAnimating(false);
+    setDragOffset(0);
+    if (targetId && targetId !== active.id) {
+      onMove(targetId);
+    }
+  };
+
+  const commitDismissClose = () => {
+    clearTimer();
+    if (!closingRef.current) return;
+    closingRef.current = false;
+    onClose();
+  };
+
+  const animateTo = (delta: -1 | 1) => {
+    const target = items[index + delta];
+    if (!target || pendingTargetRef.current || closingRef.current) return;
+    const width = stageRef.current?.clientWidth || window.innerWidth || 375;
+    pendingTargetRef.current = target.id;
+    setAnimating(true);
+    setDragOffset(-delta * (width + VIEWER_SLIDE_GAP));
+    clearTimer();
+    transitionTimer.current = window.setTimeout(commitTransition, VIEWER_TRANSITION_MS + 40);
+  };
+
+  const snapBack = () => {
+    pendingTargetRef.current = null;
+    setAnimating(true);
+    setDragOffset(0);
+    clearTimer();
+    transitionTimer.current = window.setTimeout(() => {
+      clearTimer();
+      setAnimating(false);
+    }, VIEWER_TRANSITION_MS + 40);
+  };
+
+  const snapDismissBack = () => {
+    setDismissState("snapping");
+    setDismissOffset({ x: 0, y: 0 });
+    clearTimer();
+    transitionTimer.current = window.setTimeout(() => {
+      clearTimer();
+      setDismissState("idle");
+    }, VIEWER_DISMISS_TRANSITION_MS + 40);
+  };
+
+  const animateDismissClose = (currentX: number, currentY: number) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const height = stageRef.current?.clientHeight || window.innerHeight || 667;
+    const exitY = Math.max(currentY + 140, height * 0.45);
+    setDismissState("closing");
+    setDismissOffset({ x: currentX, y: exitY });
+    clearTimer();
+    transitionTimer.current = window.setTimeout(commitDismissClose, VIEWER_DISMISS_TRANSITION_MS + 40);
+  };
+
+  useEffect(() => () => clearTimer(), []);
 
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    element?.focus({ preventScroll: true });
     return () => element?.close();
   }, []);
 
+  const dismissProgress = dismissState === "closing"
+    ? 1
+    : Math.min(1, Math.max(0, dismissOffset.y) / 240);
+  const backdropBlur = dismissState === "closing"
+    ? 0
+    : VIEWER_BACKDROP_MAX_BLUR * (1 - dismissProgress * 0.85);
+  const dismissScale = dismissState === "closing"
+    ? 0.84
+    : 1 - dismissProgress * 0.14;
+  const isDismissActive = dismissState !== "idle";
+  const dialogStyle = {
+    "--m-viewer-backdrop-blur": `${backdropBlur.toFixed(1)}px`,
+  } as CSSProperties;
+  const trackStyle: CSSProperties = isDismissActive
+    ? {
+        transform: `translate3d(${dismissOffset.x}px, ${dismissOffset.y}px, 0) scale(${dismissScale.toFixed(3)})`,
+        opacity: dismissState === "closing" ? 0 : 1,
+      }
+    : {
+        transform: `translate3d(${dragOffset}px, 0, 0)`,
+      };
+  const isTrackAnimating = animating || dismissState === "snapping" || dismissState === "closing";
+
+  const renderSlide = (item: Attachment, slot: "prev" | "current" | "next") => {
+    const img = images[item.id];
+    const isCurrent = slot === "current";
+    return (
+      <div key={`${slot}-${item.id}`} className={`m-attachment-viewer-slide is-${slot}`} aria-hidden={!isCurrent}>
+        {img?.url ? (
+          isCurrent ? (
+            <button
+              type="button"
+              className="m-attachment-image-surface"
+              aria-label={showControls ? tr("隐藏图片控件", "Hide image controls") : tr("显示图片控件", "Show image controls")}
+              onClick={(event) => {
+                if (event.detail !== 0 && performance.now() < suppressTapUntil.current) return;
+                setControlsVisible((visible) => !visible);
+              }}
+            >
+              <img src={img.url} alt={item.name} draggable={false} />
+            </button>
+          ) : (
+            <div className="m-attachment-image-surface">
+              <img src={img.url} alt="" draggable={false} />
+            </div>
+          )
+        ) : (
+          <div className="m-attachment-viewer-state">
+            <span role={isCurrent ? "status" : undefined}>{!online
+              ? tr("电脑离线，上线后可查看此图片", "Computer offline. This image will load when it reconnects.")
+              : img?.failed ? tr("无法预览此图片", "Unable to preview image") : tr("图片加载中…", "Loading image…")}</span>
+            {isCurrent && img?.failed && online && (
+              <button className="m-attachment-viewer-retry" type="button" onClick={() => onRetry(item.id)}>
+                {tr("重新加载", "Reload image")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <dialog ref={dialog} className="m-attachment-viewer" aria-label={tr("图片浏览", "Image viewer")}
+    <dialog
+      ref={dialog}
+      tabIndex={-1}
+      className={`m-attachment-viewer${showControls ? "" : " is-hud-hidden"}${dismissState === "snapping" || dismissState === "closing" ? " is-dismiss-animating" : ""}`}
+      style={dialogStyle}
+      aria-label={tr("图片浏览", "Image viewer")}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onKeyDown={(event) => {
         if (event.key === "Escape") event.stopPropagation();
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           event.preventDefault();
-          move(event.key === "ArrowLeft" ? -1 : 1);
+          animateTo(event.key === "ArrowLeft" ? -1 : 1);
         }
-      }}>
-      <div className="m-attachment-viewer-toolbar" hidden={!showControls}>
-        <button type="button" onClick={onClose} autoFocus aria-label={tr("关闭图片", "Close image")}>×</button>
-        {items.length > 1 && <span role="status">{index + 1} / {items.length}</span>}
-        {onDownload && <button type="button" aria-label={tr("下载图片", "Download image")} disabled={!online} onClick={onDownload}>
-          <AttachmentIcon kind="download" />
-        </button>}
+      }}
+    >
+      <div className="m-attachment-viewer-topbar" aria-hidden={!showControls}>
+        {items.length > 1 && (
+          <span className="m-attachment-viewer-counter" role="status">
+            {index + 1} / {items.length}
+          </span>
+        )}
+        <button
+          type="button"
+          className="m-attachment-viewer-icon-btn is-close"
+          onClick={onClose}
+          tabIndex={showControls ? 0 : -1}
+          aria-label={tr("关闭图片", "Close image")}
+        >
+          <ViewerIcon kind="close" />
+        </button>
       </div>
-      <div className="m-attachment-viewer-stage"
+
+      <div
+        ref={stageRef}
+        className="m-attachment-viewer-stage"
         onTouchStart={(event) => {
+          if (pendingTargetRef.current || closingRef.current) return;
           const point = event.touches[0];
-          touch.current = event.touches.length === 1 ? { x: point.clientX, y: point.clientY } : null;
+          if (event.touches.length === 1 && point) {
+            clearTimer();
+            setAnimating(false);
+            if (dismissState === "snapping") {
+              setDismissState("idle");
+              setDismissOffset({ x: 0, y: 0 });
+            }
+            touch.current = { x: point.clientX, y: point.clientY, time: performance.now(), axis: null };
+          } else {
+            touch.current = null;
+          }
         }}
-        onTouchMove={(event) => { if (event.touches.length !== 1) touch.current = null; }}
-        onTouchCancel={() => { touch.current = null; }}
+        onTouchMove={(event) => {
+          const start = touch.current;
+          if (!start || event.touches.length !== 1) {
+            touch.current = null;
+            return;
+          }
+          const point = event.touches[0];
+          const dx = point.clientX - start.x;
+          const dy = point.clientY - start.y;
+          if (!start.axis) {
+            if (Math.hypot(dx, dy) < 6) return;
+            if (Math.abs(dx) >= Math.abs(dy)) {
+              start.axis = "x";
+            } else if (dy > 0) {
+              start.axis = "y";
+            } else {
+              return;
+            }
+          }
+          if (start.axis === "x") {
+            if (event.cancelable) event.preventDefault();
+            const atEdge = (dx > 0 && !prevItem) || (dx < 0 && !nextItem);
+            setDragOffset(atEdge ? dx * 0.28 : dx);
+            return;
+          }
+          if (start.axis === "y") {
+            if (event.cancelable) event.preventDefault();
+            const clampedY = dy < 0 ? dy * 0.18 : dy;
+            setDismissState("dragging");
+            setDismissOffset({ x: dx * 0.35, y: clampedY });
+          }
+        }}
+        onTouchCancel={() => {
+          touch.current = null;
+          if (dragOffset !== 0) snapBack();
+          if (dismissState === "dragging") snapDismissBack();
+        }}
         onTouchEnd={(event) => {
           const start = touch.current;
           touch.current = null;
@@ -153,38 +389,84 @@ function MobileImageViewer({ items, active, image, online, onMove, onClose, onDo
           const point = event.changedTouches[0];
           const dx = point.clientX - start.x;
           const dy = point.clientY - start.y;
-          if (Math.hypot(dx, dy) >= 16) suppressTapUntil.current = performance.now() + 350;
-          if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.3) move(dx < 0 ? 1 : -1);
-        }}>
-        {image?.url ? (
-          <button type="button" className="m-attachment-image-surface"
-            aria-label={showControls ? tr("隐藏图片控件", "Hide image controls") : tr("显示图片控件", "Show image controls")}
-            onClick={(event) => {
-              if (event.detail !== 0 && performance.now() < suppressTapUntil.current) return;
-              setControlsVisible((visible) => !visible);
-            }}>
-            <img src={image.url} alt={active.name} draggable={false} />
-          </button>
-        ) : (
-          <div className="m-attachment-viewer-state">
-            <span role="status">{!online
-              ? tr("电脑离线，上线后可查看此图片", "Computer offline. This image will load when it reconnects.")
-              : image?.failed ? tr("无法预览此图片", "Unable to preview image") : tr("图片加载中…", "Loading image…")}</span>
-            {image?.failed && online && (
-              <button className="m-attachment-viewer-retry" type="button" onClick={onRetry}>
-                {tr("重新加载", "Reload image")}
-              </button>
-            )}
-          </div>
-        )}
+          if (Math.hypot(dx, dy) >= 12) suppressTapUntil.current = performance.now() + 320;
+          const elapsed = Math.max(16, performance.now() - start.time);
+          if (start.axis === "x") {
+            const width = stageRef.current?.clientWidth || window.innerWidth || 375;
+            const velocity = dx / elapsed;
+            const threshold = Math.min(84, width * 0.2);
+            if (dx < 0 && nextItem && (Math.abs(dx) >= threshold || velocity <= -0.4)) {
+              animateTo(1);
+            } else if (dx > 0 && prevItem && (Math.abs(dx) >= threshold || velocity >= 0.4)) {
+              animateTo(-1);
+            } else {
+              snapBack();
+            }
+            return;
+          }
+          if (start.axis === "y") {
+            const height = stageRef.current?.clientHeight || window.innerHeight || 667;
+            const velocityY = dy / elapsed;
+            const dismissThreshold = Math.min(120, height * 0.18);
+            if (dy >= dismissThreshold || (dy > 32 && velocityY >= 0.45)) {
+              animateDismissClose(dx * 0.35, Math.max(0, dy));
+            } else {
+              snapDismissBack();
+            }
+          }
+        }}
+      >
+        <div
+          className={`m-attachment-viewer-track${isTrackAnimating ? " is-animating" : ""}${dismissState === "closing" ? " is-dismissing" : ""}`}
+          style={trackStyle}
+          onTransitionEnd={(event) => {
+            if (event.target !== event.currentTarget || event.propertyName !== "transform") return;
+            if (closingRef.current) {
+              commitDismissClose();
+            } else if (pendingTargetRef.current) {
+              commitTransition();
+            } else {
+              setAnimating(false);
+              if (dismissState === "snapping") setDismissState("idle");
+            }
+          }}
+        >
+          {prevItem && renderSlide(prevItem, "prev")}
+          {renderSlide(active, "current")}
+          {nextItem && renderSlide(nextItem, "next")}
+        </div>
       </div>
-      <div className="m-attachment-viewer-footer" hidden={!showControls}>
-        {items.length > 1 && <button type="button" disabled={index === 0}
-          aria-label={tr("上一张", "Previous image")} onClick={() => move(-1)}>‹</button>}
-        <span>{active.name}</span>
-        {items.length > 1 && <button type="button" disabled={index === items.length - 1}
-          aria-label={tr("下一张", "Next image")} onClick={() => move(1)}>›</button>}
-      </div>
+
+      {prevItem && (
+        <button
+          type="button"
+          className="m-attachment-viewer-icon-btn is-nav is-prev"
+          tabIndex={showControls ? 0 : -1}
+          aria-hidden={!showControls}
+          aria-label={tr("上一张", "Previous image")}
+          onClick={() => animateTo(-1)}
+        >
+          <ViewerIcon kind="prev" />
+        </button>
+      )}
+      {nextItem && (
+        <button
+          type="button"
+          className="m-attachment-viewer-icon-btn is-nav is-next"
+          tabIndex={showControls ? 0 : -1}
+          aria-hidden={!showControls}
+          aria-label={tr("下一张", "Next image")}
+          onClick={() => animateTo(1)}
+        >
+          <ViewerIcon kind="next" />
+        </button>
+      )}
+
+      {active.name && (
+        <div className="m-attachment-viewer-caption" aria-hidden={!showControls}>
+          <span>{active.name}</span>
+        </div>
+      )}
     </dialog>
   );
 }
@@ -205,24 +487,29 @@ function AttachmentList({ items, online = true, draft = false, onOpen, onDownloa
   const isImage = (item: Attachment) => detectArtifactPreviewKind(item) === "image"
     && item.size <= MAX_MOBILE_MEDIA_PREVIEW_BYTES && (!draft || !!item.file);
   const gallery = items.filter(isImage);
-  const active = gallery.find(({ id }) => id === selected);
+  const activeIndex = gallery.findIndex(({ id }) => id === selected);
+  const active = activeIndex >= 0 ? gallery[activeIndex] : undefined;
   useEffect(() => {
     if (selected && !active) setSelected(undefined);
   }, [active, selected]);
-  const renderImage = (item: Attachment) => (
-    <AttachmentImage key={item.id} item={item} online={online} selected={active?.id === item.id}
-      viewerOpen={Boolean(active)} attempt={attempts[item.id] ?? 0} onOpen={() => setSelected(item.id)} onState={(image) => {
-        setImages((current) => {
-          if (!image && !current[item.id]) return current;
-          const next = { ...current };
-          if (image) next[item.id] = image;
-          else delete next[item.id];
-          return next;
-        });
-      }}>
-      {remove(item)}
-    </AttachmentImage>
-  );
+  const renderImage = (item: Attachment) => {
+    const galleryIndex = gallery.findIndex(({ id }) => id === item.id);
+    const isNearActive = activeIndex >= 0 && galleryIndex >= 0 && Math.abs(galleryIndex - activeIndex) <= 1;
+    return (
+      <AttachmentImage key={item.id} item={item} online={online} selected={isNearActive}
+        viewerOpen={Boolean(active)} attempt={attempts[item.id] ?? 0} onOpen={() => setSelected(item.id)} onState={(image) => {
+          setImages((current) => {
+            if (!image && !current[item.id]) return current;
+            const next = { ...current };
+            if (image) next[item.id] = image;
+            else delete next[item.id];
+            return next;
+          });
+        }}>
+        {remove(item)}
+      </AttachmentImage>
+    );
+  };
   const remove = (item: Attachment) => onRemove && (
     <button type="button" className="m-attachment-remove" disabled={removeDisabled}
       aria-label={tr("移除 {name}", "Remove {name}", { name: item.name })}
@@ -262,10 +549,9 @@ function AttachmentList({ items, online = true, draft = false, onOpen, onDownloa
           </div>
         );
       }))}
-      {active && <MobileImageViewer items={gallery} active={active} image={images[active.id]} online={online}
+      {active && <MobileImageViewer items={gallery} active={active} images={images} online={online}
         onMove={setSelected} onClose={() => setSelected(undefined)}
-        onRetry={() => setAttempts((previous) => ({ ...previous, [active.id]: (previous[active.id] ?? 0) + 1 }))}
-        onDownload={onDownload && (() => onDownload(active.id))} />}
+        onRetry={(id) => setAttempts((previous) => ({ ...previous, [id]: (previous[id] ?? 0) + 1 }))} />}
     </div>
   );
 }

@@ -140,7 +140,7 @@ function SharedStepTrace({
           onClick={() => setOpen((v) => !v)}
         >
           <span className="pp-trace-summary">
-            {tr("已执行 {n} 步", "{n} steps", { n: steps.length })}
+            {tr("执行过程", "Execution trace")}
           </span>
           <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
         </button>

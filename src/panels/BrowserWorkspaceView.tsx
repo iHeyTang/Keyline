@@ -30,6 +30,7 @@ import {
   type SidebarLauncherRecommendation,
 } from "./ConversationSidebar";
 import { browserWorkbenchSource } from "./ConversationBrowserExtension";
+import { EmbeddedMatterShellContext } from "./ToolConversationContext";
 import {
   useConversationToolsExtension,
   type ConversationSidebarToolHandoff,
@@ -49,6 +50,7 @@ import { DeskHeader, useDeskContentWidth } from "./DeskHeader";
 import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { selectPrimaryPartner } from "./mofli-partner";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import {
   TOOL_SIDEBAR_MIN,
@@ -370,34 +372,20 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
         const showDetail = Boolean(browserTask && currentTask && mappedId === currentTask.task.id);
         return showDetail && browserTask && currentTask ? (
           <div className="tools-side">
-            <div className="tools-side-top">
-              <button
-                type="button"
-                className="tools-side-topic"
-                aria-label={backToTasks}
-                title={backToTasks}
-                onClick={() => {
-                  setTabMatterIds((all) => ({ ...all, [tabKey]: null }));
-                  browserTask.onClose();
-                }}
-              >
-                <SideActionGlyph name="back" />
-                <span>{currentTask.task.title}</span>
-              </button>
-              <button
-                type="button"
-                className="tools-side-action"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={browserTask.onOpen}
-                title={tr("在任务工作台打开", "Open in Tasks")}
-              >
-                <SidebarOpenFullGlyph />
-                <span>{tr("在任务中打开", "Open Task")}</span>
-              </button>
-            </div>
-            <MainWorkbenchSource.Provider value={browserSurface}>
-              {browserTask.content}
-            </MainWorkbenchSource.Provider>
+            <EmbeddedMatterShellContext.Provider value={{
+              onBack: () => {
+                setTabMatterIds((all) => ({ ...all, [tabKey]: null }));
+                browserTask.onClose();
+              },
+              backLabel: backToTasks,
+              onOpenInWorkbench: browserTask.onOpen,
+              openLabel: tr("在任务工作台打开", "Open task workbench"),
+              openTitle: tr("在任务工作台打开", "Open in Tasks"),
+            }}>
+              <MainWorkbenchSource.Provider value={browserSurface}>
+                {browserTask.content}
+              </MainWorkbenchSource.Provider>
+            </EmbeddedMatterShellContext.Provider>
           </div>
         ) : (
           <ToolTaskChooser
@@ -615,6 +603,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
             standalone
             headerSlot={headerMainSlotEl}
             canQuote={browserQuoteTarget.canQuote}
+            primaryPartner={selectPrimaryPartner(agents)}
             fullscreen={false}
             occluded={occluded || (sidebar.open && sidebar.fullscreen)}
             preferredTabId={preferredTabId}

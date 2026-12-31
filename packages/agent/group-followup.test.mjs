@@ -221,3 +221,14 @@ test("unverified, custom, interrupted, attachment, delegated or read-only prompt
     unchanged({ prompt: text, task: { ...task, text } });
   }
 });
+
+test("historical runtime warnings do not displace progress or remove quoted user text", t => {
+  const {matter, finish, enqueue} = fixture(t);
+  const warning = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h19m12s.";
+  finish(matter, "首阶段已核实");
+  const first = enqueue("继续检查");
+  finish(first.task, warning);
+  const next = enqueue("请解释 " + warning);
+  assert.equal(next.prompt.split(warning).length, 2);
+  assert.match(next.prompt, /首阶段已核实/);
+});

@@ -186,9 +186,6 @@ function ActiveSubagentLine({
         {subagent.detachedFromSync && (
           <span className="pp-exec-live-meta">{tr("已转后台", "Detached")}</span>
         )}
-        {subagent.stepCount > 0 && (
-          <span className="pp-exec-live-meta">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
-        )}
         {elapsedLabel && <span className="pp-exec-live-meta">{elapsedLabel}</span>}
       </div>
       {subagent.activeLabel && (

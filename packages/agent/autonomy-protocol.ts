@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { SUBAGENT_BIDIRECTIONAL_SCHEDULING_GUIDANCE } from "./subagent-tiers.ts";
 import {
+  DECLINE_PROPOSALS_OPTION_ID,
   boundText,
   isCustomDecisionOptionId,
   type AgentProfile,
@@ -22,6 +23,11 @@ export type AutonomyPromptMode =
 
 const VALID_QUESTION_KINDS = new Set<DecisionQuestionKind>(["judgment", "choice", "input"]);
 const VALID_REVERSIBILITIES = new Set<DecisionReversibility>(["two_way", "one_way"]);
+const DECLINE_DECISION_OPTION = {
+  id: DECLINE_PROPOSALS_OPTION_ID,
+  label: "不采用以上方案",
+  tone: "destructive",
+} satisfies DecisionOption;
 
 export function isDecisionQuestionKind(raw: unknown): raw is DecisionQuestionKind {
   return typeof raw === "string" && VALID_QUESTION_KINDS.has(raw as DecisionQuestionKind);
@@ -32,7 +38,7 @@ export function isDecisionReversibility(raw: unknown): raw is DecisionReversibil
 }
 
 function isDestructiveLikeOption(opt: Pick<DecisionOption, "id" | "tone">): boolean {
-  return opt.tone === "destructive" || opt.id === "reject" || opt.id === "cancel" || opt.id === "decline";
+  return opt.id === DECLINE_PROPOSALS_OPTION_ID || opt.tone === "destructive" || opt.id === "reject" || opt.id === "cancel" || opt.id === "decline";
 }
 
 /**
@@ -40,7 +46,8 @@ function isDestructiveLikeOption(opt: Pick<DecisionOption, "id" | "tone">): bool
  * - Preserves `recommended` and `preferenceRule` metadata.
  * - Guarantees at most 1 non-destructive option is marked `recommended`.
  * - Promotes the recommended option's tone to `primary` unless destructive.
- * - Synthesizes clean binary judgment options if `questionKind === "judgment"` and options are omitted.
+ * - Synthesizes default options when a question kind is provided and options are omitted.
+ * - Offers an explicit decline option for cards without one.
  */
 export function normalizeStructuredDecisionOptions(
   raw: unknown,
@@ -53,18 +60,19 @@ export function normalizeStructuredDecisionOptions(
   const normalized: DecisionOption[] = [];
   const seenIds = new Set<string>();
 
-  for (const item of input.slice(0, 8)) {
+  for (const [index, item] of input.slice(0, 9).entries()) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : "";
     const label = typeof obj.label === "string" && obj.label.trim() ? boundText(obj.label.trim(), 120) : "";
     if (!id || !label || seenIds.has(id)) continue;
+    if (index === 8 && id !== DECLINE_PROPOSALS_OPTION_ID) continue;
     seenIds.add(id);
 
     const description = typeof obj.description === "string" && obj.description.trim()
       ? boundText(obj.description.replace(/\s+/g, " ").trim(), 320)
       : undefined;
-    const rawTone = obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"
+    const rawTone = id === DECLINE_PROPOSALS_OPTION_ID ? "destructive" : obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"
       ? obj.tone
       : undefined;
     const recommended = obj.recommended === true;
@@ -92,34 +100,22 @@ export function normalizeStructuredDecisionOptions(
           tone: "primary",
           recommended: true,
         },
-        {
-          id: "reject",
-          label: "暂不采用",
-          description: "先不执行，由我补充调整方向",
-          tone: "destructive",
-        },
+        DECLINE_DECISION_OPTION,
       ];
     }
     return [];
   }
 
-  // A decision card with only 1 constructive option leaves the user with no way to decline
-  // without cancelling the task; automatically append a non-destructive-exit reject choice.
-  if (
-    normalized.length === 1
-    && !isDestructiveLikeOption(normalized[0]!)
-  ) {
+  if (normalized.length === 1 && !isDestructiveLikeOption(normalized[0]!)) {
     normalized[0] = {
       ...normalized[0]!,
       tone: "primary",
       recommended: true,
     };
-    normalized.push({
-      id: "reject",
-      label: "暂不采用",
-      description: "先不按此执行，由我补充调整方向",
-      tone: "destructive",
-    });
+  }
+
+  if (!normalized.some(isDestructiveLikeOption)) {
+    normalized.push(DECLINE_DECISION_OPTION);
   }
 
   // Enforce at most 1 non-destructive recommended option

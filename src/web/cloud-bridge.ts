@@ -1,4 +1,5 @@
 import { ARTIFACT_BINARY, binaryArtifactResponse } from "../shared/artifact-download.ts";
+import { webRandomUuid } from "./random-uuid.ts";
 import { WorkspacePeers } from "../shared/workspace-peers.ts";
 import { browserRtc } from "./browser-rtc.ts";
 import { OFFLINE_WORKSPACE_METHODS } from "../shared/remote-commands.ts";
@@ -180,7 +181,7 @@ function getOrCreateWebDeviceId(): string {
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_KEY);
     if (existing && existing.length >= 8) return existing;
-    const next = `web_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const next = `web_${webRandomUuid().replace(/-/g, "").slice(0, 16)}`;
     window.localStorage.setItem(DEVICE_ID_KEY, next);
     return next;
   } catch {
@@ -1205,7 +1206,7 @@ export class CloudWebBridge {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": crypto.randomUUID(),
+          "Idempotency-Key": webRandomUuid(),
           "X-Keyline-Media-Source": "mobile-pwa",
         },
         body: JSON.stringify(req),
@@ -1759,7 +1760,7 @@ export class CloudWebBridge {
     const allowDirectDraft = this.personalCloudEnabled === true || !this.meta?.capabilities?.includes("personal_cloud.v1");
     if (allowDirectDraft && device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
       // Drafts are memory-only and scoped to one account and workstation.
-      return { stagedAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
+      return { stagedAttachmentId: "draft_" + webRandomUuid(), name, mimeType, sizeBytes: file.size, localFile: file };
     }
     const uploaded = await this.uploadRelayAttachment(file, name, mimeType, device?.deviceId);
     return { stagedAttachmentId: uploaded.stagedAttachmentId, name: uploaded.filename, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes };
@@ -1794,7 +1795,7 @@ export class CloudWebBridge {
     if (total < 1) {
       throw new Error(tr("不支持发送空附件。", "Cannot send an empty attachment."));
     }
-    const uploadId = crypto.randomUUID();
+    const uploadId = webRandomUuid();
     const safeName = filename || "attachment.bin";
     const safeMime = mimeType || "application/octet-stream";
     const chunkSize = 512 * 1024;

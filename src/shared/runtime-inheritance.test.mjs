@@ -241,15 +241,17 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(runtimeSettingsSrc, /全局主力大脑/);
   assert.doesNotMatch(partnerSettingsSrc, /前往「AI 与模型」修改/);
 
-  // Reply attribution corner avatar badge + one-click re-answer + switch divider (no partner name clutter)
+  // Reply attribution corner avatar badge + switch divider (permanent re-answer entry removed; failure recovery preserved)
   const chatTurnSrc = readFileSync(new URL("../panels/ChatTurnRow.tsx", import.meta.url), "utf8");
   const firstCardSrc = readFileSync(new URL("../panels/FirstPartnerCard.tsx", import.meta.url), "utf8");
   const avatarCss = readFileSync(new URL("../panels/partner-avatar.css", import.meta.url), "utf8");
-  assert.match(badgeSrc, /换引擎重答本轮/);
+  assert.doesNotMatch(badgeSrc, /换引擎重答本轮/);
+  assert.doesNotMatch(badgeSrc, /export function TurnRuntimeBadge/);
   assert.match(badgeSrc, /export function TurnAvatarWithEngine/);
   assert.match(badgeSrc, /export function EngineSwitchDivider/);
   assert.match(xraySrc, /<TurnAvatarWithEngine\b/);
-  assert.match(xraySrc, /<TurnRuntimeBadge\b/);
+  assert.doesNotMatch(xraySrc, /<TurnRuntimeBadge\b/);
+  assert.match(xraySrc, /onRetryWithProvider=/);
   assert.match(xraySrc, /<EngineSwitchDivider\b/);
   assert.doesNotMatch(xraySrc, /<strong className="pp-assistant-name">/);
   assert.match(chatTurnSrc, /<TurnAvatarWithEngine\b/);
@@ -258,10 +260,11 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*background:\s*transparent/);
   assert.match(avatarCss, /\.pp-mofli-avatar\s*\{[^}]*border:\s*0/);
 
-  // Mobile runtime selection & attribution (manual model switch remains available mid-task for subsequent turns)
+  // Mobile runtime selection & attribution (manual model switch remains available; re-answer menu entry removed, failure retry preserved)
   assert.match(mobileNewTaskSrc, /selectedRuntimeProviderId/);
   assert.match(mobileDetailSrc, /切换执行引擎/);
-  assert.match(mobileDetailSrc, /换引擎重答本轮/);
+  assert.doesNotMatch(mobileDetailSrc, /换引擎重答本轮/);
+  assert.match(mobileDetailSrc, /retryMatterWithProvider/);
   assert.doesNotMatch(xraySrc, /locked=\{Boolean\(/);
 
   // Independent review initiation UI removed, historical read-only verdict bar preserved

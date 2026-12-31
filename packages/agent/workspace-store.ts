@@ -43,6 +43,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, MICRO_TOOL_TRIGGER_INTENTS, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
+  type PartnerIdentitySummary,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type BuiltinToolSyncItem,
@@ -399,6 +400,9 @@ export class WorkspaceStore {
 
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
+        canonical_id TEXT,
+        identity_revision INTEGER NOT NULL DEFAULT 1,
+        is_unbound_default INTEGER NOT NULL DEFAULT 0 CHECK(is_unbound_default IN (0, 1)),
         slug TEXT NOT NULL,
         name TEXT NOT NULL,
         description TEXT NOT NULL,
@@ -883,16 +887,16 @@ export class WorkspaceStore {
     ];
 
     const insertAgent = this.db.prepare(`INSERT OR IGNORE INTO agents
-      (id, slug, name, description, avatar_json, runtime_provider_id, system_prompt,
+      (id, canonical_id, identity_revision, is_unbound_default, slug, name, description, avatar_json, runtime_provider_id, system_prompt,
        workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode,
        max_concurrency, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 1, 0, ?, ?)`);
+      VALUES (?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, 1, 0, ?, ?)`);
     const backfillPrompt = this.db.prepare(`UPDATE agents
       SET system_prompt = ?
       WHERE id = ? AND is_builtin = 1 AND trim(system_prompt) = ''`);
     for (const agent of builtinAgents) {
       insertAgent.run(
-        agent.id, agent.slug, agent.name, agent.description, JSON.stringify(agent.avatar),
+        agent.id, `canon:${randomUUID().slice(0, 12)}`, agent.slug, agent.name, agent.description, JSON.stringify(agent.avatar),
         UNBOUND_RUNTIME_PROVIDER_ID, agent.systemPrompt, agent.workspacePolicy, JSON.stringify(agent.skillIds),
         JSON.stringify(agent.extensionIds), JSON.stringify(DEFAULT_MCP_POLICY),
         agent.memoryMode, at, at,
@@ -2875,11 +2879,13 @@ export class WorkspaceStore {
 
     let id = requestedId ?? `agent:${randomUUID().slice(0, 12)}`;
     let existingRow = this.db.prepare(
-      "SELECT id, org_id, slug, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, execution_safety_mode FROM agents WHERE id = ?",
+      "SELECT id, org_id, canonical_id, identity_revision, is_unbound_default, slug, name, description, avatar_json, system_prompt, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, execution_safety_mode FROM agents WHERE id = ?",
     )
       .get(id) as {
-        id: string; org_id?: string | null; slug?: string;
-        avatar_json?: string; runtime_provider_id?: string;
+        id: string; org_id?: string | null; canonical_id?: string | null;
+        identity_revision?: number | null; is_unbound_default?: number | null;
+        slug?: string; name?: string; description?: string;
+        avatar_json?: string; system_prompt?: string; runtime_provider_id?: string;
         skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
         execution_safety_mode?: ExecutionSafetyMode | null;
       } | undefined;
@@ -2987,13 +2993,48 @@ export class WorkspaceStore {
       slug = deriveInternalAgentSlug(name, taken);
     }
 
+    const requestedCanonicalId = typeof input.canonicalId === "string" && input.canonicalId.trim()
+      ? assertId(input.canonicalId.trim(), "主伙伴统一标识")
+      : undefined;
+    const canonicalId = requestedCanonicalId
+      ?? (existingRow?.canonical_id && existingRow.canonical_id.trim()
+        ? existingRow.canonical_id.trim()
+        : `canon:${randomUUID().slice(0, 12)}`);
+    const nextAvatarJson = JSON.stringify(avatar);
+    const identityChanged = Boolean(
+      existingRow
+      && (
+        existingRow.name !== name
+        || (existingRow.description ?? "") !== description
+        || (existingRow.avatar_json ?? "") !== nextAvatarJson
+        || (existingRow.system_prompt ?? "") !== systemPrompt
+      ),
+    );
+    const existingRevision = typeof existingRow?.identity_revision === "number" && existingRow.identity_revision > 0
+      ? existingRow.identity_revision
+      : 1;
+    const requestedRevision = typeof input.identityRevision === "number" && Number.isSafeInteger(input.identityRevision) && input.identityRevision > 0
+      ? input.identityRevision
+      : undefined;
+    const identityRevision = requestedRevision !== undefined
+      ? Math.max(requestedRevision, identityChanged ? existingRevision + 1 : existingRevision)
+      : (identityChanged ? existingRevision + 1 : existingRevision);
+    const isUnboundDefault = input.isUnboundDefault !== undefined
+      ? (input.isUnboundDefault ? 1 : 0)
+      : existingRow
+        ? (identityChanged ? 0 : (existingRow.is_unbound_default ? 1 : 0))
+        : 0;
+
     this.db.prepare(`INSERT INTO agents
-      (id, org_id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
+      (id, org_id, canonical_id, identity_revision, is_unbound_default, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
        default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode, execution_safety_mode,
        max_concurrency, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         org_id = COALESCE(excluded.org_id, agents.org_id),
+        canonical_id = excluded.canonical_id,
+        identity_revision = excluded.identity_revision,
+        is_unbound_default = excluded.is_unbound_default,
         slug = excluded.slug, name = excluded.name, description = excluded.description,
         avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
         runtime_override_json = excluded.runtime_override_json, system_prompt = excluded.system_prompt,
@@ -3003,7 +3044,7 @@ export class WorkspaceStore {
         memory_mode = excluded.memory_mode, execution_safety_mode = excluded.execution_safety_mode,
         max_concurrency = excluded.max_concurrency,
         updated_at = excluded.updated_at`)
-      .run(id, finalOrgId, slug, name, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
+      .run(id, finalOrgId, canonicalId, identityRevision, isUnboundDefault, slug, name, description, nextAvatarJson, runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
         JSON.stringify(mcpPolicy), memoryMode, executionSafetyMode, maxConcurrency, at, at);
     const saved = this.getAgent(id);
@@ -3016,6 +3057,132 @@ export class WorkspaceStore {
       this.ensureAgentDirectChannel(saved, at);
     }
     return saved;
+  }
+
+  /**
+   * Return a zero-retention identity summary for the active workspace's primary partner,
+   * used during peer handshake or mobile multi-device convergence.
+   */
+  getPrimaryPartnerIdentitySummary(orgId?: string): PartnerIdentitySummary | null {
+    const targetOrgId = orgId?.trim() || this.getActiveOrganizationId() || undefined;
+    const primary = this.findPrimaryPartner(targetOrgId);
+    if (!primary) return null;
+
+    const matterCountRow = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM background_tasks
+       WHERE parent_task_id IS NULL
+         AND COALESCE(matter_role, 'standard') = 'standard'
+         AND assignee_agent_id = ?`
+    ).get(primary.id) as { n?: number } | undefined;
+    const matterCount = Number(matterCountRow?.n ?? 0);
+
+    const directMsgRow = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM messages m
+       JOIN channels c ON c.id = m.channel_id
+       WHERE c.kind = 'direct' AND c.primary_agent_id = ? AND m.role = 'user'`
+    ).get(primary.id) as { n?: number } | undefined;
+    const directMessageCount = Number(directMsgRow?.n ?? 0);
+
+    const identityRevision = typeof primary.identityRevision === "number" && primary.identityRevision > 0
+      ? primary.identityRevision
+      : 1;
+    const isUnboundDefault = Boolean(primary.isUnboundDefault)
+      && matterCount === 0 && directMessageCount === 0;
+    const isCustomized = !isUnboundDefault
+      && (identityRevision > 1 || matterCount > 0 || directMessageCount > 0);
+
+    let canonicalId = primary.canonicalId?.trim() || "";
+    if (!canonicalId) {
+      canonicalId = `canon:${randomUUID().slice(0, 12)}`;
+      this.db.prepare("UPDATE agents SET canonical_id = ? WHERE id = ?").run(canonicalId, primary.id);
+    }
+    return {
+      agentId: primary.id,
+      ...(primary.orgId ? { orgId: primary.orgId } : {}),
+      canonicalId,
+      identityRevision,
+      name: primary.name,
+      description: primary.description,
+      avatar: primary.avatar,
+      systemPrompt: primary.systemPrompt,
+      isUnboundDefault,
+      isCustomized,
+      matterCount,
+      directMessageCount,
+      updatedAt: primary.updatedAt,
+    };
+  }
+
+  /**
+   * Align this device's primary partner identity (canonicalId, name, avatar, description,
+   * systemPrompt, identityRevision) to an authoritative peer snapshot while preserving the
+   * local agent row ID (so all local matters/channels/runs remain intact) and all
+   * device-local settings (runtime provider, override, defaultCwd, connectors, mcpPolicy).
+   */
+  adoptPrimaryPartnerIdentity(
+    input: {
+      canonicalId: string;
+      identityRevision?: number;
+      name: string;
+      description?: string;
+      avatar?: AgentAvatar;
+      systemPrompt?: string;
+      orgId?: string;
+      onlyIfUnbound?: boolean;
+      expectedAgentId?: string;
+      expectedCanonicalId?: string;
+      expectedRevision?: number;
+    },
+    at = Date.now(),
+  ): AgentProfile {
+    const targetOrgId = input.orgId?.trim() || this.getActiveOrganizationId() || undefined;
+    const primary = this.findPrimaryPartner(targetOrgId);
+    if (!primary) {
+      throw new Error("当前工作区尚未初始化主伙伴，无法执行身份对齐。");
+    }
+    const cleanCanonicalId = assertId(input.canonicalId.trim(), "主伙伴统一标识");
+    const sameProfile = primary.canonicalId === cleanCanonicalId
+      && !primary.isUnboundDefault
+      && primary.name === input.name
+      && primary.description === (input.description ?? primary.description)
+      && primary.systemPrompt === (input.systemPrompt ?? primary.systemPrompt)
+      && JSON.stringify(primary.avatar) === JSON.stringify(input.avatar ?? primary.avatar);
+    if (sameProfile && (input.identityRevision ?? 1) <= (primary.identityRevision ?? 1)) return primary;
+    if ((input.expectedAgentId !== undefined && primary.id !== input.expectedAgentId)
+      || (input.expectedCanonicalId !== undefined && primary.canonicalId !== input.expectedCanonicalId)
+      || (input.expectedRevision !== undefined && primary.identityRevision !== input.expectedRevision)) {
+      throw new Error("目标设备的伙伴档案已变化，请刷新后重试。");
+    }
+    if (input.onlyIfUnbound && !this.getPrimaryPartnerIdentitySummary(targetOrgId)?.isUnboundDefault) {
+      throw new Error("目标设备已有伙伴档案或历史，需要确认后统一。");
+    }
+    const nextRevision = typeof input.identityRevision === "number" && Number.isSafeInteger(input.identityRevision) && input.identityRevision > 0
+      ? Math.max(input.identityRevision, (primary.identityRevision ?? 1) + 1)
+      : (primary.identityRevision ?? 1) + 1;
+    return this.upsertAgent(
+      {
+        id: primary.id,
+        orgId: primary.orgId,
+        canonicalId: cleanCanonicalId,
+        identityRevision: nextRevision,
+        isUnboundDefault: false,
+        name: input.name,
+        description: input.description ?? primary.description,
+        avatar: input.avatar ?? primary.avatar,
+        systemPrompt: input.systemPrompt !== undefined ? input.systemPrompt : primary.systemPrompt,
+        runtimeProviderId: primary.runtimeProviderId,
+        ...(primary.runtimeOverride ? { runtimeOverride: primary.runtimeOverride } : {}),
+        ...(primary.defaultCwd ? { defaultCwd: primary.defaultCwd } : {}),
+        workspacePolicy: primary.workspacePolicy,
+        skillIds: primary.skillIds,
+        extensionIds: primary.extensionIds,
+        mcpPolicy: primary.mcpPolicy,
+        memoryMode: primary.memoryMode,
+        executionSafetyMode: primary.executionSafetyMode,
+        maxConcurrency: primary.maxConcurrency,
+      },
+      at,
+    );
   }
 
   private syncSecretaryChannels(secretaryAgentId: string, at: number, orgId?: string) {
@@ -5046,8 +5213,8 @@ export class WorkspaceStore {
      Usage Ledger & Monthly Budget Governance
      -------------------------------------------------------------------------- */
 
-  recordUsageLedger(input: Partial<Omit<UsageLedgerRecord, "id" | "createdAt">>, at = Date.now()): void {
-    const id = randomUUID();
+  recordUsageLedger(input: Partial<Omit<UsageLedgerRecord, "id" | "createdAt">>, at = Date.now(), attemptId?: string): void {
+    const id = attemptId ?? randomUUID();
     const cacheCount = (value?: number) => value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
     const inputTokens = Math.max(0, Math.round(Number(input.inputTokens ?? 0) || 0));
     const outputTokens = Math.max(0, Math.round(Number(input.outputTokens ?? 0) || 0));
@@ -5056,7 +5223,7 @@ export class WorkspaceStore {
     this.db.prepare(`INSERT INTO usage_ledger
       (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens,
        estimated_cost_usd, duration_ms, created_at, cached_input_tokens, cache_write_tokens)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
       .run(
         id,
         input.runId ?? null,

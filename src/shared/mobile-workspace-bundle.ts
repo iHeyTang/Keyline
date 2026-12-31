@@ -101,7 +101,8 @@ export function compactMobileBundle(raw: object): Row {
     projects: rows(data.projects).map(project => pick(project, ["id", "name", "archived", "color", "icon", "contextScopeMode", "runtimeProviderId"])),
     agents: rows(data.agents).map(agent => {
       const compacted = pick(agent, [
-        "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description",
+        "id", "orgId", "canonicalId", "identityRevision", "isUnboundDefault",
+        "name", "slug", "isSecretary", "avatar", "roleTitle", "description",
         "runtimeProviderId", "executionSafetyMode", "updatedAt", "archived",
       ]);
       // Only expose the display model id from runtimeOverride; never leak endpoints, headers, or keys.

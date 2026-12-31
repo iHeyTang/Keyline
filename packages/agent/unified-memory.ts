@@ -1,3 +1,4 @@
+import { retrievalTerms } from "./turn-context.ts";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { normalizeMemoryName } from "./memory-scope.ts";
@@ -190,6 +191,13 @@ function memoryScopePromptRank(scope: string, agentId: string, deviceId?: string
   return 3;
 }
 
+export function isStableMemory(item: Memory): boolean {
+  // Scoped constraints stay visible even on a terse continuation. Topic facts
+  // and domain preferences compete for slots only on the relevant turn.
+  return item.kind === "constraint" || item.kind === "rule"
+    || (item.kind === "preference" && /^(?:style|language|communication|response)[._-]/i.test(item.key));
+}
+
 export function buildUnifiedMemoryPrompt(options: {
   agent: AgentProfile;
   provider: Pick<RuntimeProviderRecord, "id" | "preset" | "kind" | "name" | "command">;
@@ -297,6 +305,7 @@ export function buildTurnRelevantMemoryHint(options: {
   memories: readonly Memory[];
   query?: string;
   maxExtra?: number;
+  taskScoped?: boolean;
   compact?: boolean;
 }): string | undefined {
   const budget = promptBudget(options.compact);
@@ -313,6 +322,7 @@ export function buildTurnRelevantMemoryHint(options: {
   const includedIds = new Set<string>();
   let usedChars = 0;
   for (const item of baseSorted) {
+    if (options.taskScoped && !isStableMemory(item)) continue;
     if (includedIds.size >= budget.items) break;
     const scopeTag = formatScopeLabel(item.scope, agent.id, channelId, deviceId);
     const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
@@ -320,9 +330,16 @@ export function buildTurnRelevantMemoryHint(options: {
     includedIds.add(`${item.scope}\0${item.key}`);
     usedChars += entry.length + 1;
   }
+  const terms = options.taskScoped ? [...retrievalTerms(query)] : [];
   const overflowHits = baseSorted
     .filter((item) => !includedIds.has(`${item.scope}\0${item.key}`))
-    .map((item) => ({ item, score: queryRelevanceScore(item, query) }))
+    .map((item) => {
+      if (!options.taskScoped) return { item, score: queryRelevanceScore(item, query) };
+      const hay = normalizeMemoryName(item.key.replace(/[._-]/g, " ") + " " + item.value);
+      const hits = terms.filter(term => hay.includes(term));
+      const specific = hits.some(term => term.length >= 4 && item.key.toLowerCase().includes(term));
+      return { item, score: hits.length + Number(specific) };
+    })
     .filter(({ score }) => score >= 2)
     .sort((a, b) => (b.score - a.score) || (b.item.updatedAt - a.item.updatedAt))
     .slice(0, maxExtra);

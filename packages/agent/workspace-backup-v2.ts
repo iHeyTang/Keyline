@@ -97,6 +97,7 @@ import {
 import {
   buildFieldDiffs,
   canonicalAgentProjection,
+  canonicalPrimaryPartnerProjection,
   canonicalMcpServerProjection,
   canonicalMemoryProjection,
   canonicalMicroToolProjection,
@@ -228,6 +229,9 @@ interface BackupV2WorkspacePayload {
   agents: Array<{
     id: string;
     orgId?: string;
+    canonicalId?: string;
+    identityRevision?: number;
+    isUnboundDefault?: boolean;
     name: string;
     slug?: string;
     description?: string;
@@ -719,6 +723,10 @@ export async function collectWorkspaceBackupV2Entries(
     return {
       id: a.id,
       ...(a.orgId ? { orgId: a.orgId } : {}),
+      ...(a.canonicalId ? { canonicalId: a.canonicalId } : {}),
+      ...(typeof a.identityRevision === "number" ? { identityRevision: a.identityRevision } : {}),
+      ...(a.isUnboundDefault && store.workspace.getPrimaryPartnerIdentitySummary(a.orgId)?.isUnboundDefault
+        ? { isUnboundDefault: true } : {}),
       name: a.name,
       ...(a.slug ? { slug: a.slug } : {}),
       ...(a.description ? { description: a.description } : {}),
@@ -1400,6 +1408,7 @@ async function restoreParsedWorkspaceBackupV2(
     remotePayload: Record<string, unknown>;
     remoteFiles?: Record<string, string>;
     canKeepBoth: boolean;
+    requireConfirmation?: boolean;
   }): "apply" | "skip" => {
     if (!threeWay) {
       return conflictMode === "overwrite" ? "apply" : "skip";
@@ -1413,7 +1422,7 @@ async function restoreParsedWorkspaceBackupV2(
         if (legacyKey) threeWay.convergedLogicalKeys.add(legacyKey);
       }
     };
-    if (conflictMode === "overwrite") {
+    if (conflictMode === "overwrite" && !params.requireConfirmation) {
       markConverged(remoteHash);
       return "apply";
     }
@@ -1431,7 +1440,9 @@ async function restoreParsedWorkspaceBackupV2(
         baseHash = remoteHash;
       }
     }
-    const decision = evaluateThreeWayMerge({
+    const decision = params.requireConfirmation && !resolutionEntry
+      ? "conflict"
+      : evaluateThreeWayMerge({
       localHash,
       remoteHash,
       baseHash,
@@ -1841,19 +1852,47 @@ async function restoreParsedWorkspaceBackupV2(
       skipped += 1;
       continue;
     }
-    const agentLogicalKey = logicalKeyForAgent(agent.name);
-    const remoteAgentProj = canonicalAgentProjection(agent);
-    if (match) {
-      const action = decideThreeWayForMatch({
-        entityType: "agent",
-        entityId: match.id,
-        logicalKey: agentLogicalKey,
-        entityName: agent.name,
-        localProj: canonicalAgentProjection(match),
-        remoteProj: remoteAgentProj,
-        remotePayload: agent as unknown as Record<string, unknown>,
-        canKeepBoth: false,
-      });
+    const isPrimary = Boolean(targetOrg && agent.orgId);
+    const organizationName = workspace.organizations.length > 1
+      ? workspace.organizations.find((org) => org.id === agent.orgId)?.name
+      : undefined;
+    const agentLogicalKey = logicalKeyForAgent(agent.name, { isPrimary, organizationName });
+    const projectAgent = isPrimary ? canonicalPrimaryPartnerProjection : canonicalAgentProjection;
+    const remoteAgentProj = projectAgent(agent);
+    // Protect customized local primary partner from being overwritten by a remote unbound default shell.
+    if (match && !match.isUnboundDefault && agent.isUnboundDefault) {
+      agentIdMap.set(agent.id, match.id);
+      restoredPrimaryOrgIds.add(orgKey);
+      skipped += 1;
+      continue;
+    }
+    const localIdentity = match && store.workspace.getPrimaryPartnerIdentitySummary(targetOrg);
+    const silentAdoptIntoUnboundLocal = Boolean(
+      localIdentity && localIdentity.agentId === match?.id && localIdentity.isUnboundDefault
+      && agent.canonicalId && !agent.isUnboundDefault,
+    );
+    const divergedPrimary = match && localIdentity && localIdentity.agentId === match.id
+      && localIdentity.canonicalId !== agent.canonicalId;
+    if (syncOptions && divergedPrimary && !silentAdoptIntoUnboundLocal && !agent.canonicalId) {
+      agentIdMap.set(agent.id, match.id);
+      restoredPrimaryOrgIds.add(orgKey);
+      skipped += 1;
+      continue;
+    }
+    if (match && !silentAdoptIntoUnboundLocal) {
+      const action = syncOptions && divergedPrimary && !threeWay
+        ? "skip"
+        : decideThreeWayForMatch({
+          entityType: "agent",
+          requireConfirmation: Boolean(syncOptions && divergedPrimary),
+          entityId: match.id,
+          logicalKey: agentLogicalKey,
+          entityName: agent.name,
+          localProj: projectAgent(match),
+          remoteProj: remoteAgentProj,
+          remotePayload: agent as unknown as Record<string, unknown>,
+          canKeepBoth: false,
+        });
       if (action === "skip") {
         agentIdMap.set(agent.id, match.id);
         restoredPrimaryOrgIds.add(orgKey);
@@ -1862,32 +1901,50 @@ async function restoreParsedWorkspaceBackupV2(
       }
     }
     try {
-      const providerCheck = ensureSyncedProviderForLocalDevice(agent.runtimeProviderId);
-      const validProviderId = providerCheck.providerId;
-      const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
-      const syncedOverride = buildSyncedAgentRuntimeOverride(agent, match?.runtimeOverride);
-      const saved = store.workspace.upsertAgent({
-        ...(match ? { id: match.id } : {}),
-        ...(targetOrg ? { orgId: targetOrg } : {}),
-        name: agent.name,
-        ...(agent.description ? { description: agent.description } : {}),
-        systemPrompt: agent.systemPrompt,
-        ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
-        ...(resolvedAgentCwd ? { defaultCwd: resolvedAgentCwd } : {}),
-        ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
-        ...(agent.executionSafetyMode ? { executionSafetyMode: agent.executionSafetyMode } : {}),
-        ...(agent.memoryMode ? { memoryMode: agent.memoryMode } : {}),
-        ...(agent.mcpPolicy ? { mcpPolicy: agent.mcpPolicy } : {}),
-        ...(agent.avatar ? { avatar: agent.avatar } : {}),
-        ...(agent.skillIds?.length ? { skillIds: agent.skillIds } : {}),
-        ...(agent.extensionIds?.length ? { extensionIds: agent.extensionIds } : {}),
-      });
-      syncLocalRuntimeFallbackOverride(`agent:${saved.id}`, validProviderId, providerCheck.locallyAvailable);
+      const adoptIdentity = match && agent.canonicalId && (silentAdoptIntoUnboundLocal || (syncOptions && isPrimary));
+      const saved = adoptIdentity && match
+        ? store.workspace.adoptPrimaryPartnerIdentity({
+          orgId: targetOrg,
+          onlyIfUnbound: silentAdoptIntoUnboundLocal,
+          canonicalId: agent.canonicalId!,
+          ...(typeof agent.identityRevision === "number" ? { identityRevision: agent.identityRevision } : {}),
+          name: agent.name,
+          description: agent.description ?? match.description,
+          ...(agent.avatar ? { avatar: agent.avatar } : {}),
+          systemPrompt: agent.systemPrompt,
+        })
+        : (() => {
+          const providerCheck = ensureSyncedProviderForLocalDevice(agent.runtimeProviderId);
+          const validProviderId = providerCheck.providerId;
+          const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
+          const syncedOverride = buildSyncedAgentRuntimeOverride(agent, match?.runtimeOverride);
+          const upserted = store.workspace.upsertAgent({
+            ...(match ? { id: match.id } : {}),
+            ...(targetOrg ? { orgId: targetOrg } : {}),
+            ...(agent.canonicalId ? { canonicalId: agent.canonicalId } : {}),
+            ...(typeof agent.identityRevision === "number" ? { identityRevision: agent.identityRevision } : {}),
+            isUnboundDefault: Boolean(agent.isUnboundDefault),
+            name: agent.name,
+            ...(agent.description ? { description: agent.description } : {}),
+            systemPrompt: agent.systemPrompt,
+            ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
+            ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
+            ...(resolvedAgentCwd ? { defaultCwd: resolvedAgentCwd } : {}),
+            ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
+            ...(agent.executionSafetyMode ? { executionSafetyMode: agent.executionSafetyMode } : {}),
+            ...(agent.memoryMode ? { memoryMode: agent.memoryMode } : {}),
+            ...(agent.mcpPolicy ? { mcpPolicy: agent.mcpPolicy } : {}),
+            ...(agent.avatar ? { avatar: agent.avatar } : {}),
+            ...(agent.skillIds?.length ? { skillIds: agent.skillIds } : {}),
+            ...(agent.extensionIds?.length ? { extensionIds: agent.extensionIds } : {}),
+          });
+          syncLocalRuntimeFallbackOverride(`agent:${upserted.id}`, validProviderId, providerCheck.locallyAvailable);
+          return upserted;
+        })();
       agentIdMap.set(agent.id, saved.id);
       if (targetOrg) primaryByOrg.set(targetOrg, saved);
       restoredPrimaryOrgIds.add(orgKey);
-      if (!match) recordBaselineForNew(agentLogicalKey, remoteAgentProj);
+      if (!match || silentAdoptIntoUnboundLocal) recordBaselineForNew(agentLogicalKey, remoteAgentProj);
       if (match) updated.agents += 1;
       else restored.agents += 1;
     } catch {

@@ -1053,6 +1053,8 @@ test("RunExecutionTrace surfaces traceDigest on collapsed runs and ThreadExecuti
   assert.ok(cmdLabels.includes("跨引擎深度复核"));
   const subItem = pCollected.find((n) => n.props?.className === "pp-exec-live-item" && n.props?.["data-kind"] === "subagent");
   assert.ok(subItem, "ThreadExecutionProgress must render activeSubagents line");
+  const liveMetas = pCollected.filter((n) => n.props?.className === "pp-exec-live-meta").map((n) => String(n.props?.children ?? ""));
+  assert.ok(liveMetas.every((text) => !/\d+\s*步/.test(text)), `subagent live line should not show internal step count: ${liveMetas.join(", ")}`);
   const cmdToggle = pCollected.find((n) => n.props?.className === "pp-exec-live-toggle");
   assert.equal(cmdToggle?.props?.children, "完整命令");
 });

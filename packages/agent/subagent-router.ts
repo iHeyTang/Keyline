@@ -62,7 +62,7 @@ export interface ResolveSubagentRouteParams {
   readOnly: boolean;
   statsLookup: SubagentStatsLookup;
   /** Returns quick health for an external provider (rate_limited / unavailable excluded). */
-  getProviderHealth: (provider: RuntimeProviderRecord) => SubagentProviderHealth;
+  getProviderHealth: (provider: RuntimeProviderRecord, model?: string) => SubagentProviderHealth;
   /** Returns current in-flight concurrency count for soft load-balancing. */
   getInFlightCount: (provider: RuntimeProviderRecord) => number;
   /** Returns configured default model & effort for a candidate external provider slot. */
@@ -342,7 +342,7 @@ export async function resolveSubagentRoute(
     const providerById = new Map(runnableProviders.map((p) => [p.id, p]));
     await Promise.all(runnableProviders.map(async (provider) => {
       const isKeyline = provider.id === KEYLINE_RUNTIME_ID;
-      const health = isKeyline ? { status: "ok" as const } : getProviderHealth(provider);
+      const health = isKeyline ? { status: "ok" as const } : getProviderHealth(provider, cleanModel);
       if (health.status === "unavailable" || health.status === "rate_limited") return;
       const engineKey = runtimeEngineKey(provider);
       const providerName = findRuntimeCatalogEntry(provider)?.shortName ?? provider.name;
@@ -538,7 +538,7 @@ async function buildCandidatesForProviders(params: {
   tier: SubagentModelTier;
   readOnly: boolean;
   requestedReasoningEffort?: ReasoningEffortLevel;
-  getProviderHealth: (provider: RuntimeProviderRecord) => SubagentProviderHealth;
+  getProviderHealth: (provider: RuntimeProviderRecord, model?: string) => SubagentProviderHealth;
   getInFlightCount: (provider: RuntimeProviderRecord) => number;
   getSlotDefaults: (provider: RuntimeProviderRecord) => {
     defaultModel?: string;
@@ -623,7 +623,11 @@ async function buildCandidatesForProviders(params: {
       catalog,
       readOnly,
     });
-    return tierCandidates.map((cand) => ({
+    return tierCandidates.filter(cand => {
+      if (ignoreHealthFilter) return true;
+      const state = getProviderHealth(provider, cand.model).status;
+      return state !== "unavailable" && state !== "rate_limited";
+    }).map((cand) => ({
       providerId: provider.id,
       engineKey,
       providerName,

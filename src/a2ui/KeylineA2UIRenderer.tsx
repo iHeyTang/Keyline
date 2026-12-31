@@ -702,7 +702,7 @@ function JsonTreeNode({
   );
 }
 
-function A2UIDiffView({
+export function A2UIDiffView({
   before,
   after,
   initialMode,
@@ -727,6 +727,7 @@ function A2UIDiffView({
   const containerRef = useRef<HTMLDivElement>(null);
   const [autoMode, setAutoMode] = useState<A2UIDiffViewMode>("side-by-side");
   const [userMode, setUserMode] = useState<A2UIDiffViewMode | null>(null);
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const diff = useMemo(
     () => computeTextDiff(before, after, { ignoreWhitespace, beforeLabel, afterLabel }),
@@ -737,6 +738,10 @@ function A2UIDiffView({
   useEffect(() => {
     setUserMode(null);
   }, [initialMode, allowModeSwitch]);
+
+  useEffect(() => {
+    setShowAllRows(false);
+  }, [before, after, changesOnly]);
 
   useEffect(() => {
     if (initialMode !== "auto" || !hasDiffContent) return;
@@ -892,6 +897,9 @@ function A2UIDiffView({
   }
 
   const visibleRows = changesOnly ? diff.rows.filter((r) => r.kind !== "equal") : diff.rows;
+  const SIDE_ROW_LIMIT = 1500;
+  const rowsTruncated = !showAllRows && visibleRows.length > SIDE_ROW_LIMIT;
+  const renderedRows = rowsTruncated ? visibleRows.slice(0, SIDE_ROW_LIMIT) : visibleRows;
 
   return (
     <div
@@ -913,7 +921,7 @@ function A2UIDiffView({
             </tr>
           </thead>
           <tbody>
-            {visibleRows.slice(0, 1500).map((row, idx) => {
+            {renderedRows.map((row, idx) => {
               const leftKind = row.kind === "del" || row.kind === "mod"
                 ? "del"
                 : row.leftLine === undefined ? "empty" : "equal";
@@ -935,6 +943,24 @@ function A2UIDiffView({
             })}
           </tbody>
         </table>
+        {rowsTruncated && (
+          <div className="a2ui-diff-truncated-bar" role="status">
+            <span>
+              {tr(
+                "已显示前 {shown} 行（共 {total} 行）",
+                "Showing first {shown} of {total} rows",
+                { shown: SIDE_ROW_LIMIT, total: visibleRows.length },
+              )}
+            </span>
+            <button
+              type="button"
+              className="a2ui-diff-mode-btn"
+              onClick={() => setShowAllRows(true)}
+            >
+              {tr("展开全部", "Show all")}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

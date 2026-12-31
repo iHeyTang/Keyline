@@ -1,3 +1,4 @@
+import { workSchema } from "../subagent-work.ts";
 import { getDeclaredHiddenInReadOnly } from "../plugins/plugin-extensions.ts";
 import {
   connectorSchemas, qrDescription,
@@ -57,7 +58,7 @@ const DEFER_ON_GREETING = new Set([
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
-  "team_list_agents", "team_list_active_runs", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "skill_read",
+  "team_list_agents", "team_list_active_runs", "run_engine_subagent", "engine_subagent_status", "engine_subagent_cancel", "engine_subagent_review", "skill_read",
   "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
@@ -165,7 +166,7 @@ const DECISION_OPTIONS_SCHEMA = {
   items: {
     type: "object",
     properties: {
-      id: { type: "string" },
+      id: { type: "string", description: "Use decline_proposals for a tailored label that skips these proposals while continuing other authorized work, e.g. 跳过这项改动." },
       label: { type: "string", description: "Button text (<=14 chars)." },
       description: { type: "string" },
       tone: { type: "string", enum: ["primary", "default", "destructive"] },
@@ -1225,6 +1226,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
               type: "string",
               description: "Optional short natural-language title for live progress display (e.g. '核查认证模块改动').",
             },
+            workUnit: workSchema,
             planStepId: {
               type: "string",
               description: "Optional step ID from the active matter_plan_update checklist. When omitted, the host automatically binds the sole in_progress plan step (if any) for default taskKind/tier inheritance and precise rework attribution; explicit taskKind/tier/model always take precedence.",
@@ -1299,6 +1301,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       { expose: true },
     );
 
+    if (!isReadonlyMode) register({
+      name: "engine_subagent_review",
+      description: "Record verified adoption, quality rework or unused result in this task. Include concrete evidence. Completion alone is insufficient.",
+      inputSchema:{type:"object",properties:{attemptId:{type:"string"},decision:{type:"string",enum:["accepted","rework","unused"]},evidence:{type:"string",maxLength:500}},
+        required:["attemptId","decision","evidence"],additionalProperties:false},
+      annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+    },{expose:true});
     register(
       {
         name: "engine_subagent_status",

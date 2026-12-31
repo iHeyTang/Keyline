@@ -1,9 +1,35 @@
 import type { ConnectorPlatform, ConnectorSourceKind, ConnectorTrustScope } from "./connectors/types.ts";
 import type { ArtifactMediaProvenance } from "./media-provenance.ts";
 import type { PartnerArchitectDraft } from "./partner-architect.ts";
+import type {
+  PresenceActivityInput,
+  PresenceAmbientScene,
+  PresenceAmbientStatus,
+  PresenceCue,
+  PresenceInflectionKind,
+  PresenceLevel,
+  PresenceMood,
+  PresenceQuickReply,
+  PresenceRespondInput,
+  PresenceSettings,
+  PresenceStateSnapshot,
+} from "./presence/types.ts";
 import type { SubagentModelTier, SubagentTaskKind } from "./subagent-tiers.ts";
 
-export type { ArtifactMediaProvenance };
+export type {
+  ArtifactMediaProvenance,
+  PresenceActivityInput,
+  PresenceAmbientScene,
+  PresenceAmbientStatus,
+  PresenceCue,
+  PresenceInflectionKind,
+  PresenceLevel,
+  PresenceMood,
+  PresenceQuickReply,
+  PresenceRespondInput,
+  PresenceSettings,
+  PresenceStateSnapshot,
+};
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
@@ -561,6 +587,9 @@ export type DecisionQuestionKind = "judgment" | "choice" | "input";
 export type DecisionReversibility = "two_way" | "one_way";
 
 /** Reserved option ID when the user bypasses preset options and submits a freeform decision instruction. */
+// Reserved for declining the proposed options while keeping the surrounding matter active.
+export const DECLINE_PROPOSALS_OPTION_ID = "decline_proposals" as const;
+
 export const CUSTOM_DECISION_OPTION_ID = "custom_input" as const;
 
 export function isCustomDecisionOptionId(id?: string | null): boolean {
@@ -1644,6 +1673,7 @@ export interface RuntimeLocalUsageSummary {
 }
 
 export interface RuntimeRateLimitAlert {
+  untilRefresh?: boolean;
   message: string;
   detectedAt: number;
   resetsAt?: number;
@@ -2047,6 +2077,12 @@ export interface RuntimeModelCatalog {
 export interface AgentProfile {
   id: string;
   orgId?: string;
+  /** Stable cross-device canonical identity for the account's primary partner. */
+  canonicalId?: string;
+  /** Monotonic identity revision bumped whenever name/description/avatar/systemPrompt changes. */
+  identityRevision?: number;
+  /** True when created offline from a built-in default template before syncing with another device. */
+  isUnboundDefault?: boolean;
   slug: string;
   name: string;
   description: string;
@@ -2071,9 +2107,31 @@ export interface AgentProfile {
   updatedAt: number;
 }
 
+export interface PartnerIdentitySnapshot {
+  canonicalId: string;
+  identityRevision: number;
+  name: string;
+  description: string;
+  avatar: AgentAvatar;
+  systemPrompt: string;
+  updatedAt: number;
+}
+
+export interface PartnerIdentitySummary extends PartnerIdentitySnapshot {
+  agentId: string;
+  orgId?: string;
+  isUnboundDefault: boolean;
+  isCustomized: boolean;
+  matterCount: number;
+  directMessageCount: number;
+}
+
 export interface AgentProfileInput {
   id?: string;
   orgId?: string;
+  canonicalId?: string;
+  identityRevision?: number;
+  isUnboundDefault?: boolean;
   slug?: string;
   name: string;
   description?: string;
@@ -2833,6 +2891,7 @@ export interface Snapshot {
   activeAsyncSubagents?: ActiveAsyncSubagentSummary[];
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
   activeSpacePeerCalls?: ActiveSpacePeerCall[];
+  presence?: PresenceStateSnapshot;
 }
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";

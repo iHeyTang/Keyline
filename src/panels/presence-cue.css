@@ -1,0 +1,275 @@
+/* Ephemeral L1 Presence Cue Bar (主对话输入框上方轻搭话条) */
+
+.pp-presence-cue-wrap {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto 8px;
+  padding: 0 16px;
+  box-sizing: border-box;
+  animation: pp-presence-cue-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pp-presence-cue-wrap[data-exiting="true"] {
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 160ms ease, transform 160ms ease;
+  pointer-events: none;
+}
+
+@keyframes pp-presence-cue-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pp-presence-cue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 6px 10px 6px 13px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--pp-surface-elevated, var(--keyline-surface-2, #ffffff)) 86%, rgba(245, 166, 35, 0.10));
+  border: 1px solid color-mix(in srgb, var(--keyline-border, rgba(128, 128, 128, 0.18)) 78%, rgba(245, 166, 35, 0.28));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.pp-presence-cue-bar[data-mood="calm"],
+.pp-presence-cue-bar[data-mood="focused"] {
+  background: color-mix(in srgb, var(--pp-surface-elevated, var(--keyline-surface-2, #ffffff)) 90%, rgba(74, 144, 226, 0.08));
+  border-color: color-mix(in srgb, var(--keyline-border, rgba(128, 128, 128, 0.18)) 82%, rgba(74, 144, 226, 0.24));
+}
+
+.pp-presence-cue-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pp-presence-cue-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #e89b3c;
+  box-shadow: 0 0 0 3px rgba(232, 155, 60, 0.16);
+}
+
+.pp-presence-cue-bar[data-mood="calm"] .pp-presence-cue-dot,
+.pp-presence-cue-bar[data-mood="focused"] .pp-presence-cue-dot {
+  background: #4f8ef7;
+  box-shadow: 0 0 0 3px rgba(79, 142, 247, 0.16);
+}
+
+.pp-presence-cue-bar[data-mood="gentle"] .pp-presence-cue-dot {
+  background: #9b82f3;
+  box-shadow: 0 0 0 3px rgba(155, 130, 243, 0.16);
+}
+
+.pp-presence-cue-text {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--keyline-text-primary, inherit);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-presence-cue-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pp-presence-cue-pill {
+  appearance: none;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.2));
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.08));
+  color: var(--keyline-text-primary, inherit);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.pp-presence-cue-pill:hover:not(:disabled) {
+  background: var(--pp-surface-hover, rgba(128, 128, 128, 0.15));
+}
+
+.pp-presence-cue-pill[data-primary="true"] {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 34%, transparent);
+  color: var(--keyline-accent, #2563eb);
+}
+
+.pp-presence-cue-pill[data-primary="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, transparent);
+}
+
+.pp-presence-cue-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--keyline-text-tertiary, rgba(128, 128, 128, 0.72));
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.pp-presence-cue-close:hover:not(:disabled) {
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.12));
+  color: var(--keyline-text-primary, inherit);
+}
+
+/* Partner Settings: 主动陪伴三档选择卡 */
+
+.pp-presence-level-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pp-presence-level-card {
+  appearance: none;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.18));
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.04));
+  color: var(--keyline-text-primary, inherit);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.pp-presence-level-card:hover {
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 40%, var(--keyline-border, rgba(128, 128, 128, 0.25)));
+}
+
+.pp-presence-level-card[data-active="true"] {
+  border-color: var(--keyline-accent, #2563eb);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9%, transparent);
+}
+
+.pp-presence-level-title {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pp-presence-level-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
+  color: var(--keyline-accent, #2563eb);
+}
+
+.pp-presence-level-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--keyline-text-secondary, rgba(128, 128, 128, 0.85));
+}
+
+.pp-presence-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.14));
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .pp-presence-level-grid {
+    grid-template-columns: 1fr;
+  }
+  .pp-presence-cue-bar {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-presence-cue-wrap {
+    animation: none;
+  }
+  .pp-presence-ambient-dot {
+    animation: none;
+  }
+}
+
+/* L0 Ambient Presence Pill (主对话空态/工位常态在场签) */
+
+.pp-presence-ambient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px auto 4px;
+  padding: 3px 11px 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary, rgba(128, 128, 128, 0.9));
+  background: var(--pp-surface-subtle, rgba(128, 128, 128, 0.07));
+  border: 1px solid var(--keyline-border, rgba(128, 128, 128, 0.14));
+}
+
+.pp-presence-ambient-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4f8ef7;
+  box-shadow: 0 0 0 2.5px rgba(79, 142, 247, 0.18);
+  animation: pp-presence-ambient-breathe 3.2s ease-in-out infinite;
+}
+
+.pp-presence-ambient-pill[data-mood="warm"] .pp-presence-ambient-dot {
+  background: #e89b3c;
+  box-shadow: 0 0 0 2.5px rgba(232, 155, 60, 0.2);
+}
+
+.pp-presence-ambient-pill[data-mood="gentle"] .pp-presence-ambient-dot {
+  background: #9b82f3;
+  box-shadow: 0 0 0 2.5px rgba(155, 130, 243, 0.2);
+}
+
+@keyframes pp-presence-ambient-breathe {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.14); }
+}
+
+.pp-presence-preview-slot {
+  margin-top: 10px;
+}
+
+.pp-presence-preview-slot .pp-presence-cue-wrap {
+  padding: 0;
+  margin-bottom: 0;
+}

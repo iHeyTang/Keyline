@@ -194,13 +194,9 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
     css,
     /\.pp-task-thread-composer\s+\.pp-staged-card\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*820px;[^}]*margin:\s*0 auto 8px;/s,
   );
-  assert.match(
+  assert.doesNotMatch(
     css,
     /\.pp-xray-embedded\s+\.pp-task-thread-composer\s+\.pp-staged-card\s*\{[^}]*max-width:\s*100%;/s,
-  );
-  assert.match(
-    css,
-    /\.pp-ws-split-preview\s+\.pp-xray-embedded\s+\.pp-task-thread-composer\s+\.pp-staged-card\s*\{[^}]*max-width:\s*820px;/s,
   );
 
   // Completed wiki & action receipts live chronologically inside the thread stream rather than

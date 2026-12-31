@@ -10,7 +10,7 @@ const { outputFiles } = await build({
     contents: [
       'export { ToolsWorkspaceView } from "./ToolsWorkspaceView.tsx";',
       'export { useToolWorkbench } from "./ToolWorkbenchSidebar.tsx";',
-      'export { useToolConversationActions } from "./ToolConversationContext.tsx";',
+      'export { useEmbeddedMatterShell, useToolConversationActions } from "./ToolConversationContext.tsx";',
       'export { IsolatedAgentComposer } from "./AgentComposer.tsx";',
       'export { browserWorkbenchSource } from "./ConversationBrowserExtension.tsx";',
     ].join("\n"),
@@ -25,7 +25,7 @@ const module = { exports: {} };
 const require = createRequire(import.meta.url);
 const load = id => id.startsWith("vega") ? {} : require(id);
 new Function("require", "module", "exports", outputFiles[0].text)(load, module, module.exports);
-const { ToolsWorkspaceView, useToolWorkbench, useToolConversationActions } = module.exports;
+const { ToolsWorkspaceView, useToolWorkbench, useEmbeddedMatterShell, useToolConversationActions } = module.exports;
 const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
 
 const tool = { id: "report", title: "Superun GA 日报", slug: "ga", sourceKind: "agent_authored", enabled: true, inputSchema: {} };
@@ -41,7 +41,14 @@ const matters = ["第一项", "第二项", "第三项"].map((title, index) => ({
 }));
 const fail = () => assert.fail("rendering the sidebar must not create, reassign or open a task or chat");
 function EmbeddedComposer() {
-  return React.createElement("div", null, "真实任务内容", useToolConversationActions());
+  const shell = useEmbeddedMatterShell();
+  return React.createElement(
+    "div",
+    null,
+    shell ? React.createElement("header", { className: "pp-xray-embedded-head" }, shell.backLabel, "|", shell.openLabel) : null,
+    "真实任务内容",
+    useToolConversationActions(),
+  );
 }
 const task = {
   matterId: "0", viewKey: "report:42:0:org", content: React.createElement(EmbeddedComposer),
@@ -99,11 +106,10 @@ test("independent tools render dynamic tabbed sidebar starting on blank launcher
   assert.deepEqual(withBrowser.extensions.map(ext => ext.id), ["tasks", "partners", "browser"]);
 });
 
-test("the Tasks tab embeds the selected task with its own back and open actions", () => {
+test("the Tasks tab embeds the selected task via single-row shell context without duplicating tools-side-top", () => {
   const html = workspace({ toolTask: task, toolPartner: partner });
-  assert.match(html, /返回任务列表|Back to task list/);
-  assert.match(html, /第一项/);
-  assert.match(html, /在任务工作台打开|Open task workbench/);
+  assert.doesNotMatch(html, /class="tools-side-top"/);
+  assert.match(html, /pp-xray-embedded-head[^>]*>(返回任务列表|Back to task list)\|(在任务工作台打开|Open task workbench)/);
   assert.match(html, /真实任务内容[\s\S]*tools-side-prefill[\s\S]*(新建任务|New task)/);
   assert.doesNotMatch(html, /搜索任务|Search tasks|伙伴私聊记录/);
 });
@@ -206,4 +212,25 @@ test("browser context uses the displayed page identity, with only a bounded host
   }
   const long = "http://" + "abc.".repeat(25) + "example";
   assert.equal(browserWorkbenchSource({ ...tab, url: long }).label.length, 80);
+});
+
+test("embedded task shell converges to a single 44px header and unified 820px thread column without meta strip or CSS max-width hacks", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const panelsDir = import.meta.dirname;
+  const xraySrc = fs.readFileSync(path.join(panelsDir, "MatterXrayView.tsx"), "utf8");
+  const toolSideSrc = fs.readFileSync(path.join(panelsDir, "ToolWorkbenchSidebar.tsx"), "utf8");
+  const browserWsSrc = fs.readFileSync(path.join(panelsDir, "BrowserWorkspaceView.tsx"), "utf8");
+  const toolSideCss = fs.readFileSync(path.join(panelsDir, "tool-workbench-sidebar.css"), "utf8");
+  const wsDiffCss = fs.readFileSync(path.join(panelsDir, "styles/desk-workspace-and-diff.css"), "utf8");
+
+  assert.doesNotMatch(xraySrc, /pp-xray-embedded-meta/);
+  assert.match(xraySrc, /useEmbeddedMatterShell\(\)/);
+  assert.match(xraySrc, /className="pp-phase-pill pp-xray-embedded-status"/);
+  assert.match(xraySrc, /className="pp-xray-embedded-open"/);
+  assert.match(toolSideSrc, /<EmbeddedMatterShellContext\.Provider/);
+  assert.match(browserWsSrc, /<EmbeddedMatterShellContext\.Provider/);
+  assert.doesNotMatch(toolSideCss, /pp-xray-embedded-head:not\(:has\(button\)\)/);
+  assert.doesNotMatch(wsDiffCss, /\.pp-xray-embedded-meta\b/);
+  assert.doesNotMatch(wsDiffCss, /\.pp-xray-embedded\s+\.pp-task-thread-inner\s*\{[^}]*max-width:\s*100%/s);
 });

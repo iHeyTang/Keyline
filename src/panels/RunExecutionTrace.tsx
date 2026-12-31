@@ -795,9 +795,6 @@ function SubagentStepItem({
           <span className="pp-subagent-step-title">{receiptPrefix} · {step.title}</span>
         </span>
         <span className="pp-trace-row-meta pp-subagent-step-meta">
-          {isFailed && steps.length > 0 && (
-            <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
-          )}
           {isFailed ? (
             <span className="pp-trace-state" data-tone="failed">{receiptFailedLabel}</span>
           ) : (
@@ -902,9 +899,6 @@ function SubagentStepItem({
             )}
             {progress?.asyncMode === "async" && (
               <span className="pp-subagent-step-count">{tr("后台节点", "Async")}</span>
-            )}
-            {!isRunning && steps.length > 0 && (
-              <span className="pp-subagent-step-count">{tr("{n} 步", "{n} steps", { n: steps.length })}</span>
             )}
             {isRunning && (
               <span className="pp-subagent-step-state" data-tone="running">

@@ -673,10 +673,14 @@ test("InlineMediaArtifactCard avoids mount-effect footer reset race and keeps ov
   assert.match(previewSrc, /useLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?imageRef\.current[\s\S]*?posterImageRef\.current[\s\S]*?img\.complete[\s\S]*?ResizeObserver/);
   assert.match(previewSrc, /data-footer-overlay=\{footerOverlay \? "true" : undefined\}/);
 
-  // CSS: overlay layout positioning is driven by [data-footer-overlay="true"] (not solely by [data-footer-tone]),
-  // while hover-hiding only hides overlay bars so failed fallback bars remain legible in document flow.
-  assert.match(artifactCss, /\.agent-media-visual\[data-footer-overlay="true"\]\s+\.agent-media-bar\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*auto 0 0;/s);
+  // CSS: unified top overlay bar for both image and video inline cards (driven by
+  // [data-footer-overlay="true"], never pushing video playback controls or center play),
+  // and fullscreen stays in-app via a top-layer <dialog> lightbox instead of macOS Space fullscreen.
+  assert.match(artifactCss, /\.agent-media-visual\[data-footer-overlay="true"\]\s+\.agent-media-bar\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0 0 auto;/s);
   assert.match(artifactCss, /\.agent-media-visual\[data-footer-overlay="true"\]:not\(:hover,\s*:has\(:focus-visible\),\s*:has\(\[aria-expanded="true"\]\)\)/);
-  assert.match(artifactCss, /@media\s*\(hover:\s*none\)\s*\{[^}]*--agent-media-footer-offset:\s*0px;[^}]*--agent-media-center-play-offset:\s*0px;/s);
-  assert.match(artifactCss, /\.agent-media-visual\[data-footer-tone="light"\]\s*\{[^}]*--agent-media-footer-ink:\s*#17191e;/s);
+  assert.doesNotMatch(artifactCss, /--agent-media-footer-offset/);
+  assert.doesNotMatch(artifactCss, /--agent-media-center-play-offset/);
+  assert.doesNotMatch(previewSrc, /requestFullscreen|webkitRequestFullscreen|webkitEnterFullscreen/);
+  assert.match(previewSrc, /function ArtifactVideoLightbox\(/);
+  assert.match(artifactCss, /\.agent-video-lightbox\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;/s);
 });

@@ -1,6 +1,8 @@
+import { isAutomaticTurn } from "./turn-context.ts";
+import { progressText } from "./run-progress.ts";
 import { randomUUID } from "node:crypto";
 import {
-  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId, isLockedRuntimePauseError, normalizeReasoningEffort,
+  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DECLINE_PROPOSALS_OPTION_ID, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId, isLockedRuntimePauseError, normalizeReasoningEffort,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
@@ -573,8 +575,8 @@ export class TeamOrchestrator {
     const existingFollowups = this.store.listFollowupsForMatter(rootId, false);
     const latestCompletedFollowup = [...existingFollowups]
       .reverse()
-      .find((f) => f.status === "completed" && f.result?.text?.trim());
-    const previousConclusion = latestCompletedFollowup?.result?.text?.trim() || matter.result?.text?.trim() || "";
+      .find((f) => f.status === "completed" && f.result?.text && progressText(f.result.text));
+    const previousConclusion = progressText(latestCompletedFollowup?.result?.text) || progressText(matter.result?.text);
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
     return { previousConclusion, docs };
   }
@@ -610,6 +612,7 @@ export class TeamOrchestrator {
     const choice = chosenOptionId?.trim()
       || (status === "rejected" && resolved.actionKind === "owner_escalation" ? "cancel" : "retry");
     const isCustomDecision = isCustomDecisionOptionId(choice);
+    const declinedProposals = resolved.actionKind === "owner_escalation" && choice === DECLINE_PROPOSALS_OPTION_ID;
     const chosenLabel = isCustomDecision
       ? "自定义指示"
       : (resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止"));
@@ -880,7 +883,7 @@ export class TeamOrchestrator {
           : `已按你的指示继续推进：${boundText(note.trim(), 110)}`)
         : `已收到你的拍板（${chosenLabel}），负责人正在继续推进`,
     });
-    if (resolved.taskId) {
+    if (resolved.taskId && !declinedProposals) {
       const target = this.store.background.findTask(resolved.taskId);
       if (target && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
         this.cancelOrStopRecoveries(rootId, "已按老板决定重试该步骤", { failedTaskId: target.id });
@@ -925,7 +928,9 @@ export class TeamOrchestrator {
         ...(docs.length > 0
           ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
           : []),
-        isCustomDecision
+        declinedProposals
+          ? "跳过本卡所涉改动及全部预设方案，只继续任务中其他已获授权的工作。若无剩余工作，汇报本项已跳过。"
+          : isCustomDecision
           ? `请严格以老板自定义指示为准继续推进（若老板提出了疑问或推翻了此前约束，请直接回应并按老板要求执行），切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`
           : `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
       ].join("\n\n");
@@ -973,7 +978,7 @@ export class TeamOrchestrator {
     };
 
     for (const f of followups) {
-      if (f.status === "completed" && f.result?.text?.trim()) {
+      if (f.status === "completed" && f.result?.text && progressText(f.result.text)) {
         completedTurns.push({
           task: f,
           at: f.finishedAt ?? f.updatedAt ?? f.createdAt,
@@ -983,7 +988,7 @@ export class TeamOrchestrator {
       }
     }
     for (const sub of subtasksAndReviews) {
-      if (sub.status === "completed" && sub.result?.text?.trim()) {
+      if (sub.status === "completed" && sub.result?.text && progressText(sub.result.text)) {
         completedTurns.push({
           task: sub,
           at: sub.finishedAt ?? sub.updatedAt ?? sub.createdAt,
@@ -999,7 +1004,7 @@ export class TeamOrchestrator {
       task.id === relay.returnedTaskId || (task.assigneeAgentId === relay.fromAgentId && text === relay.summary)
     );
     if (completedTurns.length === 0) {
-      const reply = matter.result?.text?.trim();
+      const reply = progressText(matter.result?.text);
       return reply && !redundant(matter, reply) ? boundText(reply, maxRootChars) : "";
     }
     const recent = completedTurns.slice(-3).filter(entry => !redundant(entry.task, entry.text));
@@ -1209,13 +1214,7 @@ export class TeamOrchestrator {
     const triggerKind = typeof options?.triggerMeta?.triggerKind === "string"
       ? options.triggerMeta.triggerKind
       : undefined;
-    const isSystemAutoTrigger = triggerKind === "silent_continuity_advance"
-      || triggerKind === "async_wakeup_triggered"
-      || triggerKind === "async_command_completed"
-      || triggerKind === "async_subagent_completed"
-      || triggerKind === "auto_resume_dependency"
-      || triggerKind === "auto_resume_schedule"
-      || triggerKind === "retry_with_runtime";
+    const isSystemAutoTrigger = isAutomaticTurn(triggerKind);
     if (matter.waitingMeta?.lockedRuntimeTaskId && isSystemAutoTrigger && triggerKind !== "retry_with_runtime") {
       // Keep the callback in the conversation and queue until the user resumes the lead.
       this.callbacks.onStateChange(channelId);
@@ -2691,6 +2690,14 @@ export class TeamOrchestrator {
       && persistedLedger.turnDeltas.some((d) => d.taskId === turnTaskId && d.at >= (opts.runStartedAt ?? 0)),
     );
     const matterDocs = this.store.workspace.listDocuments({ rootTaskId });
+    if (opts.matterPhase === "completed") {
+      try {
+        this.store.observeDelivery(rootTaskId, turnTaskId, opts.resultText ?? "", matterDocs);
+      } catch (error) {
+        // Diagnostics must never block delivery or cause a retry of a completed side effect.
+        console.warn("Delivery observation unavailable", error instanceof Error ? error.name : "unknown");
+      }
+    }
     const reconciledLedger = reconcileLedgerAfterTurn({
       existing: baseLedger,
       resultText: opts.resultText,

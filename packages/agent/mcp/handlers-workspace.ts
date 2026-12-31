@@ -505,6 +505,12 @@ export async function handleWorkspaceMcpTool(
         });
       }
 
+      case "engine_subagent_review": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner" || grant.piSubagentDepth || isGrantReadonly(grant) || !ctx.callbacks.onSubagentReview)
+          throw new McpToolDenial("policy_denied","当前任务不可写入验收结论");
+        if(typeof args.attemptId!=="string" || typeof args.decision!=="string" || typeof args.evidence!=="string") throw Error("缺少验收依据");
+        return ctx.callbacks.onSubagentReview(grant,{attemptId:args.attemptId,decision:args.decision,evidence:args.evidence});
+      }
       case "engine_subagent_status": {
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("当前信任域不允许查询跨引擎子任务状态。");

@@ -53,16 +53,17 @@ export function findArtifactToolHandoff(
   artifact: AgentArtifactFile,
   installedTools?: readonly Pick<ToolRegistryRecord, "id" | "slug" | "title" | "enabled" | "triggers">[],
 ): ArtifactToolHandoff | null {
+  if (!installedTools || installedTools.length === 0) return null;
   const name = artifact.name.toLowerCase();
   const mime = (artifact.mimeType || "").toLowerCase();
 
   if (mime === "application/json" || name.endsWith(".json")) {
     const matched = findToolForTrigger(installedTools, "json");
-    if (installedTools && !matched) return null;
+    if (!matched) return null;
     return {
-      toolId: matched?.id ?? "tool:json-viewer",
+      toolId: matched.id,
       get label() {
-        return matched?.title || tr("JSON 工具", "JSON Tool");
+        return matched.title || tr("JSON 工具", "JSON Tool");
       },
       mode: "json",
     };
@@ -75,11 +76,11 @@ export function findArtifactToolHandoff(
     || /\.(md|txt|ts|tsx|js|jsx|py|rs|go|java|swift|css|html|yaml|yml|toml|sql|diff|patch|csv|xml)$/i.test(name)
   ) {
     const matched = findToolForTrigger(installedTools, "diff");
-    if (installedTools && !matched) return null;
+    if (!matched) return null;
     return {
-      toolId: matched?.id ?? "tool:text-diff",
+      toolId: matched.id,
       get label() {
-        return matched?.title || tr("文本对比", "Text Diff");
+        return matched.title || tr("文本对比", "Text Diff");
       },
       mode: "diff",
     };

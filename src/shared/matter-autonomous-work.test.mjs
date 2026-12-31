@@ -1263,7 +1263,8 @@ test("unifies 3-step cross-engine auto-return relay (Lead -> Codex -> Return to 
   assert.equal(autoModel.roundByEntryId.get("review-turn:sub-codex")?.role, "middle");
   assert.equal(autoModel.roundByEntryId.get("subtask-done:sub-return")?.role, "tail");
   const doneHeadline = buildAutonomousWorkHeadline(group);
-  assert.match(doneHeadline.secondary ?? "", /3 步/);
+  assert.doesNotMatch(doneHeadline.secondary ?? "", /\d+\s*步/);
+  assert.match(doneHeadline.secondary ?? "", /耗时/);
 });
 
 test("keeps multi-partner review handoff (different agents) outside the lead autonomous timeline", () => {

@@ -38,6 +38,7 @@ import type {
 } from "./protocol.ts";
 import {
   canonicalAgentProjection,
+  canonicalPrimaryPartnerProjection,
   canonicalMcpServerProjection,
   canonicalMemoryProjection,
   canonicalMicroToolProjection,
@@ -83,7 +84,6 @@ import {
   type BackupSecretVaultCallbacks,
   type BackupV2Counts,
   type FullBackupRestoreResult,
-  type WorkspaceBackupV2IdMaps,
   buildSyncedAgentRuntimeOverride,
 } from "./workspace-backup-v2.ts";
 
@@ -271,6 +271,12 @@ interface DeviceSyncManifestV3 {
 interface PeerPullCursor {
   manifestUpdatedAt: number;
   fileHashes: Record<string, string>;
+  appliedThreadHashes?: Record<string, string>;
+  threadIdMaps?: {
+    orgs: [string, string][];
+    projects: [string, string][];
+    agents: [string, string][];
+  };
 }
 
 interface SecretsHashCache {
@@ -1071,7 +1077,12 @@ function recordSelfPushedEntityHashes(
 
   const ws = collected.workspace;
   for (const agent of ws.agents ?? []) {
-    add(logicalKeyForAgent(agent.name), hashCanonicalObject(canonicalAgentProjection(agent)));
+    const isPrimary = Boolean(agent.orgId);
+    const organizationName = ws.organizations.length > 1
+      ? ws.organizations.find((org) => org.id === agent.orgId)?.name
+      : undefined;
+    const projectAgent = isPrimary ? canonicalPrimaryPartnerProjection : canonicalAgentProjection;
+    add(logicalKeyForAgent(agent.name, { isPrimary, organizationName }), hashCanonicalObject(projectAgent(agent)));
   }
   for (const proj of ws.projects ?? []) {
     const sk = typeof proj.spaceKey === "string" && proj.spaceKey.trim() ? proj.spaceKey.trim() : undefined;
@@ -1262,7 +1273,24 @@ export function resolveWorkspaceSyncConflict(
     message = `已保留本机版本「${conflict.entityName}」，下次同步将自动对齐其他设备。`;
   } else if (strategy === "use_remote") {
     const p = conflict.remotePayload;
-    if (conflict.entityType === "agent") {
+    if (conflict.entityType === "agent"
+      && (conflict.logicalKey === "agent::primary" || conflict.logicalKey.startsWith("agent::primary:"))) {
+      const existing = store.workspace.getAgent(conflict.entityId);
+      const currentPrimary = store.workspace.findPrimaryPartner(existing.orgId);
+      if (currentPrimary?.id !== existing.id || typeof p.canonicalId !== "string"
+        || hashCanonicalObject(canonicalPrimaryPartnerProjection(existing)) !== conflict.localHash) {
+        throw new Error("本机主伙伴档案已变化，请重新同步后处理冲突。");
+      }
+      store.workspace.adoptPrimaryPartnerIdentity({
+        orgId: existing.orgId,
+        canonicalId: p.canonicalId,
+        identityRevision: typeof p.identityRevision === "number" ? p.identityRevision : undefined,
+        name: String(p.name ?? existing.name),
+        description: typeof p.description === "string" ? p.description : "",
+        systemPrompt: typeof p.systemPrompt === "string" ? p.systemPrompt : "",
+        avatar: p.avatar as AgentProfile["avatar"] | undefined,
+      });
+    } else if (conflict.entityType === "agent") {
       const existing = store.workspace.listAgents(true).find((a) => a.id === conflict.entityId)
         ?? store.workspace.listAgents(true).find((a) => a.name === String(p.name ?? ""));
       const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
@@ -1270,6 +1298,9 @@ export function resolveWorkspaceSyncConflict(
       store.workspace.upsertAgent({
         ...(existing ? { id: existing.id } : {}),
         ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
+        ...(typeof p.canonicalId === "string" && p.canonicalId.trim() ? { canonicalId: p.canonicalId.trim() } : {}),
+        ...(typeof p.identityRevision === "number" ? { identityRevision: p.identityRevision } : {}),
+        isUnboundDefault: false,
         name: String(p.name ?? existing?.name ?? conflict.entityName),
         ...(typeof p.roleTitle === "string" ? { roleTitle: p.roleTitle } : {}),
         ...(typeof p.description === "string" ? { description: p.description } : {}),
@@ -1746,8 +1777,14 @@ export async function runWorkspaceByoSync(
           if (meta?.sha256) nextFileHashes[rel] = meta.sha256;
         }
 
+        const threadPaths = cfg.syncThreads
+          ? Object.keys(nextFileHashes).filter((rel) => rel.startsWith("threads/") && rel.endsWith(".json"))
+          : [];
+        const appliedThreadHashes: Record<string, string> = { ...(prevCursor?.appliedThreadHashes ?? {}) };
+        const pendingThreadPaths = threadPaths.filter((rel) => appliedThreadHashes[rel] !== nextFileHashes[rel]);
         const manifestUnchanged = Boolean(
           prevCursor
+          && pendingThreadPaths.length === 0
           && prevCursor.manifestUpdatedAt === peer.updatedAt
           && Object.keys(nextFileHashes).length === Object.keys(prevCursor.fileHashes ?? {}).length
           && Object.entries(nextFileHashes).every(([k, sha]) => prevCursor.fileHashes?.[k] === sha),
@@ -1824,17 +1861,21 @@ export async function runWorkspaceByoSync(
           (rel) => prevCursor.fileHashes?.[rel] !== peer.files[rel]?.sha256,
         );
 
-        let idMaps: WorkspaceBackupV2IdMaps | undefined;
-        if (assetsChanged && peer.files["workspace.json"]) {
+        let threadIdMaps = prevCursor?.threadIdMaps;
+        const needsThreadIdMaps = pendingThreadPaths.length > 0 && !threadIdMaps;
+        if ((assetsChanged || needsThreadIdMaps) && peer.files["workspace.json"]) {
           const fileMap = new Map<string, Buffer>();
           for (const rel of assetRelPaths) {
             if (rel === "secrets.enc.json" && !cfg.syncSecrets) continue;
             const data = await driver.read(`${peerPrefix}${rel}`);
-            if (data) {
-              fileMap.set(rel, data);
-              stats.downloadedFiles += 1;
-            }
+            if (!data || sha256Hex(data) !== peer.files[rel].sha256) break;
+            fileMap.set(rel, data);
+            stats.downloadedFiles += 1;
           }
+          const expectedAssetCount = assetRelPaths.filter((rel) => rel !== "secrets.enc.json" || cfg.syncSecrets).length;
+          // A partially replicated snapshot must not advance the peer cursor or import
+          // threads with incomplete workspace ID mappings.
+          if (fileMap.size !== expectedAssetCount) continue;
           const filteredMap = buildFilterSafeFileMap(fileMap, tombstoneMap);
           const threeWay: SyncThreeWayContext = {
             sourceDeviceId: peer.deviceId,
@@ -1856,7 +1897,13 @@ export async function runWorkspaceByoSync(
               wikiConflictDeviceName: peer.deviceName,
               previousRemoteFileHashes: prevCursor?.fileHashes,
               threeWay,
-              onIdMaps: (maps) => { idMaps = maps; },
+              onIdMaps: (maps) => {
+                threadIdMaps = {
+                  orgs: [...maps.orgs],
+                  projects: [...maps.projects],
+                  agents: [...maps.agents],
+                };
+              },
             },
           });
           baselinesDirty = true;
@@ -1880,47 +1927,50 @@ export async function runWorkspaceByoSync(
           pulled = true;
         }
 
-        // 3. Pull B-tier conversation & matter thread shards incrementally (only changed thread hashes)
-        if (cfg.syncThreads) {
-          const threadRelPaths = Object.keys(peer.files ?? {}).filter((rel) => rel.startsWith("threads/") && rel.endsWith(".json"));
-          for (const rel of threadRelPaths) {
-            const remoteSha = peer.files[rel]?.sha256;
-            if (prevCursor && remoteSha && prevCursor.fileHashes?.[rel] === remoteSha) {
+        // The provider can publish a manifest before the files reach this device.
+        // Only record a thread hash once its contents have been applied.
+        const idMaps = threadIdMaps && {
+          orgs: new Map(threadIdMaps.orgs),
+          projects: new Map(threadIdMaps.projects),
+          agents: new Map(threadIdMaps.agents),
+        };
+        for (const rel of pendingThreadPaths) {
+          const rawShard = await driver.read(`${peerPrefix}${rel}`);
+          if (!rawShard || sha256Hex(rawShard) !== nextFileHashes[rel]) continue;
+          stats.downloadedFiles += 1;
+          try {
+            const parsed = JSON.parse(rawShard.toString("utf8")) as SyncThreadShardV3 & { minReaderVersion?: number };
+            if (!parsed) continue;
+            const shardCompat = checkRemoteSyncCompat({
+              schemaVersion: parsed.schemaVersion,
+              minReaderVersion: parsed.minReaderVersion,
+              deviceId: peer.deviceId,
+              deviceName: peer.deviceName,
+              appVersion: peer.appVersion,
+            });
+            if (shardCompat.action === "block_upgrade_required") {
+              throw shardCompat.error;
+            }
+            if (shardCompat.action === "skip_legacy") {
+              appliedThreadHashes[rel] = nextFileHashes[rel];
               continue;
             }
-            const rawShard = await driver.read(`${peerPrefix}${rel}`);
-            if (!rawShard) continue;
-            stats.downloadedFiles += 1;
-            try {
-              const parsed = JSON.parse(rawShard.toString("utf8")) as SyncThreadShardV3 & { minReaderVersion?: number };
-              if (!parsed) continue;
-              const shardCompat = checkRemoteSyncCompat({
-                schemaVersion: parsed.schemaVersion,
-                minReaderVersion: parsed.minReaderVersion,
-                deviceId: peer.deviceId,
-                deviceName: peer.deviceName,
-                appVersion: peer.appVersion,
-              });
-              if (shardCompat.action === "block_upgrade_required") {
-                throw shardCompat.error;
-              }
-              if (shardCompat.action === "skip_legacy") continue;
-              const filteredShard = filterShardByTombstones(parsed, tombstoneMap);
-              const imp: SyncThreadImportResult = store.importSyncThreadShard(filteredShard, {
-                sourceDeviceId: peer.deviceId,
-                sourceDeviceName: peer.deviceName,
-                ...(idMaps ? { idMaps } : {}),
-              });
-              stats.importedTasks += imp.importedTasks;
-              stats.updatedTasks += imp.updatedTasks;
-              stats.importedMessages += imp.importedMessages;
-              stats.importedDocuments += imp.importedDocuments;
-              stats.conflictDocuments += imp.conflictDocuments;
-              pulled = true;
-            } catch (err) {
-              if (err instanceof SyncSchemaTooNewError) throw err;
-              /* ignore malformed shard */
-            }
+            const filteredShard = filterShardByTombstones(parsed, tombstoneMap);
+            const imp: SyncThreadImportResult = store.importSyncThreadShard(filteredShard, {
+              sourceDeviceId: peer.deviceId,
+              sourceDeviceName: peer.deviceName,
+              ...(idMaps ? { idMaps } : {}),
+            });
+            stats.importedTasks += imp.importedTasks;
+            stats.updatedTasks += imp.updatedTasks;
+            stats.importedMessages += imp.importedMessages;
+            stats.importedDocuments += imp.importedDocuments;
+            stats.conflictDocuments += imp.conflictDocuments;
+            appliedThreadHashes[rel] = nextFileHashes[rel];
+            pulled = true;
+          } catch (err) {
+            if (err instanceof SyncSchemaTooNewError) throw err;
+            /* ignore malformed shard */
           }
         }
 
@@ -1952,6 +2002,10 @@ export async function runWorkspaceByoSync(
         allCursors[cursorKey] = {
           manifestUpdatedAt: peer.updatedAt,
           fileHashes: nextFileHashes,
+          ...(threadIdMaps ? { threadIdMaps } : {}),
+          appliedThreadHashes: Object.fromEntries(
+            Object.entries(appliedThreadHashes).filter(([rel]) => Object.hasOwn(nextFileHashes, rel)),
+          ),
         };
       }
 
@@ -2100,6 +2154,8 @@ export async function runWorkspaceByoSync(
       const manifestChanged = !prevManifest
         || stats.uploadedFiles > 0
         || stats.deletedRemoteFiles > 0
+        || prevManifest.schemaVersion !== CURRENT_SYNC_SCHEMA_VERSION
+        || prevManifest.minReaderVersion !== CURRENT_SYNC_MAX_READER_VERSION
         || prevManifest.deviceName !== cfg.deviceName
         || prevManifest.includesThreads !== cfg.syncThreads
         || prevManifest.includesSecrets !== includesSecrets;

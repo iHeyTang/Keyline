@@ -6085,6 +6085,256 @@ pub(crate) async fn agent_artifact_reveal(window: WebviewWindow, id: String) -> 
     .map_err(|_| worker_error())?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MatterDocExport {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    doc_key: String,
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    content: String,
+}
+
+fn valid_doc_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.contains("..")
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+}
+
+fn doc_format_extension(format: &str) -> &'static str {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" => ".json",
+        "text" => ".txt",
+        _ => ".md",
+    }
+}
+
+fn doc_format_mime_type(format: &str) -> &'static str {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" => "application/json",
+        "text" => "text/plain",
+        _ => "text/markdown",
+    }
+}
+
+fn doc_export_filename(title: &str, doc_key: &str, format: &str) -> String {
+    let ext = doc_format_extension(format);
+    let raw_base = if !title.trim().is_empty() {
+        title.trim()
+    } else if !doc_key.trim().is_empty() {
+        doc_key.trim()
+    } else {
+        "document"
+    };
+    let sanitized = files::sanitize_name(raw_base);
+    let lower = sanitized.to_ascii_lowercase();
+    let has_matching_ext = match ext {
+        ".md" => lower.ends_with(".md") || lower.ends_with(".markdown"),
+        ".json" => lower.ends_with(".json"),
+        ".txt" => lower.ends_with(".txt"),
+        _ => false,
+    };
+    if has_matching_ext {
+        sanitized
+    } else {
+        files::sanitize_name(&format!("{sanitized}{ext}"))
+    }
+}
+
+fn fetch_matter_doc_blocking(
+    app: &AppHandle,
+    id: &str,
+    root_task_id: Option<&str>,
+) -> Result<(MatterDocExport, String), String> {
+    let clean_id = id.trim();
+    if !valid_doc_id(clean_id) {
+        return Err(crate::i18n::tr("文档标识无效。", "Invalid document ID.").into());
+    }
+    let mut args = json!({ "id": clean_id });
+    if let Some(root_id) = root_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if !valid_doc_id(root_id) {
+            return Err(crate::i18n::tr("任务标识无效。", "Invalid task ID.").into());
+        }
+        args["rootTaskId"] = json!(root_id);
+    }
+    let raw = app.state::<AgentState>().call(app, "doc_get", args)?;
+    if raw.is_null() {
+        return Err(crate::i18n::tr("找不到对应的任务文档。", "Document not found.").into());
+    }
+    let doc: MatterDocExport =
+        serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+    let name = doc_export_filename(&doc.title, &doc.doc_key, &doc.format);
+    Ok((doc, name))
+}
+
+fn stage_matter_doc_file(
+    app: &AppHandle,
+    id: &str,
+    root_task_id: Option<&str>,
+) -> Result<(MatterDocExport, String, PathBuf), String> {
+    let (doc, name) = fetch_matter_doc_blocking(app, id, root_task_id)?;
+    let safe_dir_id: String = doc
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+        .collect();
+    let dir = std::env::temp_dir()
+        .join("keyline-doc-preview")
+        .join(if safe_dir_id.is_empty() { "doc" } else { &safe_dir_id });
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建临时文档目录。",
+            "Unable to create temporary document directory.",
+        )
+    })?;
+    let target = dir.join(&name);
+    let bytes = doc.content.as_bytes();
+    let reuse = (|| -> bool {
+        let Ok(dst_meta) = std::fs::symlink_metadata(&target) else {
+            return false;
+        };
+        if !dst_meta.is_file() || dst_meta.file_type().is_symlink() {
+            return false;
+        }
+        if dst_meta.len() != bytes.len() as u64 {
+            return false;
+        }
+        std::fs::read(&target).ok().as_deref() == Some(bytes)
+    })();
+    if !reuse {
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        let write_ok = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut dst = opts.open(&tmp)?;
+            dst.write_all(bytes)?;
+            dst.flush()?;
+            Ok(())
+        })();
+        if write_ok.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法写入临时文档文件。",
+                "Unable to write temporary document file.",
+            )
+            .into());
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法写入临时文档文件。",
+                "Unable to write temporary document file.",
+            )
+            .into());
+        }
+    }
+    Ok((doc, name, target))
+}
+
+#[tauri::command]
+pub(crate) async fn agent_doc_open(
+    window: WebviewWindow,
+    id: String,
+    root_task_id: Option<String>,
+    app_path: Option<String>,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_doc_id(&id) {
+        return Err(crate::i18n::tr("文档标识无效。", "Invalid document ID.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (doc, name, target) = stage_matter_doc_file(&app, &id, root_task_id.as_deref())?;
+        if !is_safe_open_extension(&name) {
+            return Err(crate::i18n::tr(
+                "出于安全考虑，此类型文件请先保存后再手动处理。",
+                "For security reasons, please save this file first before handling it manually.",
+            )
+            .into());
+        }
+        let mime = doc_format_mime_type(&doc.format);
+        open_file_in_system_or_app(&target, Some(mime), app_path.as_deref())
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_doc_reveal(
+    window: WebviewWindow,
+    id: String,
+    root_task_id: Option<String>,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_doc_id(&id) {
+        return Err(crate::i18n::tr("文档标识无效。", "Invalid document ID.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_doc, _name, target) = stage_matter_doc_file(&app, &id, root_task_id.as_deref())?;
+        crate::platform::reveal_path(&target)
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_doc_save(
+    window: WebviewWindow,
+    state: State<'_, files::FileSaveState>,
+    id: String,
+    root_task_id: Option<String>,
+) -> Result<bool, String> {
+    let app = launcher_only(&window)?;
+    if !valid_doc_id(&id) {
+        return Err(crate::i18n::tr("文档标识无效。", "Invalid document ID.").into());
+    }
+    let resolve_app = app.clone();
+    let resolve_id = id.clone();
+    let resolve_root = root_task_id.clone();
+    let (doc, name) = tauri::async_runtime::spawn_blocking(move || {
+        fetch_matter_doc_blocking(&resolve_app, &resolve_id, resolve_root.as_deref())
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())??;
+    let slot = files::window_slot(window.label()).ok_or_else(|| {
+        crate::i18n::tr("当前窗口无法保存文件。", "Files cannot be saved from this window.")
+    })?;
+    let _dialog = state.begin(slot)?;
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        files::save_file(
+            &window,
+            crate::i18n::tr("保存任务文档", "Save Document"),
+            name,
+        )
+    })
+    .await
+    .map_err(|_| {
+        crate::i18n::tr("无法打开文件保存对话框。", "Unable to open the save file dialog.")
+    })??;
+    let Some(path) = destination else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        files::write_export(&path, doc.content.as_bytes())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
 #[tauri::command]
 pub(crate) async fn agent_artifact_copy_file(
     window: WebviewWindow,
@@ -8178,5 +8428,34 @@ mod tests {
         .expect("SendRequest should transparently deserialize future fields");
         assert_eq!(parsed.extra.get("reasoningEffort"), Some(&json!("high")));
         assert_eq!(parsed.extra.get("futureParam"), Some(&json!({ "nested": true })));
+    }
+
+    #[test]
+    fn matter_doc_export_helpers_validate_ids_and_filenames() {
+        assert!(valid_doc_id("doc:550e8400-e29b-41d4-a716-446655440000"));
+        assert!(valid_doc_id("doc_1.v2"));
+        assert!(!valid_doc_id(""));
+        assert!(!valid_doc_id("../secret"));
+        assert!(!valid_doc_id("doc/slash"));
+
+        assert_eq!(
+            doc_export_filename("superun 17 类问题根因与研发排期", "root-causes", "markdown"),
+            "superun 17 类问题根因与研发排期.md"
+        );
+        assert_eq!(
+            doc_export_filename("评审报告.md", "review.md", "markdown"),
+            "评审报告.md"
+        );
+        assert_eq!(
+            doc_export_filename("config", "cfg", "json"),
+            "config.json"
+        );
+        assert_eq!(
+            doc_export_filename("", "fallback-log", "text"),
+            "fallback-log.txt"
+        );
+        assert_eq!(doc_format_mime_type("markdown"), "text/markdown");
+        assert_eq!(doc_format_mime_type("json"), "application/json");
+        assert_eq!(doc_format_mime_type("text"), "text/plain");
     }
 }

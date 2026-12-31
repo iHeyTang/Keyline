@@ -899,7 +899,10 @@ test("defers Matter async command wakeup while originating or same-partner run i
     arguments: { command: fastCmd, label: "快速校验" },
   }));
   const jobId3 = started3.job.jobId;
-  await waitUntil(() => engine.asyncCommands.getStatus(jobId3)?.status === "completed", 4_000);
+  // Completion is visible before the log stream flushes and delivers the wakeup.
+  await waitUntil(() => engine.deferredMatterAsyncWakeups.get(runId3)?.some(
+    (entry) => entry.kind === "async_command" && entry.job.jobId === jobId3,
+  ), 4_000);
   assert.equal(store.listFollowupsForMatter(matter3.id, false).length, 0);
 
   // Originating run ends WITHOUT calling async_command_status -> deferred wakeup flushes and enqueues cleanly!

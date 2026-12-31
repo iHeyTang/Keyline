@@ -1,3 +1,4 @@
+import { matchesRoutine, type TurnRequest } from "./turn-context.ts";
 import { createHash } from "node:crypto";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
@@ -375,11 +376,13 @@ export function normalizeWorkingRoutineInput(
  */
 export function resolveActiveWorkingRoutinesForContext(params: {
   allOrgRoutines: readonly WorkingRoutine[];
+  request?: TurnRequest;
   projectId?: string;
   limit?: number;
 }): WorkingRoutine[] {
   const limit = Math.max(1, Math.min(6, params.limit ?? 3));
-  const active = params.allOrgRoutines.filter((r) => r.status === "active" && r.steps.length > 0);
+  const active = params.allOrgRoutines.filter((r) => r.status === "active" && r.steps.length > 0
+    && (!params.request || matchesRoutine(r, params.request)));
   const projectScoped = params.projectId
     ? active
         .filter((r) => r.projectId === params.projectId)

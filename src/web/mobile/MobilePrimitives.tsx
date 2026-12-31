@@ -221,9 +221,9 @@ export function ChevronRightIcon() {
 
 export function PlusIcon({ circled = false }: { circled?: boolean }) {
   return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {circled && <circle cx="10" cy="10" r="8.4" />}
-      <path d={circled ? "M10 5.8v8.4M5.8 10h8.4" : "M10 4.2v11.6M4.2 10h11.6"} />
+      <path d={circled ? "M10 5.8v8.4M5.8 10h8.4" : "M10 3.6v12.8M3.6 10h12.8"} />
     </svg>
   );
 }
@@ -268,16 +268,16 @@ export function MoreIcon() {
 
 export function SendArrowIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M10 15.5V4.8M5.5 9.2 10 4.8l4.5 4.4" />
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 15.2V4.8M5.8 9 10 4.8 14.2 9" />
     </svg>
   );
 }
 
 export function StopSquareIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-      <rect x="3.5" y="3.5" width="13" height="13" rx="2.5" />
+    <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="9" height="9" rx="2" />
     </svg>
   );
 }
@@ -325,12 +325,21 @@ export function FileIcon() {
   );
 }
 
+export function OverviewIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.2" y="3.5" width="13.6" height="13" rx="2.2" />
+      <path d="M6.8 7.6h6.4M6.8 10.6h6.4M6.8 13.6h4" />
+    </svg>
+  );
+}
+
 export function MobileScrollToBottomButton({ onClick }: { onClick: () => void }) {
   const { tr } = useI18n();
   return (
     <button type="button" className="m-scroll-bottom-btn" aria-label={tr("回到底部", "Scroll to bottom")} onClick={onClick}>
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M10 4.5v11m-4.5-4.5 4.5 4.5 4.5-4.5" />
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M10 4.8v10.4M5.8 11 10 15.2 14.2 11" />
       </svg>
     </button>
   );
@@ -367,17 +376,6 @@ export function EngineSwitchIcon() {
       <rect x="4.5" y="4.5" width="11" height="11" rx="2.6" />
       <rect x="7.8" y="7.8" width="4.4" height="4.4" rx="1" />
       <path d="M7.5 2.4v2.1M12.5 2.4v2.1M7.5 15.5v2.1M12.5 15.5v2.1M2.4 7.5h2.1M2.4 12.5h2.1M15.5 7.5h2.1M15.5 12.5h2.1" />
-    </svg>
-  );
-}
-
-export function ReanswerIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M15.8 7.6A6.3 6.3 0 0 0 4.8 6.4" />
-      <path d="M4.2 3.8v3.1h3.1" />
-      <path d="M4.2 12.4a6.3 6.3 0 0 0 11 1.2" />
-      <path d="M15.8 16.2v-3.1h-3.1" />
     </svg>
   );
 }
@@ -616,9 +614,47 @@ export function MobileNavBar({
   );
 }
 
+export function MobileHomeSegmentSwitch({
+  value,
+  partnersUnread = false,
+  onChange,
+}: {
+  value: "tasks" | "partners";
+  partnersUnread?: boolean;
+  onChange: (next: "tasks" | "partners") => void;
+}) {
+  const { tr } = useI18n();
+  return (
+    <div className="m-home-segment" role="tablist" aria-label={tr("工作台视图", "Workbench view")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={value === "tasks"}
+        className={`m-home-seg-btn${value === "tasks" ? " is-active" : ""}`}
+        onClick={() => onChange("tasks")}
+      >
+        <span>{tr("任务", "Tasks")}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={value === "partners"}
+        aria-label={partnersUnread ? tr("伙伴，有未读消息", "Partners, unread messages") : undefined}
+        className={`m-home-seg-btn${value === "partners" ? " is-active" : ""}`}
+        onClick={() => onChange("partners")}
+      >
+        <span>{tr("伙伴", "Partners")}</span>
+        {partnersUnread && <span className="m-home-seg-dot" aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
+
 export function MobileTabBar({
   activeTab,
   onSelectTab,
+  onCreateTask,
+  canCreateTask = true,
   tasksBadge,
   partnersUnread = false,
   tasksUrgent = false,
@@ -626,6 +662,8 @@ export function MobileTabBar({
 }: {
   activeTab: MobileRootTab;
   onSelectTab: (tab: MobileRootTab) => void;
+  onCreateTask?: () => void;
+  canCreateTask?: boolean;
   tasksBadge: number;
   partnersUnread?: boolean;
   tasksUrgent?: boolean;
@@ -635,61 +673,64 @@ export function MobileTabBar({
   const renderTab = (item: {
     id: MobileRootTab;
     label: string;
+    active: boolean;
     icon: (active: boolean) => ReactNode;
     badge?: number;
     badgeTone?: "danger" | "warn" | "ink";
     dot?: "live" | "warn";
-  }) => {
-    const active = activeTab === item.id;
-    return (
-      <button
-        key={item.id}
-        type="button"
-        className={`m-tab-btn${active ? " is-active" : ""}`}
-        aria-current={active ? "page" : undefined}
-        aria-label={item.id === "partners" && partnersUnread ? tr("伙伴，有未读回复", "Partners, unread replies") : undefined}
-        onClick={() => onSelectTab(item.id)}
-      >
-        <span className="m-tab-icon-wrap">
-          {item.icon(active)}
-          {item.badge !== undefined && (
-            <span
-              className={`m-tab-badge${
-                item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
-              }`}
-            >
-              {item.badge > 99 ? "99+" : item.badge}
-            </span>
-          )}
-          {item.badge === undefined && item.dot && (
-            <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : item.dot === "live" ? " is-live" : ""}`} />
-          )}
-        </span>
-        <span className="m-tab-label">{item.label}</span>
-      </button>
-    );
-  };
+  }) => (
+    <button
+      key={item.id}
+      type="button"
+      className={`m-tab-btn${item.active ? " is-active" : ""}`}
+      aria-current={item.active ? "page" : undefined}
+      onClick={() => onSelectTab(item.id)}
+    >
+      <span className="m-tab-icon-wrap">
+        {item.icon(item.active)}
+        {item.badge !== undefined && (
+          <span
+            className={`m-tab-badge${
+              item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
+            }`}
+          >
+            {item.badge > 99 ? "99+" : item.badge}
+          </span>
+        )}
+        {item.badge === undefined && item.dot && (
+          <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : item.dot === "live" ? " is-live" : ""}`} />
+        )}
+      </span>
+      <span className="m-tab-label">{item.label}</span>
+    </button>
+  );
 
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
       <div className="m-tabbar-dock">
-        <div className="m-tabbar-items">
-          {renderTab({
-            id: "partners",
-            label: tr("伙伴", "Partners"),
-            icon: (a) => <PartnersTabIcon active={a} />,
-            dot: partnersUnread ? "live" : undefined,
-          })}
+        <div className="m-tabbar-pill">
           {renderTab({
             id: "tasks",
             label: tr("任务", "Tasks"),
+            active: activeTab === "tasks" || activeTab === "partners",
             icon: (a) => <TasksTabIcon active={a} />,
             badge: tasksBadge > 0 ? tasksBadge : undefined,
             badgeTone: tasksUrgent ? "danger" : "warn",
+            dot: tasksBadge === 0 && partnersUnread ? "live" : undefined,
           })}
+          <button
+            type="button"
+            className="m-tab-create-btn"
+            aria-label={tr("新建任务", "New task")}
+            disabled={!canCreateTask || !onCreateTask}
+            onClick={() => onCreateTask?.()}
+          >
+            <PlusIcon />
+          </button>
           {renderTab({
             id: "me",
             label: tr("我的", "Me"),
+            active: activeTab === "me",
             icon: (a) => <MeTabIcon active={a} />,
             dot: meAlertDot ? "warn" : undefined,
           })}
@@ -1217,30 +1258,10 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
 };
 
 function MobileMarkdownTable({ children, ...props }: ComponentProps<"table">) {
-  const { tr } = useI18n();
-  const scroller = useRef<HTMLDivElement>(null);
-  const table = useRef<HTMLTableElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (!element || !table.current) return;
-    const measure = () => setOverflowing(element.scrollWidth > element.clientWidth + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    observer.observe(table.current);
-    return () => observer.disconnect();
-  }, []);
-  const hint = tr("左右滑动查看完整表格", "Swipe to view the full table");
   return (
-    <>
-      {overflowing && <span className="m-md-table-hint" aria-hidden="true">{hint}</span>}
-      <div ref={scroller} className="m-md-table-wrap" tabIndex={overflowing ? 0 : undefined}
-        role={overflowing ? "region" : undefined} aria-label={overflowing ? hint : undefined}>
-        <table ref={table} {...props}>{children}</table>
-      </div>
-    </>
+    <div className="m-md-table-wrap">
+      <table {...props}>{children}</table>
+    </div>
   );
 }
 
@@ -1442,7 +1463,7 @@ export function MobileAttachmentPicker({
         }}
       />
       <span className="m-attachment-picker-icon" aria-hidden="true">
-        {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
+        {uploading ? <span className="m-spinner is-sm" /> : <PlusIcon />}
         {Boolean(count) && <span className="m-compose-att-count">{count}</span>}
       </span>
     </span>
@@ -1457,9 +1478,6 @@ export function MobileComposer({
   disabled,
   sendDisabled,
   running,
-  runningSendModeLabel,
-  runningSendMode,
-  onToggleRunningSendMode,
   hintText,
   topAccessory,
   onSend,
@@ -1474,9 +1492,6 @@ export function MobileComposer({
   disabled?: boolean;
   sendDisabled?: boolean;
   running?: boolean;
-  runningSendModeLabel?: string;
-  runningSendMode?: "queue" | "insert";
-  onToggleRunningSendMode?: () => void;
   hintText?: string;
   topAccessory?: ReactNode;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
@@ -1489,6 +1504,7 @@ export function MobileComposer({
   const { draft: { text, attachments }, edit, setAttachments, clearSubmitted } = useMobileDraft(draftSlot);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string>();
+  const [focused, setFocused] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textRef = useRef(text);
   textRef.current = text;
@@ -1556,15 +1572,15 @@ export function MobileComposer({
     el.style.height = el.value ? `${Math.min(120, Math.max(24, el.scrollHeight))}px` : "24px";
   }, []);
 
-  useLayoutEffect(() => {
-    adjustHeight();
-  }, [text, adjustHeight]);
-
-
-
+  const showVoiceBar = voice.isBusy;
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
+  const isExpanded = focused || text.length > 0 || attachments.length > 0 || uploading || showVoiceBar;
   const canSend = !disabled && !sendDisabled && !uploading && !sending && !voice.isBusy && hasDraft;
   const canStop = running && !sendDisabled && onStop;
+
+  useLayoutEffect(() => {
+    adjustHeight();
+  }, [text, isExpanded, adjustHeight]);
 
   const handleSubmit = async (ev?: FormEvent) => {
     ev?.preventDefault();
@@ -1573,11 +1589,8 @@ export function MobileComposer({
     await submitPayload(payloadText, [...attachments]);
   };
 
-  const showVoiceBar = voice.isBusy;
-
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
-      {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
       {uploading && <div className="m-composer-hint" role="status"><span>{tr("正在上传附件…", "Uploading attachments…")}</span></div>}
       {sendError && hasDraft && (
@@ -1609,83 +1622,86 @@ export function MobileComposer({
         />
       )}
 
-      <div className={`m-composer-box${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}>
-        {!showVoiceBar && (
-          <textarea
-            ref={textareaRef}
-            className="m-composer-textarea"
-            rows={1}
-            aria-label={placeholder}
-            placeholder={placeholder}
-            value={text}
-            disabled={disabled}
-            onChange={(e) => edit({ text: e.target.value })}
-            onPaste={(e) => {
-              if (disabled || sendDisabled || uploading) return;
-              const pastedFiles = getClipboardFiles(e.clipboardData);
-              if (!pastedFiles.length) return;
-              e.preventDefault();
-              void handleFiles(pastedFiles);
-            }}
-          />
-        )}
-        <div className="m-composer-action-bar">
-          {showVoiceBar ? (
-            <MobileVoiceStatusBar voice={voice} />
-          ) : (
-            <>
-              <div className="m-composer-action-group">
-                <MobileAttachmentPicker
-                  className="m-composer-control"
-                  label={tr("上传图片或文件（{count}/{limit}）", "Upload photos or files ({count}/{limit})", { count: attachments.length, limit: MOBILE_ATTACHMENT_LIMIT })}
-                  disabled={disabled || sendDisabled || remaining === 0}
-                  uploading={uploading}
-                  count={attachments.length}
-                  onFiles={handleFiles}
-                />
-                <MobileVoiceTriggerButton
-                  voice={voice}
-                  disabled={disabled || sending || uploading}
-                />
-              </div>
-              <div className="m-composer-action-end">
-                {canStop && (
-                  <button
-                    type="button"
-                    className="m-composer-send-btn is-stop"
-                    aria-label={tr("停止生成", "Stop")}
-                    onClick={onStop}
-                  >
-                    <StopSquareIcon />
-                  </button>
-                )}
-                {running && runningSendMode && onToggleRunningSendMode && (
-                  <button
-                    type="button"
-                    className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
-                    data-send-mode={runningSendMode}
-                    aria-label={runningSendMode === "insert"
-                      ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
-                      : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
-                    onClick={onToggleRunningSendMode}
-                  >
-                    <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
-                    <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
-                  </button>
-                )}
-                {(!canStop || hasDraft) && (
-                  <button
-                    type="submit"
-                    className="m-composer-send-btn"
-                    aria-label={tr("发送", "Send")}
-                    disabled={!canSend}
-                  >
-                    {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
-                  </button>
-                )}
-              </div>
-            </>
+      <div className={`m-composer-shell${topAccessory ? " has-tray" : ""}${showVoiceBar ? " is-voice-active" : isExpanded ? " is-expanded" : " is-compact"}`}>
+        {topAccessory && <div className="m-composer-tray-head">{topAccessory}</div>}
+        <div
+          className={`m-composer-box${showVoiceBar ? " is-voice-active" : isExpanded ? " is-expanded" : " is-compact"}${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}
+          onFocus={() => setFocused(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setFocused(false);
+            }
+          }}
+          onClick={(e) => {
+            if (disabled || showVoiceBar) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("button, label, input, textarea")) return;
+            textareaRef.current?.focus();
+          }}
+        >
+          {!showVoiceBar && (
+            <textarea
+              ref={textareaRef}
+              className="m-composer-textarea"
+              rows={1}
+              aria-label={placeholder}
+              placeholder={placeholder}
+              value={text}
+              disabled={disabled}
+              onChange={(e) => edit({ text: e.target.value })}
+              onPaste={(e) => {
+                if (disabled || sendDisabled || uploading) return;
+                const pastedFiles = getClipboardFiles(e.clipboardData);
+                if (!pastedFiles.length) return;
+                e.preventDefault();
+                void handleFiles(pastedFiles);
+              }}
+            />
           )}
+          <div className="m-composer-action-bar">
+            {showVoiceBar ? (
+              <MobileVoiceStatusBar voice={voice} />
+            ) : (
+              <>
+                <div className="m-composer-action-group">
+                  <MobileAttachmentPicker
+                    className="m-composer-control"
+                    label={tr("上传图片或文件（{count}/{limit}）", "Upload photos or files ({count}/{limit})", { count: attachments.length, limit: MOBILE_ATTACHMENT_LIMIT })}
+                    disabled={disabled || sendDisabled || remaining === 0}
+                    uploading={uploading}
+                    count={attachments.length}
+                    onFiles={handleFiles}
+                  />
+                </div>
+                <div className="m-composer-action-end">
+                  <MobileVoiceTriggerButton
+                    voice={voice}
+                    disabled={disabled || sending || uploading}
+                  />
+                  {canStop && (
+                    <button
+                      type="button"
+                      className="m-composer-send-btn is-stop"
+                      aria-label={tr("停止生成", "Stop")}
+                      onClick={onStop}
+                    >
+                      <StopSquareIcon />
+                    </button>
+                  )}
+                  {(isExpanded || hasDraft) && (!canStop || hasDraft) && (
+                    <button
+                      type="submit"
+                      className="m-composer-send-btn"
+                      aria-label={tr("发送", "Send")}
+                      disabled={!canSend}
+                    >
+                      {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </form>

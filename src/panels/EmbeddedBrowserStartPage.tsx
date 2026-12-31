@@ -1,5 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   useEffect,
   useMemo,
@@ -9,7 +7,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import type { BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, BrowserTabSnapshot, BrowserTakeoverReason } from "../../packages/agent/protocol.ts";
 import {
   addQuickSiteItem,
   displayBrowserHost,
@@ -30,23 +28,13 @@ import { formatShortcutKey, shortcutModLabel } from "../shared/platform-copy";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { DESKTOP_PET_DEFAULT_SIZE } from "./desktop-pet-bubble";
 import {
-  resolveDesktopPetMofli,
-  type DesktopPetSettingsRecord,
+  resolvePartnerMofliConfig,
   type PartnerCompanionScene,
 } from "./mofli-partner";
 import { PluginSites, type PluginSitesProps } from "./PluginSites";
 
 export type { QuickSiteItem };
-
-const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettingsRecord = {
-  name: "Keyline",
-  showOnStartup: true,
-  size: DESKTOP_PET_DEFAULT_SIZE,
-  mofli: undefined,
-};
-let cachedDesktopPetSettings: DesktopPetSettingsRecord = DEFAULT_DESKTOP_PET_SETTINGS;
 
 function getTakeoverReasonText(reason: BrowserTakeoverReason, t: typeof tr): string {
   switch (reason) {
@@ -189,6 +177,7 @@ function StartSuggestLeadingIcon({ item }: { item: BrowserOmniboxSuggestion }) {
 export interface EmbeddedBrowserStartPageProps extends PluginSitesProps {
   compact: boolean;
   busy: boolean;
+  primaryPartner?: AgentProfile | null;
   allTabs: BrowserTabSnapshot[];
   awaitingTabs: BrowserTabSnapshot[];
   onNavigateUrl: (url: string, openInNewTab?: boolean) => void;
@@ -203,6 +192,7 @@ export function EmbeddedBrowserStartPage({
   onPluginOpened,
   compact,
   busy,
+  primaryPartner = null,
   allTabs,
   awaitingTabs,
   onNavigateUrl,
@@ -213,9 +203,6 @@ export function EmbeddedBrowserStartPage({
   const { tr: t } = useI18n();
   const ime = useImeCompositionGuard();
   const pageRef = useRef<HTMLDivElement | null>(null);
-  const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>(
-    () => cachedDesktopPetSettings,
-  );
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
   const [draft, setDraft] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
@@ -229,46 +216,21 @@ export function EmbeddedBrowserStartPage({
   useEffect(() => subscribeBrowserLibrary(setLibrary), []);
 
   useEffect(() => {
-    let mounted = true;
-    void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
-      .then((loaded) => {
-        if (!mounted || !loaded) return;
-        cachedDesktopPetSettings = loaded;
-        setPetSettings(loaded);
-      })
-      .catch(() => {});
-
-    let unlisten: (() => void) | undefined;
-    void listen<DesktopPetSettingsRecord>("desktop-pet-config", (event) => {
-      if (!mounted || !event.payload) return;
-      cachedDesktopPetSettings = event.payload;
-      setPetSettings(event.payload);
-    })
-      .then((dispose) => {
-        if (mounted) unlisten = dispose;
-        else dispose();
-      })
-      .catch(() => {});
-
-    return () => {
-      mounted = false;
-      unlisten?.();
-    };
-  }, []);
-
-  useEffect(() => {
     if (addingOpen) {
       const id = requestAnimationFrame(() => addUrlRef.current?.focus());
       return () => cancelAnimationFrame(id);
     }
   }, [addingOpen]);
 
-  const petMofli = useMemo(
-    () => resolveDesktopPetMofli(petSettings.mofli),
-    [petSettings.mofli],
+  const petName = primaryPartner?.name?.trim() || "Keyline";
+  const petIdentity = useMemo(
+    () => primaryPartner ?? { name: petName },
+    [primaryPartner, petName],
   );
-  const petName = petSettings.name?.trim() || "Keyline";
-  const petIdentity = useMemo(() => ({ name: petName }), [petName]);
+  const petMofli = useMemo(
+    () => resolvePartnerMofliConfig(petIdentity),
+    [petIdentity],
+  );
 
   const intent = useMemo(() => detectAddressIntent(draft), [draft]);
   const openNonBlankTabs = useMemo(

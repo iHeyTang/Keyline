@@ -1,3 +1,5 @@
+import { checkDelivery, type DeliveryInput } from "./delivery-check.ts";
+import { progressText } from "./run-progress.ts";
 import { groupRotationReason, type GroupContextAttempt, type GroupContextState } from "./group-context.ts";
 import { buildGroupContextSummary } from "./group-context-summary.ts";
 import type { MatterSessionTurn } from "./group-matter-context.ts";
@@ -767,6 +769,7 @@ export class AgentStore {
         .map((r) => r.backgroundTaskId)
         .filter((id): id is string => Boolean(id)),
     );
+    this.subagentRouting.work.recover(protectedBrokerRunIds);
     const interruptedMessage = isPlannedRestart
       ? "Keyline 正在平滑更新重启，即将自动续跑。已有进展已保留。"
       : "上次运行因进程退出而中断。已有内容已保留。";
@@ -6423,6 +6426,92 @@ export class AgentStore {
     });
   }
 
+  /**
+   * Atomically materializes an L1 ephemeral presence cue into a persisted assistant message
+   * in the partner's direct channel when the user actively engages with it (L1 -> L2).
+   * Idempotent per `cueId` so repeated clicks never duplicate the message.
+   */
+  recordPresenceCueMessage(input: {
+    channelId: string;
+    agentId: string;
+    cueId: string;
+    text: string;
+    createdAt?: number;
+  }): {
+    runId: string;
+    assistantMessageId: string;
+    channelId: string;
+    agentId: string;
+  } {
+    const requestId = `presence:${input.cueId}`;
+    const existing = this.db
+      .prepare("SELECT id, assistant_id AS assistantId, channel_id AS channelId, agent_id AS agentId FROM runs WHERE request_id = ?")
+      .get(requestId) as { id: string; assistantId: string; channelId: string; agentId: string } | undefined;
+    if (existing) {
+      return {
+        runId: existing.id,
+        assistantMessageId: existing.assistantId,
+        channelId: existing.channelId,
+        agentId: existing.agentId,
+      };
+    }
+
+    const runId = randomUUID();
+    const userMessageId = randomUUID();
+    const assistantMessageId = randomUUID();
+    const now = input.createdAt ?? Date.now();
+    const text = input.text.trim();
+
+    this.transaction(() => {
+      const channel = this.workspace.getChannel(input.channelId);
+      const orgId = channel.orgId ?? null;
+      this.db.prepare(`INSERT INTO runs
+        (id, request_id, user_id, assistant_id, status, created_at, updated_at, reinject,
+         background_task_id, background_only, foreground_task_id, topic_id,
+         channel_id, agent_id, runtime_kind, workspace_path)
+        VALUES (?, ?, ?, ?, 'completed', ?, ?, 0, NULL, 0, NULL, NULL, ?, ?, 'presence_cue', NULL)`)
+        .run(
+          runId,
+          requestId,
+          userMessageId,
+          assistantMessageId,
+          now,
+          now,
+          channel.id,
+          input.agentId,
+        );
+      this.db.prepare(`INSERT INTO messages
+        (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+        VALUES (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
+        .run(
+          assistantMessageId,
+          runId,
+          text,
+          now,
+          channel.id,
+          input.agentId,
+        );
+      if (text) {
+        this.fts.upsert({
+          kind: "message",
+          entityId: assistantMessageId,
+          orgId,
+          title: channel.title ?? "",
+          body: text,
+          updatedAt: now,
+        });
+      }
+      this.invalidateRunCache(runId);
+    });
+
+    return {
+      runId,
+      assistantMessageId,
+      channelId: input.channelId,
+      agentId: input.agentId,
+    };
+  }
+
   recordQuickRunTurn(input: {
     channelId: string;
     agentId: string;
@@ -9535,6 +9624,69 @@ export class AgentStore {
     }
   }
 
+  // Read the last eligible outcome only. Never revive a gap superseded by a later delivery.
+  lastDeliveryGap(rootId: string, channelId: string, agentId: string, before: number): string | undefined {
+    const row = this.db.prepare(`SELECT e.payload FROM runs r
+      JOIN background_tasks t ON t.id = r.background_task_id
+      LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'delivery_check'
+      WHERE (t.id = ? OR t.root_task_id = ?) AND t.task_kind IN ('matter','followup')
+        AND r.channel_id = ? AND r.agent_id = ? AND r.created_at < ?
+        AND r.status = 'completed' AND ${REINJECTABLE_RUN}
+      ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1`).get(rootId, rootId, channelId, agentId, before, Date.now());
+    if (typeof row?.payload !== "string") return undefined;
+    const previous = unpack<{ reason?: string }>(row.payload);
+    switch (previous?.reason) {
+      case "unverified_reference": return "上轮有交付引用未在本任务中核实";
+      case "unfinished_plan": return "上轮计划仍有未完成步骤";
+      case "blocked": return "上轮计划包含阻塞项";
+      case "no_progress": return "上轮没有可核实的交付";
+      default: return undefined;
+    }
+  }
+
+  /** Respect rewinds and invalidated memories even when replaying another engine. */
+  canReuseTurn(runId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runs r WHERE r.id = ? AND ${REINJECTABLE_RUN}`).get(runId, Date.now()));
+  }
+
+  // Keep the observation and its idempotency marker in the same local transaction.
+  observeDelivery(rootId: string, taskId: string, answer: string, documents: DeliveryInput["documents"]) {
+    const task = this.background.findTask(taskId);
+    const runId = task?.runId;
+    if (!task || !runId || (task.rootTaskId ?? task.id) !== rootId) return;
+    const observe = () => {
+      if (!this.db.prepare(`SELECT 1 FROM runs WHERE id = ? AND background_task_id = ?
+        AND status = 'completed' AND rewound_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = ? AND kind = 'delivery_check')`).get(runId, taskId, runId)) return;
+      const plan = this.getMatterExecutionPlan(taskId);
+      const counts = this.db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE status='failed') AS failed
+        FROM tool_executions WHERE run_id = ?`).get(runId)!;
+      const check = checkDelivery({
+        answer, plan, documents,
+        approvals: this.workspace.listApprovals({ rootTaskId: rootId, limit: 100 }).filter(a => a.runId === runId),
+        toolCount: Number(counts.total), failedTools: Number(counts.failed),
+        hasOutput: Boolean(task.result?.artifacts?.length || documents.some(d => d.sourceRunId === runId)),
+      }, () => {
+        const rows = this.db.prepare(`SELECT a.id FROM artifacts a JOIN runs r ON r.id = a.run_id
+          JOIN background_tasks t ON t.id = r.background_task_id
+          WHERE (t.id = ? OR t.root_task_id = ?) AND r.rewound_at IS NULL AND t.channel_id = ?`)
+          .all(rootId, rootId, task.channelId ?? null);
+        return new Set(rows.map(row => String(row.id)));
+      });
+      this.event(runId, "delivery_check", check);
+      return check;
+    };
+    this.db.exec("SAVEPOINT delivery_observation");
+    try {
+      const result = observe();
+      this.db.exec("RELEASE delivery_observation");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO delivery_observation; RELEASE delivery_observation");
+      throw error;
+    }
+  }
+
   /**
    * Builds a compact plain-text summary of recent completed turns and/or working ledger state
    * for an external session that is about to undergo soft rotation.
@@ -9575,10 +9727,11 @@ export class AgentStore {
           AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
           AND r.status = 'completed' AND ${REINJECTABLE_RUN}
           AND history_safe(u.text) AND history_safe(a.text)
-        ORDER BY r.rowid DESC LIMIT 4
+        ORDER BY r.rowid DESC LIMIT 16
       `).all(externalSessionId, agentId, channelId, runId, Date.now()) as Array<{ question: string; answer: string }>;
-      if (rows.length > 0) {
-        const turnLines = rows.reverse().map((r, idx) =>
+      const usable = rows.filter(r => progressText(r.answer)).slice(0, 4);
+      if (usable.length > 0) {
+        const turnLines = usable.reverse().map((r, idx) =>
           `${idx + 1}. 用户：${boundText(r.question.replace(/\s+/g, " ").trim(), 180)}\n   回复：${boundText(r.answer.replace(/\s+/g, " ").trim(), 320)}`,
         );
         sections.push(`【最近 ${turnLines.length} 轮对话要点】\n${turnLines.join("\n")}`);

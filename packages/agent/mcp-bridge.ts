@@ -493,6 +493,10 @@ export class LocalMcpBridge {
     return upstreamUrl;
   }
 
+  isCurrentRunGrant(grant: McpRunGrant): boolean {
+    return this.grants.get(grant.token) === grant && !this.callbacks.getRunAbortSignal?.(grant.runId)?.aborted;
+  }
+
   revokeToken(token: string) {
     const grant = this.grants.get(token);
     if (!grant) return;

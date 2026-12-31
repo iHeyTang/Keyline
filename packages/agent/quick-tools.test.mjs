@@ -110,14 +110,13 @@ test("classifies clipboard content cleanly for zero-jump cards and transforms", 
   // JSON
   const jsonCard = inspectClipboardPreview({ sequence: 4, kind: "text", text: "{\"a\":1,\"b\":[2,3]}" });
   assert.equal(jsonCard?.kind, "json");
-  assert.equal(jsonCard?.openExtensionId, "keyline.json-viewer");
   assert.equal(jsonCard?.agentId, "agent:coder");
   assert.ok(jsonCard?.copyText?.includes("\n"));
 
   // URL
   const urlCard = inspectClipboardPreview({ sequence: 5, kind: "text", text: "https://example.com/docs/v1" });
   assert.equal(urlCard?.kind, "url");
-  assert.equal(urlCard?.openExtensionId, "keyline.qr-code");
+  assert.ok(urlCard?.agentPrompt?.includes("https://example.com/docs/v1"));
 
   // Foreign text
   const foreignCard = inspectClipboardPreview({
@@ -138,7 +137,6 @@ test("classifies clipboard content cleanly for zero-jump cards and transforms", 
     imageHeight: 900,
   });
   assert.equal(imgCard?.kind, "image");
-  assert.equal(imgCard?.openExtensionId, "keyline.qr-code");
   assert.equal(imgCard?.agentId, "agent:general");
 
   // Deterministic transforms

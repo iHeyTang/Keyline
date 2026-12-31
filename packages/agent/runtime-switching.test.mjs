@@ -311,6 +311,13 @@ test("Stage 1: v35 schema, per-engine channel_sessions isolation, and cross-engi
   });
   assert.ok(coldCue && coldCue.includes("【跨引擎切换上下文交接】"));
   assert.ok(coldCue.includes("AGY 已完成会话隔离代码实现"));
+  const observed = store.observeDelivery(matter.id, matter.id, "keyline://artifact/unverified", []);
+  assert.equal(observed?.reason, "unverified_reference");
+  assert.match(store.lastDeliveryGap(matter.id, matter.channelId, partner.id, Date.now() + 1), /未在本任务中核实/);
+  assert.equal(store.lastDeliveryGap(matter.id, matter.channelId, "someone-else", Date.now() + 1), undefined);
+  assert.equal(store.observeDelivery(matter.id, matter.id, "replayed", []), undefined);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE run_id = ? AND kind = 'delivery_check'").get(r1.id).n, 1);
+
 
   // Persist Codex's own session in the exact same (channelId, agentId, taskId) scope
   const codexSession = store.workspace.upsertSession({

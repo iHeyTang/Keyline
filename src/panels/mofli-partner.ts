@@ -42,6 +42,7 @@ import {
 } from "../../packages/agent/mofli-appearance.ts";
 import type { CliLogEntry } from "./PaperclipViews";
 import { tr } from "../shared/i18n.ts";
+import { findChiefOfStaffAgent } from "../shared/partner-squad.ts";
 
 export {
   compilePartnerAppearance,
@@ -553,30 +554,18 @@ export function resolvePartnerMofliConfig(
   return designed;
 }
 
+export function selectPrimaryPartner(
+  agents?: readonly AgentProfile[] | null,
+  secretaryAgentId?: string | null,
+): AgentProfile | null {
+  if (!agents || agents.length === 0) return null;
+  return findChiefOfStaffAgent(agents, secretaryAgentId) ?? agents[0] ?? null;
+}
+
 export interface DesktopPetSettingsRecord {
-  name: string;
   showOnStartup: boolean;
   bubbleNotifications?: boolean;
   size?: number;
-  mofli?: AgentMofliConfig | null;
-}
-
-export function defaultDesktopPetMofli(): MofliConfigValue {
-  const sprout = PRESET_BY_ID.get("sprout") ?? MOFLI_PRESET_OPTIONS[0]!;
-  return structuredClone(sprout.config);
-}
-
-let cachedDefaultDesktopPetMofli: MofliConfigValue | null = null;
-
-export function resolveDesktopPetMofli(mofli?: AgentMofliConfig | null): MofliConfigValue {
-  if (mofli) {
-    const resolved = resolveCachedMofliCandidate(mofli);
-    if (resolved) return resolved;
-  }
-  if (!cachedDefaultDesktopPetMofli) {
-    cachedDefaultDesktopPetMofli = defaultDesktopPetMofli();
-  }
-  return cachedDefaultDesktopPetMofli;
 }
 
 /* --------------------------------------------------------------------------

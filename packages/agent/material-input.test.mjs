@@ -84,6 +84,7 @@ test("materials and recommendation hints survive .ktool export, install, databas
   } finally {
     engine?.close();
     store.close();
-    rmSync(dir, { recursive: true, force: true });
+    // Windows may hold the tool runner's working directory until child exit.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

@@ -1,3 +1,6 @@
+import { installWebRandomUuidPolyfill } from "./random-uuid";
+installWebRandomUuidPolyfill();
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../packages/ui/tokens.css";
