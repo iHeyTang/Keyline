@@ -1685,16 +1685,18 @@ test("v42 -> v43 migration converts legacy matter_documents kind='plan' to 'doc'
 });
 
 test("v48 -> v49 keeps historical routing rows and installs checkpoint indexes", t => {
-  const {dir}=createTemporaryDirectory(t,"keyline-work-migrate-");
-  const old=new AgentStore(dir);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-work-migrate-");
+  const old = new AgentStore(dir);
+  const unregisterOld = onCleanup(() => old.close());
   old.db.exec(`DROP TABLE subagent_attempts;
     INSERT INTO subagent_routing_runs(id,created_at,finished_at,task_kind,tier,read_only,selection_mode,
     provider_id,arm_key,status,duration_ms,step_count,output_chars) VALUES('old',1,2,'general','heavy',1,'explicit','p','a','failed',1,0,0);
     DELETE FROM schema_migrations WHERE version>48;
     UPDATE schema_meta SET value='48' WHERE key='schema_version'; PRAGMA user_version=48;`);
   old.close();
-  const store=new AgentStore(dir);
-  t.after(()=>store.close());
+  unregisterOld();
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   assert.equal(store.migrationReport.appliedVersions[0],49);
   assert.equal(store.db.prepare("SELECT count(*) n FROM subagent_attempts").get().n,0);
   assert.equal(store.db.prepare("SELECT input_tokens FROM subagent_routing_runs WHERE id='old'").get().input_tokens,null);

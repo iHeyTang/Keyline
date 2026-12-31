@@ -1725,14 +1725,12 @@ function probeCodexAppServer(
       }
     });
 
+    const finishWithAvailableData = () => {
+      finish(gotAccount || gotRateLimits ? { account: accountRes, rateLimits: rateLimitsRes } : null);
+    };
     child.once("error", () => finish(null));
-    child.once("exit", () => {
-      if (gotAccount || gotRateLimits) {
-        finish({ account: accountRes, rateLimits: rateLimitsRes });
-      } else {
-        finish(null);
-      }
-    });
+    child.stdin.on("error", finishWithAvailableData);
+    child.once("exit", finishWithAvailableData);
 
     writeFrame({
       jsonrpc: "2.0",

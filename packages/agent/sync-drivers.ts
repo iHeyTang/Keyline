@@ -656,7 +656,8 @@ export class WebDavSyncDriver implements SyncStorageDriver {
 }
 
 async function runGitCommand(cwd: string, args: string[], timeoutMs = 45_000): Promise<{ stdout: string; stderr: string }> {
-  const res = await execFileAsync("git", args, {
+  // Sync manifests describe exact file bytes. Preserve them on every platform.
+  const res = await execFileAsync("git", ["-c", "core.autocrlf=false", ...args], {
     cwd,
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
