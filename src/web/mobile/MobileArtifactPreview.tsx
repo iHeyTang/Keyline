@@ -13,15 +13,15 @@ import {
   parseDelimitedTable,
   type ArtifactPreviewKind,
 } from "../../panels/artifact-preview-model.ts";
-import { readRemoteArtifact } from "../../shared/artifact-download.ts";
+import { readMobileArtifactForPreview, INLINE_PREVIEW_KINDS, MAX_MOBILE_MEDIA_PREVIEW_BYTES, MAX_MOBILE_TEXT_PREVIEW_BYTES } from "./mobile-attachment-source.ts";
 import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { formatMobileBytes } from "./mobile-helpers.ts";
 import { MobileBottomSheet, MobileMarkdown } from "./MobilePrimitives.tsx";
 
-const MAX_MOBILE_TEXT_PREVIEW_BYTES = 1 * 1024 * 1024;
-const MAX_MOBILE_MEDIA_PREVIEW_BYTES = 20 * 1024 * 1024;
+export { isMobilePreviewableArtifact } from "./mobile-attachment-source.ts";
+
 const TOOL_IMAGE_CHUNK_BYTES = 512 * 1024;
 
 export interface MobileToolImageTarget {
@@ -30,28 +30,6 @@ export interface MobileToolImageTarget {
   path: string;
   name: string;
   mimeType?: string;
-}
-
-const INLINE_PREVIEW_KINDS = new Set<ArtifactPreviewKind>([
-  "image",
-  "markdown",
-  "code",
-  "text",
-  "csv",
-  "audio",
-  "video",
-  "mermaid",
-  "vega-lite",
-]);
-
-export function isMobilePreviewableArtifact(artifact: Pick<Artifact, "name" | "mimeType" | "size">): boolean {
-  const kind = detectArtifactPreviewKind(artifact);
-  if (!INLINE_PREVIEW_KINDS.has(kind)) return false;
-  const maxBytes = kind === "image" || kind === "audio" || kind === "video"
-    ? MAX_MOBILE_MEDIA_PREVIEW_BYTES
-    : MAX_MOBILE_TEXT_PREVIEW_BYTES;
-  if (typeof artifact.size === "number" && artifact.size > maxBytes) return false;
-  return true;
 }
 
 interface ToolImageSliceResponse {
@@ -108,26 +86,6 @@ export async function readMobileToolImageBlob(
   };
 }
 
-export async function readMobileArtifactForPreview(artifactId: string): Promise<{
-  name: string;
-  mimeType: string;
-  size: number;
-  blob: Blob;
-}> {
-  const ensureCurrent = cloudBridge.captureWorkstation();
-  const { meta, blob } = await readRemoteArtifact(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
-    ensureCurrent();
-    const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
-    ensureCurrent();
-    return result;
-  });
-  return {
-    name: meta.name || `artifact-${artifactId}`,
-    mimeType: inferPreviewMimeType({ name: meta.name || "", mimeType: meta.mimeType || blob.type || "" }),
-    size: meta.size,
-    blob,
-  };
-}
 
 type ArtifactPreviewState =
   | { status: "idle" }
@@ -190,7 +148,7 @@ export function MobileArtifactPreviewSheet({
     let createdUrl: string | null = null;
     setState({ status: "loading" });
 
-    void readMobileArtifactForPreview(artifact.id)
+    void readMobileArtifactForPreview(artifact.id, maxBytes)
       .then(async ({ blob, mimeType, size }) => {
         if (cancelled) return;
         if (size > maxBytes) {

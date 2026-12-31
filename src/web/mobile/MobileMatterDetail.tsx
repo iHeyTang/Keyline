@@ -1,3 +1,4 @@
+import { MobileMessageAttachments } from "./MobileAttachments.tsx";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
   ActiveAsyncSubagentSummary,
@@ -131,15 +132,32 @@ import {
 } from "./mobile-helpers.ts";
 import {
   BackChevronIcon,
+  CheckCircleIcon,
   CheckIcon,
   ChevronRightIcon,
+  ClockPauseIcon,
+  CopySummaryIcon,
+  EngineSwitchIcon,
   FileIcon,
+  FolderSpaceIcon,
+  MobileActionGroup,
+  MobileActionQuickGrid,
+  MobileActionQuickTile,
+  MobileActionRow,
   MobileBottomSheet,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
   MobileRecoveryCard,
+  MobileScrollToBottomButton,
   MoreIcon,
+  PlayResumeIcon,
+  ReanswerIcon,
+  RefreshIcon,
+  RenameIcon,
+  ReopenCircleIcon,
+  StopSquareIcon,
+  TrashIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
@@ -627,7 +645,6 @@ function MobileAutonomousWorkRow({
           </span>
           <span className="m-sys-notice-chev" aria-hidden="true">›</span>
         </button>
-        {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
       </div>
       <div className="m-bubble-assistant">
         {hasPlanRail ? (
@@ -703,6 +720,10 @@ function MobileAutonomousWorkRow({
         {renderInlineDocs(chainDocs)}
         {renderWikiReceiptsList(chainWikiReceipts)}
       </div>
+
+      {!isInProgress && (
+        <div className="m-message-foot"><time>{formatMobileTime(tail.at)}</time></div>
+      )}
 
       <MobileBottomSheet
         open={sheetOpen}
@@ -1050,30 +1071,13 @@ export function MobileMatterThread({
     onPreviewToolImage,
   });
 
-  const handleArtifactTap = (art: Artifact) => {
-    if (onPreviewArtifact && isMobilePreviewableArtifact(art)) {
-      onPreviewArtifact(art);
-      return;
-    }
-    void store.downloadArtifact(art.id, art.name);
-  };
-
   const renderArtifactChips = (arts: readonly Artifact[]) => (
-    arts.length > 0 ? (
-      <div className="m-att-list">
-        {arts.map((art) => (
-          <button
-            key={art.id}
-            type="button"
-            className="m-att-chip"
-            disabled={!store.workstationOnline}
-            onClick={() => handleArtifactTap(art)}
-          >
-            <span>📎 {art.name}</span>
-          </button>
-        ))}
-      </div>
-    ) : null
+    <MobileMessageAttachments
+      artifacts={arts}
+      workstationOnline={store.workstationOnline}
+      onPreview={onPreviewArtifact}
+      onDownload={store.downloadArtifact}
+    />
   );
 
   const renderInlineDocs = (docs: readonly MatterDocument[] | undefined) => (
@@ -2291,6 +2295,9 @@ export function MobileMatterDetail({
     [xray?.matter, fallbackMatter],
   );
   const matterProjectId = matter?.task.projectId;
+  const matterDeviceName = fallbackMatter?.sourceDeviceName ?? store.workstationName;
+  const matterDeviceOnline = store.workstationOnline && !fallbackMatter?.sourceDeviceOffline;
+
 
   useEffect(() => {
     if (!current || !store.workstationOnline || !taskId) return;
@@ -3334,13 +3341,7 @@ export function MobileMatterDetail({
             </div>
           </div>
           {threadScroll.showLatest && (
-            <button
-              type="button"
-              className="m-scroll-bottom-btn"
-              onClick={() => threadScroll.scrollToBottom("smooth")}
-            >
-              ↓ {tr("回到底部", "Latest")}
-            </button>
+            <MobileScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
           )}
         </div>
       )}
@@ -3545,6 +3546,12 @@ export function MobileMatterDetail({
               </>
             )}
 
+            {!matterDeviceOnline && deliverablesCount > 0 && (
+              <div className="m-file-availability" role="status">
+                {tr("显示缓存中的交付记录。等「{name}」上线后可预览或下载文件。", "Showing saved delivery records. Preview and download are available when {name} comes online.", { name: matterDeviceName })}
+              </div>
+            )}
+
             {(xray?.artifacts?.length ?? 0) > 0 && (
               <>
                 <div className="m-section-head">
@@ -3559,8 +3566,8 @@ export function MobileMatterDetail({
                         ref={target?.kind === "artifact" && target.id === art.id ? artifactTarget : undefined}
                         data-target={target?.kind === "artifact" && target.id === art.id || undefined}
                         type="button"
-                        className="m-list-cell"
-                        disabled={!store.workstationOnline}
+                        className="m-list-cell m-delivery-file"
+                        disabled={!matterDeviceOnline}
                         onClick={() => {
                           if (previewable) setPreviewArtifact(art);
                           else void store.downloadArtifact(art.id, art.name);
@@ -3574,7 +3581,8 @@ export function MobileMatterDetail({
                           </span>
                         </div>
                         <span className={`m-pill ${previewable ? "is-muted" : "is-accent"}`}>
-                          {previewable ? tr("预览", "Preview") : tr("下载", "Save")}
+                          {!matterDeviceOnline ? tr("待上线", "Offline")
+                            : previewable ? tr("预览", "Preview") : tr("下载", "Download")}
                         </span>
                       </button>
                     );
@@ -3679,8 +3687,9 @@ export function MobileMatterDetail({
             runningSendMode={isRunning && !composerStateTone ? runningSendMode : undefined}
             onToggleRunningSendMode={() => setRunningSendMode(runningSendMode === "queue" ? "insert" : "queue")}
             topAccessory={composerTopAccessory}
-            hintText={!store.workstationOnline
-              ? tr("追问等待「{name}」上线，文件与审批暂不可用", "Follow-ups wait for {name}. Files and approvals are unavailable.", { name: store.workstationName })
+            sendDisabled={!matterDeviceOnline}
+            hintText={!matterDeviceOnline
+              ? tr("「{name}」离线，可继续写草稿，上线后可发送", "{name} is offline. Keep drafting and send when it is online.", { name: matterDeviceName })
               : undefined}
             onSend={handleInstruct}
             onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
@@ -3693,159 +3702,138 @@ export function MobileMatterDetail({
       <MobileBottomSheet
         open={menuOpen && store.workstationOnline}
         title={tr("任务操作", "Task Actions")}
+        surface="grouped"
         onClose={() => setMenuOpen(false)}
       >
+        <MobileActionQuickGrid>
+          {isRunning && (
+            <MobileActionQuickTile
+              icon={<StopSquareIcon />}
+              label={tr("停止执行", "Stop")}
+              tone="danger"
+              onClick={() => {
+                setMenuOpen(false);
+                void store.stopMatter(taskId);
+              }}
+            />
+          )}
+          <MobileActionQuickTile
+            icon={<RefreshIcon />}
+            label={tr("刷新进展", "Refresh")}
+            onClick={() => {
+              setMenuOpen(false);
+              void loadXray(false);
+            }}
+          />
+          {canShelveMatter(interactionState) && (
+            <MobileActionQuickTile
+              icon={<ClockPauseIcon />}
+              label={tr("搁置任务", "Shelve")}
+              disabled={updating}
+              onClick={openShelveSheet}
+            />
+          )}
+          {interactionState === "waiting" && (
+            <MobileActionQuickTile
+              icon={<PlayResumeIcon />}
+              label={tr("恢复任务", "Resume")}
+              tone="accent"
+              disabled={updating}
+              onClick={() => { void handleResumeShelved(); }}
+            />
+          )}
+          {(canMarkMatterComplete(interactionState) || interactionState === "closed") && (
+            <MobileActionQuickTile
+              icon={interactionState === "closed" ? <ReopenCircleIcon /> : <CheckCircleIcon />}
+              label={interactionState === "closed" ? tr("重新打开", "Reopen") : tr("标记完成", "Complete")}
+              disabled={!store.workstationOnline || updating}
+              onClick={() => { void handleToggleClose(); }}
+            />
+          )}
+        </MobileActionQuickGrid>
+
         {selectableProviders.length > 0 && (
-          <>
-            <button
-              type="button"
-              className="m-action-item"
+          <MobileActionGroup label={tr("执行引擎", "Runtime")}>
+            <MobileActionRow
+              icon={<EngineSwitchIcon />}
+              label={tr("切换执行引擎", "Switch Runtime Engine")}
+              value={activeMatterProviderName}
+              disclosure
               onClick={() => {
                 setMenuOpen(false);
                 setRuntimeSheetMode("switch");
               }}
-            >
-              <span>{tr("切换执行引擎", "Switch Runtime Engine")}</span>
-              <span className="m-cell-value">{activeMatterProviderName}</span>
-            </button>
-            <button
-              type="button"
-              className="m-action-item"
+            />
+            <MobileActionRow
+              icon={<ReanswerIcon />}
+              label={tr("换引擎重答本轮", "Re-answer with Another Engine")}
+              description={isActiveMatter ? tr("运行中暂不可用", "Wait until idle") : tr("保留原回复", "Keep original")}
+              disclosure
               disabled={isActiveMatter || runtimeSubmitting}
               onClick={() => {
                 setMenuOpen(false);
                 setRuntimeSheetMode("reanswer");
               }}
-            >
-              <span>{tr("换引擎重答本轮", "Re-answer with Another Engine")}</span>
-              <span className="m-cell-value">
-                {isActiveMatter ? tr("运行中暂不可用", "Wait until idle") : tr("保留原回复", "Keep original")}
-              </span>
-            </button>
-          </>
+            />
+          </MobileActionGroup>
         )}
 
-        <button
-          type="button"
-          className="m-action-item"
-          onClick={() => {
-            setMenuOpen(false);
-            void loadXray(false);
-          }}
-        >
-          <span>{tr("刷新最新进展", "Refresh Progress")}</span>
-        </button>
-
-        {isRunning && (
-          <button
-            type="button"
-            className="m-action-item is-danger"
-            onClick={() => {
-              setMenuOpen(false);
-              void store.stopMatter(taskId);
-            }}
-          >
-            <span>{tr("停止当前执行", "Stop Running Turn")}</span>
-          </button>
-        )}
-
-        {canShelveMatter(interactionState) && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={updating}
-            onClick={openShelveSheet}
-          >
-            <span>{tr("搁置任务", "Shelve Task")}</span>
-          </button>
-        )}
-
-        {interactionState === "waiting" && (
-          <>
-            <button
-              type="button"
-              className="m-action-item"
-              disabled={updating}
-              onClick={() => { void handleResumeShelved(); }}
-            >
-              <span>{tr("恢复任务", "Resume Task")}</span>
-            </button>
-            <button
-              type="button"
-              className="m-action-item"
+        <MobileActionGroup label={tr("任务管理", "Manage")}>
+          {interactionState === "waiting" && (
+            <MobileActionRow
+              icon={<ClockPauseIcon />}
+              label={tr("修改搁置条件", "Edit Wait Conditions")}
+              disclosure
               disabled={updating}
               onClick={openShelveSheet}
-            >
-              <span>{tr("修改搁置条件", "Edit Wait Conditions")}</span>
-            </button>
-          </>
-        )}
+            />
+          )}
+          <MobileActionRow
+            icon={<RenameIcon />}
+            label={tr("重命名任务", "Rename Task")}
+            disclosure
+            disabled={updating}
+            onClick={openRenameSheet}
+          />
+          {(activeProjects.length > 0 || matter?.task.projectId) && (
+            <MobileActionRow
+              icon={<FolderSpaceIcon />}
+              label={tr("修改归属空间", "Change Space")}
+              value={projectName || tr("未归属", "None")}
+              disclosure
+              disabled={updating}
+              onClick={() => {
+                setMenuOpen(false);
+                setProjectSheetOpen(true);
+              }}
+            />
+          )}
+          {summary && (
+            <MobileActionRow
+              icon={<CopySummaryIcon />}
+              label={tr("复制进展摘要", "Copy Summary")}
+              onClick={() => {
+                setMenuOpen(false);
+                void navigator.clipboard?.writeText(summary).then(() => {
+                  store.showToast(tr("已复制进展摘要", "Summary copied"), "ok");
+                }).catch(() => {});
+              }}
+            />
+          )}
+        </MobileActionGroup>
 
-        {(canMarkMatterComplete(interactionState) || interactionState === "closed") && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={!store.workstationOnline || updating}
-            onClick={() => { void handleToggleClose(); }}
-          >
-            <span>
-              {interactionState === "closed"
-                ? tr("重新打开任务", "Reopen Task")
-                : tr("标记任务完成", "Mark Complete")}
-            </span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="m-action-item"
-          disabled={updating}
-          onClick={openRenameSheet}
-        >
-          <span>{tr("重命名任务", "Rename Task")}</span>
-        </button>
-
-        {(activeProjects.length > 0 || matter?.task.projectId) && (
-          <button
-            type="button"
-            className="m-action-item"
+        <MobileActionGroup>
+          <MobileActionRow
+            icon={<TrashIcon />}
+            label={tr("删除任务", "Delete Task")}
+            tone="danger"
             disabled={updating}
             onClick={() => {
               setMenuOpen(false);
-              setProjectSheetOpen(true);
+              setDeleteSheetOpen(true);
             }}
-          >
-            <span>{tr("修改归属空间", "Change Space")}</span>
-            <span className="m-cell-value">{projectName || tr("未归属", "None")}</span>
-          </button>
-        )}
-
-        {summary && (
-          <button
-            type="button"
-            className="m-action-item"
-            onClick={() => {
-              setMenuOpen(false);
-              void navigator.clipboard?.writeText(summary).then(() => {
-                store.showToast(tr("已复制进展摘要", "Summary copied"), "ok");
-              }).catch(() => {});
-            }}
-          >
-            <span>{tr("复制进展摘要", "Copy Summary")}</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="m-action-item is-danger"
-          disabled={updating}
-          onClick={() => {
-            setMenuOpen(false);
-            setDeleteSheetOpen(true);
-          }}
-        >
-          <span>{tr("删除任务", "Delete Task")}</span>
-        </button>
+          />
+        </MobileActionGroup>
       </MobileBottomSheet>
 
       <MobileBottomSheet
@@ -4016,38 +4004,38 @@ export function MobileMatterDetail({
         title={runtimeSheetMode === "reanswer"
           ? tr("换引擎重答本轮", "Re-answer with Another Engine")
           : tr("切换本任务执行引擎", "Switch Task Runtime Engine")}
+        surface="grouped"
         onClose={() => setRuntimeSheetMode(null)}
       >
         {runtimeSheetMode === "switch" && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={runtimeSubmitting}
-            onClick={() => { void handleSelectMatterRuntime(null); }}
-          >
-            <span>{tr("恢复跟随默认", "Reset to Default")}</span>
-            <span className="m-cell-value">
-              {!matter?.task.runtimeProviderId ? "✓" : tr("空间或全局主力", "Space / Global")}
-            </span>
-          </button>
-        )}
-        {selectableProviders.map((prov) => {
-          const isCurrent = prov.id === activeMatterProviderId;
-          return (
-            <button
-              key={prov.id}
-              type="button"
-              className="m-action-item"
+          <MobileActionGroup>
+            <MobileActionRow
+              icon={<EngineSwitchIcon />}
+              label={tr("恢复跟随默认", "Reset to Default")}
+              description={tr("空间或全局主力", "Space / Global")}
+              selected={!matter?.task.runtimeProviderId}
               disabled={runtimeSubmitting}
-              onClick={() => { void handleSelectMatterRuntime(prov.id); }}
-            >
-              <span>{prov.name}</span>
-              <span className="m-cell-value">
-                {isCurrent ? tr("当前", "Active") : (prov.defaultModel ?? "")}
-              </span>
-            </button>
-          );
-        })}
+              onClick={() => { void handleSelectMatterRuntime(null); }}
+            />
+          </MobileActionGroup>
+        )}
+        <MobileActionGroup label={tr("可用引擎", "Available Engines")}>
+          {selectableProviders.map((prov) => {
+            const isCurrent = prov.id === activeMatterProviderId;
+            return (
+              <MobileActionRow
+                key={prov.id}
+                icon={<RuntimeEngineIcon provider={toRuntimeIconSource(prov)} size={18} />}
+                label={prov.name || prov.id}
+                description={prov.defaultModel || undefined}
+                value={isCurrent ? tr("当前", "Active") : undefined}
+                selected={isCurrent}
+                disabled={runtimeSubmitting}
+                onClick={() => { void handleSelectMatterRuntime(prov.id); }}
+              />
+            );
+          })}
+        </MobileActionGroup>
       </MobileBottomSheet>
 
       <MobileDocumentSheet
@@ -4061,7 +4049,7 @@ export function MobileMatterDetail({
 
       <MobileArtifactPreviewSheet
         artifact={previewArtifact}
-        workstationOnline={store.workstationOnline}
+        workstationOnline={matterDeviceOnline}
         onClose={() => setPreviewArtifact(null)}
         onDownload={store.downloadArtifact}
         onOpenLink={handleOpenMatterLink}

@@ -1,3 +1,5 @@
+import { MOBILE_ATTACHMENT_LIMIT, useMobileAttachmentUpload } from "./mobile-attachment-upload.ts";
+import { MobileDraftAttachments } from "./MobileAttachments.tsx";
 import {
   createContext,
   lazy,
@@ -11,7 +13,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
   type ComponentProps,
   type FormEvent,
   type ReactNode,
@@ -55,10 +56,8 @@ import type { ExternalOriginScopeKind } from "../../shared/external-message-orig
 import type { BridgeWsStatus, CloudTranscriptionRequest, CloudTranscriptionResult } from "../cloud-bridge.ts";
 import { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
 import {
-  MobileVoiceHoldOverlay,
   MobileVoiceStatusBar,
   MobileVoiceTriggerButton,
-  type HoldVoiceGestureZone,
 } from "./MobileVoiceControl.tsx";
 import {
   computeMobileSheetStatusBarColor,
@@ -277,8 +276,8 @@ export function SendArrowIcon() {
 
 export function StopSquareIcon() {
   return (
-    <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-      <rect x="5" y="5" width="10" height="10" rx="2.4" />
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="13" height="13" rx="2.5" />
     </svg>
   );
 }
@@ -326,6 +325,17 @@ export function FileIcon() {
   );
 }
 
+export function MobileScrollToBottomButton({ onClick }: { onClick: () => void }) {
+  const { tr } = useI18n();
+  return (
+    <button type="button" className="m-scroll-bottom-btn" aria-label={tr("回到底部", "Scroll to bottom")} onClick={onClick}>
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M10 4.5v11m-4.5-4.5 4.5 4.5 4.5-4.5" />
+      </svg>
+    </button>
+  );
+}
+
 export function ChevronDownIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -339,6 +349,125 @@ export function VerifyShieldIcon() {
     <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M10 2.6 4.2 5.1v4.4c0 3.7 2.5 6.8 5.8 7.9 3.3-1.1 5.8-4.2 5.8-7.9V5.1L10 2.6Z" />
       <path d="m7.4 10.1 1.8 1.8 3.6-3.7" />
+    </svg>
+  );
+}
+
+export function CloseXIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" />
+    </svg>
+  );
+}
+
+export function EngineSwitchIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4.5" y="4.5" width="11" height="11" rx="2.6" />
+      <rect x="7.8" y="7.8" width="4.4" height="4.4" rx="1" />
+      <path d="M7.5 2.4v2.1M12.5 2.4v2.1M7.5 15.5v2.1M12.5 15.5v2.1M2.4 7.5h2.1M2.4 12.5h2.1M15.5 7.5h2.1M15.5 12.5h2.1" />
+    </svg>
+  );
+}
+
+export function ReanswerIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15.8 7.6A6.3 6.3 0 0 0 4.8 6.4" />
+      <path d="M4.2 3.8v3.1h3.1" />
+      <path d="M4.2 12.4a6.3 6.3 0 0 0 11 1.2" />
+      <path d="M15.8 16.2v-3.1h-3.1" />
+    </svg>
+  );
+}
+
+export function ClockPauseIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.2" />
+      <path d="M10 6.2v4l2.7 1.6" />
+    </svg>
+  );
+}
+
+export function PlayResumeIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.2" />
+      <path d="m8.6 7.2 4.6 2.8-4.6 2.8V7.2Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function CheckCircleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.2" />
+      <path d="m7.1 10.2 2 2 4-4.2" />
+    </svg>
+  );
+}
+
+export function ReopenCircleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4.5 10a5.5 5.5 0 1 0 1.6-3.9L4.2 8" />
+      <path d="M4.2 4.5V8h3.5" />
+    </svg>
+  );
+}
+
+export function RenameIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m13.3 3.9 2.8 2.8-8.9 8.9-3.6.8.8-3.6 8.9-8.9Z" />
+      <path d="m11.5 5.7 2.8 2.8" />
+    </svg>
+  );
+}
+
+export function FolderSpaceIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.8 6.2A1.9 1.9 0 0 1 4.7 4.3h3.2l1.6 1.8h5.8a1.9 1.9 0 0 1 1.9 1.9v6.2a1.9 1.9 0 0 1-1.9 1.9H4.7a1.9 1.9 0 0 1-1.9-1.9V6.2Z" />
+    </svg>
+  );
+}
+
+export function CopySummaryIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="7" y="6.8" width="9.2" height="9.8" rx="2" />
+      <path d="M13 6.8V5.1a1.7 1.7 0 0 0-1.7-1.7H5.5a1.7 1.7 0 0 0-1.7 1.7v6.6a1.7 1.7 0 0 0 1.7 1.7H7" />
+    </svg>
+  );
+}
+
+export function TrashIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.6 5.6h12.8" />
+      <path d="M7.6 5.6V4.1a1.2 1.2 0 0 1 1.2-1.2h2.4a1.2 1.2 0 0 1 1.2 1.2v1.5" />
+      <path d="M5.4 5.6 6.2 15.6a1.7 1.7 0 0 0 1.7 1.5h4.2a1.7 1.7 0 0 0 1.7-1.5l.8-10" />
+      <path d="M8.5 9v4.6M11.5 9v4.6" />
+    </svg>
+  );
+}
+
+export function ArrowUpRightIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.2 13.8 13.8 6.2M8.2 6.2h5.6v5.6" />
+    </svg>
+  );
+}
+
+export function PromoteTaskIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="13" height="13" rx="3.2" />
+      <path d="m7.3 10.1 1.9 1.9 3.6-3.8" />
     </svg>
   );
 }
@@ -471,7 +600,7 @@ export function MobileNavBar({
   right,
 }: {
   left?: ReactNode;
-  title: string;
+  title: ReactNode;
   subtitle?: ReactNode;
   right?: ReactNode;
 }) {
@@ -490,17 +619,15 @@ export function MobileNavBar({
 export function MobileTabBar({
   activeTab,
   onSelectTab,
-  onCreateTask,
-  canCreateTask = true,
   tasksBadge,
+  partnersUnread = false,
   tasksUrgent = false,
   meAlertDot,
 }: {
   activeTab: MobileRootTab;
   onSelectTab: (tab: MobileRootTab) => void;
-  onCreateTask?: () => void;
-  canCreateTask?: boolean;
   tasksBadge: number;
+  partnersUnread?: boolean;
   tasksUrgent?: boolean;
   meAlertDot: boolean;
 }) {
@@ -520,6 +647,7 @@ export function MobileTabBar({
         type="button"
         className={`m-tab-btn${active ? " is-active" : ""}`}
         aria-current={active ? "page" : undefined}
+        aria-label={item.id === "partners" && partnersUnread ? tr("伙伴，有未读回复", "Partners, unread replies") : undefined}
         onClick={() => onSelectTab(item.id)}
       >
         <span className="m-tab-icon-wrap">
@@ -545,7 +673,13 @@ export function MobileTabBar({
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
       <div className="m-tabbar-dock">
-        <div className="m-tabbar-pill">
+        <div className="m-tabbar-items">
+          {renderTab({
+            id: "partners",
+            label: tr("伙伴", "Partners"),
+            icon: (a) => <PartnersTabIcon active={a} />,
+            dot: partnersUnread ? "live" : undefined,
+          })}
           {renderTab({
             id: "tasks",
             label: tr("任务", "Tasks"),
@@ -553,15 +687,6 @@ export function MobileTabBar({
             badge: tasksBadge > 0 ? tasksBadge : undefined,
             badgeTone: tasksUrgent ? "danger" : "warn",
           })}
-          <button
-            type="button"
-            className="m-tab-create-btn"
-            aria-label={tr("新建任务", "New task")}
-            disabled={!canCreateTask || !onCreateTask}
-            onClick={() => onCreateTask?.()}
-          >
-            <PlusIcon />
-          </button>
           {renderTab({
             id: "me",
             label: tr("我的", "Me"),
@@ -700,7 +825,9 @@ export function MobileBottomSheet({
   title,
   subtitle,
   tall,
+  surface = "default",
   panelClassName,
+  closeOnBackdrop = true,
   onClose,
   footer,
   children,
@@ -709,7 +836,9 @@ export function MobileBottomSheet({
   title?: string;
   subtitle?: ReactNode;
   tall?: boolean;
+  surface?: "default" | "grouped";
   panelClassName?: string;
+  closeOnBackdrop?: boolean;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -767,11 +896,13 @@ export function MobileBottomSheet({
 
   if (!open || typeof document === "undefined") return null;
 
+  const groupedClass = surface === "grouped" ? " is-grouped" : "";
+
   return createPortal(
     <div className="m-sheet-portal" role="dialog" aria-modal="true" aria-label={title || tr("面板", "Sheet")}>
-      <div className="m-sheet-backdrop" onClick={onClose} aria-hidden="true" />
+      <div className="m-sheet-backdrop" onClick={closeOnBackdrop ? onClose : undefined} aria-hidden="true" />
       <div
-        className={`m-sheet${tall ? " is-tall" : ""}${panelClassName ? ` ${panelClassName}` : ""}`}
+        className={`m-sheet${tall ? " is-tall" : ""}${groupedClass}${panelClassName ? ` ${panelClassName}` : ""}`}
         style={dragY > 0 ? { transform: `translate3d(0, ${dragY}px, 0)`, transition: "none" } : undefined}
       >
         <div
@@ -799,7 +930,7 @@ export function MobileBottomSheet({
               aria-label={tr("关闭", "Close")}
               onClick={onClose}
             >
-              ×
+              <CloseXIcon />
             </button>
           </div>
         )}
@@ -807,12 +938,123 @@ export function MobileBottomSheet({
         {footer && <div className="m-sheet-footer">{footer}</div>}
       </div>
       <div
-        className="m-sheet-skirt"
+        className={`m-sheet-skirt${groupedClass}`}
         aria-hidden="true"
         style={dragY > 0 ? { transform: `translate3d(0, ${dragY}px, 0)`, transition: "none" } : undefined}
       />
     </div>,
     document.body,
+  );
+}
+
+/* ============================================================================
+   Grouped Action Sheet Primitives (Quick Tiles + Inset Grouped Rows)
+   ============================================================================ */
+
+export function MobileActionQuickGrid({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  return <div className="m-action-quick-grid">{children}</div>;
+}
+
+export function MobileActionQuickTile({
+  icon,
+  label,
+  tone = "default",
+  disabled,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  tone?: "default" | "danger" | "accent";
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  const toneClass = tone === "danger" ? " is-danger" : tone === "accent" ? " is-accent" : "";
+  return (
+    <button
+      type="button"
+      className={`m-action-quick-tile${toneClass}`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <span className="m-action-quick-icon" aria-hidden="true">{icon}</span>
+      <span className="m-action-quick-label">{label}</span>
+    </button>
+  );
+}
+
+export function MobileActionGroup({
+  label,
+  children,
+}: {
+  label?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="m-action-group-wrap">
+      {label && <div className="m-action-group-label">{label}</div>}
+      <div className="m-action-group" role="group" aria-label={label}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function MobileActionRow({
+  icon,
+  label,
+  description,
+  value,
+  disclosure = false,
+  selected = false,
+  tone = "default",
+  disabled,
+  onClick,
+}: {
+  icon?: ReactNode;
+  label: string;
+  description?: string;
+  value?: ReactNode;
+  disclosure?: boolean;
+  selected?: boolean;
+  tone?: "default" | "danger" | "accent";
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  const toneClass = tone === "danger" ? " is-danger" : tone === "accent" ? " is-accent" : "";
+  return (
+    <button
+      type="button"
+      className={`m-action-row${icon ? " has-icon" : ""}${selected ? " is-selected" : ""}${toneClass}`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {icon && <span className="m-action-row-icon" aria-hidden="true">{icon}</span>}
+      <span className="m-action-row-copy">
+        <span className="m-action-row-label">{label}</span>
+        {description && <span className="m-action-row-desc">{description}</span>}
+      </span>
+      {(value !== undefined && value !== null && value !== "") || disclosure || selected ? (
+        <span className="m-action-row-trailing">
+          {value !== undefined && value !== null && value !== "" && (
+            <span className="m-action-row-value">{value}</span>
+          )}
+          {selected && (
+            <span className="m-action-row-check" aria-hidden="true">
+              <CheckIcon />
+            </span>
+          )}
+          {disclosure && (
+            <span className="m-action-row-chevron" aria-hidden="true">
+              <ChevronRightIcon />
+            </span>
+          )}
+        </span>
+      ) : null}
+    </button>
   );
 }
 
@@ -974,14 +1216,38 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   );
 };
 
+function MobileMarkdownTable({ children, ...props }: ComponentProps<"table">) {
+  const { tr } = useI18n();
+  const scroller = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element || !table.current) return;
+    const measure = () => setOverflowing(element.scrollWidth > element.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    observer.observe(table.current);
+    return () => observer.disconnect();
+  }, []);
+  const hint = tr("左右滑动查看完整表格", "Swipe to view the full table");
+  return (
+    <>
+      {overflowing && <span className="m-md-table-hint" aria-hidden="true">{hint}</span>}
+      <div ref={scroller} className="m-md-table-wrap" tabIndex={overflowing ? 0 : undefined}
+        role={overflowing ? "region" : undefined} aria-label={overflowing ? hint : undefined}>
+        <table ref={table} {...props}>{children}</table>
+      </div>
+    </>
+  );
+}
+
 const MOBILE_MD_COMPONENTS: Components = {
   a: MobileMarkdownAnchor,
   pre: MobileMarkdownPre,
-  table: ({ node: _node, children, ...props }) => (
-    <div className="m-md-table-wrap">
-      <table {...props}>{children}</table>
-    </div>
-  ),
+  table: ({ node: _node, ...props }) => <MobileMarkdownTable {...props} />,
 };
 
 const MobileMarkdownChunk = memo(function MobileMarkdownChunk({
@@ -1145,11 +1411,51 @@ export interface MobileUploadedAttachment {
   sizeBytes?: number;
 }
 
+export function MobileAttachmentPicker({
+  className,
+  label,
+  disabled,
+  uploading,
+  count,
+  onFiles,
+}: {
+  className: string;
+  label: string;
+  disabled?: boolean;
+  uploading: boolean;
+  count?: number;
+  onFiles: (files: File[]) => void | Promise<void>;
+}) {
+  return (
+    <span className={`m-attachment-picker ${className}`}>
+      <input
+        className="m-attachment-picker-input"
+        type="file"
+        multiple
+        aria-label={label}
+        aria-busy={uploading}
+        disabled={disabled || uploading}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          if (files.length) void onFiles(files);
+        }}
+      />
+      <span className="m-attachment-picker-icon" aria-hidden="true">
+        {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
+        {Boolean(count) && <span className="m-compose-att-count">{count}</span>}
+      </span>
+    </span>
+  );
+}
+
 export function MobileComposer({
   draftSlot,
+  active = true,
   prefillRef,
   placeholder,
   disabled,
+  sendDisabled,
   running,
   runningSendModeLabel,
   runningSendMode,
@@ -1162,9 +1468,11 @@ export function MobileComposer({
   onTranscribeAudio,
 }: {
   draftSlot: DraftSlot;
+  active?: boolean;
   prefillRef?: Ref<(prompt: string) => ComposerPrefillOutcome | void>;
   placeholder: string;
   disabled?: boolean;
+  sendDisabled?: boolean;
   running?: boolean;
   runningSendModeLabel?: string;
   runningSendMode?: "queue" | "insert";
@@ -1179,33 +1487,33 @@ export function MobileComposer({
   const { tr } = useI18n();
   const showNotice = useNotice();
   const { draft: { text, attachments }, edit, setAttachments, clearSubmitted } = useMobileDraft(draftSlot);
-  const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
-  const [holdVoice, setHoldVoice] = useState<{ active: boolean; zone: HoldVoiceGestureZone }>({
-    active: false,
-    zone: "transcribe",
-  });
+  const [sendError, setSendError] = useState<string>();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef(text);
-  const attachmentsRef = useRef(attachments);
   textRef.current = text;
-  attachmentsRef.current = attachments;
+
+  const { uploading, handleFiles, remaining } = useMobileAttachmentUpload({
+    attachmentCount: attachments.length,
+    upload: onUploadFiles,
+    onUploaded: (files) => setAttachments((items) => [...items, ...files]),
+  });
 
   const submitPayload = useCallback(async (payloadText: string, payloadAtts: MobileUploadedAttachment[]) => {
     const clean = payloadText.trim() || (payloadAtts.length > 0 ? tr("[附件]", "[Attachment]") : "");
-    if (!clean || disabled || uploading || sending) return;
+    if (!clean || disabled || sendDisabled || uploading || sending) return;
     setSending(true);
+    setSendError(undefined);
     try {
       await onSend(clean, payloadAtts);
       clearSubmitted();
     } catch (err) {
       // Keep the draft and its attachments if the request did not reach the selected computer.
-      showNotice(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), { tone: "error" });
+      setSendError(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"));
     } finally {
       setSending(false);
     }
-  }, [clearSubmitted, disabled, onSend, sending, showNotice, tr, uploading]);
+  }, [clearSubmitted, disabled, onSend, sendDisabled, sending, tr, uploading]);
 
   const voice = useMobileCloudVoice({
     getCurrentText: () => textRef.current,
@@ -1217,13 +1525,12 @@ export function MobileComposer({
     onTextChange: (nextText) => edit({ text: nextText }),
     transcribeAudio: onTranscribeAudio,
     onNotice: (message, tone) => showNotice(message, { tone: tone === "error" ? "error" : "info" }),
-    onTranscribed: ({ mergedText, autoSend }) => {
-      if (autoSend && !disabled && !uploading && !sending) {
-        void submitPayload(mergedText, [...attachmentsRef.current]);
-      }
-    },
     disabled: Boolean(disabled || sending),
   });
+
+  useEffect(() => {
+    if (!active && (voice.isRecording || voice.isRequestingMic)) voice.cancel();
+  }, [active, voice.cancel, voice.isRecording, voice.isRequestingMic]);
 
   const lastPrefill = useRef<string | undefined>(undefined);
   useImperativeHandle(prefillRef, () => (prompt: string) => {
@@ -1246,33 +1553,18 @@ export function MobileComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(120, Math.max(24, el.scrollHeight))}px`;
+    el.style.height = el.value ? `${Math.min(120, Math.max(24, el.scrollHeight))}px` : "24px";
   }, []);
 
   useLayoutEffect(() => {
     adjustHeight();
   }, [text, adjustHeight]);
 
-  const handleFileChange = async (ev: ChangeEvent<HTMLInputElement>) => {
-    const files = ev.target.files;
-    if (!files || files.length === 0) return;
-    setUploading(true);
-    try {
-      const uploaded = await onUploadFiles(files);
-      if (uploaded.length > 0) {
-        setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
-      }
-    } catch (err) {
-      showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
+
 
   const hasDraft = text.trim().length > 0 || attachments.length > 0;
-  const canSend = !disabled && !uploading && !sending && !voice.isBusy && hasDraft;
-  const canStop = running && onStop;
+  const canSend = !disabled && !sendDisabled && !uploading && !sending && !voice.isBusy && hasDraft;
+  const canStop = running && !sendDisabled && onStop;
 
   const handleSubmit = async (ev?: FormEvent) => {
     ev?.preventDefault();
@@ -1281,30 +1573,29 @@ export function MobileComposer({
     await submitPayload(payloadText, [...attachments]);
   };
 
-  const canVoiceAutoSend = !disabled && !uploading && !sending;
-  const showLockedVoiceBar = (voice.isRecording && !holdVoice.active) || voice.isTranscribing;
+  const showVoiceBar = voice.isBusy;
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
-      <MobileVoiceHoldOverlay
-        active={holdVoice.active}
-        zone={holdVoice.zone}
-        levels={voice.levels}
-        formattedDuration={voice.formattedDuration}
-        remainingSec={voice.remainingSec}
-        isNearLimit={voice.isNearLimit}
-        canAutoSend={canVoiceAutoSend}
-      />
       {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
-
-      {voice.hasRetryableAudio && (
-        <div className="m-composer-voice-retry-banner">
-          <MobileVoiceStatusBar voice={voice} canAutoSend={canVoiceAutoSend} />
+      {uploading && <div className="m-composer-hint" role="status"><span>{tr("正在上传附件…", "Uploading attachments…")}</span></div>}
+      {sendError && hasDraft && (
+        <div className="m-composer-hint m-composer-error" role="status">
+          <span>{sendError}</span>
+          <button type="button" className="m-dock-link-btn" disabled={!canSend} onClick={() => { void handleSubmit(); }}>
+            {tr("重试发送", "Retry sending")}
+          </button>
         </div>
       )}
 
-      {voice.isRecording && !holdVoice.active && text.trim().length > 0 && (
+      {voice.hasRetryableAudio && (
+        <div className="m-composer-voice-retry-banner">
+          <MobileVoiceStatusBar voice={voice} />
+        </div>
+      )}
+
+      {voice.isBusy && text.trim().length > 0 && (
         <div className="m-composer-draft-peek" aria-label={tr("已有草稿", "Existing draft")}>
           <span className="m-composer-draft-peek-tag">{tr("草稿", "Draft")}</span>
           <span className="m-composer-draft-peek-text">{text.trim()}</span>
@@ -1312,122 +1603,90 @@ export function MobileComposer({
       )}
 
       {attachments.length > 0 && (
-        <div className="m-composer-files">
-          {attachments.map((att) => (
-            <span key={att.stagedAttachmentId} className="m-composer-att-chip">
-              <span>📎 {att.name}</span>
-              <button
-                type="button"
-                className="m-composer-att-remove"
-                aria-label={tr("移除 {name}", "Remove {name}", { name: att.name })}
-                onClick={() => setAttachments((prev) => prev.filter((a) => a.stagedAttachmentId !== att.stagedAttachmentId))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
+        <MobileDraftAttachments
+          attachments={attachments}
+          onRemove={(id) => setAttachments((items) => items.filter((item) => item.stagedAttachmentId !== id))}
+        />
       )}
 
       <div className={`m-composer-box${voice.isRecording ? " is-recording" : ""}${voice.isTranscribing ? " is-transcribing" : ""}`}>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => { void handleFileChange(e); }}
-        />
-
-        {showLockedVoiceBar ? (
-          <MobileVoiceStatusBar voice={voice} canAutoSend={canVoiceAutoSend} />
-        ) : (
-          <>
-            <button
-              type="button"
-              className="m-composer-attach-btn"
-              aria-label={tr("上传图片或文件", "Upload photos or files")}
-              disabled={disabled || uploading}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
-            </button>
-
-            <div className="m-composer-input-wrap">
-              <textarea
-                ref={textareaRef}
-                className="m-composer-textarea"
-                rows={1}
-                placeholder={placeholder}
-                value={text}
-                disabled={disabled}
-                onChange={(e) => edit({ text: e.target.value })}
-                onPaste={(e) => {
-                  if (disabled || uploading) return;
-                  const pastedFiles = getClipboardFiles(e.clipboardData);
-                  if (!pastedFiles.length) return;
-                  e.preventDefault();
-                  setUploading(true);
-                  void onUploadFiles(pastedFiles)
-                    .then((uploaded) => {
-                      if (uploaded.length > 0) {
-                        setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
-                      }
-                    })
-                    .catch((err) => {
-                      showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
-                    })
-                    .finally(() => {
-                      setUploading(false);
-                    });
-                }}
-              />
-            </div>
-
-            {running && runningSendMode && onToggleRunningSendMode && (
-              <button
-                type="button"
-                className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
-                data-send-mode={runningSendMode}
-                aria-label={runningSendMode === "insert"
-                  ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
-                  : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
-                onClick={onToggleRunningSendMode}
-              >
-                <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
-                <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
-              </button>
-            )}
-
-            <MobileVoiceTriggerButton
-              voice={voice}
-              disabled={disabled || sending}
-              canAutoSend={canVoiceAutoSend}
-              className="m-composer-voice-btn"
-              onHoldStateChange={setHoldVoice}
-            />
-
-            {canStop && (
-              <button
-                type="button"
-                className="m-composer-send-btn is-stop"
-                aria-label={tr("停止生成", "Stop")}
-                onClick={onStop}
-              >
-                <StopSquareIcon />
-              </button>
-            )}
-            {(!canStop || hasDraft) && (
-              <button
-                type="submit"
-                className="m-composer-send-btn"
-                aria-label={tr("发送", "Send")}
-                disabled={!canSend}
-              >
-                {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
-              </button>
-            )}
-          </>
+        {!showVoiceBar && (
+          <textarea
+            ref={textareaRef}
+            className="m-composer-textarea"
+            rows={1}
+            aria-label={placeholder}
+            placeholder={placeholder}
+            value={text}
+            disabled={disabled}
+            onChange={(e) => edit({ text: e.target.value })}
+            onPaste={(e) => {
+              if (disabled || sendDisabled || uploading) return;
+              const pastedFiles = getClipboardFiles(e.clipboardData);
+              if (!pastedFiles.length) return;
+              e.preventDefault();
+              void handleFiles(pastedFiles);
+            }}
+          />
         )}
+        <div className="m-composer-action-bar">
+          {showVoiceBar ? (
+            <MobileVoiceStatusBar voice={voice} />
+          ) : (
+            <>
+              <div className="m-composer-action-group">
+                <MobileAttachmentPicker
+                  className="m-composer-control"
+                  label={tr("上传图片或文件（{count}/{limit}）", "Upload photos or files ({count}/{limit})", { count: attachments.length, limit: MOBILE_ATTACHMENT_LIMIT })}
+                  disabled={disabled || sendDisabled || remaining === 0}
+                  uploading={uploading}
+                  count={attachments.length}
+                  onFiles={handleFiles}
+                />
+                <MobileVoiceTriggerButton
+                  voice={voice}
+                  disabled={disabled || sending || uploading}
+                />
+              </div>
+              <div className="m-composer-action-end">
+                {canStop && (
+                  <button
+                    type="button"
+                    className="m-composer-send-btn is-stop"
+                    aria-label={tr("停止生成", "Stop")}
+                    onClick={onStop}
+                  >
+                    <StopSquareIcon />
+                  </button>
+                )}
+                {running && runningSendMode && onToggleRunningSendMode && (
+                  <button
+                    type="button"
+                    className={`m-composer-mode-pill${runningSendMode === "insert" ? " is-insert" : ""}`}
+                    data-send-mode={runningSendMode}
+                    aria-label={runningSendMode === "insert"
+                      ? tr("当前为立即插入，点击切换为排队发送", "Sending immediately; tap to queue instead")
+                      : tr("当前为排队发送，点击切换为立即插入", "Queuing after current turn; tap to insert immediately")}
+                    onClick={onToggleRunningSendMode}
+                  >
+                    <span>{runningSendModeLabel ?? (runningSendMode === "insert" ? tr("插入", "Insert") : tr("排队", "Queue"))}</span>
+                    <span className="m-composer-mode-caret" aria-hidden="true">▾</span>
+                  </button>
+                )}
+                {(!canStop || hasDraft) && (
+                  <button
+                    type="submit"
+                    className="m-composer-send-btn"
+                    aria-label={tr("发送", "Send")}
+                    disabled={!canSend}
+                  >
+                    {sending ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </form>
   );

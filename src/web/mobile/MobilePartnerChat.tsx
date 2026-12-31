@@ -1,3 +1,4 @@
+import { MobileMessageAttachments } from "./MobileAttachments.tsx";
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   AgentProfile,
@@ -47,7 +48,9 @@ import {
   MobileMarkdown,
   MobileNavBar,
   MobileRecoveryCard,
+  MobileScrollToBottomButton,
   RefreshIcon,
+  ChevronDownIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
 import { MobileDocumentSheet, MobileInlineDocCard } from "./MobileThreadExtras.tsx";
@@ -152,43 +155,20 @@ export function MobilePartnerChatStream({
     && (latestRun!.status !== "stopped" || Boolean(latestRunOriginalPrompt)),
   );
 
-  const handleArtifactClick = (art: Artifact) => {
-    if (onPreviewArtifact && isMobilePreviewableArtifact(art)) {
-      onPreviewArtifact(art);
-      return;
-    }
-    void store.downloadArtifact(art.id, art.name);
-  };
-
   const renderArtifactChips = (arts: readonly Artifact[]) => (
-    arts.length > 0 ? (
-      <div className="m-att-list">
-        {arts.map((art) => (
-          <button
-            key={art.id}
-            type="button"
-            className="m-att-chip"
-            disabled={!store.workstationOnline}
-            onClick={() => handleArtifactClick(art)}
-          >
-            <span>📎 {art.name}</span>
-          </button>
-        ))}
-      </div>
-    ) : null
+    <MobileMessageAttachments
+      artifacts={arts}
+      workstationOnline={store.workstationOnline}
+      onPreview={onPreviewArtifact}
+      onDownload={store.downloadArtifact}
+    />
   );
 
-  const renderRunOutputs = (run: Run | undefined, existingAttIds?: ReadonlySet<string>) => {
+  const renderRunOutputs = (run: Run | undefined, artifacts: readonly Artifact[]) => {
     if (!run) return null;
     const docs = runDocsByRunId?.get(run.id) ?? [];
-    const replyText = replyTextByRunId.get(run.id) ?? "";
     const matters = runMattersByRunId?.get(run.id) ?? [];
-    const dedupedRunArts = dedupeTurnArtifacts(run.artifacts ?? [], {
-      replyText,
-      matterDocs: docs,
-    }).filter((a) => !existingAttIds?.has(a.id));
-
-    if (docs.length === 0 && matters.length === 0 && dedupedRunArts.length === 0) return null;
+    if (docs.length === 0 && matters.length === 0 && artifacts.length === 0) return null;
 
     return (
       <div className="m-chat-run-outputs">
@@ -240,7 +220,7 @@ export function MobilePartnerChatStream({
           </div>
         )}
 
-        {renderArtifactChips(dedupedRunArts)}
+        {renderArtifactChips(artifacts)}
       </div>
     );
   };
@@ -250,7 +230,6 @@ export function MobilePartnerChatStream({
       {historyControl}
       {messages.map((msg, idx) => {
         const msgAttachments = msg.attachments ?? [];
-        const attachments = renderArtifactChips(msgAttachments);
         const time = formatMobileTime(msg.createdAt);
         const run = msg.runId ? runsById.get(msg.runId) : undefined;
         const isLastMsgOfRun = Boolean(msg.runId) && messages[idx + 1]?.runId !== msg.runId;
@@ -263,22 +242,24 @@ export function MobilePartnerChatStream({
             || ((run.status === "interrupted" || run.status === "stopped") && msg.role === "user")
           ),
         );
+        const outputRun = isLastMsgOfRun ? run : undefined;
         const existingAttIds = new Set(msgAttachments.map((a) => a.id));
-        const runOutputs = isLastMsgOfRun ? renderRunOutputs(run, existingAttIds) : null;
+        const outputArtifacts = outputRun ? dedupeTurnArtifacts((outputRun.artifacts ?? []).filter((a) => !existingAttIds.has(a.id)), {
+          replyText: replyTextByRunId.get(outputRun.id) ?? "",
+          matterDocs: runDocsByRunId?.get(outputRun.id) ?? [],
+        }) : [];
+        const isUser = msg.role === "user";
+        const attachments = renderArtifactChips(isUser ? msgAttachments : [...msgAttachments, ...outputArtifacts]);
+        const runOutputs = renderRunOutputs(outputRun, isUser ? outputArtifacts : []);
 
-        if (msg.role === "user") {
+        if (isUser) {
           return (
             <Fragment key={msg.id}>
               <MobileUserBubbleRow
                 text={msg.text}
                 externalOrigin={msg.externalOrigin}
                 hasAttachments={msgAttachments.length > 0}
-                meta={(
-                  <>
-                    <strong>{tr("你", "You")}</strong>
-                    <time>{time}</time>
-                  </>
-                )}
+                footer={time && <time>{time}</time>}
                 agents={store.agents}
                 attachments={attachments}
               />
@@ -294,6 +275,7 @@ export function MobilePartnerChatStream({
         return (
           <Fragment key={msg.id}>
             <MobileAssistantMessage
+              replyAt={msg.role === "assistant" ? Math.max(msg.createdAt, run?.updatedAt ?? 0) : undefined}
               author={(
                 <>
                   <PartnerAvatar agent={sender} size="xs" />
@@ -320,12 +302,14 @@ export function MobilePartnerChatStream({
       })}
 
       {showLatestRecovery && latestRun && (latestRun.status === "failed" || latestRun.status === "interrupted" || latestRun.status === "stopped") && (
-        <MobileRecoveryCard
-          status={latestRun.status}
-          error={latestRun.error}
-          canRetry={canRetryLatest}
-          onRetry={canRetryLatest && onRecoverRun ? () => onRecoverRun(latestRun, latestRunOriginalPrompt) : undefined}
-        />
+        <div data-reply-at={latestRun.status === "stopped" ? undefined : latestRun.updatedAt}>
+          <MobileRecoveryCard
+            status={latestRun.status}
+            error={latestRun.error}
+            canRetry={canRetryLatest}
+            onRetry={canRetryLatest && onRecoverRun ? () => onRecoverRun(latestRun, latestRunOriginalPrompt) : undefined}
+          />
+        </div>
       )}
 
       {activeRuns.map((run) => {
@@ -394,23 +378,32 @@ export function MobilePartnerChat({
   active,
   backLabel,
   onBack,
+  home,
   onOpenMatter,
 }: {
   target: MobileChatTarget;
   store: MobileWorkspaceStore;
   active: boolean;
   backLabel?: string;
-  onBack: () => void;
+  onBack?: () => void;
+  home?: {
+    leading: ReactNode;
+    onChoosePartner: () => void;
+    snapshots: Map<string, Snapshot>;
+  };
   onOpenMatter: (taskId: string) => void;
 }) {
   const { tr } = useI18n();
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const draftSlot = store.draftSlot("chat", target.channelId);
+  const snapshots = home?.snapshots;
+  const initialSnapshot = snapshots?.get(draftSlot.key);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(initialSnapshot ?? null);
   const [channelDocs, setChannelDocs] = useState<MatterDocument[]>([]);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const [docLoadFailed, setDocLoadFailed] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [previewToolImage, setPreviewToolImage] = useState<MobileToolImageTarget | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSnapshot);
   const [refreshing, setRefreshing] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
   const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
@@ -461,6 +454,10 @@ export function MobilePartnerChat({
   const channel = useRef(target.channelId);
   channel.current = target.channelId;
   const readSnapshot = useCallback(async (silent = false) => {
+    if (snapshots && !store.workstationOnline) {
+      setLoading(false);
+      return;
+    }
     if (!silent) setRefreshing(true);
     try {
       const [next, docs] = await Promise.all([
@@ -468,6 +465,14 @@ export function MobilePartnerChat({
         fetchChannelDocuments(target.channelId).catch(() => null),
       ]);
       if (!mounted.current || channel.current !== target.channelId) return;
+      if (snapshots) {
+        snapshots.delete(draftSlot.key);
+        snapshots.set(draftSlot.key, next);
+        if (snapshots.size > 12) {
+          const oldest = snapshots.keys().next().value;
+          if (oldest !== undefined) snapshots.delete(oldest);
+        }
+      }
       setSnapshot((previous) => refreshSnapshot(previous, next));
       if (docs !== null) setChannelDocs(docs);
       setOptimisticMsgs([]);
@@ -485,7 +490,7 @@ export function MobilePartnerChat({
         setRefreshing(false);
       }
     }
-  }, [fetchChannelSnapshot, fetchChannelDocuments, showToast, target.channelId, tr]);
+  }, [fetchChannelSnapshot, fetchChannelDocuments, showToast, target.channelId, tr, snapshots, draftSlot.key, store.workstationOnline]);
 
   useEffect(() => {
     mounted.current = true;
@@ -615,21 +620,6 @@ export function MobilePartnerChat({
       text,
     });
   }, [isExternalChat, workspaceCard, tr, target.title, target.agentId, viewedChannel?.primaryAgentId, latestExternalExcerpt]);
-  const lastMarkedChannelKeyRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!active || loading || isRunning || !store.workstationOnline) return;
-    if (!viewedChannel?.lastReplyAt || viewedChannel.lastReplyAt <= (viewedChannel.lastViewedAt ?? 0)) return;
-    const key = `${viewedChannel.id}:${viewedChannel.lastReplyAt}`;
-    if (lastMarkedChannelKeyRef.current === key) return;
-    const markIfVisible = () => {
-      if (document.hidden || lastMarkedChannelKeyRef.current === key) return;
-      lastMarkedChannelKeyRef.current = key;
-      void store.markChannelViewed(viewedChannel.id, viewedChannel.lastReplyAt);
-    };
-    markIfVisible();
-    document.addEventListener("visibilitychange", markIfVisible);
-    return () => document.removeEventListener("visibilitychange", markIfVisible);
-  }, [active, isRunning, loading, store.markChannelViewed, store.workstationOnline, viewedChannel?.id, viewedChannel?.lastReplyAt, viewedChannel?.lastViewedAt]);
   const activeRunScrollSignature = activeRuns
     .map((r) => `${r.id}:${r.phase ?? ""}:${r.draftText?.length ?? 0}:${r.tools?.length ?? 0}:${r.thinking?.length ?? 0}`)
     .join(",");
@@ -647,8 +637,9 @@ export function MobilePartnerChat({
     contentVersion: chatContentVersion,
   });
 
+  const streamRef = useRef<HTMLDivElement | null>(null);
   const history = useMobileConversationHistory({
-    cursor: snapshot?.hasEarlier ? snapshot.runs[0]?.id : undefined,
+    cursor: store.workstationOnline && snapshot?.hasEarlier ? snapshot.runs[0]?.id : undefined,
     historyLimited: snapshot?.historyLimited,
     identity: target.channelId,
     active,
@@ -665,6 +656,43 @@ export function MobilePartnerChat({
         && Boolean(current.historyLimited) === Boolean(page.historyLimited) ? withEarlierSnapshot(page, current) : current);
     },
   });
+
+  const lastReadAck = useRef<string | undefined>(undefined);
+  const setChatStream = useCallback((element: HTMLDivElement | null) => {
+    streamRef.current = element;
+    history.setStream(element);
+  }, [history.setStream]);
+
+  useEffect(() => {
+    const replyAt = viewedChannel?.lastReplyAt;
+    const stream = streamRef.current;
+    if (!active || loading || isRunning || !store.workstationOnline || !viewedChannel || !stream
+      || !replyAt || replyAt <= (viewedChannel.lastViewedAt ?? 0)) return;
+    const lastReply = Array.from(stream.querySelectorAll<HTMLElement>("[data-reply-at]"))
+      .filter((element) => Number(element.dataset.replyAt) >= replyAt).at(-1);
+    const ackKey = `${viewedChannel.id}:${replyAt}`;
+    if (!lastReply || lastReadAck.current === ackKey) return;
+    let visible = false;
+    const markIfVisible = () => {
+      if (!visible || lastReadAck.current === ackKey || document.hidden || document.querySelector("dialog[open]")
+        || document.documentElement.dataset.mobileSheetOpen === "true") return;
+      lastReadAck.current = ackKey;
+      void store.markChannelViewed(viewedChannel.id, replyAt);
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting && entry.intersectionRect.height >= Math.min(40, entry.boundingClientRect.height);
+      markIfVisible();
+    }, { root: stream, threshold: Math.min(1, 40 / Math.max(1, lastReply.getBoundingClientRect().height)) });
+    observer.observe(lastReply);
+    document.addEventListener("visibilitychange", markIfVisible);
+    const overlays = new MutationObserver(markIfVisible);
+    overlays.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["open", "data-mobile-sheet-open"] });
+    return () => {
+      observer.disconnect();
+      overlays.disconnect();
+      document.removeEventListener("visibilitychange", markIfVisible);
+    };
+  }, [active, loading, isRunning, store.workstationOnline, store.markChannelViewed, viewedChannel, snapshot]);
 
   const handleSend = async (text: string, attachments: MobileUploadedAttachment[]) => {
     const tempId = `opt_${Date.now()}`;
@@ -731,15 +759,20 @@ export function MobilePartnerChat({
   ];
 
   return (
-    <section className="m-pushed-page" aria-label={isExternalChat ? tr("外部对话", "External Chat") : tr("伙伴对话", "Partner Chat")}>
+    <section className={home ? "m-pushed-page m-partner-home" : "m-pushed-page"} aria-label={isExternalChat ? tr("外部对话", "External Chat") : tr("伙伴对话", "Partner Chat")}>
       <MobileNavBar
-        left={
+        left={home ? home.leading : (
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
             <span>{backLabel || (isExternalChat ? tr("外部消息", "External") : tr("任务", "Tasks"))}</span>
           </button>
-        }
-        title={target.title}
+        )}
+        title={home ? (
+          <button type="button" className="m-partner-title-switch" aria-label={tr("切换伙伴", "Switch partner")}
+            aria-haspopup="dialog" onClick={home.onChoosePartner}>
+            <span>{target.title}</span><ChevronDownIcon />
+          </button>
+        ) : target.title}
         subtitle={
           <>
             <span
@@ -755,7 +788,9 @@ export function MobilePartnerChat({
               {isRunning || !store.workstationOnline ? `${store.computerLabel} · ` : ""}
               {isRunning
                 ? formatLiveChatPhaseLabel(activeChatRun?.phase ?? activeRuns[0]?.phase)
-                : store.workstationOnline ? store.workstationName : tr("离线排队", "Queue Mode")}
+                : store.workstationOnline
+                  ? [store.workstationName, home && store.activeOrg?.name].filter(Boolean).join(" · ")
+                  : tr("离线", "Offline")}
             </span>
           </>
         }
@@ -784,7 +819,7 @@ export function MobilePartnerChat({
 
       <div className="m-chat-stream-stage">
         <div
-          ref={history.setStream}
+          ref={setChatStream}
           className="m-chat-stream"
           onScroll={history.handleScroll}
         >
@@ -876,13 +911,7 @@ export function MobilePartnerChat({
         </div>
 
         {chatScroll.showLatest && (
-          <button
-            type="button"
-            className="m-scroll-bottom-btn"
-            onClick={() => chatScroll.scrollToBottom("smooth")}
-          >
-            ↓ {tr("回到底部", "Latest")}
-          </button>
+          <MobileScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
         )}
       </div>
 
@@ -950,11 +979,16 @@ export function MobilePartnerChat({
 
       <MobileComposer
         prefillRef={prefillRef}
-        draftSlot={store.draftSlot("chat", target.channelId)}
+        draftSlot={draftSlot}
         placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}
         running={isRunning}
+        active={active}
+        sendDisabled={!store.workstationOnline}
         hintText={!store.workstationOnline
-          ? tr("消息等待「{name}」上线后发送", "Messages wait for {name}", { name: store.workstationName })
+          ? tr("「{name}」离线 · {history} · 上线后可发送", "{name} offline · {history} · Send when back online", {
+              name: store.workstationName,
+              history: snapshot ? tr("显示缓存记录", "Showing cached history") : tr("历史暂不可读取", "History unavailable"),
+            })
           : undefined}
         onSend={handleSend}
         onStop={isRunning ? () => { void store.stopDirectRun(target.channelId); } : undefined}

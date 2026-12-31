@@ -5,7 +5,7 @@ import { ALL_WORKSTATIONS_ID } from "../../shared/workstation-presentation.ts";
 import { formatMobileTime, formatPlatformLabel, type MobileRootTab } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 import {
-  CheckIcon, ChevronDownIcon, ChevronRightIcon, ComputerIcon, MobileBottomSheet, MobileNavBar, RefreshIcon,
+  CheckIcon, ChevronDownIcon, ChevronRightIcon, ComputerIcon, MobileActionGroup, MobileActionRow, MobileBottomSheet, MobileNavBar, RefreshIcon,
 } from "./MobilePrimitives.tsx";
 
 interface ComputerProps {
@@ -87,8 +87,9 @@ function ComputerList({ store, onSelect, onManage }: ComputerProps) {
   );
 }
 
-export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage }: ComputerProps & {
+export function MobileComputerMenu({ store, chooseWorkspace, iconOnly, onSelect, onManage }: ComputerProps & {
   chooseWorkspace: boolean;
+  iconOnly?: boolean;
 }) {
   const { tr } = useI18n();
   const [sheet, setSheet] = useState<"computer" | "workspace" | null>(chooseWorkspace ? "workspace" : null);
@@ -128,17 +129,22 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
         aria-expanded={openComputer || openWorkspace}
         onClick={() => setSheet(!multiple && workspace ? "workspace" : "computer")}
       >
-        <i className={isOnlineDot ? "m-live-dot" : "m-live-dot is-off"} />
-        <span className="m-computer-label">
-          <span>{isAll ? tr("全部设备", "All") : store.computerLabel}</span>
-          {!isAll && workspace && <small>{workspace.name}</small>}
-        </span>
+        {iconOnly ? <ComputerIcon /> : (
+          <>
+            <i className={isOnlineDot ? "m-live-dot" : "m-live-dot is-off"} />
+            <span className="m-computer-label">
+              <span>{isAll ? tr("全部设备", "All") : store.computerLabel}</span>
+              {!isAll && workspace && <small>{workspace.name}</small>}
+            </span>
+          </>
+        )}
         <ChevronDownIcon />
         {pendingElsewhere && <i className="m-computer-pending" />}
       </button>
       <MobileBottomSheet
         open={openComputer || openWorkspace}
         title={openComputer ? pickerTitle : tr("该电脑的工作区", "Workspaces on this computer")}
+        surface={openWorkspace ? "grouped" : "default"}
         onClose={close}
       >
         {openComputer ? (
@@ -157,28 +163,32 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
                 <ComputerIcon />{deviceDisplayName(workstation)}<ChevronDownIcon />
               </button>
             )}
-            {store.availableOrganizations.map(org => {
-              const selected = org.id === workspace?.id;
-              return (
-                <button
-                  key={org.id}
-                  type="button"
-                  className={`m-action-item${selected ? " is-selected" : ""}`}
-                  onClick={() => {
-                    close();
-                    if (!selected) void store.switchOrganization(org.id);
-                  }}
-                >
-                  <i className="m-org-dot" style={{ background: org.color || "var(--m-text)" }} />
-                  <span className="m-computer-org">{org.name}</span>
-                  {selected && <CheckIcon />}
-                </button>
-              );
-            })}
+            <MobileActionGroup>
+              {store.availableOrganizations.map(org => {
+                const selected = org.id === workspace?.id;
+                return (
+                  <MobileActionRow
+                    key={org.id}
+                    icon={<i className="m-org-dot" style={{ background: org.color || "var(--m-text)" }} />}
+                    label={org.name}
+                    selected={selected}
+                    onClick={() => {
+                      close();
+                      if (!selected) void store.switchOrganization(org.id);
+                    }}
+                  />
+                );
+              })}
+            </MobileActionGroup>
             {!multiple && (
-              <button type="button" className="m-computer-row is-manage" onClick={() => { close(); onManage(); }}>
-                {tr("管理设备", "Manage devices")} <ChevronRightIcon />
-              </button>
+              <MobileActionGroup>
+                <MobileActionRow
+                  icon={<ComputerIcon />}
+                  label={tr("管理设备", "Manage devices")}
+                  disclosure
+                  onClick={() => { close(); onManage(); }}
+                />
+              </MobileActionGroup>
             )}
           </>
         )}
@@ -205,7 +215,7 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
     : state === "unavailable" ? tr("指定的电脑不可用", "Computer unavailable")
     : canSelect ? tr("选择要访问的电脑", "Choose a computer")
     : tr("连接你的电脑", "Connect your computer");
-  const navTitle = tab === "tasks" ? tr("任务", "Tasks") : tr("我的", "Me");
+  const navTitle = tab === "partners" ? tr("伙伴", "Partners") : tr("任务", "Tasks");
   return (
     <>
       <MobileNavBar

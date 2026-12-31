@@ -1,9 +1,11 @@
+import type { Snapshot } from "../../../packages/agent/protocol.ts";
 import type { MobileRootTab } from "./mobile-helpers";
 import type { MobileUploadedAttachment } from "./MobilePrimitives";
 
 export interface MobileDraft {
   text: string;
   attachments: MobileUploadedAttachment[];
+  attachmentsByDevice?: Record<string, MobileUploadedAttachment[]>;
   projectId?: string;
   ownerAgentId?: string;
   lastPrefilledText?: string;
@@ -17,6 +19,8 @@ export function createMobileSession() {
     choosingWorkspaceOn: "",
     positions: new Map<string, number>(),
     drafts: new Map<string, MobileDraft>(),
+    partnerSelections: new Map<string, string>(),
+    partnerSnapshots: new Map<string, Snapshot>(),
   };
 }
 

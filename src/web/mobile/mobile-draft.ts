@@ -9,7 +9,8 @@ export interface DraftSlot {
 const empty: MobileDraft = { text: "", attachments: [] };
 
 function hasDraftContent(draft: MobileDraft): boolean {
-  return Boolean(draft.text.trim() || draft.attachments.length > 0);
+  return Boolean(draft.text.trim() || draft.attachments.length > 0
+    || Object.values(draft.attachmentsByDevice ?? {}).some((items) => items.length > 0));
 }
 
 // The composer can unmount while an upload or a send is pending. Each callback
@@ -32,8 +33,9 @@ export function useMobileDraft(slot: DraftSlot) {
     }
   }, [cache, key]);
 
-  const edit = (changes: Partial<MobileDraft>) => {
+  const edit = (update: Partial<MobileDraft> | ((current: MobileDraft) => Partial<MobileDraft>)) => {
     const base = cache.get(key) ?? draftRef.current;
+    const changes = typeof update === "function" ? update(base) : update;
     const next: MobileDraft = {
       ...base,
       ...changes,
@@ -46,11 +48,12 @@ export function useMobileDraft(slot: DraftSlot) {
       cache.set(key, next);
     }
   };
-  const clearSubmitted = () => {
+  const clearSubmitted = (remaining: MobileDraft = empty) => {
     if (cache.get(key) !== draft) return;
     cache.delete(key);
-    draftRef.current = empty;
-    setLocalDraft(empty);
+    if (hasDraftContent(remaining)) cache.set(key, remaining);
+    draftRef.current = remaining;
+    setLocalDraft(remaining);
   };
   const setAttachments = (update: (items: MobileDraft["attachments"]) => MobileDraft["attachments"]) => {
     edit({ attachments: update((cache.get(key) ?? draftRef.current).attachments) });

@@ -15,6 +15,7 @@ import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
 import { MobileMeTab } from "./MobileMeTab.tsx";
 import { MobileNewTaskPage, MobileNewTaskSheet } from "./MobileNewTaskPage.tsx";
+import { MobilePartnerHome, mobileDirectChatTarget } from "./MobilePartnerHome.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
@@ -26,6 +27,7 @@ import {
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import {
   findChiefOfStaffAgent,
+  isMobileChannelUnread,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
 } from "./mobile-helpers.ts";
@@ -36,7 +38,6 @@ import { ALL_WORKSTATIONS_ID } from "../../shared/workstation-presentation.ts";
 import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
 import type { MobileSession } from "./mobile-session.ts";
 import { isServicesLink } from "../services-link.ts";
-import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
 import { agentExternalUrl, agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
 import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
@@ -49,7 +50,7 @@ const MobileTeamsPage = lazy(() => import("./MobileTeamsPage.tsx"));
 
 /**
  * Pure Mobile-First Keyline Cloud PWA Workbench.
- * - Native iOS interaction paradigm: 3-tab bottom bar (Tasks · Approvals · Me) + Chief Partner Crown navbar entry & command sheet + on-demand external inbox + pushed views + Bottom Sheets
+ * - Partners, tasks and account navigation with pushed views and bottom sheets
  * - Zero desktop layout code or CSS overrides
  * - Shares Keyline themes, light/dark/system appearance, i18n, and cloudBridge realtime RPC layer
  */
@@ -61,7 +62,11 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const computerId = store.isAllDevicesMode ? ALL_WORKSTATIONS_ID : store.bridge.workstation?.deviceId;
   const directory = useTeamDirectory(store.bridge.session?.user.id);
   const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, computerId]), session.tab);
-  const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
+  const { tab: activeTab, pages, picker, partnerChooser, rootScrollY } = navigation.location;
+  const [keepPartnerHome, setKeepPartnerHome] = useState(activeTab === "partners");
+  useLayoutEffect(() => {
+    if (activeTab === "partners") setKeepPartnerHome(true);
+  }, [activeTab]);
   const [restorePosition] = useState(() => session.positions.get(JSON.stringify([computerId, activeTab])));
   useLayoutEffect(() => {
     session.choosingWorkspaceOn = "";
@@ -76,6 +81,9 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     };
   }, []);
 
+  const partnersUnread = store.agents.some(agent => !agent.archived && isMobileChannelUnread(
+    store.channels.find(channel => channel.id === mobileDirectChatTarget(store.channels, agent).channelId),
+  ));
   const tasksBadge = useMemo(
     () => computeTasksNavBadgeSummary(selectTaskRailMatters(store.matters), []),
     [store.matters],
@@ -194,15 +202,14 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     if (link?.kind === "agent" && link.view === "chat") {
       const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
       if (agent) {
-        const channelId = findCanonicalDirectChannel(store.channels, agent.id)?.id
-          ?? (agent.id.startsWith("agent:") ? `channel:${agent.id.slice("agent:".length)}` : `channel:${agent.id}`);
+        const chat = mobileDirectChatTarget(store.channels, agent);
         if (link.prefill) {
-          const { cache, key } = store.draftSlot("chat", channelId);
+          const { cache, key } = store.draftSlot("chat", chat.channelId);
           const draft = cache.get(key);
           const merged = mergePrefillIntoDraft(draft?.text ?? "", link.prefill);
           if (merged) cache.set(key, { attachments: [], ...draft, text: merged.text });
         }
-        return handleOpenChat({ channelId, agentId: agent.id, title: agent.name, subtitle: agent.description });
+        return handleOpenChat(chat);
       }
     }
     const url = agentExternalUrl(link?.kind === "browser" && link.url ? link.url : href);
@@ -228,7 +235,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
   const serviceTitle = tr("权益与用量", "Benefits & Usage");
   const sharedResourcesTitle = tr("我的共享资源", "My Shared Resources");
-  const tabLabel = activeTab === "me" ? tr("我的", "Me") : tr("任务", "Tasks");
+  const tabLabel = activeTab === "partners" ? tr("伙伴", "Partners")
+    : activeTab === "me" ? tr("我的", "Me") : tr("任务", "Tasks");
 
   const handleSelectComputer = (id: string) => {
     if (id === computerId) return;
@@ -240,6 +248,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const menu = (
     <MobileComputerMenu
       store={store}
+      iconOnly={activeTab === "partners" && !store.isAllDevicesMode}
       chooseWorkspace={!!computerId && computerId !== ALL_WORKSTATIONS_ID && session.choosingWorkspaceOn === computerId}
       onSelect={handleSelectComputer}
       onManage={openDevices}
@@ -249,13 +258,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const meAlertDot =
     store.bridge.wsStatus === "disconnected"
     || store.bridge.wsStatus === "reconnecting";
-  const showWorkstationStart = activeTab === "tasks" && !store.hasAnyWorkstation;
+  const showWorkstationStart = activeTab !== "me" && !store.hasAnyWorkstation;
   const showOfflineNotice = activeTab === "tasks"
     && store.hasAnyWorkstation
     && !store.anyWorkstationOnline;
 
   const workbench = (
-    <div className="m-app" data-mobile-pwa="true">
+    <div className="m-app" data-mobile-pwa="true" data-active-tab={activeTab}>
       <div className="m-stage">
         <div className="m-root-body" hidden={hasPushedPage}>
           <MobileConnectionBanner
@@ -288,6 +297,23 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               onOpenExternalChannels={handleOpenExternalChannels}
               leading={menu}
             />
+          )}
+
+          {store.hasAnyWorkstation && (keepPartnerHome || activeTab === "partners") && (
+            <div hidden={activeTab !== "partners"}>
+              <MobilePartnerHome
+                key={JSON.stringify([computerId, store.activeOrgId])}
+                store={store}
+                session={session}
+                active={!hasPushedPage && activeTab === "partners"}
+                chooserOpen={Boolean(partnerChooser)}
+                onOpenChooser={navigation.openPartnerChooser}
+                onCloseChooser={navigation.goBack}
+                leading={menu}
+                onSelectComputer={handleSelectComputer}
+                onOpenMatter={handleOpenMatter}
+              />
+            </div>
           )}
 
           {activeTab === "me" && (
@@ -416,8 +442,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
             if (tab === "me" && activeTab !== tab && !directory.loading) directory.refresh();
             navigation.selectTab(tab);
           }}
-          onCreateTask={() => openNewTask()}
-          canCreateTask={store.hasAnyWorkstation && store.anyWorkstationOnline}
+          partnersUnread={partnersUnread}
           tasksBadge={Math.max(tasksBadge.total, store.pendingApprovals.length)}
           tasksUrgent={store.pendingApprovals.length > 0}
           meAlertDot={meAlertDot}

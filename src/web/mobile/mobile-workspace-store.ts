@@ -1,3 +1,5 @@
+import { detectArtifactPreviewKind } from "../../panels/artifact-preview-model.ts";
+import { mobileDraftImages, MAX_MOBILE_MEDIA_PREVIEW_BYTES } from "./mobile-attachment-source.ts";
 import { downloadArtifactInBrowser } from "../../shared/remote-commands.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
@@ -523,12 +525,22 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const uploadFiles = useCallback(async (files: FileList | File[], targetDeviceId?: string): Promise<MobileUploadedAttachment[]> => {
     const out: MobileUploadedAttachment[] = [];
-    for (const file of Array.from(files).slice(0, 6)) {
-      const mimeType = file.type || "application/octet-stream";
-      out.push(await cloudBridge.prepareWorkspaceAttachment(file, file.name || "attachment", mimeType, targetDeviceId));
+    const failed: string[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        const mimeType = file.type || "application/octet-stream";
+        const attachment = await cloudBridge.prepareWorkspaceAttachment(file, file.name || "attachment", mimeType, targetDeviceId);
+        if (file.size <= MAX_MOBILE_MEDIA_PREVIEW_BYTES && detectArtifactPreviewKind(attachment) === "image") {
+          mobileDraftImages.set(attachment, file);
+        }
+        out.push(attachment);
+      } catch (error) {
+        failed.push(error instanceof Error ? `${file.name}: ${error.message}` : file.name);
+      }
     }
+    if (failed.length) showToast(tr("以下附件未添加：{files}", "Attachments not added: {files}", { files: failed.join("、") }), "error");
     return out;
-  }, []);
+  }, [showToast, tr]);
 
   const transcribeAudio = useCallback(async (req: Parameters<typeof cloudBridge.transcribeAudio>[0]) => {
     return cloudBridge.transcribeAudio(req);
@@ -1129,26 +1141,38 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const downloading = useRef(new Set<string>());
   const downloadArtifact = useCallback(async (artifactId: string, fallbackName?: string) => {
-    if (downloading.current.has(artifactId)) return;
-    downloading.current.add(artifactId);
-    try {
-      const ensureCurrent = cloudBridge.captureWorkstation();
-      const name = await downloadArtifactInBrowser(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
+    const ensureCurrent = cloudBridge.captureWorkstation();
+    const download = async () => {
+      if (!mounted.current || downloading.current.has(artifactId)) return;
+      downloading.current.add(artifactId);
+      try {
         ensureCurrent();
-        const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
-        ensureCurrent();
-        return result;
-      }, fallbackName);
-      showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name }), "ok");
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : tr("下载产物失败（需要电脑端在线）", "Failed to download artifact (desktop must be online)"),
-        "error",
-      );
-    } finally {
-      downloading.current.delete(artifactId);
-    }
-  }, [showToast, tr]);
+        const name = await downloadArtifactInBrowser(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
+          ensureCurrent();
+          const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
+          ensureCurrent();
+          return result;
+        }, fallbackName);
+        showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name }), "ok");
+      } catch (err) {
+        const message = err instanceof Error ? err.message
+          : tr("下载产物失败（需要电脑端在线）", "Failed to download artifact (desktop must be online)");
+        try {
+          ensureCurrent();
+        } catch {
+          showNotice(message, { tone: "error" });
+          return;
+        }
+        showNotice(message, {
+          tone: "error",
+          action: { label: tr("重试下载", "Retry download"), onClick: () => { void download(); } },
+        });
+      } finally {
+        downloading.current.delete(artifactId);
+      }
+    };
+    await download();
+  }, [showNotice, showToast, tr]);
 
   const refreshDevices = useCallback(async () => {
     await cloudBridge.refreshDevices();

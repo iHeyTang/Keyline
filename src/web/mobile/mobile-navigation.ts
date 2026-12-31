@@ -31,6 +31,7 @@ interface MobileLocation {
   tab: MobileRootTab;
   pages: MobilePageEntry[];
   picker: MobileTaskPicker | null;
+  partnerChooser?: boolean;
   rootScrollY: number;
 }
 
@@ -97,7 +98,8 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   }, [accountId]);
 
   const goBack = useCallback(() => {
-    if (goingBack.current || initialLocation(accountId).pages.length === 0) return;
+    const current = initialLocation(accountId);
+    if (goingBack.current || (!current.pages.length && !current.partnerChooser)) return;
     goingBack.current = true;
     window.history.back();
   }, [accountId]);
@@ -105,6 +107,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const pushPage = useCallback((page: MobilePage) => {
     if (goingBack.current) return;
     const current = initialLocation(accountId);
+    if (current.partnerChooser) return;
     const from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
     if (from !== current) writeLocation(from, "replaceState");
 
@@ -130,7 +133,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const selectTab = useCallback((tab: MobileRootTab) => {
     const nextTab = normalizeMobileRootTab(tab);
     const current = initialLocation(accountId);
-    if (current.pages.length || current.tab === nextTab) return;
+    if (current.pages.length || current.partnerChooser || current.tab === nextTab) return;
     const next = { ...current, tab: nextTab, rootScrollY: 0 };
     writeLocation(next, "replaceState");
     setLocation(next);
@@ -140,6 +143,14 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
     const current = initialLocation(accountId);
     if (goingBack.current || current.picker || current.pages.at(-1)?.kind !== "new-task") return;
     const next = { ...current, picker };
+    writeLocation(next, "pushState");
+    setLocation(next);
+  }, [accountId]);
+
+  const openPartnerChooser = useCallback(() => {
+    const current = initialLocation(accountId);
+    if (goingBack.current || current.tab !== "partners" || current.pages.length || current.partnerChooser) return;
+    const next = { ...current, partnerChooser: true };
     writeLocation(next, "pushState");
     setLocation(next);
   }, [accountId]);
@@ -158,10 +169,11 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
     setLocation(next);
   }, [accountId, goBack]);
 
-  useMobileEdgeBack(location.pages.length > 0, location.picker !== null, goBack);
+  const dismissibleSheet = location.picker !== null || Boolean(location.partnerChooser);
+  useMobileEdgeBack(location.pages.length > 0 || dismissibleSheet, dismissibleSheet, goBack);
 
   return {
-    location, selectTab, pushPage, goBack, openPicker, finishNewTask,
+    location, selectTab, pushPage, goBack, openPicker, openPartnerChooser, finishNewTask,
     selectTeam, teamInvite, clearTeamInvite: () => setTeamInvite(""),
   };
 }

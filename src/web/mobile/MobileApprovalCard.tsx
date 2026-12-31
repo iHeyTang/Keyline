@@ -176,6 +176,8 @@ export function MobileApprovalCard({
 
   return (
     <article className={`m-approval-card${inSheet ? " is-in-sheet" : ""}`}>
+      <h3 className="m-approval-title">{title}</h3>
+
       <div className="m-approval-top">
         <div className="m-approval-tags">
           <span className={`m-pill ${isSecretInput ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
@@ -204,13 +206,22 @@ export function MobileApprovalCard({
         <span className="m-cell-time">{formatMobileTime(approval.createdAt)}</span>
       </div>
 
-      <h3 className="m-approval-title">{title}</h3>
-
       {(agentName || requestDeviceName) && (
         <div className="m-msg-meta" style={{ padding: 0 }}>
           {agentName && <span>@{agentName}</span>}
           {agentName && requestDeviceName && <span>·</span>}
           {requestDeviceName && <span>{requestDeviceName}</span>}
+        </div>
+      )}
+
+      {detail.browserUrl && !detail.browserFileUpload?.files.length && (
+        <div className="m-approval-destination">
+          <span>{tr("目标页面", "Destination")}</span>
+          {safeBrowserHref ? (
+            <a href={safeBrowserHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
+              {detail.browserUrl}
+            </a>
+          ) : <span>{detail.browserUrl}</span>}
         </div>
       )}
 
@@ -359,7 +370,6 @@ export function MobileApprovalCard({
         const hasMetaKv = Boolean(
           detail.cwd
           || detail.paths.length > 0
-          || detail.browserUrl
           || (!hasBrowserUploadManifest && detail.networkHost)
           || detail.elicitationUrl,
         );
@@ -470,16 +480,6 @@ export function MobileApprovalCard({
                           {detail.elicitationUrl}
                         </a>
                       ) : detail.elicitationUrl}
-                    </div>
-                  )}
-                  {detail.browserUrl && (
-                    <div>
-                      {tr("页面：", "URL: ")}
-                      {safeBrowserHref ? (
-                        <a href={safeBrowserHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
-                          {detail.browserUrl}
-                        </a>
-                      ) : detail.browserUrl}
                     </div>
                   )}
                 </div>

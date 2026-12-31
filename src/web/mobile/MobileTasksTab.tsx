@@ -244,17 +244,25 @@ export function MobileTasksTab({
         title={tr("任务", "Tasks")}
         subtitle={attentionCounts}
         right={
-          <button
-            type="button"
-            className="m-nav-icon-btn"
-            aria-label={tr("搜索任务", "Search tasks")}
-            onClick={() => {
-              if (showSearch) setQuery("");
-              setShowSearch(!showSearch);
-            }}
-          >
-            <SearchIcon />
-          </button>
+          <>
+            <button
+              type="button"
+              className="m-nav-icon-btn"
+              aria-label={tr("搜索任务", "Search tasks")}
+              onClick={() => {
+                if (showSearch) setQuery("");
+                setShowSearch(!showSearch);
+              }}
+            >
+              <SearchIcon />
+            </button>
+            <button type="button" className="m-nav-icon-btn m-task-create"
+              aria-label={tr("新建任务", "New task")}
+              disabled={!store.anyWorkstationOnline}
+              onClick={() => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter))}>
+              <PlusIcon />
+            </button>
+          </>
         }
       />
 
@@ -289,63 +297,6 @@ export function MobileTasksTab({
           </div>
         )}
 
-        <div className="m-task-filters">
-          {activeProjects.length > 0 && (
-            <button
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={projectSheetOpen}
-              className={`m-chip m-task-project-filter${projectFilter !== "all" ? " is-active" : ""}`}
-              onClick={() => setProjectSheetOpen(true)}
-            >
-              <span>{selectedProjectLabel}</span>
-              <ChevronDownIcon />
-            </button>
-          )}
-          <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
-            {filterChips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === chip.id}
-                className={`m-chip${filter === chip.id ? " is-active" : ""}`}
-                onClick={() => setFilter(chip.id)}
-              >
-                <span>{chip.label}</span>
-                {chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
-              </button>
-            ))}
-          </div>
-          {externalChannels.length > 0 && (
-            <button
-              type="button"
-              className={`m-ext-inbox-chip${
-                externalPendingApprovals > 0
-                  ? " is-warn"
-                  : externalHasUnread
-                    ? " is-unread"
-                    : ""
-              }`}
-              data-unread={externalHasUnread || undefined}
-              aria-label={tr("外部消息 ({n})", "External Messages ({n})", { n: externalChannels.length })}
-              onClick={() => onOpenExternalChannels?.()}
-            >
-              <span className="m-ext-inbox-chip-pill">
-                <ExternalMessagesIcon />
-                <span className="m-ext-inbox-label">{tr("外部消息", "External")}</span>
-                {externalPendingApprovals > 0 ? (
-                  <span className="m-ext-inbox-badge is-warn">
-                    {externalPendingApprovals > 99 ? "99+" : externalPendingApprovals}
-                  </span>
-                ) : externalHasUnread ? (
-                  <span className="m-unread-dot" aria-label={tr("有未读外部消息", "Unread external messages")} />
-                ) : null}
-              </span>
-            </button>
-          )}
-        </div>
-
         {pendingApprovals.length > 0 && (
           <div className="m-approval-pin-wrap">
             <button
@@ -374,6 +325,67 @@ export function MobileTasksTab({
             </button>
           </div>
         )}
+
+        <div className="m-task-filters">
+          {(activeProjects.length > 0 || externalChannels.length > 0) && (
+            <div className="m-task-filter-tools">
+            {activeProjects.length > 0 && (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={projectSheetOpen}
+                className={`m-chip m-task-project-filter${projectFilter !== "all" ? " is-active" : ""}`}
+                onClick={() => setProjectSheetOpen(true)}
+              >
+                <span>{selectedProjectLabel}</span>
+                <ChevronDownIcon />
+              </button>
+            )}
+            {externalChannels.length > 0 && (
+              <button
+                type="button"
+                className={`m-ext-inbox-chip${
+                  externalPendingApprovals > 0
+                    ? " is-warn"
+                    : externalHasUnread
+                      ? " is-unread"
+                      : ""
+                }`}
+                data-unread={externalHasUnread || undefined}
+                aria-label={tr("外部消息 ({n})", "External Messages ({n})", { n: externalChannels.length })}
+                onClick={() => onOpenExternalChannels?.()}
+              >
+                <span className="m-ext-inbox-chip-pill">
+                  <ExternalMessagesIcon />
+                  <span className="m-ext-inbox-label">{tr("外部消息", "External")}</span>
+                  {externalPendingApprovals > 0 ? (
+                    <span className="m-ext-inbox-badge is-warn">
+                      {externalPendingApprovals > 99 ? "99+" : externalPendingApprovals}
+                    </span>
+                  ) : externalHasUnread ? (
+                    <span className="m-unread-dot" aria-label={tr("有未读外部消息", "Unread external messages")} />
+                  ) : null}
+                </span>
+              </button>
+            )}
+            </div>
+          )}
+          <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
+            {filterChips.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={filter === chip.id}
+                className={`m-chip${filter === chip.id ? " is-active" : ""}`}
+                onClick={() => setFilter(chip.id)}
+              >
+                <span>{chip.label}</span>
+                {chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
 
       {store.loading ? (
         <WorkspaceLoading label={tr("正在读取任务", "Loading tasks")} />

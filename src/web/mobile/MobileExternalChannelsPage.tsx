@@ -11,13 +11,16 @@ import {
 } from "./mobile-helpers.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
+  ArrowUpRightIcon,
   BackChevronIcon,
-  ChevronRightIcon,
   ExternalMessagesIcon,
   ExternalPlatformIcon,
+  MobileActionGroup,
+  MobileActionRow,
   MobileBottomSheet,
   MobileNavBar,
   MoreIcon,
+  PromoteTaskIcon,
   RefreshIcon,
   SearchIcon,
 } from "./MobilePrimitives.tsx";
@@ -230,13 +233,15 @@ export function MobileExternalChannelsPage({
         open={Boolean(actionChannel)}
         title={actionChannel?.title}
         subtitle={actionChannel?.subtitle}
+        surface="grouped"
         onClose={() => setActionChannel(null)}
       >
         {actionChannel && (
-          <>
-            <button
-              type="button"
-              className="m-action-item"
+          <MobileActionGroup>
+            <MobileActionRow
+              icon={<ArrowUpRightIcon />}
+              label={tr("打开外部对话", "Open External Chat")}
+              disclosure
               onClick={() => {
                 const target = actionChannel;
                 setActionChannel(null);
@@ -247,25 +252,20 @@ export function MobileExternalChannelsPage({
                   subtitle: target.subtitle,
                 });
               }}
-            >
-              <span>{tr("打开外部对话", "Open External Chat")}</span>
-              <ChevronRightIcon />
-            </button>
+            />
             {onPromoteExternalToTask && (
-              <button
-                type="button"
-                className="m-action-item"
+              <MobileActionRow
+                icon={<PromoteTaskIcon />}
+                label={tr("转为任务", "Promote to Task")}
+                disclosure
                 onClick={() => {
                   const target = actionChannel;
                   setActionChannel(null);
                   onPromoteExternalToTask(target.channel, target.title);
                 }}
-              >
-                <span>{tr("转为任务", "Promote to Task")}</span>
-                <ChevronRightIcon />
-              </button>
+              />
             )}
-          </>
+          </MobileActionGroup>
         )}
       </MobileBottomSheet>
     </section>

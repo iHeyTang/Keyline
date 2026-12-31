@@ -192,6 +192,8 @@ export function useConversationStreamScroll({
   const layoutSettlingUntilRef = useRef(0);
   const scrollInputUntilRef = useRef(0);
   const stateRef = useRef<ConversationScrollState>(createConversationScrollState(true));
+  const lastVisibleScrollTop = useRef(0);
+  const wasHidden = useRef(false);
 
   const clearSmoothTimer = useCallback(() => {
     if (smoothTimerRef.current !== null) {
@@ -265,6 +267,7 @@ export function useConversationStreamScroll({
   const isPinned = useCallback(() => stateRef.current.pinned, []);
 
   const followLayout = useCallback((el: HTMLDivElement) => {
+    if (!el.clientHeight) return;
     const state = stateRef.current;
     if (!state.pinned || state.scrollingToBottom) return;
     if (performance.now() < scrollInputUntilRef.current) {
@@ -281,6 +284,8 @@ export function useConversationStreamScroll({
 
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
+    if (!el.clientHeight || wasHidden.current) return;
+    lastVisibleScrollTop.current = el.scrollTop;
     const metrics = readScrollMetrics(el);
     const next = applyScrollEvent(stateRef.current, metrics, threshold);
     const now = performance.now();
@@ -329,6 +334,8 @@ export function useConversationStreamScroll({
   // Opening a conversation, switching target, or remounting the stream always starts at the latest message.
   useLayoutEffect(() => {
     stateRef.current = createConversationScrollState(true);
+    wasHidden.current = false;
+    lastVisibleScrollTop.current = 0;
     scrollInputUntilRef.current = 0;
     layoutSettlingUntilRef.current = performance.now() + LAYOUT_SETTLE_MS;
     setShowLatest(false);
@@ -352,6 +359,19 @@ export function useConversationStreamScroll({
     if (!streamEl || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (streamElRef.current !== streamEl) return;
+      // Retained navigation views temporarily lose their layout box. Ignore
+      // that zero-size viewport and restore reading position when it returns.
+      if (!streamEl.clientHeight) {
+        wasHidden.current = true;
+        return;
+      }
+      if (wasHidden.current) {
+        wasHidden.current = false;
+        if (!stateRef.current.pinned) {
+          streamEl.scrollTop = lastVisibleScrollTop.current;
+          return;
+        }
+      }
       if (stateRef.current.pinned && !stateRef.current.scrollingToBottom) {
         followLayout(streamEl);
       } else if (!stateRef.current.pinned) {

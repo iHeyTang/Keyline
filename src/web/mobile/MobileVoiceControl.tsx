@@ -1,34 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useI18n } from "../../shared/i18n.ts";
-import type { CloudVoicePhase } from "../../shared/useCloudVoiceRecorder.ts";
-import { resolveHoldGestureZone, type HoldVoiceGestureZone } from "../../shared/voice-audio.ts";
+import { useNotice } from "../../shared/FloatingNotice.tsx";
+import type { useMobileCloudVoice } from "./useMobileCloudVoice.ts";
 
-export { resolveHoldGestureZone, type HoldVoiceGestureZone };
-
-const LONG_PRESS_MS = 220;
-
-export interface MobileVoiceController {
-  supported: boolean;
-  phase: CloudVoicePhase;
-  elapsedSec: number;
-  remainingSec: number;
-  isNearLimit: boolean;
-  formattedDuration: string;
-  levels: number[];
-  lastError: string | null;
-  failedDurationSec: number;
-  hasRetryableAudio: boolean;
-  isRecording: boolean;
-  isTranscribing: boolean;
-  isRequestingMic: boolean;
-  isFailed: boolean;
-  isBusy: boolean;
-  start: (options?: { autoSendOnComplete?: boolean }) => Promise<void>;
-  stop: (options?: { autoSend?: boolean }) => void;
-  cancel: () => void;
-  retryTranscribe: (options?: { autoSend?: boolean }) => void;
-  discardFailedAudio: () => void;
-}
+type MobileVoiceController = ReturnType<typeof useMobileCloudVoice>;
 
 function MicGlyph() {
   return (
@@ -39,20 +13,12 @@ function MicGlyph() {
   );
 }
 
-function SendUpGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
-    </svg>
-  );
-}
-
-export function MobileVoiceWave({
+function MobileVoiceWave({
   levels,
   tone = "accent",
 }: {
   levels: readonly number[];
-  tone?: "accent" | "danger" | "inverse";
+  tone?: "accent" | "danger";
 }) {
   return (
     <span className={`m-voice-wave is-${tone}`} aria-hidden="true">
@@ -66,222 +32,62 @@ export function MobileVoiceWave({
   );
 }
 
-export function MobileVoiceHoldOverlay({
-  active,
-  zone,
-  levels,
-  formattedDuration,
-  remainingSec,
-  isNearLimit,
-  canAutoSend,
-}: {
-  active: boolean;
-  zone: HoldVoiceGestureZone;
-  levels: readonly number[];
-  formattedDuration: string;
-  remainingSec: number;
-  isNearLimit: boolean;
-  canAutoSend: boolean;
-}) {
-  const { tr } = useI18n();
-  if (!active) return null;
-
-  return (
-    <div className="m-voice-hold-overlay" role="status" aria-live="polite">
-      <div className={`m-voice-hold-pill is-zone-${zone}`}>
-        <MobileVoiceWave levels={levels} tone="inverse" />
-        <span className="m-voice-hold-timer">
-          {isNearLimit
-            ? tr("还剩 {s}s", "{s}s left", { s: remainingSec })
-            : formattedDuration}
-        </span>
-      </div>
-      <div className={`m-voice-hold-zones${canAutoSend ? "" : " is-two-col"}`}>
-        <div className={`m-voice-hold-zone is-cancel${zone === "cancel" ? " is-active" : ""}`}>
-          <strong>{tr("↑ 上滑", "↑ Slide up")}</strong>
-          <span>{tr("取消", "Cancel")}</span>
-        </div>
-        <div className={`m-voice-hold-zone is-transcribe${zone === "transcribe" ? " is-active" : ""}`}>
-          <strong>{tr("松手默认", "Release")}</strong>
-          <span>{tr("转文字", "To text")}</span>
-        </div>
-        {canAutoSend && (
-          <div className={`m-voice-hold-zone is-send${zone === "send" ? " is-active" : ""}`}>
-            <strong>{tr("→ 右滑", "→ Slide right")}</strong>
-            <span>{tr("直接发", "Send now")}</span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function MobileVoiceTriggerButton({
   voice,
-  disabled = false,
-  canAutoSend = false,
-  className = "m-composer-voice-btn",
-  onHoldStateChange,
+  disabled,
 }: {
   voice: MobileVoiceController;
   disabled?: boolean;
-  canAutoSend?: boolean;
-  className?: string;
-  onHoldStateChange?: (state: { active: boolean; zone: HoldVoiceGestureZone }) => void;
 }) {
   const { tr } = useI18n();
-  const pointerIdRef = useRef<number | null>(null);
-  const startPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const holdTimerRef = useRef<number | null>(null);
-  const isHoldModeRef = useRef(false);
-  const zoneRef = useRef<HoldVoiceGestureZone>("transcribe");
-  const [pressing, setPressing] = useState(false);
-
-  const clearHoldTimer = useCallback(() => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-  }, []);
-
-  const resetPointer = useCallback(() => {
-    clearHoldTimer();
-    pointerIdRef.current = null;
-    isHoldModeRef.current = false;
-    zoneRef.current = "transcribe";
-    setPressing(false);
-    onHoldStateChange?.({ active: false, zone: "transcribe" });
-  }, [clearHoldTimer, onHoldStateChange]);
-
-  useEffect(() => () => {
-    clearHoldTimer();
-  }, [clearHoldTimer]);
-
-  if (!voice.supported) return null;
-
-  const isDisabled = disabled || voice.isRequestingMic || voice.isRecording || voice.isTranscribing;
-
-  const handlePointerDown = (ev: ReactPointerEvent<HTMLButtonElement>) => {
-    if (isDisabled || ev.button > 0) return;
-    ev.preventDefault();
-    pointerIdRef.current = ev.pointerId;
-    startPosRef.current = { x: ev.clientX, y: ev.clientY };
-    isHoldModeRef.current = false;
-    zoneRef.current = "transcribe";
-    setPressing(true);
-    try {
-      ev.currentTarget.setPointerCapture(ev.pointerId);
-    } catch {
-      // ignore if capture is unavailable
-    }
-
-    clearHoldTimer();
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTimerRef.current = null;
-      if (pointerIdRef.current === null) return;
-      isHoldModeRef.current = true;
-      onHoldStateChange?.({ active: true, zone: "transcribe" });
-      void voice.start();
-    }, LONG_PRESS_MS);
-  };
-
-  const handlePointerMove = (ev: ReactPointerEvent<HTMLButtonElement>) => {
-    if (pointerIdRef.current !== ev.pointerId || !isHoldModeRef.current) return;
-    const dx = ev.clientX - startPosRef.current.x;
-    const dy = ev.clientY - startPosRef.current.y;
-    const nextZone = resolveHoldGestureZone(dx, dy, canAutoSend);
-    if (nextZone !== zoneRef.current) {
-      zoneRef.current = nextZone;
-      onHoldStateChange?.({ active: true, zone: nextZone });
-    }
-  };
-
-  const finishGesture = (ev: ReactPointerEvent<HTMLButtonElement>, cancelled: boolean) => {
-    if (pointerIdRef.current !== ev.pointerId) return;
-    const wasHold = isHoldModeRef.current;
-    const finalZone = zoneRef.current;
-    try {
-      if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
-        ev.currentTarget.releasePointerCapture(ev.pointerId);
-      }
-    } catch {
-      // ignore
-    }
-    resetPointer();
-
-    if (cancelled) {
-      if (wasHold) voice.cancel();
-      return;
-    }
-
-    if (!wasHold) {
-      // Tap -> locked free-hand recording mode
-      void voice.start();
-      return;
-    }
-
-    if (finalZone === "cancel") {
-      voice.cancel();
-    } else if (finalZone === "send" && canAutoSend) {
-      voice.stop({ autoSend: true });
-    } else {
-      voice.stop({ autoSend: false });
-    }
-  };
-
+  const showNotice = useNotice();
   return (
     <button
       type="button"
-      className={`${className}${pressing ? " is-pressing" : ""}`}
-      aria-label={tr("语音输入：轻点锁定录音，长按快捷说话", "Voice input: tap to record, hold to speak")}
-      title={tr("轻点锁定录音 · 长按快捷说话", "Tap to record · Hold to speak")}
-      disabled={!pressing && isDisabled}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={(ev) => finishGesture(ev, false)}
-      onPointerCancel={(ev) => finishGesture(ev, true)}
-      onLostPointerCapture={(ev) => {
-        if (pointerIdRef.current === ev.pointerId) {
-          finishGesture(ev, false);
-        }
-      }}
-      onContextMenu={(ev) => ev.preventDefault()}
-      onKeyDown={(ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          if (!isDisabled) void voice.start();
-        }
+      className="m-composer-control m-voice-trigger"
+      aria-label={tr("开始语音输入", "Start voice dictation")}
+      disabled={disabled}
+      onClick={() => {
+        if (voice.supported) void voice.start();
+        else showNotice(tr("当前无法使用麦克风。请检查浏览器权限，或用键盘输入。", "Microphone unavailable. Check browser permissions, or type your message."), { tone: "info" });
       }}
     >
-      {voice.isRequestingMic ? <span className="m-spinner is-sm" /> : <MicGlyph />}
+      <MicGlyph />
     </button>
   );
 }
 
-export function MobileVoiceStatusBar({
-  voice,
-  canAutoSend = false,
-  sendLabel,
-}: {
-  voice: MobileVoiceController;
-  canAutoSend?: boolean;
-  sendLabel?: string;
-}) {
+export function MobileVoiceStatusBar({ voice }: { voice: MobileVoiceController }) {
   const { tr } = useI18n();
+
+  if (voice.isRequestingMic) {
+    return (
+      <div className="m-composer-voice-bar is-transcribing">
+        <span className="m-voice-transcribe-info" role="status">
+          <span className="m-spinner is-sm" aria-hidden="true" />
+          <span className="m-voice-label">{tr("正在打开麦克风…", "Opening microphone…")}</span>
+        </span>
+        <button type="button" className="m-voice-secondary-btn" onClick={voice.cancel}>
+          {tr("取消", "Cancel")}
+        </button>
+      </div>
+    );
+  }
 
   if (voice.isRecording) {
     return (
-      <div className="m-composer-voice-bar is-locked" role="status" aria-live="polite">
+      <div className="m-composer-voice-bar is-recording">
         <button
           type="button"
           className="m-voice-cancel-btn"
           aria-label={tr("取消录音", "Cancel recording")}
           onClick={voice.cancel}
         >
-          ×
+          {tr("取消", "Cancel")}
         </button>
 
         <div className="m-voice-status">
+          <span className="m-voice-recording-label" role="status">{tr("录音中", "Recording")}</span>
           <MobileVoiceWave levels={voice.levels} tone={voice.isNearLimit ? "danger" : "accent"} />
           <span className={`m-voice-timer${voice.isNearLimit ? " is-warn" : ""}`}>
             {voice.isNearLimit
@@ -290,27 +96,14 @@ export function MobileVoiceStatusBar({
           </span>
         </div>
 
-        <div className="m-voice-actions">
-          <button
-            type="button"
-            className="m-voice-secondary-btn"
-            aria-label={tr("结束并转文字", "Stop and transcribe")}
-            onClick={() => voice.stop({ autoSend: false })}
-          >
-            {tr("转文字", "To text")}
-          </button>
-          {canAutoSend && (
-            <button
-              type="button"
-              className="m-voice-confirm-btn is-send"
-              aria-label={tr("结束并直接发送", "Stop and send")}
-              onClick={() => voice.stop({ autoSend: true })}
-            >
-              <SendUpGlyph />
-              <span>{sendLabel ?? tr("发送", "Send")}</span>
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          className="m-voice-confirm-btn"
+          onClick={() => voice.stop()}
+        >
+          <span className="m-voice-stop-glyph" aria-hidden="true" />
+          {tr("完成", "Done")}
+        </button>
       </div>
     );
   }
@@ -352,7 +145,7 @@ export function MobileVoiceStatusBar({
           <button
             type="button"
             className="m-voice-confirm-btn"
-            onClick={() => voice.retryTranscribe({ autoSend: false })}
+            onClick={() => voice.retryTranscribe()}
           >
             {tr("重试转写", "Retry")}
           </button>

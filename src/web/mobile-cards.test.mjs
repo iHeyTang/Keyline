@@ -540,9 +540,9 @@ test("mobile matter thread classifies synthetic wakeups, hides internal followup
   assert.match(html, /代码复核结论/);
   assert.match(html, /已核对 6 项 P0 修复，未发现回归风险。/);
 
-  // 4. Folded in-run approval is not duplicated in thread, and duplicate report.md collapses to 1 chip
+  // 4. Folded in-run approval is not duplicated in thread, and duplicate report.md collapses to 1 visible card
   assert.doesNotMatch(html, /允许执行测试命令/);
-  assert.equal(html.match(/report\.md/g)?.length, 1);
+  assert.equal(html.match(/<strong>report\.md<\/strong>/g)?.length, 1);
 });
 
 test("mobile partner chat renders generic failed, interrupted, and stopped run recovery cards with retry actions", () => {
@@ -691,7 +691,7 @@ test("mobile user messages parse protocol directives, external origins, and scop
   assert.doesNotMatch(html, /\[附件：spec\.pdf\]|\[附件：patch\.diff\]/);
   // Root attachment appears ONLY once (not polluted by followupAtt), and fallback attachmentNames renders
   assert.equal(html.match(/spec\.pdf/g)?.length, 1);
-  assert.equal(html.match(/patch\.diff/g)?.length, 1);
+  assert.equal(html.match(/<strong>patch\.diff<\/strong>/g)?.length, 1);
   assert.match(html, /ios-safari\.png/);
 });
 
@@ -711,6 +711,8 @@ test("mobile partner chat parses external origin badges and renders run artifact
     updatedAt: 2000,
     tools: [],
     artifacts: [
+      { id: "art-image-1", name: "agent-alt.png", mimeType: "image/png", size: 2048, createdAt: 2000 },
+      { id: "art-image-2", name: "agent-cover.png", mimeType: "image/png", size: 2048, createdAt: 2000 },
       { id: "art-run-1", name: "audit-bundle.zip", mimeType: "application/zip", size: 4096, createdAt: 2000 },
     ],
   };
@@ -764,7 +766,7 @@ test("mobile partner chat parses external origin badges and renders run artifact
       runId: run.id,
       role: "assistant",
       text: "方案已写好，任务也已同步派发。",
-      attachments: [],
+      attachments: [run.artifacts[1]],
       createdAt: 2000,
       channelId: target.channelId,
     },
@@ -801,6 +803,9 @@ test("mobile partner chat parses external origin badges and renders run artifact
   assert.match(html, /落地 P1 移动端修复/);
   assert.match(html, /子任务 1\/3/);
   assert.match(html, /audit-bundle\.zip/);
+  assert.match(html, /m-attachment-grid" data-single="false"[\s\S]*?agent-cover\.png[\s\S]*?agent-alt\.png/);
+  assert.equal(html.match(/agent-cover\.png/g)?.length, 1);
+  assert.equal(html.match(/agent-alt\.png/g)?.length, 1);
 });
 
 test("mobile live docks render interactive queue tray, active async commands, and wakeup watches", () => {
@@ -1302,7 +1307,7 @@ test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receip
   assert.match(html, /查看 PR ↗/);
 
   // P0 redesign: Root user prompt and follow-up user bubble share compact bottom-right timestamp footers without redundant "你" headers
-  const userFootCount = html.match(/<div class="m-user-foot"><time>/g)?.length ?? 0;
+  const userFootCount = html.match(/data-stream-role="user">(?:(?!data-stream-role=)[\s\S])*?<div class="m-message-foot"><time>/g)?.length ?? 0;
   assert.equal(userFootCount, 2);
   assert.doesNotMatch(html, /<div class="m-msg-meta"><strong>(?:你|You)<\/strong>/);
 
@@ -2447,25 +2452,24 @@ test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* cha
   assert.match(threadHtml, /按意见修订/);
 });
 
-test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
-  // 1. 3-slot bottom bar (任务 · ( + ) · 我的), zero redundant inbox/devices/partners root tabs
-  assert.equal(normalizeMobileRootTab("partners"), "tasks");
+test("mobile root tabs open Partners, Tasks and Me while external messages remain a pushed view", () => {
+  // 1. Partners, Tasks and Me are root views.
+  assert.equal(normalizeMobileRootTab("partners"), "partners");
   assert.equal(normalizeMobileRootTab("approvals"), "tasks");
   assert.equal(normalizeMobileRootTab("inbox"), "tasks");
   assert.equal(normalizeMobileRootTab("devices"), "tasks");
   const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
     activeTab: "tasks",
     onSelectTab: () => {},
-    onCreateTask: () => {},
     tasksBadge: 3,
     tasksUrgent: true,
     meAlertDot: true,
   }));
-  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 2, "bottom bar must render 2 symmetrical route tabs around the centered circular create button");
-  assert.match(tabBarHtml, /class="m-tab-create-btn"/, "bottom bar must include centered circular create button");
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 3);
+  assert.match(tabBarHtml, />伙伴<.*>任务<.*>我的</);
   assert.match(tabBarHtml, />任务</);
   assert.match(tabBarHtml, />我的</);
-  assert.doesNotMatch(tabBarHtml, />待处理<|>设备<|>伙伴</, "redundant inbox/devices/partners root tabs must not appear in bottom bar");
+  assert.doesNotMatch(tabBarHtml, />待处理<|>设备</, "redundant inbox/devices root tabs must not appear in bottom bar");
   assert.match(tabBarHtml, /m-tab-badge is-danger">3</);
   assert.match(tabBarHtml, /m-tab-dot is-warn/);
 
@@ -2823,7 +2827,7 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
   assert.match(planRailHtml, /\$ npm run build:web/);
   assert.doesNotMatch(planRailHtml, /390px 浅暗色实景验收/, "distant future step is folded behind All toggle");
 
-  // 3. MobileComposer embeds runningSendMode toggle inline only while running, without adding a separate bar row
+  // 3. The editor precedes an independent toolbar that contains the running mode.
   const composerHtml = renderToStaticMarkup(h(MobileComposer, {
     draftSlot: { cache: new Map(), key: "test-composer" },
     placeholder: "补充要求…",
@@ -2833,6 +2837,7 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
     onToggleRunningSendMode: () => {},
     onSend: async () => true,
   }));
+  assert.match(composerHtml, /<textarea\b[^>]*>[\s\S]*?<\/textarea>\s*<div class="m-composer-action-bar">[\s\S]*?class="m-attachment-picker m-composer-control"/);
   assert.match(composerHtml, /class="m-composer-mode-pill is-insert"/);
   assert.match(composerHtml, />插入</);
   const idleComposerHtml = renderToStaticMarkup(h(MobileComposer, {

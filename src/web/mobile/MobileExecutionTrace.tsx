@@ -1149,19 +1149,21 @@ export function MobileAssistantMessage({
   fallbackSubtitle,
   time,
   trace,
+  replyAt,
   children,
 }: {
   author: ReactNode;
   fallbackSubtitle?: ReactNode;
   time?: ReactNode;
   trace?: MobileTraceProps;
+  replyAt?: number;
   children: ReactNode;
 }) {
   const hasTime = Boolean(time && String(time).trim().length > 0);
   return (
     <MobileExecutionTrace key={trace?.runId} {...trace}>
       {({ trigger, detail }) => (
-        <div className="m-msg-row is-assistant" data-stream-role="assistant">
+        <div className="m-msg-row is-assistant" data-stream-role="assistant" data-reply-at={replyAt}>
           <div className="m-msg-meta is-turn-head">
             {author}
             {trigger ? (
@@ -1169,12 +1171,12 @@ export function MobileAssistantMessage({
             ) : fallbackSubtitle ? (
               <span className="m-msg-head-sub">{fallbackSubtitle}</span>
             ) : null}
-            {hasTime && <time>{time}</time>}
           </div>
           <div className="m-bubble-assistant">
             {detail}
             {children}
           </div>
+          {hasTime && <div className="m-message-foot"><time>{time}</time></div>}
         </div>
       )}
     </MobileExecutionTrace>

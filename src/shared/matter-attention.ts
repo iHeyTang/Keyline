@@ -66,7 +66,7 @@ export function pendingByMatter(approvals: readonly ApprovalRequest[]) {
 }
 
 /** Keep the row, its filter, and the navigation count in sync if approvals arrive before task summaries. */
-export function withPendingApprovals(matters: readonly MatterSummary[], approvals: readonly ApprovalRequest[]) {
+export function withPendingApprovals<T extends MatterSummary>(matters: readonly T[], approvals: readonly ApprovalRequest[]): T[] {
   const ids = new Map<string, Set<string>>();
   for (const approval of approvals) {
     const taskId = approval.rootTaskId || approval.taskId;

@@ -87,8 +87,8 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       renderToStaticMarkup(createElement(Page));
       assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
-    // 3-slot symmetrical centered create navigation: legacy "partners"/"approvals"/"inbox"/"devices" -> "tasks"
-    assert.equal(normalizeMobileRootTab("partners"), "tasks");
+    // Partners is a root route. Retired approvals, inbox and devices tabs resolve to Tasks.
+    assert.equal(normalizeMobileRootTab("partners"), "partners");
     assert.equal(normalizeMobileRootTab("approvals"), "tasks");
     assert.equal(normalizeMobileRootTab("inbox"), "tasks");
     assert.equal(normalizeMobileRootTab("devices"), "tasks");
@@ -104,7 +104,7 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       },
     };
     renderToStaticMarkup(createElement(Page));
-    assert.equal(navigation.location.tab, "tasks");
+    assert.equal(navigation.location.tab, "partners");
     assert.equal(navigation.location.pages[0]?.kind, "chat");
 
     history.state = { keylineMobile: { accountId: "alice", tab: "tasks", pages: [], picker: null, rootScrollY: 0 } };
@@ -186,7 +186,7 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   const partnerAvatarCss = fs.readFileSync(path.join(repoRoot, "src/panels/partner-avatar.css"), "utf8");
   const themeRuntimeSrc = fs.readFileSync(path.join(repoRoot, "src/shared/theme-runtime.ts"), "utf8");
   assert.match(mobileCss, /\.m-tabbar\b/);
-  assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{\s*color:\s*var\(--m-accent\);\s*\}/, "active tab must use crisp theme accent color with zero background tile");
+  assert.match(mobileCss, /\.m-tab-btn\.is-active\s*\{\s*color:\s*var\(--m-accent\);\s*\}/, "active tab must use the theme accent color");
   assert.doesNotMatch(mobileCss, /\.m-tab-btn\.is-active\s+\.m-tab-icon-wrap/, "active tab must never paint an icon-only pill background");
   assert.match(primitivesSrc, /TasksTabIcon[\s\S]*fill="currentColor"/, "active tab icons must render solid filled variants");
   assert.match(primitivesSrc, /setMetaThemeColorOverride/, "bottom sheet must sync iOS status bar theme-color with its backdrop scrim");
@@ -247,7 +247,7 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(matterDetailSrc, /history\.setStream\(el\)/);
   assert.match(matterDetailSrc, /ref=\{threadScroll\.contentRef\}/);
   assert.match(matterDetailSrc, /onScroll=\{history\.handleScroll\}/);
-  assert.match(matterDetailSrc, /threadScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
+  assert.match(matterDetailSrc, /threadScroll\.showLatest && \(\s*<MobileScrollToBottomButton\b/);
   assert.match(matterDetailSrc, /threadScroll\.scrollToBottom\("instant"\)/);
 
   // Pending approvals render at the bottom of the task thread so auto-scrolling to bottom reveals them
@@ -274,7 +274,7 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(mobileCss, /\.m-composer-mode-pill::after\s*\{/);
   assert.doesNotMatch(mobileCss, /\.m-delivery-mode-bar\s*\{/, "retired delivery-mode-bar CSS must be cleaned up");
   assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*>\s*strong\s*\{[^}]*text-overflow:\s*ellipsis/);
-  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*>\s*time\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(mobileCss, /\.m-msg-row\.is-user > \.m-message-foot\s*\{[^}]*align-self:\s*flex-end/);
   assert.match(mobileCss, /\.m-exec-plan-rail\s*\{/);
   assert.match(mobileCss, /\.m-cross-engine-step\s*\{/);
   assert.match(mobileCss, /\.m-approval-details-fold\s*\{/);
@@ -301,10 +301,11 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   // MobilePartnerChat uses the same auto-scroll controller and keeps pending approvals at the bottom
   assert.match(partnerChatSrc, /useConversationStreamScroll\(/);
   assert.match(partnerChatSrc, /resetKey:\s*`\$\{target\.channelId\}:\$\{isChatReady \? "ready" : "loading"\}`/);
-  assert.match(partnerChatSrc, /ref=\{history\.setStream\}/);
+  assert.match(partnerChatSrc, /ref=\{setChatStream\}/);
+  assert.match(partnerChatSrc, /history\.setStream\(element\)/);
   assert.match(partnerChatSrc, /ref=\{chatScroll\.contentRef\}/);
   assert.match(partnerChatSrc, /onScroll=\{history\.handleScroll\}/);
-  assert.match(partnerChatSrc, /chatScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
+  assert.match(partnerChatSrc, /chatScroll\.showLatest && \(\s*<MobileScrollToBottomButton\b/);
   const activeRunsIdx = partnerChatSrc.indexOf("activeRuns.map((run) =>");
   const channelApprovalsIdx = partnerChatSrc.indexOf("<MobileApprovalDeck");
   assert.ok(activeRunsIdx !== -1 && channelApprovalsIdx > activeRunsIdx, "pending chat approvals must render at the bottom of the stream");
@@ -315,10 +316,10 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(mobileAppSrc, /<MobileMatterDetail\s+taskId=\{page\.taskId\}/);
   assert.match(mobileAppSrc, /<MobilePartnerChat\s+target=\{page\.target\}/);
 
-  // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and floats Latest pill above composer
+  // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and centers the scroll-to-bottom button above the composer
   assert.match(mobileCss, /\.m-chat-stream-stage\s*\{[\s\S]*position:\s*relative;/);
   assert.match(mobileCss, /\.m-chat-stream-inner\s*\{[\s\S]*flex-direction:\s*column;/);
-  assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[\s\S]*bottom:\s*12px;/);
+  assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[^}]*align-self:\s*center;[^}]*width:\s*44px;[^}]*height:\s*44px;/);
 });
 
 test("mobile closing card actions are centered and mobile pills define accent and error tones", () => {
@@ -841,7 +842,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(primitivesSrc, /m-sheet-subtitle/);
   assert.match(primitivesSrc, /handleHeadTouchStart/);
   assert.match(primitivesSrc, /ExternalPlatformIcon/);
-  assert.doesNotMatch(primitivesSrc, /id:\s*"partners"/, "MobileTabBar must be 3 tabs (tasks · approvals · me) without a partners root tab");
+  assert.match(primitivesSrc, /id:\s*"partners"/);
   assert.match(execTraceSrc, /presentation = "sheet"/);
   assert.match(execTraceSrc, /MobileBottomSheet/);
   assert.match(liveDocksSrc, /MobileBottomSheet/);
@@ -878,7 +879,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(mobileAppSrc, /kind:\s*"external-channels"/);
   assert.match(mobileAppSrc, /MobileExternalChannelsPage/);
   assert.match(mobileAppSrc, /onOpenExternalChannels=\{handleOpenExternalChannels\}/);
-  assert.doesNotMatch(mobileAppSrc, /activeTab === "partners"/, "MobileWorkbenchApp must remove the partners root tab view");
+  assert.match(mobileAppSrc, /activeTab === "partners"[\s\S]*?<MobilePartnerHome/);
   assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
 
   assert.match(partnersSrc, /m-partner-hero/);
@@ -915,8 +916,8 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
 
   // Mobile CSS opaque & >= 44px touch targets + compact floating capsule dock + circular create button + bottom compose sheet + Me tab partners entry
   assert.match(mobileCss, /\.m-tabbar-dock\s*\{/);
-  assert.match(mobileCss, /\.m-tabbar-pill\s*\{[^}]*border-radius:\s*999px/);
-  assert.match(mobileCss, /\.m-tab-create-btn\s*\{[^}]*border-radius:\s*50%/);
+  assert.match(mobileCss, /\.m-tabbar-items\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.match(mobileCss, /\.m-nav-icon-btn\.m-task-create\s*\{[^}]*var\(--m-primary-bg\)/);
   assert.match(mobileCss, /\.m-compose-sheet\b/);
   assert.match(mobileCss, /\.m-approval-pin\b/);
   assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
@@ -1022,4 +1023,52 @@ test("shared partner-squad & matter-review-learning helpers handle priority tier
   assert.equal(isLegacyMigratableChannel({ id: "channel:general", kind: "direct", lastReplyAt: 999 }, []), false);
   assert.equal(isLegacyMigratableChannel({ id: "channel:old", kind: "direct", lastReplyAt: 999 }, ["channel:old"]), true);
   assert.equal(isLegacyMigratableChannel({ id: "ext:feishu:1", kind: "direct", lastReplyAt: 999 }, ["ext:feishu:1"]), false);
+});
+
+test("mobile grouped action sheet primitives and detail polish are wired consistently across surfaces", () => {
+  const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
+  const detailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const computerSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileComputerMenu.tsx"), "utf8");
+  const extChannelsSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExternalChannelsPage.tsx"), "utf8");
+  const partnersSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnersTab.tsx"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  const mobileCardsCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-cards.css"), "utf8");
+
+  for (const name of ["MobileActionQuickGrid", "MobileActionQuickTile", "MobileActionGroup", "MobileActionRow"]) {
+    assert.match(primitivesSrc, new RegExp(`export function ${name}\\b`));
+  }
+  assert.match(primitivesSrc, /surface\?:\s*"default"\s*\|\s*"grouped"/);
+  assert.match(primitivesSrc, /className=\{`m-sheet-skirt\$\{groupedClass\}`\}/);
+
+  assert.match(detailSrc, /surface="grouped"/);
+  assert.match(detailSrc, /<MobileActionQuickGrid>/);
+  assert.match(detailSrc, /<MobileActionGroup\b/);
+  assert.match(detailSrc, /<MobileActionRow\b/);
+  assert.doesNotMatch(detailSrc, /className="m-action-item/);
+
+  assert.match(computerSrc, /<MobileActionGroup>/);
+  assert.match(computerSrc, /<MobileActionRow\b/);
+  assert.match(extChannelsSrc, /surface="grouped"/);
+  assert.match(extChannelsSrc, /<MobileActionRow\b/);
+  assert.match(partnersSrc, /surface="grouped"/);
+  assert.match(partnersSrc, /<MobileActionRow\b/);
+
+  assert.match(mobileCss, /--m-sheet-grouped-bg:/);
+  assert.match(mobileCss, /\.m-sheet\.is-grouped\b/);
+  assert.match(mobileCss, /\.m-sheet-skirt\.is-grouped\b/);
+  assert.match(mobileCss, /\.m-action-quick-grid\b/);
+  assert.match(mobileCss, /\.m-action-group\b/);
+  assert.match(mobileCss, /\.m-action-row\b/);
+  assert.match(mobileCardsCss, /\.m-md \.a2ui-inline-host \.a2ui-card\b/);
+});
+
+test("mobile composers anchor the native file picker to the visible attachment control", () => {
+  const primitives = fs.readFileSync(path.join(here, "mobile/MobilePrimitives.tsx"), "utf8");
+  const newTask = fs.readFileSync(path.join(here, "mobile/MobileNewTaskPage.tsx"), "utf8");
+
+  assert.match(primitives, /function MobileAttachmentPicker[\s\S]*className="m-attachment-picker-input"\s+type="file"/);
+  assert.match(primitives, /className="m-composer-control"[\s\S]*onFiles=\{handleFiles\}/);
+  assert.match(newTask, /<MobileAttachmentPicker[\s\S]*onFiles=\{handleFiles\}/);
+  assert.match(newTask, /panelClassName="m-compose-sheet"\s+closeOnBackdrop=\{false\}/);
+  assert.doesNotMatch(newTask, /fileRef\.current\?\.click\(\)/);
 });

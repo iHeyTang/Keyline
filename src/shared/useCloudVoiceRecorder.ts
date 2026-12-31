@@ -76,6 +76,7 @@ export function useCloudVoiceRecorder({
   const chunksRef = useRef<Blob[]>([]);
   const startedAtRef = useRef(0);
   const cancelledRef = useRef(false);
+  const micRequestRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const mimeTypeRef = useRef("");
   const pendingAutoSendRef = useRef(false);
@@ -231,6 +232,7 @@ export function useCloudVoiceRecorder({
       // User released before getUserMedia resolved -> cancel mic acquisition cleanly.
       if (phaseRef.current === "requesting_mic") {
         cancelledRef.current = true;
+        micRequestRef.current += 1;
         pendingAutoSendRef.current = false;
         updatePhase("idle");
         setElapsedSec(0);
@@ -254,6 +256,7 @@ export function useCloudVoiceRecorder({
   }, [releaseStream, stopTimer, updatePhase]);
 
   const cancel = useCallback(() => {
+    micRequestRef.current += 1;
     cancelledRef.current = true;
     pendingAutoSendRef.current = false;
     abortInFlightTranscribe();
@@ -308,6 +311,7 @@ export function useCloudVoiceRecorder({
     pendingAutoSendRef.current = Boolean(options?.autoSendOnComplete);
     savedSelectionRef.current = getSelectionRangeRef.current?.() ?? null;
     chunksRef.current = [];
+    const micRequest = ++micRequestRef.current;
     updatePhase("requesting_mic");
     setElapsedSec(0);
     setLevels([...IDLE_VOICE_LEVELS]);
@@ -322,16 +326,14 @@ export function useCloudVoiceRecorder({
         },
       });
     } catch (err) {
+      if (micRequest !== micRequestRef.current || !mountedRef.current) return;
       updatePhase("idle");
-      if (mountedRef.current) {
-        onNoticeRef.current?.(normalizeVoiceErrorMessage(err), "error");
-      }
+      onNoticeRef.current?.(normalizeVoiceErrorMessage(err), "error");
       return;
     }
 
-    if (!mountedRef.current || cancelledRef.current) {
+    if (micRequest !== micRequestRef.current || !mountedRef.current) {
       for (const track of stream.getTracks()) track.stop();
-      updatePhase("idle");
       return;
     }
 
@@ -451,6 +453,7 @@ export function useCloudVoiceRecorder({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      micRequestRef.current += 1;
       cancelledRef.current = true;
       abortInFlightTranscribe();
       stopTimer();
