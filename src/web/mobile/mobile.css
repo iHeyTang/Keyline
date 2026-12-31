@@ -988,16 +988,16 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   box-shadow: 0 1px 2.5px rgb(0 0 0 / 8%), 0 0 0 0.5px var(--m-hairline);
 }
 
-:root[data-keyline-appearance="dark"] .m-seg-btn.is-active {
-  background: #323237;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 8%);
-}
-
 @media (prefers-color-scheme: dark) {
   :root:not([data-keyline-appearance="light"]) .m-seg-btn.is-active {
     background: #323237;
     box-shadow: 0 1px 3px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 8%);
   }
+}
+
+:root[data-keyline-appearance="dark"] .m-seg-btn.is-active {
+  background: #323237;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 8%);
 }
 
 .m-seg-badge {
@@ -3358,8 +3358,7 @@ button.m-composer-control {
 }
 
 .m-attachment-picker:has(:focus-visible) {
-  outline: 2px solid var(--m-accent);
-  outline-offset: 2px;
+  background: var(--keyline-state-focus, var(--m-surface-hover));
 }
 
 .m-composer-action-bar,

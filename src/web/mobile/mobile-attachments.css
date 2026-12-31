@@ -225,7 +225,7 @@
 }
 
 .m-attachment-viewer button:disabled { opacity: .23; }
-.m-attachment-viewer button:focus-visible { outline: 2px solid #90b7ff; }
+.m-attachment-viewer button:focus-visible { background: rgb(144 183 255 / 28%); }
 
 .m-attachment-viewer-stage {
   min-block-size: 0;
