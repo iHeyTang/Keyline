@@ -969,6 +969,10 @@ pub fn configure_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+pub fn is_screenshot_overlay_visible(window: &tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false)
+}
+
 struct PetHitMonitorState {
     window: Option<tauri::WebviewWindow>,
     hwnd: isize,

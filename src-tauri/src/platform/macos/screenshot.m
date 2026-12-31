@@ -5,6 +5,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <stdatomic.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
@@ -28,11 +29,79 @@ int32_t keyline_reference_app_pid(void) {
     }
 }
 
+// Non-activating NSPanel subclass is required on macOS so the screenshot overlay
+// can float directly over native Full-Screen Spaces (including Keyline's own
+// full-screen workspace and other full-screen apps) without being suppressed by
+// WindowServer or triggering a Space switch.
+@interface KeylineScreenshotPanel : NSPanel
+@end
+
+@implementation KeylineScreenshotPanel
+- (BOOL)canBecomeKeyWindow {
+    return YES;
+}
+- (BOOL)canBecomeMainWindow {
+    return NO;
+}
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return frameRect;
+}
+@end
+
 static NSLock *gShotLock = nil;
 static CGImageRef gCapturedImage = NULL;
 static double gCapturedLogicalW = 0.0;
 static double gCapturedLogicalH = 0.0;
+static KeylineScreenshotPanel *gShotPanel = nil;
+static __weak NSWindow *gCarrierWindow = nil;
 static __weak NSView *gBackdropView = nil;
+static __weak NSView *gWebContentView = nil;
+static atomic_int gShotVisible = 0;
+
+static void keylineApplyScreenshotPanelAttrs(NSPanel *panel) {
+    if (!panel) return;
+    panel.releasedWhenClosed = NO;
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = NO;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.floatingPanel = YES;
+    panel.becomesKeyOnlyIfNeeded = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.worksWhenModal = YES;
+    panel.excludedFromWindowsMenu = YES;
+    panel.movableByWindowBackground = NO;
+    panel.acceptsMouseMovedEvents = YES;
+    // kCGPopUpMenuWindowLevel (101) + 1 covers menu bar (24), status items (25),
+    // Dynamic Island (27/28), Dock (20), and full-screen titlebars cleanly.
+    panel.level = 102;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+                             | NSWindowCollectionBehaviorFullScreenAuxiliary
+                             | NSWindowCollectionBehaviorStationary
+                             | NSWindowCollectionBehaviorIgnoresCycle;
+}
+
+static void keylineSilenceScreenshotCarrier(NSWindow *carrierWin) {
+    if (!carrierWin || carrierWin == gShotPanel) return;
+    carrierWin.excludedFromWindowsMenu = YES;
+    carrierWin.ignoresMouseEvents = YES;
+    carrierWin.alphaValue = 0.0;
+    [carrierWin orderOut:nil];
+}
+
+static NSView *keylineFindFirstWebView(NSView *root) {
+    if (!root) return nil;
+    Class wkClass = NSClassFromString(@"WKWebView");
+    if (wkClass && [root isKindOfClass:wkClass]) {
+        return root;
+    }
+    for (NSView *sub in root.subviews) {
+        NSView *found = keylineFindFirstWebView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
 
 static void ensureShotLock(void) {
     static dispatch_once_t onceToken;
@@ -62,28 +131,43 @@ static void storeCapturedImage(CGImageRef image, double logicalW, double logical
 void keyline_screenshot_attach_backdrop(void *ns_window_ptr) {
     @autoreleasepool {
         if (!ns_window_ptr) return;
-        NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
-        NSWindowCollectionBehavior behavior = win.collectionBehavior;
-        behavior |= NSWindowCollectionBehaviorCanJoinAllSpaces
-                  | NSWindowCollectionBehaviorFullScreenAuxiliary
-                  | NSWindowCollectionBehaviorStationary
-                  | NSWindowCollectionBehaviorIgnoresCycle;
-        behavior &= ~(NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorTransient);
-        win.collectionBehavior = behavior;
-        // kCGPopUpMenuWindowLevel (101) + 1 covers menu bar (24), status items (25),
-        // Dock (20), and menus without triggering ScreenSaver level side effects.
-        win.level = 102;
-        win.animationBehavior = NSWindowAnimationBehaviorNone;
-        win.opaque = NO;
-        win.backgroundColor = [NSColor clearColor];
-        win.hasShadow = NO;
-        win.hidesOnDeactivate = NO;
-        win.excludedFromWindowsMenu = YES;
-        win.acceptsMouseMovedEvents = YES;
+        NSWindow *carrierWin = (__bridge NSWindow *)ns_window_ptr;
+        if (carrierWin == gShotPanel) {
+            keylineApplyScreenshotPanelAttrs(gShotPanel);
+            return;
+        }
+        if (gShotPanel && gCarrierWindow == carrierWin && gBackdropView != nil && gWebContentView != nil) {
+            keylineApplyScreenshotPanelAttrs(gShotPanel);
+            keylineSilenceScreenshotCarrier(carrierWin);
+            return;
+        }
 
-        NSView *content = win.contentView;
+        NSView *content = carrierWin.contentView;
         if (!content) return;
         NSRect bounds = content.bounds;
+        if (bounds.size.width < 10.0 || bounds.size.height < 10.0) {
+            bounds = NSMakeRect(0.0, 0.0, 800.0, 600.0);
+        }
+
+        if (!gShotPanel) {
+            NSRect initFrame = carrierWin.frame;
+            if (initFrame.size.width < 10.0 || initFrame.size.height < 10.0) {
+                initFrame = NSMakeRect(0.0, 0.0, 800.0, 600.0);
+            }
+            gShotPanel = [[KeylineScreenshotPanel alloc] initWithContentRect:initFrame
+                                                                   styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                                     backing:NSBackingStoreBuffered
+                                                                       defer:NO];
+        }
+        keylineApplyScreenshotPanelAttrs(gShotPanel);
+
+        // Detach the Tauri WebView container from the plain NSWindow carrier before mounting
+        // inside our non-activating NSPanel so AppKit transfers window ownership cleanly.
+        NSView *placeholder = [[NSView alloc] initWithFrame:bounds];
+        carrierWin.contentView = placeholder;
+        keylineSilenceScreenshotCarrier(carrierWin);
+        gCarrierWindow = carrierWin;
+
         NSAutoresizingMaskOptions resizing = NSViewWidthSizable | NSViewHeightSizable;
 
         NSView *shell = [[NSView alloc] initWithFrame:bounds];
@@ -101,10 +185,14 @@ void keyline_screenshot_attach_backdrop(void *ns_window_ptr) {
         content.frame = bounds;
         content.autoresizingMask = resizing;
 
-        win.contentView = shell;
         [shell addSubview:backdrop];
         [shell addSubview:content];
+        gShotPanel.contentView = shell;
+        [gShotPanel orderOut:nil];
+        atomic_store(&gShotVisible, 0);
+
         gBackdropView = backdrop;
+        gWebContentView = content;
     }
 }
 
@@ -255,73 +343,89 @@ int keyline_screenshot_present(
         [gShotLock unlock];
         if (!img) return 0;
 
-        NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+        if (!gShotPanel || !gBackdropView) {
+            keyline_screenshot_attach_backdrop(ns_window_ptr);
+        }
+        if (!gShotPanel) {
+            CGImageRelease(img);
+            return 0;
+        }
+
+        NSWindow *carrierWin = (__bridge NSWindow *)ns_window_ptr;
+        keylineSilenceScreenshotCarrier(carrierWin);
+
         NSView *backdrop = gBackdropView;
 
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
 
-        win.animationBehavior = NSWindowAnimationBehaviorNone;
-        win.level = 102;
-        win.acceptsMouseMovedEvents = YES;
+        keylineApplyScreenshotPanelAttrs(gShotPanel);
 
         NSRect targetFrame = NSMakeRect(cocoa_x, cocoa_y, width, height);
-        if (!NSEqualRects(win.frame, targetFrame)) {
-            [win setFrame:targetFrame display:NO];
+        if (!NSEqualRects(gShotPanel.frame, targetFrame)) {
+            [gShotPanel setFrame:targetFrame display:NO];
         }
 
         if (backdrop) {
             backdrop.wantsLayer = YES;
-            backdrop.frame = win.contentView.bounds;
+            backdrop.frame = gShotPanel.contentView.bounds;
             backdrop.layer.contentsScale = scale > 0.0 ? scale : 1.0;
             backdrop.layer.contentsGravity = kCAGravityResize;
             backdrop.layer.contents = (__bridge id)img;
             backdrop.hidden = NO;
         }
+        if (gWebContentView) {
+            gWebContentView.frame = gShotPanel.contentView.bounds;
+        }
 
-        [win.contentView layoutSubtreeIfNeeded];
-        [win displayIfNeeded];
+        [gShotPanel.contentView layoutSubtreeIfNeeded];
+        [gShotPanel displayIfNeeded];
 
-        // Cover the entire display with the opaque frozen frame BEFORE activating
-        // so the user never sees the previous app deactivate or menu bar flicker.
-        [win orderFrontRegardless];
+        // Cover the entire display with the opaque frozen frame using our non-activating
+        // NSPanel so it appears directly over both Desktop and native Full-Screen Spaces
+        // without triggering an AppKit activation or Space transition.
+        [gShotPanel orderFrontRegardless];
 
         [CATransaction commit];
         [CATransaction flush];
 
         CGImageRelease(img);
 
-        [win makeKeyAndOrderFront:nil];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        BOOL activated = [[NSRunningApplication currentApplication]
-            activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-#pragma clang diagnostic pop
-        if (!activated && [NSApp respondsToSelector:@selector(activate)]) {
-            [NSApp activate];
+        [gShotPanel makeKeyAndOrderFront:nil];
+        NSView *wv = keylineFindFirstWebView(gWebContentView);
+        if (wv) {
+            [gShotPanel makeFirstResponder:wv];
         }
-        [win makeKeyAndOrderFront:nil];
+        atomic_store(&gShotVisible, 1);
         return 1;
     }
 }
 
 void keyline_screenshot_dismiss(void *ns_window_ptr) {
     @autoreleasepool {
-        if (ns_window_ptr) {
-            NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+        atomic_store(&gShotVisible, 0);
+        if (gShotPanel) {
             NSView *backdrop = gBackdropView;
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            win.animationBehavior = NSWindowAnimationBehaviorNone;
-            [win orderOut:nil];
+            gShotPanel.animationBehavior = NSWindowAnimationBehaviorNone;
+            [gShotPanel orderOut:nil];
             if (backdrop) {
                 backdrop.layer.contents = nil;
                 backdrop.hidden = YES;
             }
             [CATransaction commit];
         }
+        if (ns_window_ptr) {
+            NSWindow *carrierWin = (__bridge NSWindow *)ns_window_ptr;
+            keylineSilenceScreenshotCarrier(carrierWin);
+        }
         storeCapturedImage(NULL, 0.0, 0.0);
     }
+}
+
+int keyline_screenshot_is_visible(void) {
+    return atomic_load(&gShotVisible) != 0 ? 1 : 0;
 }
 
 int keyline_screenshot_crop_png(

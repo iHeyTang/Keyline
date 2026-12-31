@@ -960,6 +960,7 @@ extern "C" {
         scale: f64,
     ) -> std::os::raw::c_int;
     fn keyline_screenshot_dismiss(ns_window_ptr: *mut std::ffi::c_void);
+    fn keyline_screenshot_is_visible() -> std::os::raw::c_int;
     fn keyline_screenshot_crop_png(
         x: f64,
         y: f64,
@@ -1064,6 +1065,10 @@ pub fn dismiss_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Resul
         keyline_screenshot_dismiss(pointer);
     }
     Ok(())
+}
+
+pub fn is_screenshot_overlay_visible(_window: &tauri::WebviewWindow) -> bool {
+    unsafe { keyline_screenshot_is_visible() != 0 }
 }
 
 pub fn crop_screenshot_png(

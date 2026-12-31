@@ -2257,7 +2257,7 @@ fn dismiss_screenshot_overlay_inner(app: &AppHandle, restore_focus: bool) {
 pub(crate) fn request_global_screenshot(app: &AppHandle) {
     use std::sync::atomic::Ordering;
     if let Some(shot_window) = app.get_webview_window(SCREENSHOT_WINDOW_LABEL) {
-        if shot_window.is_visible().unwrap_or(false) {
+        if platform::is_screenshot_overlay_visible(&shot_window) {
             dismiss_screenshot_overlay_inner(app, true);
             return;
         }
