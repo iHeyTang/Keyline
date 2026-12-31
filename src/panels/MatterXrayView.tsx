@@ -152,7 +152,7 @@ import {
 import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
-import { useToolConversationActions } from "./ToolConversationContext";
+import { useEmbeddedMatterShell, useToolConversationActions } from "./ToolConversationContext";
 import { formatToolTaskReference, parseToolTaskReference } from "../shared/tool-task-reference";
 import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
 import { MainWorkbenchSource, useWorkbenchContext, type WorkbenchSource } from "./workbench-context";
@@ -198,7 +198,7 @@ import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { EngineSwitchDivider, TurnAvatarWithEngine, TurnRuntimeBadge, type TurnReanswerOptions } from "./TurnRuntimeBadge";
+import { EngineSwitchDivider, TurnAvatarWithEngine } from "./TurnRuntimeBadge";
 import { CrossEngineSubagentCard, isDelegatedCrossEngineTurn } from "./CrossEngineSubagentCard";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
@@ -220,7 +220,7 @@ import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
 import { selectMatterPendingApprovals, type ApprovalResolveExtra, type ApprovalResolveOutcome } from "../shared/approval-presentation";
-import type { PartnerCompanionScene } from "./mofli-partner";
+import { selectPrimaryPartner, type PartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   MatterLedgerOverviewBoard,
@@ -761,7 +761,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
   onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
-  onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string, opts?: TurnReanswerOptions) => Promise<void> | void;
+  onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
   queueContext?: {
     currentIndex: number;
     total: number;
@@ -815,6 +815,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     ),
     [matterRpc],
   );
+  const embeddedShell = useEmbeddedMatterShell();
   const toolConversationActions = useToolConversationActions();
   const { xray, index: navigation, gap, jumpToTurn, loadNewer, loadOlder: onLoadEarlier } =
     useMatterHistory(liveXray, loadLiveEarlier, callMatterRpc);
@@ -1896,6 +1897,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     onSnapshotChange: onBrowserSnapshotChange,
     preferredTabId: preferredBrowserTabId,
     occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage) || composerPreviewOpen,
+    primaryPartner: selectPrimaryPartner(agents),
     onOpenSettings: onOpenBrowserSettings,
     onOpenFullBrowser,
   });
@@ -3200,22 +3202,56 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   if (!matter || !threadModel || !matterTurns) {
     if (embedded) {
+      const loadingBack = embeddedShell?.onBack ?? onBack;
+      const loadingBackLabel = embeddedShell?.backLabel ?? tr("返回任务列表", "Back to tasks");
+      const loadingOpen = embeddedShell?.onOpenInWorkbench
+        ?? (onOpenFullPage && fallbackMatter ? () => onOpenFullPage(fallbackMatter.task.id) : undefined);
+      const loadingOpenLabel = embeddedShell?.openLabel ?? tr("在任务工作台打开", "Open task workbench");
+      const loadingOpenTitle = embeddedShell?.openTitle ?? loadingOpenLabel;
+      const loadingTitle = fallbackMatter?.task.title || tr("任务详情", "Task details");
       return (
         <div className="pp-xray-embedded">
-          {onBack && (
+          {(loadingBack || loadingOpen) && (
             <header className="pp-xray-embedded-head">
-              <Tooltip content={tr("返回任务列表", "Back to tasks")} placement="down" renderAnchor={(props) => (
-                <button
-                  {...props}
-                  type="button"
-                  className="pp-ws-preview-back"
-                  aria-label={tr("返回任务列表", "Back to tasks")}
-                  onClick={onBack}
-                >
-                  ←
-                </button>
-              )} />
-              <span className="pp-xray-embedded-title">{tr("任务详情", "Task details")}</span>
+              <div className="pp-xray-embedded-head-main">
+                {loadingBack && (
+                  <Tooltip content={loadingBackLabel} placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-ws-preview-back"
+                      aria-label={loadingBackLabel}
+                      onClick={loadingBack}
+                    >
+                      <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                        stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M10.2 3.8 6 8l4.2 4.2" />
+                      </svg>
+                    </button>
+                  )} />
+                )}
+                <span className="pp-xray-embedded-title" title={loadingTitle}>{loadingTitle}</span>
+              </div>
+              {loadingOpen && (
+                <div className="pp-xray-embedded-head-actions">
+                  <Tooltip content={loadingOpenTitle} placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-xray-embedded-open"
+                      aria-label={loadingOpenLabel}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={loadingOpen}
+                    >
+                      <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
+                        stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M9.5 3h3.5v3.5M13 3l-5.5 5.5M11.5 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.7a1.2 1.2 0 0 1 1.2-1.2h2.6" />
+                      </svg>
+                      <span>{loadingOpenLabel}</span>
+                    </button>
+                  )} />
+                </div>
+              )}
             </header>
           )}
           <div className="pp-ws-empty">
@@ -3525,14 +3561,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       ? "interrupted"
       : "idle";
 
-  const canReanswerMatter = Boolean(
-    onRetryWithRuntime
-    && !workstationOffline
-    && !shareSelectMode
-    && !instructing
-    && runtimeProviders.some((p) => p.available),
-  );
-
   const engineSwitchByEntryId = (() => {
     const map = new Map<string, {
       fromProvider?: RuntimeProviderRecord;
@@ -3666,8 +3694,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       provider={rootTurnProvider}
       modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
       reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
-      providers={runtimeProviders}
-      canReanswer={false}
     />
   );
 
@@ -3685,13 +3711,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       provider={rootTurnProvider}
       modelId={rootRunSummary?.runtimeModel ?? matter.task.runtimeModel}
       reasoningEffort={rootRunSummary?.reasoningEffort ?? matter.task.reasoningEffort}
-      providers={runtimeProviders}
-      canReanswer={canReanswerMatter && !isRootActive}
-      disabled={isActiveMatter}
-      sourceTurnText={matter.task.text}
-      onReanswer={onRetryWithRuntime
-        ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-        : undefined}
     />
   );
 
@@ -4444,8 +4463,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   matterRun={entry.runSummary}
                   provider={segProvider}
                   modelId={entry.runSummary?.runtimeModel}
-                  providers={runtimeProviders}
-                  canReanswer={false}
                 />
               );
               return (
@@ -4658,20 +4675,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
-                      {canReanswerMatter && !isRootActive && (
-                        <TurnRuntimeBadge
-                          buttonMode="action"
-                          provider={rootTurnProvider}
-                          modelId={rootRunSummary?.runtimeModel}
-                          providers={runtimeProviders}
-                          canReanswer
-                          disabled={isActiveMatter}
-                          sourceTurnText={matter.task.text}
-                          onReanswer={onRetryWithRuntime
-                            ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                            : undefined}
-                        />
-                      )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
                           type="button"
@@ -4855,20 +4858,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                             <span>{tr("转为任务", "Turn into task")}</span>
                           </button>
                         )} />
-                      )}
-                      {canReanswerMatter && !isRootActive && (
-                        <TurnRuntimeBadge
-                          buttonMode="action"
-                          provider={rootTurnProvider}
-                          modelId={rootRunSummary?.runtimeModel}
-                          providers={runtimeProviders}
-                          canReanswer
-                          disabled={isActiveMatter}
-                          sourceTurnText={matter.task.text}
-                          onReanswer={onRetryWithRuntime
-                            ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                            : undefined}
-                        />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
@@ -5111,12 +5100,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                     provider={followupTurnProvider}
                     modelId={followupRunSummary?.runtimeModel}
                     reasoningEffort={followupRunSummary?.reasoningEffort}
-                    providers={runtimeProviders}
-                    canReanswer={canReanswerMatter && !isFollowupActive}
-                    disabled={isActiveMatter}
-                    onReanswer={onRetryWithRuntime
-                      ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                      : undefined}
                   />
                   {followupPill && (
                     <span className="pp-handoff-kind-pill" data-tone={followupPill.tone}>
@@ -5329,19 +5312,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                             )} />
                           );
                         })()}
-                        {!isFollowupActive && canReanswerMatter && (
-                          <TurnRuntimeBadge
-                            buttonMode="action"
-                            provider={followupTurnProvider}
-                            modelId={followupRunSummary?.runtimeModel}
-                            providers={runtimeProviders}
-                            canReanswer
-                            disabled={isActiveMatter}
-                            onReanswer={onRetryWithRuntime
-                              ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                              : undefined}
-                          />
-                        )}
                         {isFollowupActive && hasParallelActiveTurns && ev.taskId && (
                           <button
                             type="button"
@@ -5534,12 +5504,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   provider={isSubtaskOrReviewTurn ? actorTurnProvider : undefined}
                   modelId={linkedRunSummary?.runtimeModel}
                   reasoningEffort={linkedRunSummary?.reasoningEffort}
-                  providers={runtimeProviders}
-                  canReanswer={isSubtaskOrReviewTurn && canReanswerMatter && !isTurnActive}
-                  disabled={isActiveMatter}
-                  onReanswer={onRetryWithRuntime
-                    ? (providerId, opts) => onRetryWithRuntime(matter.task.id, providerId, opts)
-                    : undefined}
                 />
                 {toAgent && toAgent.id !== fromAgent?.id && (
                   <span className="pp-thread-to-chip">→ {toAgent.name}</span>
@@ -6472,22 +6436,29 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
+    const embeddedBack = embeddedShell?.onBack ?? onBack;
+    const embeddedBackLabel = embeddedShell?.backLabel ?? tr("返回任务列表", "Back to tasks");
+    const embeddedOpen = embeddedShell?.onOpenInWorkbench
+      ?? (onOpenFullPage ? () => onOpenFullPage(matter.task.id) : undefined);
+    const embeddedOpenLabel = embeddedShell?.openLabel ?? tr("在任务工作台打开", "Open task workbench");
+    const embeddedOpenTitle = embeddedShell?.openTitle ?? tr("在任务页打开", "Open in Tasks");
+    const embeddedStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
     return (
       <div className="pp-xray-embedded" aria-label={tr("任务详情：{title}", "Task details: {title}", { title: matter.task.title })}>
         <header className="pp-xray-embedded-head">
-          {!toolConversationActions && <div className="pp-xray-embedded-head-main">
-            {onBack && (
-              <Tooltip content={tr("返回任务列表", "Back to tasks")} placement="down" renderAnchor={(props) => (
+          <div className="pp-xray-embedded-head-main">
+            {embeddedBack && (
+              <Tooltip content={embeddedBackLabel} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
                   className="pp-ws-preview-back"
-                  aria-label={tr("返回任务列表", "Back to tasks")}
-                  onClick={onBack}
+                  aria-label={embeddedBackLabel}
+                  onClick={embeddedBack}
                 >
                   <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
                     stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12.5 8H3.8M7.5 4.2 3.7 8l3.8 3.8" />
+                    <path d="M10.2 3.8 6 8l4.2 4.2" />
                   </svg>
                 </button>
               )} />
@@ -6507,7 +6478,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   title={tr("{title}\n点击切换任务", "{title}\nClick to switch task", { title: matter.task.title })}
                   onClick={() => setTaskSwitcherOpen((v) => !v)}
                 >
-                  <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
+                  <MatterStatusGlyph kind={embeddedStatus.iconKind} />
                   <span className="pp-xray-embedded-title">{matter.task.title}</span>
                   <svg
                     aria-hidden="true"
@@ -6576,7 +6547,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                         })
                       )}
                     </div>
-                    {(onCreateTask || onBack) && (
+                    {(onCreateTask || embeddedBack) && (
                       <div className="pp-xray-switcher-foot">
                         {onCreateTask && (
                           <button
@@ -6590,16 +6561,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                             {tr("+ 新建任务", "+ New task")}
                           </button>
                         )}
-                        {onBack && (
+                        {embeddedBack && (
                           <button
                             type="button"
                             className="pp-xray-switcher-foot-btn"
                             onClick={() => {
                               setTaskSwitcherOpen(false);
-                              onBack();
+                              embeddedBack();
                             }}
                           >
-                            {tr("返回任务列表", "Back to tasks")}
+                            {embeddedBackLabel}
                           </button>
                         )}
                       </div>
@@ -6608,13 +6579,36 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
               </div>
             ) : (
-              <>
-                <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
-                <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
-              </>
+              <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
             )}
-          </div>}
+            <span className="pp-phase-pill pp-xray-embedded-status" data-tone={embeddedStatus.statusTone}>
+              {embeddedStatus.statusTone === "done" ? (
+                <svg className="pp-phase-pill-check" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3.4 8.3 6.5 11.4 12.6 4.8" />
+                </svg>
+              ) : (
+                <span className="pp-dot" data-state={embeddedStatus.statusTone === "muted" ? "offline" : embeddedStatus.statusTone} />
+              )}
+              <span>{embeddedStatus.statusLabel}</span>
+            </span>
+            {isActiveMatter && rootRunSummary && (
+              <span className="pp-xray-embedded-duration pp-mono">
+                {formatDurationMs(rootRunSummary.durationMs)}
+              </span>
+            )}
+          </div>
           <div className="pp-xray-embedded-head-actions">
+            {subtasks.length > 0 && (
+              <button
+                type="button"
+                className="pp-xray-embedded-sub-toggle"
+                aria-expanded={embeddedSubtasksOpen}
+                onClick={() => setEmbeddedSubtasksOpen((v) => !v)}
+              >
+                <span>{subtaskProgress.headerChipLabel}</span>
+                <span className="pp-xray-embedded-sub-chev" data-open={embeddedSubtasksOpen || undefined} aria-hidden="true">›</span>
+              </button>
+            )}
             {(matterDocs.length > 0 || docSidebarOpen || embeddedPreviewArtifact) && (
               <button
                 type="button"
@@ -6658,7 +6652,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {tr("重启", "Restart")}
               </button>
             )}
-            {!isGlobalLobby && !toolConversationActions && onDeleteTask && (
+            {!isGlobalLobby && !embeddedShell && onDeleteTask && (
               <Tooltip content={tr("删除任务", "Delete task")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
@@ -6674,53 +6668,26 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </button>
               )} />
             )}
-            {!toolConversationActions && onOpenFullPage && (
-              <Tooltip content={tr("在任务页打开", "Open in Tasks")} placement="down" renderAnchor={(props) => (
+            {embeddedOpen && (
+              <Tooltip content={embeddedOpenTitle} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
                   type="button"
-                  className="pp-ws-icon-btn"
-                  aria-label={tr("在任务页打开", "Open in Tasks")}
-                  onClick={() => onOpenFullPage(matter.task.id)}
+                  className="pp-xray-embedded-open"
+                  aria-label={embeddedOpenLabel}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={embeddedOpen}
                 >
                   <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"
                     stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M9.5 3h3.5v3.5M13 3l-5.5 5.5M11.5 9.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 11.8V5.7a1.2 1.2 0 0 1 1.2-1.2h2.6" />
                   </svg>
+                  <span>{embeddedOpenLabel}</span>
                 </button>
               )} />
             )}
           </div>
         </header>
-
-        <div className="pp-xray-embedded-meta">
-          <span className="pp-xray-embedded-meta-item">
-            {(() => {
-              const embeddedStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
-              return (
-                <span className="pp-phase-pill" data-tone={embeddedStatus.statusTone}>
-                  <span>{embeddedStatus.statusLabel}</span>
-                </span>
-              );
-            })()}
-          </span>
-          {rootRunSummary && (
-            <span className="pp-xray-embedded-meta-item pp-mono">
-              {formatDurationMs(rootRunSummary.durationMs)}
-            </span>
-          )}
-          {subtasks.length > 0 && (
-            <button
-              type="button"
-              className="pp-xray-embedded-sub-toggle"
-              aria-expanded={embeddedSubtasksOpen}
-              onClick={() => setEmbeddedSubtasksOpen((v) => !v)}
-            >
-              <span>{subtaskProgress.headerChipLabel}</span>
-              <span className="pp-xray-embedded-sub-chev" data-open={embeddedSubtasksOpen || undefined} aria-hidden="true">›</span>
-            </button>
-          )}
-        </div>
 
         {subtasks.length > 0 && embeddedSubtasksOpen && (
           <div className="pp-xray-embedded-subtasks">

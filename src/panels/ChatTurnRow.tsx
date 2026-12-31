@@ -237,7 +237,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
         provider={runProvider}
         modelId={run.runtimeModel}
         reasoningEffort={run.reasoningEffort}
-        canReanswer={false}
       />
     ),
     [runAgent, run, runProvider],

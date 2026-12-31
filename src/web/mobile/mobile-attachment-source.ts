@@ -1,3 +1,4 @@
+import { invokeMobileDeviceWorkspace } from "./mobile-device-routing.ts";
 import type { Artifact } from "../../../packages/agent/protocol.ts";
 import { detectArtifactPreviewKind, inferPreviewMimeType, type ArtifactPreviewKind } from "../../panels/artifact-preview-model.ts";
 import { readRemoteArtifact } from "../../shared/artifact-download.ts";
@@ -33,7 +34,7 @@ export function isMobilePreviewableArtifact(artifact: Pick<Artifact, "name" | "m
 // of the draft attachment, outside of anything that crosses the RPC boundary.
 export const mobileDraftImages = new WeakMap<MobileUploadedAttachment, Blob>();
 
-export async function readMobileArtifactForPreview(artifactId: string, maxBytes = Infinity, signal?: AbortSignal): Promise<{
+export async function readMobileArtifactForPreview(artifactId: string, maxBytes = Infinity, signal?: AbortSignal, deviceId?: string): Promise<{
   name: string;
   mimeType: string;
   size: number;
@@ -43,7 +44,7 @@ export async function readMobileArtifactForPreview(artifactId: string, maxBytes 
   const { meta, blob } = await readRemoteArtifact(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
     signal?.throwIfAborted();
     ensureCurrent();
-    const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
+    const result = await invokeMobileDeviceWorkspace<T>(method, args, deviceId);
     ensureCurrent();
     signal?.throwIfAborted();
     if (method === "artifact_get" && Number((result as { size?: number } | null)?.size) > maxBytes) {

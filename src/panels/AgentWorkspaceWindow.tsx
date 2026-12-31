@@ -195,6 +195,7 @@ import {
   type WorkspaceExploreState,
   type WorkspaceExploreStepId,
 } from "../shared/quick-start-guide";
+import { setInstalledToolsCache } from "../shared/installed-tools-store";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import {
   checkContinuationSource, checkInstallRequest, includeReturnTask, partnerContinuationAttachments, toolContinuationLaunch,
@@ -207,6 +208,8 @@ import {
   type PlaybookInitialDraft,
 } from "./PlaybookModal";
 import { ChatConversationStage } from "./CompanionStageTransition";
+import { PresenceCueBar } from "./PresenceCueBar";
+import type { PresenceCue, PresenceQuickReply } from "../../packages/agent/protocol.ts";
 import { runtimeInstallManager } from "../settings/runtime-install-manager";
 import { RuntimeBackgroundUpdateCard, RuntimeInstallModal } from "../settings/RuntimeInstallModal";
 import {
@@ -1711,6 +1714,9 @@ export function AgentWorkspaceWindow({
             silentBundleRetryTimerRef.current = null;
           }
           setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
+          if (Array.isArray(next.tools)) {
+            setInstalledToolsCache(next.tools);
+          }
           if (next.matters?.length) {
             setXrayByMatter((prev) => {
               let changed = false;
@@ -2188,6 +2194,40 @@ export function AgentWorkspaceWindow({
   }, [measureToolChat]);
   const [dotWhisper, setDotWhisper] = useState<string | null>(null);
   const dotWhisperTimerRef = useRef<number | null>(null);
+  const [presenceRespondBusy, setPresenceRespondBusy] = useState(false);
+
+  // Report real OS-level idle time (macOS CGEventSource) + window focus to the 0-Token RhythmSensor
+  // even while the user works in external apps (IDE, browser, Feishu).
+  useEffect(() => {
+    const report = async (focused: boolean) => {
+      let idleSeconds = focused ? 0 : 15;
+      try {
+        const osIdle = await invoke<number | null>("system_idle_seconds");
+        if (typeof osIdle === "number" && Number.isFinite(osIdle) && osIdle >= 0) {
+          idleSeconds = Math.floor(osIdle);
+        }
+      } catch {
+        // Fallback for non-Tauri or unsupported platforms
+      }
+      void workspaceRpc("presence_report_activity", {
+        isWindowFocused: focused,
+        idleSeconds,
+      }).catch(() => {});
+    };
+    void report(typeof document !== "undefined" ? document.hasFocus() : true);
+    const onFocus = () => { void report(true); };
+    const onBlur = () => { void report(false); };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    const timer = window.setInterval(() => {
+      void report(typeof document !== "undefined" ? document.hasFocus() : false);
+    }, 60_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      window.clearInterval(timer);
+    };
+  }, []);
   const dotPokeCountRef = useRef(0);
   const [desktopPetVisible, setDesktopPetVisible] = useState(false);
   const [workspaceWindowFocused, setWorkspaceWindowFocused] = useState<boolean>(
@@ -5448,24 +5488,12 @@ export function AgentWorkspaceWindow({
   const handleRetryMatterWithRuntime = useCallback(async (
     rootTaskId: string,
     runtimeProviderId: string,
-    opts?: {
-      runtimeModel?: string;
-      reasoningEffort?: ReasoningEffortLevel;
-      sourceTurnText?: string;
-      sourceProviderId?: string;
-      sourceModel?: string;
-    },
   ) => {
     try {
       const xray = await matterRpcForTask<MatterXray>(rootTaskId, "matter_retry_with_runtime", {
         threadPage: {},
         taskId: rootTaskId,
         runtimeProviderId,
-        ...(opts?.runtimeModel ? { runtimeModel: opts.runtimeModel } : {}),
-        ...(opts?.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
-        ...(opts?.sourceTurnText ? { sourceTurnText: opts.sourceTurnText } : {}),
-        ...(opts?.sourceProviderId ? { sourceProviderId: opts.sourceProviderId } : {}),
-        ...(opts?.sourceModel ? { sourceModel: opts.sourceModel } : {}),
       });
       if (xray) {
         applyMatterUpdate(rootTaskId, xray);
@@ -5477,8 +5505,7 @@ export function AgentWorkspaceWindow({
       const targetName = peerProviders?.find((p) => p.id === runtimeProviderId)?.name
         ?? providersById.get(runtimeProviderId)?.name
         ?? tr("备选引擎", "Fallback Runtime");
-      const label = opts?.runtimeModel ? `${targetName} · ${opts.runtimeModel}` : targetName;
-      showDotWhisper(tr("已切换至 {name} 重答本轮", "Re-answering with {name}", { name: label }));
+      showDotWhisper(tr("已切换至 {name} 重试", "Retrying with {name}", { name: targetName }));
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -7594,6 +7621,7 @@ export function AgentWorkspaceWindow({
     onSnapshotChange: setBrowserSnapshot,
     preferredTabId: preferredBrowserTabId,
     occluded: browserOccluded,
+    primaryPartner: chiefAgent ?? activeAgents[0] ?? null,
     onOpenSettings: openBrowserSettings,
     onOpenFullBrowser: openBrowserNav,
   });
@@ -10870,6 +10898,16 @@ export function AgentWorkspaceWindow({
                               ? stageChannel.title
                               : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
                           </h2>
+                          {directPartnerChat && bundle?.snapshot.presence?.ambient && (
+                            <div
+                              className="pp-presence-ambient-pill"
+                              data-mood={bundle.snapshot.presence.ambient.mood}
+                              role="status"
+                            >
+                              <span className="pp-presence-ambient-dot" aria-hidden="true" />
+                              <span>{bundle.snapshot.presence.ambient.label}</span>
+                            </div>
+                          )}
                           {showFirstChatStarters ? (
                             <FirstChatStarters
                               onPrefill={prefillChatPrompt}
@@ -11451,7 +11489,59 @@ export function AgentWorkspaceWindow({
                   renderLocalComposer={renderChatComposer}
                 />
               ) : (
-                renderChatComposer()
+                <>
+                  {(() => {
+                    const activePresenceCue = bundle?.snapshot.presence?.activeCue ?? null;
+                    if (!directPartnerChat || !activePresenceCue || runningRun || sending) return null;
+                    return (
+                      <PresenceCueBar
+                        cue={activePresenceCue}
+                        partnerName={primaryAgent?.name}
+                        yielding={composerHasText}
+                        busy={presenceRespondBusy}
+                        onQuickReply={(cue: PresenceCue, opt: PresenceQuickReply) => {
+                          setPresenceRespondBusy(true);
+                          void workspaceRpc<{
+                            materializedMessageId?: string | null;
+                            replyText?: string | null;
+                          }>("presence_respond", {
+                            cueId: cue.id,
+                            action: opt.action,
+                            replyLabel: opt.label,
+                            snoozeMinutes: opt.snoozeMinutes,
+                          })
+                            .then(async (res) => {
+                              if (opt.action === "reply" && res?.replyText && currentChannel) {
+                                await handleComposerSubmit({
+                                  ...emptyAgentDraft(),
+                                  text: res.replyText,
+                                  requestId: crypto.randomUUID(),
+                                  ...(res.materializedMessageId
+                                    ? {
+                                      replyTo: {
+                                        id: res.materializedMessageId,
+                                        role: "assistant" as const,
+                                        excerpt: cue.text,
+                                      },
+                                    }
+                                    : {}),
+                                });
+                              }
+                            })
+                            .catch(() => {})
+                            .finally(() => { setPresenceRespondBusy(false); });
+                        }}
+                        onDismiss={(cue: PresenceCue) => {
+                          void workspaceRpc("presence_respond", {
+                            cueId: cue.id,
+                            action: "dismiss",
+                          }).catch(() => {});
+                        }}
+                      />
+                    );
+                  })()}
+                  {renderChatComposer()}
+                </>
               )}
               </div>
           );

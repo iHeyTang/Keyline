@@ -14,6 +14,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type {
+  AgentProfile,
   BrowserTabSnapshot,
   BrowserTakeoverReason,
   BrowserWorkspaceSnapshot,
@@ -149,6 +150,8 @@ export interface EmbeddedBrowserViewProps {
   onRequestCloseOuterTab?: () => void;
   /** True when an active conversation composer is available to receive browser quotes. */
   canQuote?: boolean;
+  /** Active workspace primary partner used for the start-page avatar. */
+  primaryPartner?: AgentProfile | null;
   /** Opens Keyline Settings -> 浏览器. */
   onOpenSettings?: () => void;
 }
@@ -324,6 +327,7 @@ export function EmbeddedBrowserView({
   onRequestNewOuterTab,
   onRequestCloseOuterTab,
   canQuote = true,
+  primaryPartner = null,
   onOpenSettings,
 }: EmbeddedBrowserViewProps) {
   const { tr, locale } = useI18n();
@@ -2803,6 +2807,7 @@ export function EmbeddedBrowserView({
                 }
               }}
               busy={busy}
+              primaryPartner={primaryPartner}
               allTabs={allTabs}
               awaitingTabs={groupedTabs.awaiting}
               onNavigateUrl={handleStartNavigate}

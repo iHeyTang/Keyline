@@ -202,11 +202,11 @@ test("multi-device sync preserves unknown future entity & root fields across pul
 test("multi-device sync blocks with SyncSchemaTooNewError when peer minReaderVersion exceeds supported version and never overwrites", async (t) => {
   // Unit check of checkRemoteSyncCompat
   assert.equal(checkRemoteSyncCompat({ schemaVersion: 3, minReaderVersion: 3 }).action, "compatible");
-  assert.equal(checkRemoteSyncCompat({ schemaVersion: 4, minReaderVersion: 3 }).action, "compatible");
+  assert.equal(checkRemoteSyncCompat({ schemaVersion: 4, minReaderVersion: 4 }).action, "compatible");
   assert.equal(checkRemoteSyncCompat({ schemaVersion: 2 }).action, "skip_legacy");
   const blocked = checkRemoteSyncCompat({
-    schemaVersion: 4,
-    minReaderVersion: 4,
+    schemaVersion: 5,
+    minReaderVersion: 5,
     deviceId: "dev_future",
     deviceName: "New MacBook",
     appVersion: "0.9.0",
@@ -228,14 +228,14 @@ test("multi-device sync blocks with SyncSchemaTooNewError when peer minReaderVer
     autoSyncEnabled: false,
   });
 
-  // Write a future peer manifest with minReaderVersion = 4 into syncDir/devices/dev_future/manifest.json
+  // Write a future peer manifest with minReaderVersion = 5 into syncDir/devices/dev_future/manifest.json
   const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
   mkdirSync(join(syncDir, "devices", "dev_future"), { recursive: true });
   writeFileSync(
     join(syncDir, "devices", "dev_future", "manifest.json"),
     JSON.stringify({
-      schemaVersion: 4,
-      minReaderVersion: 4,
+      schemaVersion: 5,
+      minReaderVersion: 5,
       appVersion: "0.9.0",
       app: "keyline",
       deviceId: "dev_future",

@@ -16,9 +16,21 @@ import {
   resolvePartnerMofliConfig,
   resolveSceneChoreography,
   sampleMofliStaticFrame,
+  selectPrimaryPartner,
   toggleMofliAccessory,
 } from "./mofli-partner.ts";
 import { resolvePropStateForScene } from "./mofli-live.ts";
+
+test("selectPrimaryPartner prefers active secretary, then active partner, then fallback", () => {
+  const archivedChief = { id: "a0", name: "旧总管", isSecretary: true, archived: true };
+  const activeHelper = { id: "a1", name: "搭子" };
+  const activeChief = { id: "a2", name: "幕僚长", isSecretary: true };
+
+  assert.equal(selectPrimaryPartner([]), null);
+  assert.equal(selectPrimaryPartner([archivedChief, activeHelper, activeChief])?.id, "a2");
+  assert.equal(selectPrimaryPartner([archivedChief, activeHelper])?.id, "a1");
+  assert.equal(selectPrimaryPartner([archivedChief])?.id, "a0");
+});
 
 test("resolvePartnerMofliConfig picks role-matched presets with rich colors, tactile materials, and deterministic defaults", () => {
   const chief = resolvePartnerMofliConfig({ id: "agent:chief", name: "幕僚长", isSecretary: true });

@@ -1,3 +1,4 @@
+import { DecisionChoices } from "./DecisionChoices";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
@@ -71,7 +72,6 @@ import {
   isBrowserFileUploadApproval,
   isBrowserFormSubmitApproval,
   isRejectApprovalOption,
-  orderDecisionChoicesForList,
   resolveApprovalOptions,
   resolveInboxItemSource,
   shouldHideApprovalSummaryInExplainBlock,
@@ -238,9 +238,7 @@ export function DecisionCard({
   const [busy, setBusy] = useState(false);
   const [busyOptionId, setBusyOptionId] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState("");
-  const [otherFocused, setOtherFocused] = useState(false);
   const noteInputRef = useRef<HTMLInputElement | null>(null);
-  const noteImeRef = useRef(createImeCompositionGuard());
   const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval, locale]);
   const [draftText, setDraftText] = useState(meta.initialDraftText);
 
@@ -251,14 +249,7 @@ export function DecisionCard({
     setBusy(false);
     setBusyOptionId(null);
     setSubmitError("");
-    setOtherFocused(false);
   }, [approval.id, meta.initialDraftText]);
-
-  useEffect(() => {
-    if (!compact && meta.shouldRenderChoiceList && !(approval.options?.length)) {
-      noteInputRef.current?.focus();
-    }
-  }, [approval.id, approval.options?.length, compact, meta.shouldRenderChoiceList]);
 
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? tr("操作审批", "Action Approval");
   const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle });
@@ -267,12 +258,6 @@ export function DecisionCard({
     [approval, tr],
   );
   const hasChoiceList = meta.shouldRenderChoiceList && !compact;
-  const choiceListOptions = useMemo(
-    () => (hasChoiceList
-      ? orderDecisionChoicesForList(approval.options ?? [], meta.recommendedOptionId)
-      : []),
-    [approval.options, hasChoiceList, meta.recommendedOptionId],
-  );
   const externalDraftText = meta.isConnectorExternalSend && !compact && meta.initialDraftText
     ? meta.initialDraftText
     : undefined;
@@ -450,91 +435,18 @@ export function DecisionCard({
           )}
 
           {hasChoiceList && (
-            <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
-              {choiceListOptions.map((opt) => {
-                const isRec = opt.id === meta.recommendedOptionId;
-                const isReject = isRejectApprovalOption(opt);
-                const isThisOptionBusy = busy && busyOptionId === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className="pp-decision-choice-item"
-                    data-recommended={isRec ? "true" : undefined}
-                    data-destructive={isReject ? "true" : undefined}
-                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
-                    onClick={() => { void triggerOption(opt); }}
-                  >
-                    <span className="pp-decision-choice-head">
-                      <span className="pp-decision-choice-label">{isThisOptionBusy ? tr("提交中…", "Submitting…") : opt.label}</span>
-                      {isRec && <span className="pp-decision-rec-pill">{tr("推荐", "Recommended")}</span>}
-                    </span>
-                    {opt.description && (
-                      <span className="pp-decision-choice-desc">{opt.description}</span>
-                    )}
-                  </button>
-                );
-              })}
-
-              {meta.supportsCustomDecision && (
-                <div
-                  className="pp-decision-choice-item pp-decision-other-item"
-                  data-active={(otherFocused || Boolean(note.trim())) ? "true" : undefined}
-                  data-disabled={busy ? "true" : undefined}
-                  onClick={() => {
-                    if (!busy) noteInputRef.current?.focus();
-                  }}
-                >
-                  <span className="pp-decision-choice-head">
-                    <span className="pp-decision-choice-label">{tr("其他", "Other")}</span>
-                    {!otherFocused && !note.trim() && (
-                      <span className="pp-decision-other-hint">{tr("按自己的想法填写", "Write your own answer")}</span>
-                    )}
-                  </span>
-                  <div className="pp-decision-other-row">
-                    <input
-                      ref={noteInputRef}
-                      type="text"
-                      className="pp-decision-other-input"
-                      value={note}
-                      disabled={busy}
-                      placeholder={tr("输入你的想法或要求，回车即可提交…", "Type your thoughts or instructions, press Enter to submit…")}
-                      onFocus={() => setOtherFocused(true)}
-                      onBlur={() => {
-                        noteImeRef.current.onBlur();
-                        setOtherFocused(false);
-                      }}
-                      onCompositionStart={() => noteImeRef.current.onCompositionStart()}
-                      onCompositionEnd={(e) => noteImeRef.current.onCompositionEnd(e)}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        if (noteImeRef.current.shouldIgnoreKeyDown(e)) return;
-                        if (!note.trim() || busy) return;
-                        e.preventDefault();
-                        void triggerCustomDecision();
-                      }}
-                      onChange={(e) => setNote(e.target.value)}
-                    />
-                    {(otherFocused || Boolean(note.trim())) && (
-                      <button
-                        type="button"
-                        className="pp-btn-primary pp-decision-other-submit"
-                        disabled={busy || !note.trim()}
-                        onMouseDown={(e) => { e.preventDefault(); }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void triggerCustomDecision();
-                        }}
-                      >
-                        {busy && busyOptionId === CUSTOM_DECISION_OPTION_ID
-                          ? tr("提交中…", "Submitting…")
-                          : tr("提交", "Submit")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <DecisionChoices
+              key={approval.id}
+              options={approval.options ?? []}
+              recommendedOptionId={meta.recommendedOptionId}
+              supportsCustomDecision={meta.supportsCustomDecision}
+              busy={busy}
+              busyOptionId={busyOptionId}
+              note={note}
+              onNoteChange={setNote}
+              onChoose={(option) => { void triggerOption(option); }}
+              onSubmit={() => { void triggerCustomDecision(); }}
+            />
           )}
 
           {submitError && (
@@ -4053,7 +3965,11 @@ export function SettingsView({
                   {desktopTab === "desktop-pet" && (
                     <section className="settings-page">
                       <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载桌面宠物设定…", "Loading Desktop Pet Settings…")}</p>}>
-                        <DesktopPetSettings onOpenNotifications={() => onChangePage("desktop", "pet-alerts")} />
+                        <DesktopPetSettings
+                          primaryPartner={primaryPartner}
+                          onOpenNotifications={() => onChangePage("desktop", "pet-alerts")}
+                          onOpenPartnerSettings={() => onChangePage("partner")}
+                        />
                       </Suspense>
                     </section>
                   )}

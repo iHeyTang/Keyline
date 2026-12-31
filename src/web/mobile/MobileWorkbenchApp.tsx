@@ -15,16 +15,18 @@ import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
 import { MobileMeTab } from "./MobileMeTab.tsx";
 import { MobileNewTaskPage, MobileNewTaskSheet } from "./MobileNewTaskPage.tsx";
-import { MobilePartnerHome, mobileDirectChatTarget } from "./MobilePartnerHome.tsx";
+import { mobileDirectChatTarget } from "./MobilePartnerHome.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
-import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
+import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
+  MobileHomeSegmentSwitch,
   MobileNavBar,
   MobileConnectionBanner,
   MobileTabBar,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
+import { isExternalChannel } from "../../panels/chat-channel-model.ts";
 import {
   findChiefOfStaffAgent,
   isMobileChannelUnread,
@@ -62,11 +64,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const computerId = store.isAllDevicesMode ? ALL_WORKSTATIONS_ID : store.bridge.workstation?.deviceId;
   const directory = useTeamDirectory(store.bridge.session?.user.id);
   const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, computerId]), session.tab);
-  const { tab: activeTab, pages, picker, partnerChooser, rootScrollY } = navigation.location;
-  const [keepPartnerHome, setKeepPartnerHome] = useState(activeTab === "partners");
-  useLayoutEffect(() => {
-    if (activeTab === "partners") setKeepPartnerHome(true);
-  }, [activeTab]);
+  const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
   const [restorePosition] = useState(() => session.positions.get(JSON.stringify([computerId, activeTab])));
   useLayoutEffect(() => {
     session.choosingWorkspaceOn = "";
@@ -81,9 +79,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     };
   }, []);
 
-  const partnersUnread = store.agents.some(agent => !agent.archived && isMobileChannelUnread(
-    store.channels.find(channel => channel.id === mobileDirectChatTarget(store.channels, agent).channelId),
-  ));
+  const partnersUnread = useMemo(() => {
+    const directUnread = store.agents.some(agent => !agent.archived && isMobileChannelUnread(
+      store.channels.find(channel => channel.id === mobileDirectChatTarget(store.channels, agent).channelId),
+    ));
+    if (directUnread) return true;
+    return store.channels.some(channel => !channel.archived && isExternalChannel(channel) && isMobileChannelUnread(channel));
+  }, [store.agents, store.channels]);
   const tasksBadge = useMemo(
     () => computeTasksNavBadgeSummary(selectTaskRailMatters(store.matters), []),
     [store.matters],
@@ -116,9 +118,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   }, [store.loading, restorePosition, computerId, activeTab, session, hasPushedPage, rootScrollY]);
 
   const lastNewTaskPushRef = useRef<{ sig: string; at: number } | null>(null);
-  const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
-  const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
-  const handleOpenExternalChannels = () => navigation.pushPage({ kind: "external-channels" });
+  const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget, deviceId?: string) =>
+    navigation.pushPage({ kind: "matter", taskId, target, deviceId: deviceId ?? store.resolveTaskDevice(taskId) });
+  const resolveChatTarget = (target: MobileChatTarget): MobileChatTarget => ({
+    ...target,
+    deviceId: target.deviceId ?? store.resolveChatDevice(target.channelId, target.agentId),
+  });
+  const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target: resolveChatTarget(target) });
   const openComposeSheet = (next: { projectId?: string; ownerAgentId?: string; deviceId?: string }) => {
     try {
       flushSync(() => {
@@ -202,9 +208,9 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     if (link?.kind === "agent" && link.view === "chat") {
       const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
       if (agent) {
-        const chat = mobileDirectChatTarget(store.channels, agent);
+        const chat = resolveChatTarget(mobileDirectChatTarget(store.channels, agent));
         if (link.prefill) {
-          const { cache, key } = store.draftSlot("chat", chat.channelId);
+          const { cache, key } = store.draftSlot("chat", chat.channelId, chat.deviceId);
           const draft = cache.get(key);
           const merged = mergePrefillIntoDraft(draft?.text ?? "", link.prefill);
           if (merged) cache.set(key, { attachments: [], ...draft, text: merged.text });
@@ -248,10 +254,17 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const menu = (
     <MobileComputerMenu
       store={store}
-      iconOnly={activeTab === "partners" && !store.isAllDevicesMode}
       chooseWorkspace={!!computerId && computerId !== ALL_WORKSTATIONS_ID && session.choosingWorkspaceOn === computerId}
       onSelect={handleSelectComputer}
       onManage={openDevices}
+    />
+  );
+
+  const homeSwitch = (
+    <MobileHomeSegmentSwitch
+      value={activeTab === "partners" ? "partners" : "tasks"}
+      partnersUnread={partnersUnread}
+      onChange={(next) => navigation.selectTab(next)}
     />
   );
 
@@ -291,29 +304,22 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
             <MobileTasksTab
               store={store}
               attentionCounts={formatTasksAttentionCounts(tasksBadge, true)}
+              titleSlot={homeSwitch}
               onOpenMatter={handleOpenMatter}
               onOpenNewTask={openNewTask}
-              onOpenChat={handleOpenChat}
-              onOpenExternalChannels={handleOpenExternalChannels}
               leading={menu}
             />
           )}
 
-          {store.hasAnyWorkstation && (keepPartnerHome || activeTab === "partners") && (
-            <div hidden={activeTab !== "partners"}>
-              <MobilePartnerHome
-                key={JSON.stringify([computerId, store.activeOrgId])}
-                store={store}
-                session={session}
-                active={!hasPushedPage && activeTab === "partners"}
-                chooserOpen={Boolean(partnerChooser)}
-                onOpenChooser={navigation.openPartnerChooser}
-                onCloseChooser={navigation.goBack}
-                leading={menu}
-                onSelectComputer={handleSelectComputer}
-                onOpenMatter={handleOpenMatter}
-              />
-            </div>
+          {store.hasAnyWorkstation && activeTab === "partners" && (
+            <MobilePartnersTab
+              store={store}
+              titleSlot={homeSwitch}
+              onOpenChat={handleOpenChat}
+              onPromoteExternalToTask={handlePromoteExternalToTask}
+              onSelectComputer={handleSelectComputer}
+              leading={menu}
+            />
           )}
 
           {activeTab === "me" && (
@@ -322,8 +328,6 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               teamCount={directory.teams.length}
               installGuide={installGuide}
               onOpenPage={handleOpenMePage}
-              onOpenNewTask={openNewTask}
-              onOpenChat={handleOpenChat}
             />
           )}
         </div>
@@ -390,8 +394,11 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               {page.kind === "matter" && (
                 <MobileMatterDetail
                   taskId={page.taskId}
+                  deviceId={page.deviceId}
                   current={current}
                   target={page.target}
+                  activeView={page.view}
+                  onChangeView={navigation.setMatterView}
                   store={store}
                   backLabel={backLabel}
                   onBack={navigation.goBack}
@@ -409,12 +416,14 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               )}
               {page.kind === "chat" && (
                 <MobilePartnerChat
-                  target={page.target}
+                  key={resolveChatTarget(page.target).deviceId}
+                  target={resolveChatTarget(page.target)}
+                  snapshots={session.partnerSnapshots}
                   store={store}
                   active={current}
                   backLabel={backLabel}
                   onBack={navigation.goBack}
-                  onOpenMatter={handleOpenMatter}
+                  onOpenMatter={(taskId) => handleOpenMatter(taskId, undefined, resolveChatTarget(page.target).deviceId)}
                 />
               )}
               {page.kind === "new-task" && (
@@ -427,7 +436,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                   picker={current ? picker : null}
                   onOpenPicker={navigation.openPicker}
                   onBack={navigation.goBack}
-                  onCreated={(taskId) => navigation.finishNewTask(page.key, taskId)}
+                  onCreated={(taskId, deviceId) => navigation.finishNewTask(page.key, taskId, deviceId)}
                 />
               )}
             </div>
@@ -442,6 +451,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
             if (tab === "me" && activeTab !== tab && !directory.loading) directory.refresh();
             navigation.selectTab(tab);
           }}
+          onCreateTask={() => openNewTask()}
+          canCreateTask={store.anyWorkstationOnline}
           partnersUnread={partnersUnread}
           tasksBadge={Math.max(tasksBadge.total, store.pendingApprovals.length)}
           tasksUrgent={store.pendingApprovals.length > 0}
@@ -457,9 +468,9 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
         defaultDeviceId={composeSheet?.deviceId}
         store={store}
         onClose={() => setComposeSheet(null)}
-        onCreated={(taskId) => {
+        onCreated={(taskId, deviceId) => {
           setComposeSheet(null);
-          if (taskId) handleOpenMatter(taskId);
+          if (taskId) handleOpenMatter(taskId, undefined, deviceId);
         }}
       />
 

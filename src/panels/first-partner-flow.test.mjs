@@ -538,7 +538,8 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(xraySrc, /const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions\.length === 0/);
   assert.match(xraySrc, /workstationOffline/);
   assert.doesNotMatch(xraySrc, /IndependentVerifyButton/);
-  assert.match(xraySrc, /<TurnRuntimeBadge\b/);
+  assert.doesNotMatch(xraySrc, /<TurnRuntimeBadge\b/);
+  assert.match(xraySrc, /onRetryWithProvider=/);
   assert.match(xraySrc, /ev\.metadata\?\.reviewRound/);
   assert.match(xraySrc, /ev\.metadata\?\.parentTaskId/);
   assert.doesNotMatch(xraySrc, /<select\b/);

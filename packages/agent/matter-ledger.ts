@@ -1,3 +1,4 @@
+import { progressText } from "./run-progress.ts";
 import { createHash } from "node:crypto";
 import { isCustomDecisionOptionId } from "./protocol.ts";
 import type {
@@ -1414,6 +1415,7 @@ export function hydrateMatterWorkingLedgerFromHistory(params: {
   }
 
   for (const turn of chronologicalTurns) {
+    if (!progressText(turn.text)) continue;
     const rec = reconcileLedgerAfterTurn({
       existing: ledger,
       resultText: turn.text,

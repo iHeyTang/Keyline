@@ -9,7 +9,7 @@ import {
   selectAutoOpenAgentBrowserTab,
 } from "../shared/browser-collaboration";
 import { Tooltip } from "../../packages/ui/index.js";
-import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, BrowserTabSnapshot, BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
 import {
   browserTabMatchesScope,
   type BrowserConversationScope,
@@ -123,6 +123,7 @@ export interface UseConversationBrowserExtensionOptions {
   onOpenFullBrowser?: (tabId?: string | null) => void;
   standalone?: boolean;
   canQuote?: boolean;
+  primaryPartner?: AgentProfile | null;
   /** Binds a newly created or chosen `browserTabId` 1:1 to an outer sidebar `browser` tab. */
   onBindSidebarBrowserTab?: (sidebarTabId: string, browserTabId: string, title?: string) => void;
   /** Focuses an existing outer sidebar `browser` tab for `browserTabId`, or opens a new one. */
@@ -148,6 +149,7 @@ export function useConversationBrowserExtension({
   onOpenFullBrowser,
   standalone = false,
   canQuote = true,
+  primaryPartner = null,
   onBindSidebarBrowserTab,
   onOpenBrowserTab,
   onRequestNewBrowserTab,
@@ -376,6 +378,7 @@ export function useConversationBrowserExtension({
             onRequestNewOuterTab={onRequestNewBrowserTab}
             onRequestCloseOuterTab={tab && onRequestCloseSidebarTab ? () => onRequestCloseSidebarTab(tab.id) : undefined}
             canQuote={canQuote}
+            primaryPartner={primaryPartner}
             fullscreen={fullscreen}
             occluded={occluded}
             preferredTabId={boundTabId ?? preferredTabId}

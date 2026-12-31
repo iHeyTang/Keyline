@@ -23,6 +23,7 @@ import {
 } from "./ToolWorkbenchSidebar";
 import { filterTools } from "./tool-search";
 import { useWindowsWorkspaceLayout } from "./windows-workspace";
+import { setInstalledToolsCache } from "../shared/installed-tools-store";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
 import type { ToolContextCapture } from "../shared/tool-view-context";
@@ -247,7 +248,10 @@ export function ToolsWorkspaceView({
         method: "tools_list",
         args: {},
       });
-      if (Array.isArray(list)) setLocalTools(list);
+      if (Array.isArray(list)) {
+        setLocalTools(list);
+        setInstalledToolsCache(list);
+      }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : i18nTr("无法读取小工具列表。", "Failed to load Micro-Tools list."));
     } finally {

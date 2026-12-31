@@ -64,7 +64,7 @@ import {
 } from "../skills.ts";
 import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage, isCustomDecisionOptionId,
+  DECLINE_PROPOSALS_OPTION_ID, DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage, isCustomDecisionOptionId,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
@@ -1124,6 +1124,9 @@ export async function handleTeamMcpTool(
             status: decision.status,
             ...(decision.chosenOptionId ? { chosenOptionId: decision.chosenOptionId } : {}),
             ...(isCustomInput ? { customInput: true } : {}),
+            ...(decision.chosenOptionId === DECLINE_PROPOSALS_OPTION_ID
+              ? { declinedProposals: true, instruction: "跳过本卡方案，仅继续其他已获授权的工作。" }
+              : {}),
             chosenLabel: isCustomInput
               ? "自定义指示"
               : (chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用")),

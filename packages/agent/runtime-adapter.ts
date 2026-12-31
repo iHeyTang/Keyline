@@ -1,3 +1,4 @@
+import { classifyAgyPseudoSuccessReply, isAgyPseudoSuccessPrefix } from "./run-progress.ts";
 import { spawnRuntime, runtimeCommand, windowsExecutable, execRuntimeFile, setManagedNpmBinDirs } from "./runtime-command.ts";
 import { execFile, execFileSync, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -3007,73 +3008,8 @@ function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliP
   return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
 }
 
-type AgyPseudoSuccessFailure = {
-  kind: "credits" | "executor_init";
-  error: string;
-  evictProcess: boolean;
-  retryColdStart: boolean;
-};
-
-const AGY_CREDIT_WARNING = "your ai credits balance is too low to continue.";
-const AGY_EXECUTOR_PREFIX = "failed to construct executor:";
-const AGY_EXECUTOR_MODEL_NOT_FOUND_RE = /^failed to construct executor:\s*(?:unknown model(?: key| id)?\b[^\r\n]{0,120}:?\s*model not found|model not found)\.?$/i;
-const AGY_EXECUTOR_ASCII_ERROR_RE = /^failed to construct executor:\s*[\x20-\x7e]{1,220}$/i;
-
 function isAgyExecutorOrModelCatalogError(errorText: string): boolean {
   return /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b/i.test(errorText);
-}
-
-function classifyAgyPseudoSuccessReply(rawText: string): AgyPseudoSuccessFailure | null {
-  const clean = stripAnsi(rawText).trim();
-  if (!clean || clean.length > 320) return null;
-  const hasWarnPrefix = /^⚠\uFE0F?\s*/.test(clean);
-  const withoutWarn = clean.replace(/^⚠\uFE0F?\s*/, "");
-  if (!withoutWarn || /[\r\n]/.test(withoutWarn)) return null;
-  const normalized = withoutWarn.replace(/\s+/g, " ");
-  const lower = normalized.toLowerCase();
-  if (lower === AGY_CREDIT_WARNING || `${lower}.` === AGY_CREDIT_WARNING) {
-    return {
-      kind: "credits",
-      error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。",
-      evictProcess: false,
-      retryColdStart: false,
-    };
-  }
-  if (
-    AGY_EXECUTOR_MODEL_NOT_FOUND_RE.test(normalized)
-    || (hasWarnPrefix && AGY_EXECUTOR_ASCII_ERROR_RE.test(normalized))
-  ) {
-    const detail = normalized.slice(AGY_EXECUTOR_PREFIX.length).trim();
-    const isModelMissing = /\b(?:unknown model|model not found)\b/i.test(detail);
-    return {
-      kind: "executor_init",
-      error: isModelMissing
-        ? `Antigravity 执行器初始化失败，模型表未就绪（${detail}）。`
-        : `Antigravity 执行器初始化失败（${detail}）。`,
-      evictProcess: true,
-      retryColdStart: true,
-    };
-  }
-  return null;
-}
-
-function isAgyPseudoSuccessPrefix(rawText: string): boolean {
-  const clean = stripAnsi(rawText);
-  if (!clean.trim()) return true;
-  if (clean.length > 320) return false;
-  const trimmed = clean.trim();
-  const hasWarnPrefix = /^⚠\uFE0F?/.test(trimmed);
-  const withoutWarn = trimmed.replace(/^⚠\uFE0F?\s*/, "");
-  if (/[\r\n]/.test(withoutWarn)) return false;
-  if (!withoutWarn) return hasWarnPrefix;
-  const lower = withoutWarn.replace(/\s+/g, " ").toLowerCase();
-  if (AGY_CREDIT_WARNING.startsWith(lower)) return true;
-  if (AGY_EXECUTOR_PREFIX.startsWith(lower)) return true;
-  if (lower.startsWith(AGY_EXECUTOR_PREFIX)) {
-    const rest = withoutWarn.slice(AGY_EXECUTOR_PREFIX.length);
-    return /^[\x20-\x7e]*$/.test(rest);
-  }
-  return false;
 }
 
 // agy can end a successful ACP turn (or exit with code 0) with only a fatal

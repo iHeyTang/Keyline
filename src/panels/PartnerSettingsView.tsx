@@ -8,9 +8,12 @@ import type {
   AgentProfile,
   ExecutionSafetyMode,
   Organization,
+  PresenceLevel,
+  PresenceStateSnapshot,
   RuntimeProviderRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
+import "./presence-cue.css";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { useI18n } from "../shared/i18n";
 import { DeskHeader } from "./DeskHeader";
@@ -23,6 +26,7 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerMemoryPanel, type MemoryScopeFilter } from "./PartnerMemoryPanel";
+import { PresenceCueBar } from "./PresenceCueBar";
 import { RevisionHistory } from "./ProactiveRevision";
 import {
   isExternalRuntimeProvider,
@@ -174,8 +178,61 @@ export function PartnerSettingsView({
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [presenceState, setPresenceState] = useState<PresenceStateSnapshot | null>(null);
+  const [presenceSaving, setPresenceSaving] = useState(false);
+  const [presencePreviewing, setPresencePreviewing] = useState(false);
+  const [presencePreviewError, setPresencePreviewError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void workspaceRpc<PresenceStateSnapshot>("presence_get_state", {})
+      .then((res) => {
+        if (active && res) setPresenceState(res);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const updatePresenceSettings = useCallback(async (patch: {
+    level?: PresenceLevel;
+    learnSchedule?: boolean;
+    snoozedUntil?: number | null;
+    resetSchedule?: boolean;
+  }) => {
+    setPresenceSaving(true);
+    try {
+      const next = await workspaceRpc<PresenceStateSnapshot>("presence_update_settings", patch);
+      if (next) setPresenceState(next);
+    } catch {
+      // ignore transient error
+    } finally {
+      setPresenceSaving(false);
+    }
+  }, []);
 
   // Inline Quick Test (isolated read-only test without polluting chats or memory)
+  const triggerPresencePreview = useCallback(async () => {
+    if (presencePreviewing) return;
+    setPresencePreviewing(true);
+    setPresencePreviewError("");
+    try {
+      const res = await workspaceRpc<{
+        ok: boolean;
+        cue: PresenceStateSnapshot["activeCue"];
+        reason?: string;
+        state?: PresenceStateSnapshot;
+      }>("presence_trigger_preview", {});
+      if (res?.state) setPresenceState(res.state);
+      if (!res?.ok) {
+        setPresencePreviewError(res?.reason || tr("暂时无法生成搭话，请稍后再试。", "Could not generate a check-in right now."));
+      }
+    } catch {
+      setPresencePreviewError(tr("生成搭话失败，请检查模型引擎状态。", "Failed to generate a check-in. Check your model runtime."));
+    } finally {
+      setPresencePreviewing(false);
+    }
+  }, [presencePreviewing, tr]);
+
   const [sandboxPrompt, setSandboxPrompt] = useState("");
   const [sandboxRunning, setSandboxRunning] = useState(false);
   const [sandboxResult, setSandboxResult] = useState<{
@@ -590,7 +647,136 @@ export function PartnerSettingsView({
                 )}
               </div>
 
-              {/* Section 3: 长期记忆 */}
+              {/* Section 3: 主动陪伴 */}
+              <div className="pp-set-section" data-settings-target="presence">
+                <div className="pp-set-section-head">
+                  <h3>{tr("主动陪伴", "Proactive Companion")}</h3>
+                  <span className="pp-set-hint">
+                    {tr(
+                      "在工作节律拐点轻声搭话，绝不留未读红点；全屏演示、会议或处理待办时自动静默，仅在本机运行",
+                      "Gentle check-ins at natural work rhythm moments with zero unread badges; automatically pauses during meetings or active tasks, strictly local",
+                    )}
+                  </span>
+                </div>
+                <div className="pp-set-card">
+                  <div className="pp-presence-level-grid" role="radiogroup" aria-label={tr("陪伴主动度", "Companion proactivity level")}>
+                    {([
+                      {
+                        level: "quiet" as PresenceLevel,
+                        title: tr("安静专注", "Quiet Focus"),
+                        desc: tr("仅保留形象状态呼应，不主动开口", "Ambient avatar presence only; never speaks unprompted"),
+                      },
+                      {
+                        level: "balanced" as PresenceLevel,
+                        title: tr("适度搭话", "Balanced"),
+                        badge: tr("推荐", "Default"),
+                        desc: tr("每天至多 2–3 次节律拐点轻探头，你越忙它越安静", "Up to 2–3 light check-ins per day; adapts quietly when you are busy"),
+                      },
+                      {
+                        level: "active" as PresenceLevel,
+                        title: tr("活跃搭子", "Lively Buddy"),
+                        desc: tr("每天至多 5–6 次，响应更活络、更有陪伴感", "Up to 5–6 check-ins per day for a livelier desk companion"),
+                      },
+                    ]).map((item) => {
+                      const activeLevel = presenceState?.settings.level ?? "balanced";
+                      const selected = activeLevel === item.level;
+                      return (
+                        <button
+                          key={item.level}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={presenceSaving}
+                          className="pp-presence-level-card"
+                          data-active={selected || undefined}
+                          onClick={() => { void updatePresenceSettings({ level: item.level }); }}
+                        >
+                          <span className="pp-presence-level-title">
+                            <span>{item.title}</span>
+                            {item.badge && <span className="pp-presence-level-badge">{item.badge}</span>}
+                          </span>
+                          <span className="pp-presence-level-desc">{item.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pp-presence-meta-row">
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={presenceState?.settings.learnSchedule ?? true}
+                        disabled={presenceSaving}
+                        onChange={(e) => { void updatePresenceSettings({ learnSchedule: e.target.checked }); }}
+                      />
+                      <span>{tr("本地自动学习常用工作时段（不上云）", "Learn work rhythm locally (never synced to cloud)")}</span>
+                    </label>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
+                      {presenceState?.settings.snoozedUntil && presenceState.settings.snoozedUntil > Date.now() && (
+                        <button
+                          type="button"
+                          className="pp-text-link"
+                          disabled={presenceSaving}
+                          onClick={() => { void updatePresenceSettings({ snoozedUntil: null }); }}
+                        >
+                          {tr("解除临时静音", "Resume from snooze")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        disabled={presenceSaving}
+                        onClick={() => { void updatePresenceSettings({ resetSchedule: true }); }}
+                      >
+                        {tr("重置作息基线", "Reset rhythm")}
+                      </button>
+                      <Button
+                        type="button"
+                        variant="glass"
+                        size="small"
+                        disabled={presencePreviewing || presenceSaving}
+                        onClick={() => { void triggerPresencePreview(); }}
+                      >
+                        {presencePreviewing ? tr("正在组织一句…", "Thinking…") : tr("试着搭句话", "Try a check-in")}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {presencePreviewError && (
+                    <div className="pp-cwd-error" role="alert" style={{ marginTop: 8 }}>
+                      {presencePreviewError}
+                    </div>
+                  )}
+
+                  {presenceState?.activeCue && (
+                    <div className="pp-presence-preview-slot">
+                      <PresenceCueBar
+                        cue={presenceState.activeCue}
+                        partnerName={selectedAgent?.name}
+                        onQuickReply={(cue, opt) => {
+                          void workspaceRpc<{ state?: PresenceStateSnapshot }>("presence_respond", {
+                            cueId: cue.id,
+                            action: opt.action === "reply" ? "dismiss" : opt.action,
+                            snoozeMinutes: opt.snoozeMinutes,
+                          })
+                            .then((res) => { if (res?.state) setPresenceState(res.state); })
+                            .catch(() => {});
+                        }}
+                        onDismiss={(cue) => {
+                          void workspaceRpc<{ state?: PresenceStateSnapshot }>("presence_respond", {
+                            cueId: cue.id,
+                            action: "dismiss",
+                          })
+                            .then((res) => { if (res?.state) setPresenceState(res.state); })
+                            .catch(() => {});
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Section 4: 长期记忆 */}
               <div
                 ref={memorySectionRef}
                 data-settings-target="memory"

@@ -95,10 +95,13 @@ import { HTML_PREVIEW_MAX_BYTES } from "./html-preview-frame";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
 import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
+import { A2UIDiffView } from "../a2ui/KeylineA2UIRenderer";
+import { useInstalledTools } from "../shared/installed-tools-store";
 import {
   findArtifactToolHandoff,
   openArtifactInTool,
 } from "../shared/tool-launcher";
+import { parseUnifiedDiffPatch } from "../shared/tool-triggers";
 import {
   FileOpenMenuTrigger,
   FileOpenSplitButton,
@@ -1102,41 +1105,144 @@ function MediaScrubber({
   );
 }
 
-type FullscreenDocument = Document & {
-  webkitFullscreenElement?: Element | null;
-  webkitExitFullscreen?: () => Promise<void> | void;
-};
+interface VideoPlaybackSnapshot {
+  currentTime: number;
+  playing: boolean;
+  muted: boolean;
+  volume: number;
+  rateIndex: number;
+}
 
-type FullscreenElement = HTMLElement & {
-  webkitRequestFullscreen?: () => Promise<void> | void;
-};
+function ArtifactVideoLightbox({
+  url,
+  poster,
+  title,
+  crossOrigin,
+  initialPlayback,
+  onClose,
+  onError,
+}: {
+  url: string;
+  poster?: string;
+  title?: string;
+  crossOrigin?: "anonymous";
+  initialPlayback: VideoPlaybackSnapshot;
+  onClose(snapshot: VideoPlaybackSnapshot): void;
+  onError(): void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const snapshotRef = useRef<VideoPlaybackSnapshot>(initialPlayback);
+  const closedRef = useRef(false);
 
-type WebkitVideoElement = HTMLVideoElement & {
-  webkitDisplayingFullscreen?: boolean;
-  webkitEnterFullscreen?: () => void;
-  webkitExitFullscreen?: () => void;
-};
+  const finishClose = useCallback((snapshot?: VideoPlaybackSnapshot) => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    const dialog = dialogRef.current;
+    if (dialog?.open) {
+      try {
+        dialog.close();
+      } catch {
+        // Ignore if already closed
+      }
+    }
+    onClose(snapshot ?? snapshotRef.current);
+  }, [onClose]);
 
-function currentFullscreenElement(): Element | null {
-  const doc = document as FullscreenDocument;
-  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) {
+      try {
+        dialog.showModal();
+      } catch {
+        // Fallback if top-layer showModal is unavailable in test DOMs
+        dialog.setAttribute("open", "");
+      }
+    }
+    return () => {
+      if (dialog.open) {
+        try {
+          dialog.close();
+        } catch {
+          // Ignore teardown close errors
+        }
+      }
+    };
+  }, []);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      className="agent-video-lightbox"
+      aria-label={title || "Video preview"}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (
+          e.key === "Escape"
+          && !e.repeat
+          && !e.nativeEvent.isComposing
+          && e.keyCode !== 229
+        ) {
+          e.preventDefault();
+          finishClose();
+        }
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        finishClose();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          finishClose();
+        }
+      }}
+    >
+      <ArtifactVideoPlayer
+        url={url}
+        poster={poster}
+        title={title}
+        autoPlay={false}
+        variant="lightbox"
+        crossOrigin={crossOrigin}
+        initialPlayback={initialPlayback}
+        onPlaybackSnapshotChange={(snap) => {
+          snapshotRef.current = snap;
+        }}
+        onCloseLightbox={finishClose}
+        onError={onError}
+      />
+    </dialog>,
+    document.body,
+  );
 }
 
 function ArtifactVideoPlayer({
   url,
   poster,
+  title,
   autoPlay = false,
   variant,
   crossOrigin,
+  initialPlayback,
+  onPlaybackSnapshotChange,
+  onCloseLightbox,
   onPreviewFrame,
   onDimensions,
   onError,
 }: {
   url: string;
   poster?: string;
+  title?: string;
   autoPlay?: boolean;
-  variant: "inline" | "modal";
+  variant: "inline" | "modal" | "lightbox";
   crossOrigin?: "anonymous";
+  initialPlayback?: VideoPlaybackSnapshot;
+  onPlaybackSnapshotChange?(snapshot: VideoPlaybackSnapshot): void;
+  onCloseLightbox?(snapshot: VideoPlaybackSnapshot): void;
   onPreviewFrame?(video: HTMLVideoElement): void;
   onDimensions?(dims: MediaDimensions): void;
   onError(): void;
@@ -1146,22 +1252,23 @@ function ArtifactVideoPlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
   const showingPreviewFrameRef = useRef(false);
-  const userInteractedRef = useRef(false);
+  const userInteractedRef = useRef(Boolean(initialPlayback));
   const autoPlayedRef = useRef(false);
+  const appliedInitialPlaybackRef = useRef(false);
+  const manualPlayStateRef = useRef<"play" | "pause" | null>(null);
 
-  const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
+  const [playing, setPlaying] = useState(Boolean(initialPlayback?.playing));
+  const [currentTime, setCurrentTime] = useState(initialPlayback?.currentTime ?? 0);
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(1);
-  const [rateIndex, setRateIndex] = useState(0);
-  const [pointerActive, setPointerActive] = useState(false);
+  const [muted, setMuted] = useState(initialPlayback?.muted ?? false);
+  const [volume, setVolume] = useState(initialPlayback?.volume ?? 1);
+  const [rateIndex, setRateIndex] = useState(initialPlayback?.rateIndex ?? 0);
+  const [pointerActive, setPointerActive] = useState(variant === "lightbox");
   const [scrubbing, setScrubbing] = useState(false);
   const [focusedInside, setFocusedInside] = useState(false);
-  const [domFullscreen, setDomFullscreen] = useState(false);
-  const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const isFullscreen = domFullscreen || nativeFullscreen;
+  const [lightboxPlayback, setLightboxPlayback] = useState<VideoPlaybackSnapshot | null>(null);
+  const isFullscreen = variant === "lightbox";
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -1181,55 +1288,65 @@ function ArtifactVideoPlayer({
 
   useEffect(() => {
     showingPreviewFrameRef.current = false;
-    userInteractedRef.current = false;
+    userInteractedRef.current = Boolean(initialPlayback);
     autoPlayedRef.current = false;
-    setPlaying(false);
-    setCurrentTime(0);
+    appliedInitialPlaybackRef.current = false;
+    manualPlayStateRef.current = null;
+    setPlaying(Boolean(initialPlayback?.playing));
+    setCurrentTime(initialPlayback?.currentTime ?? 0);
     setDuration(0);
     setBufferedEnd(0);
-    setRateIndex(0);
+    setMuted(initialPlayback?.muted ?? false);
+    setVolume(initialPlayback?.volume ?? 1);
+    setRateIndex(initialPlayback?.rateIndex ?? 0);
+    setLightboxPlayback(null);
     clearHideTimer();
   }, [url, crossOrigin, clearHideTimer]);
 
+  useLayoutEffect(() => {
+    const el = videoRef.current;
+    if (!el || !initialPlayback) return;
+    el.muted = initialPlayback.muted;
+    el.volume = initialPlayback.volume;
+    el.playbackRate = PLAYBACK_RATES[initialPlayback.rateIndex] ?? 1;
+  }, [initialPlayback, url, crossOrigin]);
+
   useEffect(() => {
-    if (!autoPlay || autoPlayedRef.current) return;
+    if (variant === "lightbox") {
+      shellRef.current?.focus({ preventScroll: true });
+      revealControlsBriefly();
+    }
+  }, [variant, revealControlsBriefly]);
+
+  useEffect(() => {
+    if (!autoPlay || initialPlayback || autoPlayedRef.current) return;
     const el = videoRef.current;
     if (!el) return;
     autoPlayedRef.current = true;
     userInteractedRef.current = true;
     void el.play().catch(() => {});
-  }, [autoPlay, url, crossOrigin]);
+  }, [autoPlay, initialPlayback, url, crossOrigin]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
-  useEffect(() => {
-    const syncFullscreen = () => {
-      const shell = shellRef.current;
-      const video = videoRef.current as WebkitVideoElement | null;
-      const fsEl = currentFullscreenElement();
-      const inDomFs = Boolean(shell && fsEl && (fsEl === shell || shell.contains(fsEl)));
-      const inNativeFs = Boolean(video?.webkitDisplayingFullscreen);
-      setDomFullscreen(inDomFs);
-      setNativeFullscreen(inNativeFs);
-      if (inDomFs) {
-        shell?.focus({ preventScroll: true });
-        revealControlsBriefly();
-      }
+  const captureSnapshot = useCallback((): VideoPlaybackSnapshot => {
+    const el = videoRef.current;
+    return {
+      currentTime: showingPreviewFrameRef.current
+        ? 0
+        : (el && Number.isFinite(el.currentTime) ? el.currentTime : currentTime),
+      playing: el ? (!el.paused && !el.ended) : playing,
+      muted: el ? el.muted : muted,
+      volume: el ? el.volume : volume,
+      rateIndex,
     };
+  }, [currentTime, playing, muted, volume, rateIndex]);
 
-    const video = videoRef.current;
-    document.addEventListener("fullscreenchange", syncFullscreen);
-    document.addEventListener("webkitfullscreenchange", syncFullscreen);
-    video?.addEventListener("webkitbeginfullscreen", syncFullscreen);
-    video?.addEventListener("webkitendfullscreen", syncFullscreen);
-    syncFullscreen();
-    return () => {
-      document.removeEventListener("fullscreenchange", syncFullscreen);
-      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
-      video?.removeEventListener("webkitbeginfullscreen", syncFullscreen);
-      video?.removeEventListener("webkitendfullscreen", syncFullscreen);
-    };
-  }, [url, crossOrigin, revealControlsBriefly]);
+  useEffect(() => {
+    if (variant === "lightbox") {
+      onPlaybackSnapshotChange?.(captureSnapshot());
+    }
+  }, [variant, captureSnapshot, onPlaybackSnapshotChange]);
 
   const syncDimensions = useCallback((el: HTMLVideoElement) => {
     if (el.videoWidth > 0 && el.videoHeight > 0) {
@@ -1248,6 +1365,7 @@ function ArtifactVideoPlayer({
     if (!el) return;
     userInteractedRef.current = true;
     if (el.paused || el.ended) {
+      manualPlayStateRef.current = "play";
       if (el.ended || showingPreviewFrameRef.current) {
         showingPreviewFrameRef.current = false;
         el.currentTime = 0;
@@ -1256,6 +1374,7 @@ function ArtifactVideoPlayer({
       void el.play().catch(() => {});
       revealControlsBriefly();
     } else {
+      manualPlayStateRef.current = "pause";
       el.pause();
     }
   }, [revealControlsBriefly]);
@@ -1298,69 +1417,44 @@ function ArtifactVideoPlayer({
   }, [rateIndex]);
 
   const toggleFullscreen = useCallback(() => {
-    const shell = shellRef.current as FullscreenElement | null;
-    const video = videoRef.current as WebkitVideoElement | null;
-    if (!shell) return;
-
-    const doc = document as FullscreenDocument;
-    const fsEl = currentFullscreenElement();
-
-    if (fsEl && (fsEl === shell || shell.contains(fsEl))) {
-      if (typeof doc.exitFullscreen === "function") {
-        void doc.exitFullscreen().catch(() => {
-          doc.webkitExitFullscreen?.();
-        });
-      } else {
-        doc.webkitExitFullscreen?.();
-      }
+    const snapshot = captureSnapshot();
+    if (variant === "lightbox") {
+      onCloseLightbox?.(snapshot);
       return;
     }
-
-    if (video?.webkitDisplayingFullscreen) {
-      video.webkitExitFullscreen?.();
-      return;
+    const el = videoRef.current;
+    if (el && !el.paused) {
+      el.pause();
     }
+    setLightboxPlayback(snapshot);
+  }, [captureSnapshot, variant, onCloseLightbox]);
 
-    const enterNativeVideo = () => {
+  const handleCloseLightbox = useCallback((snapshot: VideoPlaybackSnapshot) => {
+    setLightboxPlayback(null);
+    const el = videoRef.current;
+    if (!el) return;
+    showingPreviewFrameRef.current = false;
+    userInteractedRef.current = true;
+    el.muted = snapshot.muted;
+    el.volume = snapshot.volume;
+    el.playbackRate = PLAYBACK_RATES[snapshot.rateIndex] ?? 1;
+    setMuted(snapshot.muted);
+    setVolume(snapshot.volume);
+    setRateIndex(snapshot.rateIndex);
+    if (Number.isFinite(snapshot.currentTime)) {
+      const clamped = Number.isFinite(el.duration)
+        ? Math.min(Math.max(0, snapshot.currentTime), el.duration)
+        : Math.max(0, snapshot.currentTime);
       try {
-        video?.webkitEnterFullscreen?.();
+        el.currentTime = clamped;
       } catch {
-        // Ignore if WebKit native video fullscreen is unavailable
+        // Ignore seek errors if metadata is not yet ready
       }
-    };
-
-    if (typeof shell.requestFullscreen === "function") {
-      try {
-        const result = shell.requestFullscreen();
-        if (result && typeof result.catch === "function") {
-          void result.catch(() => {
-            if (typeof shell.webkitRequestFullscreen === "function") {
-              try {
-                shell.webkitRequestFullscreen();
-                return;
-              } catch {
-                // Fall through to native video fullscreen
-              }
-            }
-            enterNativeVideo();
-          });
-        }
-        return;
-      } catch {
-        // Fall through to prefixed/native fullscreen
-      }
+      setCurrentTime(clamped);
     }
-
-    if (typeof shell.webkitRequestFullscreen === "function") {
-      try {
-        shell.webkitRequestFullscreen();
-        return;
-      } catch {
-        // Fall through to native video fullscreen
-      }
+    if (snapshot.playing) {
+      void el.play().catch(() => {});
     }
-
-    enterNativeVideo();
   }, []);
 
   const expandedControls = variant === "modal" || isFullscreen;
@@ -1370,18 +1464,23 @@ function ArtifactVideoPlayer({
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
     if (e.key === " " || e.key === "k" || e.key === "K") {
       e.preventDefault();
+      e.stopPropagation();
       togglePlay();
     } else if (e.key === "m" || e.key === "M") {
       e.preventDefault();
+      e.stopPropagation();
       toggleMute();
     } else if (e.key === "f" || e.key === "F") {
       e.preventDefault();
+      e.stopPropagation();
       toggleFullscreen();
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
+      e.stopPropagation();
       seekTo(currentTime + (duration <= 30 ? 2 : 5));
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
+      e.stopPropagation();
       seekTo(currentTime - (duration <= 30 ? 2 : 5));
     }
   };
@@ -1395,7 +1494,7 @@ function ArtifactVideoPlayer({
       ref={shellRef}
       className="agent-video-shell"
       data-variant={variant}
-      data-fullscreen={domFullscreen || undefined}
+      data-fullscreen={isFullscreen || undefined}
       data-controls-visible={controlsVisible || undefined}
       tabIndex={expandedControls ? 0 : -1}
       onKeyDown={handleShellKeyDown}
@@ -1439,6 +1538,25 @@ function ArtifactVideoPlayer({
           const d = Number.isFinite(el.duration) ? el.duration : 0;
           setDuration(d);
           syncBuffered(el);
+          if (initialPlayback && !appliedInitialPlaybackRef.current) {
+            appliedInitialPlaybackRef.current = true;
+            el.muted = initialPlayback.muted;
+            el.volume = initialPlayback.volume;
+            el.playbackRate = PLAYBACK_RATES[initialPlayback.rateIndex] ?? 1;
+            if (initialPlayback.currentTime > 0) {
+              const clamped = d > 0 ? Math.min(initialPlayback.currentTime, d) : initialPlayback.currentTime;
+              try {
+                el.currentTime = clamped;
+                setCurrentTime(clamped);
+              } catch {
+                // Ignore seek error before ready
+              }
+            }
+            if (initialPlayback.playing && manualPlayStateRef.current !== "pause") {
+              void el.play().catch(() => {});
+            }
+            return;
+          }
           if (!poster && !autoPlay && !userInteractedRef.current && d > 0.4) {
             const previewTime = pickSmartVideoPreviewTime(d);
             if (previewTime > 0) {
@@ -1489,6 +1607,28 @@ function ArtifactVideoPlayer({
         }}
         onError={onError}
       />
+
+      {isFullscreen && (
+        <div
+          className="agent-video-lightbox-bar"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="agent-video-lightbox-title" title={title}>
+            {title || ""}
+          </span>
+          <Tooltip content={tr("退出全屏 (Esc)", "Exit fullscreen (Esc)")} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="agent-video-lightbox-close"
+              aria-label={tr("退出全屏", "Exit fullscreen")}
+              onClick={toggleFullscreen}
+            >
+              <CloseGlyph />
+            </button>
+          )} />
+        </div>
+      )}
 
       {!playing && (
         <button
@@ -1587,6 +1727,18 @@ function ArtifactVideoPlayer({
           )} />
         </div>
       </div>
+
+      {variant !== "lightbox" && lightboxPlayback && (
+        <ArtifactVideoLightbox
+          url={url}
+          poster={poster}
+          title={title}
+          crossOrigin={crossOrigin}
+          initialPlayback={lightboxPlayback}
+          onClose={handleCloseLightbox}
+          onError={onError}
+        />
+      )}
     </div>
   );
 }
@@ -1954,6 +2106,7 @@ function InlineMediaArtifactCard({
               <ArtifactVideoPlayer
                 url={url}
                 poster={!posterFailed ? posterUrl : undefined}
+                title={artifact.name}
                 autoPlay={playingInline}
                 variant="inline"
                 crossOrigin={mediaCrossOrigin(url)}
@@ -2153,7 +2306,11 @@ function fileKindIconTone(kind: ArtifactPreviewKind): StreamCardIconTone {
 
 function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
   const { tr, locale } = useI18n();
-  const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType, locale]);
+  const installedTools = useInstalledTools();
+  const handoff = useMemo(
+    () => findArtifactToolHandoff(artifact, installedTools),
+    [artifact.name, artifact.mimeType, installedTools, locale],
+  );
   const [opening, setOpening] = useState(false);
 
   if (!handoff) return null;
@@ -3100,6 +3257,9 @@ function FilePreviewCore({
   const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">(() => (
     (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.jsonViewMode : undefined) ?? "formatted"
   ));
+  const [diffViewMode, setDiffViewMode] = useState<"diff" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.diffViewMode : undefined) ?? "diff"
+  ));
   const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">(() => (
     (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.rtfViewMode : undefined) ?? "render"
   ));
@@ -3143,6 +3303,7 @@ function FilePreviewCore({
     setShowDocRevisions(Boolean(saved?.showDocRevisions));
     setRtfViewMode(saved?.rtfViewMode ?? "render");
     setJsonViewMode(saved?.jsonViewMode ?? "formatted");
+    setDiffViewMode(saved?.diffViewMode ?? "diff");
     resetCopyFeedback();
   }, [cacheKey, fileViewScopeKey, resetCopyFeedback]);
 
@@ -3164,6 +3325,13 @@ function FilePreviewCore({
     setJsonViewMode(next);
     if (fileViewScopeKey) {
       patchFileViewerSubState(fileViewScopeKey, { jsonViewMode: next !== "formatted" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectDiffViewMode = useCallback((next: "diff" | "raw") => {
+    setDiffViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { diffViewMode: next !== "diff" ? next : undefined });
     }
   }, [fileViewScopeKey]);
 
@@ -3481,6 +3649,21 @@ function FilePreviewCore({
     }
   }, [isJsonLike, effectivePreview]);
 
+  const isDiffLike = useMemo(() => {
+    if (effectivePreview?.kind !== "text") return false;
+    const innerExt = kind === "archive" ? fileExtension(name.replace(/\.gz$/i, "")) : ext;
+    const cleanMime = (mimeType || "").toLowerCase();
+    return innerExt === "diff"
+      || innerExt === "patch"
+      || cleanMime.includes("text/x-diff")
+      || cleanMime.includes("text/x-patch");
+  }, [effectivePreview, ext, kind, mimeType, name]);
+
+  const parsedDiffSections = useMemo(() => {
+    if (!isDiffLike || effectivePreview?.kind !== "text") return null;
+    return parseUnifiedDiffPatch(effectivePreview.text);
+  }, [isDiffLike, effectivePreview]);
+
   const canCopyText = effectivePreview?.kind === "text" && effectivePreview.text.length > 0;
   const canCopyFile = !canCopyText && Boolean(onCopyFile) && isTauri();
   const onCopyFileRef = useRef(onCopyFile);
@@ -3608,11 +3791,13 @@ function FilePreviewCore({
     ? `html:${htmlViewMode}`
     : effectiveTextKind === "csv"
       ? `csv:${csvViewMode}`
-      : formattedJson
-        ? `json:${jsonViewMode}`
-        : effectivePreview?.kind === "rich-doc"
-          ? `doc:${rtfViewMode}:${showDocRevisions ? "rev" : "final"}`
-          : "default";
+      : parsedDiffSections
+        ? `diff:${diffViewMode}`
+        : formattedJson
+          ? `json:${jsonViewMode}`
+          : effectivePreview?.kind === "rich-doc"
+            ? `doc:${rtfViewMode}:${showDocRevisions ? "rev" : "final"}`
+            : "default";
   const contentPreviewReady = Boolean(
     effectivePreview
     && effectivePreview.kind !== "error"
@@ -3760,6 +3945,28 @@ function FilePreviewCore({
               </button>
             </div>
           )}
+          {parsedDiffSections && parsedDiffSections.length > 0 && effectivePreview?.kind === "text" && (
+            <div className="agent-file-mode-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={diffViewMode === "diff"}
+                className="agent-file-mode-tab"
+                onClick={() => selectDiffViewMode("diff")}
+              >
+                {tr("对比", "Diff")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={diffViewMode === "raw"}
+                className="agent-file-mode-tab"
+                onClick={() => selectDiffViewMode("raw")}
+              >
+                {tr("原文", "Raw")}
+              </button>
+            </div>
+          )}
           {formattedJson && effectivePreview?.kind === "text" && (
             <div className="agent-file-mode-tabs" role="tablist">
               <button
@@ -3860,6 +4067,7 @@ function FilePreviewCore({
           <ArtifactVideoPlayer
             url={effectivePreview.url}
             poster={posterUrl}
+            title={name}
             variant="modal"
             onDimensions={handleModalMediaDimensions}
             onError={mediaSource.handleMediaError}
@@ -3978,6 +4186,28 @@ function FilePreviewCore({
           </div>
         ) : (effectiveTextKind === "mermaid" || effectiveTextKind === "vega-lite") && !effectivePreview.truncated ? (
           <AgentVisual visual={{ kind: effectiveTextKind, source: effectivePreview.text }} />
+        ) : parsedDiffSections && parsedDiffSections.length > 0 && diffViewMode === "diff" ? (
+          <article className="agent-file-document agent-file-diff-document">
+            <div className="agent-file-diff-stack a2ui-root">
+              {parsedDiffSections.map((section, idx) => (
+                <A2UIDiffView
+                  key={`${idx}:${section.beforeLabel ?? ""}:${section.afterLabel ?? ""}`}
+                  before={section.before}
+                  after={section.after}
+                  initialMode="auto"
+                  showHeaderBar
+                  allowModeSwitch
+                  ignoreWhitespace={false}
+                  changesOnly={false}
+                  beforeLabel={section.beforeLabel}
+                  afterLabel={section.afterLabel}
+                />
+              ))}
+            </div>
+            {effectivePreview.truncated && (
+              <p className="agent-file-notice">{tr("已显示前 {kib} KiB，保存文件可查看全部内容。", "Showing first {kib} KiB. Save the file to view the full content.", { kib: previewBytes / 1024 })}</p>
+            )}
+          </article>
         ) : (
           <article className="agent-file-document">
             {effectiveTextKind === "markdown" ? (

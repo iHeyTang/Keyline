@@ -205,3 +205,203 @@ export function parseDiffFenceToSides(source: string): { before: string; after: 
   }
   return { before: before.join("\n"), after: after.join("\n") };
 }
+
+export interface ParsedDiffPatchSection {
+  before: string;
+  after: string;
+  beforeLabel?: string;
+  afterLabel?: string;
+  hunkHeader?: string;
+}
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+
+function cleanDiffHeaderPath(raw: string, stripPrefix: "a/" | "b/"): string | undefined {
+  // Strip optional tab-separated timestamp (e.g. "--- a/foo.ts\t2026-01-01 ...")
+  const trimmed = raw.split("\t")[0]?.trim() ?? "";
+  if (!trimmed) return undefined;
+  if (trimmed === "/dev/null") return "/dev/null";
+  return trimmed.startsWith(stripPrefix) ? trimmed.slice(2) : trimmed;
+}
+
+function formatHunkLabel(baseLabel: string | undefined, hunkRange: string, multiHunk: boolean): string | undefined {
+  if (!multiHunk) return baseLabel;
+  return baseLabel ? `${baseLabel} · ${hunkRange}` : hunkRange;
+}
+
+/**
+ * Parses a unified `.diff` / `.patch` file (single-file, Git multi-file, or
+ * non-Git multi-file unified diff) using a hunk-aware state machine that
+ * tracks `@@ -old,count +new,count @@` line budgets.
+ *
+ * - Lines inside a hunk (including removed `-- old` / added `++ new` lines)
+ *   are never mistaken for file headers.
+ * - Preserves hunk boundaries by emitting one section per hunk (preventing
+ *   cross-hunk cancellation when the same line is deleted in one hunk and
+ *   added in another).
+ * - Returns `null` for plain text without valid unified diff hunks or for
+ *   truncated/incomplete hunks so callers cleanly fall back to raw text.
+ */
+export function parseUnifiedDiffPatch(source: string): ParsedDiffPatchSection[] | null {
+  const normalized = source.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  // Drop a single trailing empty line caused by final newline at EOF.
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
+  interface RawFileEntry {
+    beforeLabel?: string;
+    afterLabel?: string;
+    hunks: Array<{
+      hunkRange: string;
+      before: string[];
+      after: string[];
+    }>;
+  }
+
+  const files: RawFileEntry[] = [];
+  let currentFile: RawFileEntry | null = null;
+  let currentHunk: {
+    hunkRange: string;
+    remainingOld: number;
+    remainingNew: number;
+    before: string[];
+    after: string[];
+  } | null = null;
+
+  const ensureFile = (): RawFileEntry => {
+    if (!currentFile) {
+      currentFile = { hunks: [] };
+      files.push(currentFile);
+    }
+    return currentFile;
+  };
+
+  const finishHunk = (): boolean => {
+    if (!currentHunk) return true;
+    if (currentHunk.remainingOld !== 0 || currentHunk.remainingNew !== 0) {
+      return false;
+    }
+    const target = ensureFile();
+    target.hunks.push({
+      hunkRange: currentHunk.hunkRange,
+      before: currentHunk.before,
+      after: currentHunk.after,
+    });
+    currentHunk = null;
+    return true;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+
+    // Strictly inside an active hunk until both old and new line budgets reach 0.
+    if (currentHunk) {
+      if (line.startsWith("\\ No newline")) {
+        continue;
+      }
+      if (line.startsWith("-") && currentHunk.remainingOld > 0) {
+        currentHunk.before.push(line.slice(1));
+        currentHunk.remainingOld -= 1;
+      } else if (line.startsWith("+") && currentHunk.remainingNew > 0) {
+        currentHunk.after.push(line.slice(1));
+        currentHunk.remainingNew -= 1;
+      } else if (line.startsWith(" ") && currentHunk.remainingOld > 0 && currentHunk.remainingNew > 0) {
+        const ctx = line.slice(1);
+        currentHunk.before.push(ctx);
+        currentHunk.after.push(ctx);
+        currentHunk.remainingOld -= 1;
+        currentHunk.remainingNew -= 1;
+      } else if (line === "" && currentHunk.remainingOld > 0 && currentHunk.remainingNew > 0) {
+        // Some diff producers strip the leading space on blank context lines.
+        currentHunk.before.push("");
+        currentHunk.after.push("");
+        currentHunk.remainingOld -= 1;
+        currentHunk.remainingNew -= 1;
+      } else {
+        // Unexpected line before hunk budget completed -> malformed/truncated patch.
+        return null;
+      }
+
+      if (currentHunk.remainingOld === 0 && currentHunk.remainingNew === 0) {
+        if (!finishHunk()) return null;
+      }
+      continue;
+    }
+
+    // Outside a hunk: recognize file headers and hunk headers.
+    if (line.startsWith("diff --git ")) {
+      currentFile = { hunks: [] };
+      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      if (match) {
+        currentFile.beforeLabel = match[1];
+        currentFile.afterLabel = match[2];
+      }
+      files.push(currentFile);
+      continue;
+    }
+
+    if (line.startsWith("--- ")) {
+      const nextLine = lines[i + 1];
+      if (typeof nextLine === "string" && nextLine.startsWith("+++ ")) {
+        // Start a new file entry for non-Git multi-file patches when the
+        // current file already has parsed hunks.
+        if (!currentFile || currentFile.hunks.length > 0) {
+          currentFile = { hunks: [] };
+          files.push(currentFile);
+        }
+        const beforePath = cleanDiffHeaderPath(line.slice(4), "a/");
+        const afterPath = cleanDiffHeaderPath(nextLine.slice(4), "b/");
+        if (beforePath) currentFile.beforeLabel = beforePath;
+        if (afterPath) currentFile.afterLabel = afterPath;
+        i += 1;
+      }
+      continue;
+    }
+
+    const hunkMatch = HUNK_HEADER_RE.exec(line);
+    if (hunkMatch) {
+      const oldStart = Number(hunkMatch[1]);
+      const oldCount = hunkMatch[2] !== undefined ? Number(hunkMatch[2]) : 1;
+      const newStart = Number(hunkMatch[3]);
+      const newCount = hunkMatch[4] !== undefined ? Number(hunkMatch[4]) : 1;
+      const hunkRange = `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`;
+      currentHunk = {
+        hunkRange,
+        remainingOld: oldCount,
+        remainingNew: newCount,
+        before: [],
+        after: [],
+      };
+      if (oldCount === 0 && newCount === 0) {
+        if (!finishHunk()) return null;
+      }
+      continue;
+    }
+  }
+
+  // Trailing incomplete/truncated hunk -> fall back to Raw.
+  if (currentHunk && !finishHunk()) {
+    return null;
+  }
+
+  const sections: ParsedDiffPatchSection[] = [];
+  for (const file of files) {
+    if (file.hunks.length === 0) continue;
+    const multiHunk = file.hunks.length > 1;
+    for (const hunk of file.hunks) {
+      const beforeLabel = formatHunkLabel(file.beforeLabel, hunk.hunkRange, multiHunk);
+      const afterLabel = formatHunkLabel(file.afterLabel, hunk.hunkRange, multiHunk);
+      sections.push({
+        before: hunk.before.join("\n"),
+        after: hunk.after.join("\n"),
+        ...(beforeLabel ? { beforeLabel } : {}),
+        ...(afterLabel ? { afterLabel } : {}),
+        hunkHeader: hunk.hunkRange,
+      });
+    }
+  }
+
+  return sections.length > 0 ? sections : null;
+}

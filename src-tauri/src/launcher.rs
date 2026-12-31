@@ -1148,6 +1148,27 @@ pub(crate) fn refresh_localized_native_ui(app: &AppHandle) {
 }
 
 #[tauri::command]
+fn system_idle_seconds() -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+        }
+        // kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = u32::MAX
+        let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+        if seconds.is_finite() && seconds >= 0.0 {
+            Some(seconds)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
 fn locale_settings(app: AppHandle) -> crate::i18n::LocaleSnapshot {
     crate::i18n::current_snapshot(&app)
 }
@@ -1210,10 +1231,6 @@ const DESKTOP_PET_MIN_SIZE: u32 = 64;
 const DESKTOP_PET_DEFAULT_SIZE: u32 = 92;
 const DESKTOP_PET_MAX_SIZE: u32 = 156;
 
-fn default_desktop_pet_name() -> String {
-    "Keyline".to_owned()
-}
-
 fn default_desktop_pet_show_on_startup() -> bool {
     true
 }
@@ -1243,26 +1260,20 @@ fn desktop_pet_compact_size(pet_size: u32) -> (f64, f64) {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopPetSettings {
-    #[serde(default = "default_desktop_pet_name")]
-    name: String,
     #[serde(default = "default_desktop_pet_show_on_startup")]
     show_on_startup: bool,
     #[serde(default = "default_desktop_pet_bubble_enabled")]
     bubble_notifications: bool,
     #[serde(default = "default_desktop_pet_size")]
     size: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mofli: Option<Value>,
 }
 
 impl Default for DesktopPetSettings {
     fn default() -> Self {
         Self {
-            name: default_desktop_pet_name(),
             show_on_startup: default_desktop_pet_show_on_startup(),
             bubble_notifications: default_desktop_pet_bubble_enabled(),
             size: default_desktop_pet_size(),
-            mofli: None,
         }
     }
 }
@@ -1285,9 +1296,6 @@ fn load_desktop_pet_settings(app: &AppHandle) -> DesktopPetSettings {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| serde_json::from_str::<DesktopPetSettings>(&raw).ok())
         .unwrap_or_default();
-    if parsed.name.trim().is_empty() {
-        parsed.name = default_desktop_pet_name();
-    }
     parsed.size = clamp_desktop_pet_size(parsed.size);
     if let Some(cache) = app.try_state::<CachedDesktopPetSettings>() {
         if let Ok(mut guard) = cache.0.write() {
@@ -1301,30 +1309,7 @@ fn store_desktop_pet_settings(
     app: &AppHandle,
     mut settings: DesktopPetSettings,
 ) -> Result<DesktopPetSettings, String> {
-    let trimmed = settings.name.trim();
-    settings.name = if trimmed.is_empty() {
-        default_desktop_pet_name()
-    } else {
-        trimmed.chars().take(40).collect()
-    };
     settings.size = clamp_desktop_pet_size(settings.size);
-    if let Some(mofli) = &settings.mofli {
-        if !mofli.is_object() {
-            return Err(crate::i18n::tr(
-                "桌宠形象配置必须是有效对象。",
-                "Desktop Pet appearance config must be a valid object.",
-            )
-            .into());
-        }
-        let encoded = serde_json::to_string(mofli).map_err(|e| e.to_string())?;
-        if encoded.len() > 64_000 {
-            return Err(crate::i18n::tr(
-                "桌宠形象配置体积超过 64 KB 上限。",
-                "Desktop Pet appearance config exceeds the 64 KB limit.",
-            )
-            .into());
-        }
-    }
     let path = desktop_pet_settings_path(app)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -4646,6 +4631,7 @@ pub fn run() {
             },
         )
         .invoke_handler(tauri::generate_handler![
+            system_idle_seconds,
             locale_settings,
             set_locale_preference,
             app_catalog,
@@ -4822,6 +4808,9 @@ pub fn run() {
             agent::agent_artifact_reveal,
             agent::agent_artifact_copy_file,
             agent::agent_artifact_preview_html,
+            agent::agent_doc_open,
+            agent::agent_doc_reveal,
+            agent::agent_doc_save,
             crate::html_preview::agent_html_preview_register,
             crate::html_preview::agent_html_preview_release,
             agent::agent_draft_attachment_read,
@@ -5634,11 +5623,13 @@ mod tests {
         assert_eq!(empty.size, DESKTOP_PET_DEFAULT_SIZE);
 
         let legacy: DesktopPetSettings =
-            serde_json::from_str(r#"{"name":"Mochi","showOnStartup":false}"#).unwrap();
-        assert_eq!(legacy.name, "Mochi");
+            serde_json::from_str(r#"{"name":"Mochi","mofli":{"skin":"dough"},"showOnStartup":false}"#).unwrap();
         assert!(!legacy.show_on_startup);
         assert!(legacy.bubble_notifications);
         assert_eq!(legacy.size, DESKTOP_PET_DEFAULT_SIZE);
+        let reserialized = serde_json::to_value(&legacy).unwrap();
+        assert!(reserialized.get("name").is_none());
+        assert!(reserialized.get("mofli").is_none());
 
         let disabled: DesktopPetSettings =
             serde_json::from_str(r#"{"name":"Mochi","bubbleNotifications":false,"size":128}"#)

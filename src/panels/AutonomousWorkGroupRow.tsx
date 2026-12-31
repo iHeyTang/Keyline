@@ -212,9 +212,6 @@ function AutonomousSubagentTimelineNode({
               {subagent.detached && (
                 <span className="pp-autowork-subagent-tag">{tr("自动转后台", "Auto-detached")}</span>
               )}
-              {subagent.stepCount > 0 && (
-                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
-              )}
               {subagent.status === "timed_out" && (
                 <span className="pp-trace-state" data-tone="failed">{tr("超时", "Timed out")}</span>
               )}
@@ -237,9 +234,6 @@ function AutonomousSubagentTimelineNode({
               <span className="pp-autowork-subagent-name">{subagent.title}</span>
             </span>
             <span className="pp-autowork-subagent-meta">
-              {subagent.stepCount > 0 && (
-                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: subagent.stepCount })}</span>
-              )}
               {durationLabel && <span className="pp-trace-dur">{durationLabel}</span>}
             </span>
           </div>
@@ -336,7 +330,6 @@ function AutonomousLiveSubagentTimelineNode({
   const durationLabel = elapsedSec >= 1 ? formatElapsedDuration(elapsedSec, tr) : undefined;
   const compactModel = subagent.model ? formatCompactModelLabel(subagent.model) : "";
   const liveSteps = subagent.steps ?? [];
-  const stepCount = Math.max(subagent.stepCount ?? 0, liveSteps.length);
 
   const handleStop = async () => {
     if (!onCancel || cancelling) return;
@@ -391,9 +384,6 @@ function AutonomousLiveSubagentTimelineNode({
               )}
               {subagent.detachedFromSync && (
                 <span className="pp-autowork-subagent-tag">{tr("已自动转后台", "Auto-detached")}</span>
-              )}
-              {stepCount > 0 && (
-                <span className="pp-autowork-subagent-tag">{tr("{n} 步", "{n} steps", { n: stepCount })}</span>
               )}
               <span className="pp-subagent-step-state" data-tone="running">
                 <span className="pp-subagent-step-dot" aria-hidden="true" />
@@ -814,7 +804,6 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
             provider={tailProvider}
             modelId={tail.runtimeModel ?? tail.runSummary?.runtimeModel}
             reasoningEffort={tail.runSummary?.reasoningEffort}
-            providers={runtimeProviders}
           />
           {isInterveningAgent && <strong className="pp-assistant-name">{agentName}</strong>}
           {incompletePill && (

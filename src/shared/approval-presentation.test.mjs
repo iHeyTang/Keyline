@@ -893,7 +893,7 @@ test("owner_escalation unifies all decisions as options + built-in Other and for
     "取消发送",
   );
 
-  // Structural guarantees: unified Other option lives inside the choice list, no exam-type questionKind badge,
+  // Structural guarantees: both desktop surfaces share the choice list, no exam-type questionKind badge,
   // DecisionCard surfaces inline errors, SecretBlindInputForm keeps non-overlapping scrollable body + footer.
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
@@ -905,14 +905,17 @@ test("owner_escalation unifies all decisions as options + built-in Other and for
   const inboxSrc = readFileSync(join(here, "../panels/InboxView.tsx"), "utf8");
   const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
 
+  const choicesSrc = readFileSync(join(here, "../panels/DecisionChoices.tsx"), "utf8");
+
   assert.match(dockSrc, /pp-approval-dock-choices/);
-  assert.match(dockSrc, /pp-decision-other-item/);
+  assert.match(dockSrc, /<DecisionChoices/);
   assert.match(dockSrc, /CUSTOM_DECISION_OPTION_ID/);
-  assert.match(dockSrc, /createImeCompositionGuard/);
-  assert.match(dockSrc, /busyOptionId === opt\.id/);
+  assert.match(choicesSrc, /createImeCompositionGuard/);
+  assert.match(choicesSrc, /DECLINE_PROPOSALS_OPTION_ID/);
+  assert.match(choicesSrc, /busyOptionId === option\.id/);
   assert.doesNotMatch(dockSrc, /questionKindLabel/);
 
-  assert.match(paperclipSrc, /pp-decision-other-item/);
+  assert.match(paperclipSrc, /<DecisionChoices/);
   assert.match(paperclipSrc, /CUSTOM_DECISION_OPTION_ID/);
   assert.match(paperclipSrc, /pp-decision-card-error/);
   assert.doesNotMatch(paperclipSrc, /questionKindLabel/);

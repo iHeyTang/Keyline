@@ -1535,7 +1535,7 @@ export function buildAutonomousWorkHeadline(
   const secondaryParts = [
     planInfo.totalCount > 0
       ? tr("完成 {done}/{total} 步", "{done}/{total} steps", { done: planInfo.completedCount, total: planInfo.totalCount })
-      : (group.hasEngineSwitch ? tr("{n} 步", "{n} steps", { n }) : undefined),
+      : undefined,
     durationLabel ? tr("耗时 {duration}", "{duration}", { duration: durationLabel }) : undefined,
     usageLabel,
   ].filter(Boolean);

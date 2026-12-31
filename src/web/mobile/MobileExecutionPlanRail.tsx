@@ -156,8 +156,7 @@ export const MobileExecutionPlanRail = memo(function MobileExecutionPlanRail({
           })
         : `${sub.providerName} · ${compactSingleLine(sub.title, 40)}`;
       const actionPart = sub.activeLabel ? compactSingleLine(sub.activeLabel, 32) : "";
-      const stepPart = sub.stepCount > 0 ? tr("{n} 步", "{n} steps", { n: sub.stepCount }) : "";
-      lines.push([head, actionPart, stepPart, dur].filter(Boolean).join(" · "));
+      lines.push([head, actionPart, dur].filter(Boolean).join(" · "));
     }
     if (activeCommands.length > 0) {
       const cmd = activeCommands[0]!;

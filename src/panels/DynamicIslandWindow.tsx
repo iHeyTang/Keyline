@@ -830,6 +830,51 @@ export function DynamicIslandWindow() {
   const handleAgentSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot || !Array.isArray(snapshot.runs)) return;
     const channelId = snapshot.channelId || "default";
+    const activePresenceCue = snapshot.presence?.activeCue ?? null;
+    setSystemAlerts((prev) => {
+      const withoutStalePresence = prev.filter(
+        (a) => !a.key.startsWith("presence:") || (activePresenceCue && a.key === `presence:${activePresenceCue.id}`),
+      );
+      if (!activePresenceCue) {
+        return withoutStalePresence.length === prev.length ? prev : withoutStalePresence;
+      }
+      const cueKey = `presence:${activePresenceCue.id}`;
+      if (withoutStalePresence.some((a) => a.key === cueKey)) {
+        return withoutStalePresence;
+      }
+      const presenceAlert: IslandUnifiedAlert = {
+        id: `presence:${activePresenceCue.id}`,
+        source: "system",
+        key: cueKey,
+        title: activePresenceCue.text,
+        tone: activePresenceCue.mood === "warm" ? "warn" : "accent",
+        priority: 40,
+        durationMs: 5_500,
+        target: {
+          section: "chat",
+          channelId: activePresenceCue.channelId,
+          presenceCueId: activePresenceCue.id,
+        },
+        actions: activePresenceCue.quickReplies.slice(0, 2).map((opt) => ({
+          id: opt.id,
+          label: opt.label,
+          tone: opt.action === "reply" ? "accent" : "neutral",
+          action: {
+            kind: "rpc" as const,
+            method: "presence_respond",
+            params: {
+              cueId: activePresenceCue.id,
+              action: opt.action,
+              replyLabel: opt.label,
+              snoozeMinutes: opt.snoozeMinutes,
+              channelId: activePresenceCue.channelId,
+            },
+          },
+        })),
+        createdAt: activePresenceCue.createdAt,
+      };
+      return [...withoutStalePresence, presenceAlert];
+    });
     let changedImmediate = false;
     let anyFinished = false;
     const observedSignals: IslandRecentUsageSignal[] = [];
@@ -2643,13 +2688,35 @@ export function DynamicIslandWindow() {
                         {peekApprovalPrimaryOpt.label}
                       </button>
                     )}
-                    {!peekApproval && peekAlert.actions?.slice(0, 1).map((btn) => (
+                    {!peekApproval && peekAlert.actions?.slice(0, peekAlert.key.startsWith("presence:") ? 2 : 1).map((btn) => (
                       <button
                         key={btn.id}
                         type="button"
                         className="di-act-pill"
                         data-tone={btn.tone ?? "accent"}
                         onClick={() => {
+                          if (peekAlert.key.startsWith("presence:") && btn.action.kind === "rpc" && btn.action.method === "presence_respond") {
+                            const params = (btn.action.params ?? {}) as {
+                              cueId?: string;
+                              action?: "reply" | "snooze" | "dismiss";
+                              replyLabel?: string;
+                              snoozeMinutes?: number;
+                              channelId?: string;
+                            };
+                            if (params.cueId) {
+                              void workspaceRpc("presence_respond", {
+                                cueId: params.cueId,
+                                action: params.action ?? "reply",
+                                replyLabel: params.replyLabel,
+                                snoozeMinutes: params.snoozeMinutes,
+                              }).catch(() => {});
+                              if (params.action === "reply") {
+                                openWorkspaceTarget({ section: "chat", channelId: params.channelId });
+                              }
+                            }
+                            dismissAlert(peekAlert);
+                            return;
+                          }
                           if (peekAlert.pluginSlug && peekAlert.widgetId) {
                             void executePluginAction(peekAlert.pluginSlug, peekAlert.widgetId, btn.action);
                           }

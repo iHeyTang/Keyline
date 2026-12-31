@@ -3,7 +3,6 @@ import type { DeviceScopedApproval, DeviceScopedMatter } from "../../shared/devi
 import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import {
   APPROVAL_ACTION_KIND_LABELS,
-  countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
 } from "../../shared/approval-presentation.ts";
@@ -14,20 +13,16 @@ import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "..
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
-  buildMobilePartnerRows,
   filterMobileMatters,
   formatMobileTime,
-  isMobileChannelUnread,
   mobileCardSummary,
   normalizeMobileNewTaskProjectId,
   type MobileTaskFilter,
 } from "./mobile-helpers.ts";
-import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ExternalMessagesIcon,
   MobileBottomSheet,
   MobileNavBar,
   PlusIcon,
@@ -50,21 +45,21 @@ function ProjectFilterOption({ selected, onSelect, children }: {
   );
 }
 
+const ACTIONABLE_STATUS_TONES = new Set(["warn", "error", "danger", "ready", "accent", "purple"]);
+
 export function MobileTasksTab({
   store,
   attentionCounts,
+  titleSlot,
   onOpenMatter,
   onOpenNewTask,
-  onOpenChat,
-  onOpenExternalChannels,
   leading,
 }: {
   store: MobileWorkspaceStore;
   attentionCounts: string;
-  onOpenMatter: (taskId: string, target?: MatterAttentionTarget) => void;
+  titleSlot?: ReactNode;
+  onOpenMatter: (taskId: string, target?: MatterAttentionTarget, deviceId?: string) => void;
   onOpenNewTask: (projectId?: string, ownerAgentId?: string) => void;
-  onOpenChat?: (target: MobileChatTarget) => void;
-  onOpenExternalChannels?: () => void;
   leading: ReactNode;
 }) {
   const { tr } = useI18n();
@@ -83,49 +78,7 @@ export function MobileTasksTab({
     [store.projects],
   );
   const projectsById = useMemo(() => new Map((store.projects ?? []).map((p) => [p.id, p])), [store.projects]);
-
   const pendingApprovalsByMatter = useMemo(() => pendingByMatter(store.pendingApprovals ?? []), [store.pendingApprovals]);
-  const pendingByChannel = useMemo(
-    () => countPendingChatApprovalsByChannel(store.pendingApprovals ?? []),
-    [store.pendingApprovals],
-  );
-
-  const { externalChannels } = useMemo(
-    () =>
-      buildMobilePartnerRows({
-        agents: store.agents ?? [],
-        channels: store.channels ?? [],
-        approvals: store.pendingApprovals ?? [],
-        liveRuns: store.liveRuns ?? [],
-        activeAsyncCommands: store.activeAsyncCommands ?? [],
-        activeRunCountsByAgent: store.activeRunCountsByAgent,
-        matters: store.matters ?? [],
-        secretaryAgentId: store.secretaryAgentId,
-        providers: store.providers,
-        legacyMigratableChannelIds: store.legacyMigratableChannelIds,
-      }),
-    [
-      store.agents,
-      store.channels,
-      store.pendingApprovals,
-      store.liveRuns,
-      store.activeAsyncCommands,
-      store.activeRunCountsByAgent,
-      store.matters,
-      store.secretaryAgentId,
-      store.providers,
-      store.legacyMigratableChannelIds,
-    ],
-  );
-
-  const externalPendingApprovals = useMemo(
-    () => externalChannels.reduce((sum, ch) => sum + (pendingByChannel.get(ch.id) ?? 0), 0),
-    [externalChannels, pendingByChannel],
-  );
-  const externalHasUnread = useMemo(
-    () => externalChannels.some((ch) => isMobileChannelUnread(ch)),
-    [externalChannels],
-  );
 
   const { items, automatedItems, automatedSummary, counts } = useMemo(
     () =>
@@ -173,6 +126,20 @@ export function MobileTasksTab({
     setProjectSheetOpen(false);
   };
 
+  const automatedMetaSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (automatedSummary.urgentCount > 0) {
+      parts.push(tr("{n} 项待处理", "{n} urgent", { n: automatedSummary.urgentCount }));
+    }
+    if (automatedSummary.newReplyCount > 0) {
+      parts.push(tr("{n} 项新交付", "{n} new", { n: automatedSummary.newReplyCount }));
+    }
+    if (automatedSummary.inProgressCount > 0) {
+      parts.push(tr("{n} 项运行中", "{n} running", { n: automatedSummary.inProgressCount }));
+    }
+    return parts.join(" · ");
+  }, [automatedSummary, tr]);
+
   const showDeviceTag = Boolean(store.isAllDevicesMode && (store.workstations?.length ?? 0) > 1);
   const renderMatterRow = (matter: DeviceScopedMatter, closeAutomatedSheet = false) => {
     const approval = pendingApprovalsByMatter.get(matter.task.id);
@@ -188,7 +155,10 @@ export function MobileTasksTab({
     const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
     const showProject = projectFilter === "all" && Boolean(project);
     const deviceLabel = showDeviceTag ? matter.sourceDeviceName : undefined;
-    const showFoot = showProject || Boolean(deviceLabel) || showRecord || Boolean(sidebarStatus.railTag);
+    const actionableTag = !showRecord && sidebarStatus.railTag && ACTIONABLE_STATUS_TONES.has(sidebarStatus.railTag.tone)
+      ? sidebarStatus.railTag
+      : null;
+    const showFoot = showProject || Boolean(deviceLabel) || showRecord || Boolean(actionableTag);
     const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
     return (
@@ -198,7 +168,7 @@ export function MobileTasksTab({
         data-attention-target={attention?.target?.kind}
         onClick={() => {
           if (closeAutomatedSheet) setAutomatedSheetOpen(false);
-          onOpenMatter(matter.task.id, attention?.target);
+          onOpenMatter(matter.task.id, attention?.target, matter.sourceDeviceId);
         }}
       >
         <span className="m-task-glyph-col">
@@ -216,18 +186,21 @@ export function MobileTasksTab({
           {showFoot && (
             <div className="m-task-foot">
               <div className="m-task-owner">
+                {showProject && project && <TaskProjectLabel project={project} />}
+                {showProject && deviceLabel && <span className="m-task-meta-sep" aria-hidden="true">·</span>}
                 {deviceLabel && (
-                  <span className={`m-task-device-tag${matter.sourceDeviceOffline ? " is-offline" : ""}`}>
+                  <span className={`m-task-device-note${matter.sourceDeviceOffline ? " is-offline" : ""}`}>
                     {matter.sourceDeviceOffline
-                      ? tr("{name} · 离线缓存", "{name} · Cached", { name: deviceLabel })
+                      ? tr("{name}（离线缓存）", "{name} (Cached)", { name: deviceLabel })
                       : deviceLabel}
                   </span>
                 )}
-                {showProject && project && <TaskProjectLabel project={project} />}
               </div>
-              {showRecord ? <span className="m-pill is-muted">{tr("离线缓存", "Cached")}</span> : sidebarStatus.railTag && (
-                <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
-                  {sidebarStatus.railTag.label}
+              {showRecord ? (
+                <span className="m-task-status-note is-muted">{tr("离线缓存", "Cached")}</span>
+              ) : actionableTag && (
+                <span className={`m-task-status-note is-${actionableTag.tone}`}>
+                  {actionableTag.label}
                 </span>
               )}
             </div>
@@ -241,28 +214,20 @@ export function MobileTasksTab({
     <>
       <MobileNavBar
         left={leading}
-        title={tr("任务", "Tasks")}
-        subtitle={attentionCounts}
+        title={titleSlot ?? tr("任务", "Tasks")}
+        subtitle={titleSlot ? undefined : attentionCounts}
         right={
-          <>
-            <button
-              type="button"
-              className="m-nav-icon-btn"
-              aria-label={tr("搜索任务", "Search tasks")}
-              onClick={() => {
-                if (showSearch) setQuery("");
-                setShowSearch(!showSearch);
-              }}
-            >
-              <SearchIcon />
-            </button>
-            <button type="button" className="m-nav-icon-btn m-task-create"
-              aria-label={tr("新建任务", "New task")}
-              disabled={!store.anyWorkstationOnline}
-              onClick={() => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter))}>
-              <PlusIcon />
-            </button>
-          </>
+          <button
+            type="button"
+            className="m-nav-icon-btn"
+            aria-label={tr("搜索任务", "Search tasks")}
+            onClick={() => {
+              if (showSearch) setQuery("");
+              setShowSearch(!showSearch);
+            }}
+          >
+            <SearchIcon />
+          </button>
         }
       />
 
@@ -297,6 +262,39 @@ export function MobileTasksTab({
           </div>
         )}
 
+        <div className="m-task-filters m-task-filter-bar">
+          {activeProjects.length > 0 && (
+            <>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={projectSheetOpen}
+                className={`m-task-space-trigger${projectFilter !== "all" ? " is-active" : ""}`}
+                onClick={() => setProjectSheetOpen(true)}
+              >
+                <span>{selectedProjectLabel}</span>
+                <ChevronDownIcon />
+              </button>
+              <span className="m-task-filter-divider" aria-hidden="true" />
+            </>
+          )}
+          <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
+            {filterChips.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={filter === chip.id}
+                className={`m-chip${filter === chip.id ? " is-active" : ""}`}
+                onClick={() => setFilter(chip.id)}
+              >
+                <span>{chip.label}</span>
+                {chip.id !== "all" && chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {pendingApprovals.length > 0 && (
           <div className="m-approval-pin-wrap">
             <button
@@ -325,67 +323,6 @@ export function MobileTasksTab({
             </button>
           </div>
         )}
-
-        <div className="m-task-filters">
-          {(activeProjects.length > 0 || externalChannels.length > 0) && (
-            <div className="m-task-filter-tools">
-            {activeProjects.length > 0 && (
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                aria-expanded={projectSheetOpen}
-                className={`m-chip m-task-project-filter${projectFilter !== "all" ? " is-active" : ""}`}
-                onClick={() => setProjectSheetOpen(true)}
-              >
-                <span>{selectedProjectLabel}</span>
-                <ChevronDownIcon />
-              </button>
-            )}
-            {externalChannels.length > 0 && (
-              <button
-                type="button"
-                className={`m-ext-inbox-chip${
-                  externalPendingApprovals > 0
-                    ? " is-warn"
-                    : externalHasUnread
-                      ? " is-unread"
-                      : ""
-                }`}
-                data-unread={externalHasUnread || undefined}
-                aria-label={tr("外部消息 ({n})", "External Messages ({n})", { n: externalChannels.length })}
-                onClick={() => onOpenExternalChannels?.()}
-              >
-                <span className="m-ext-inbox-chip-pill">
-                  <ExternalMessagesIcon />
-                  <span className="m-ext-inbox-label">{tr("外部消息", "External")}</span>
-                  {externalPendingApprovals > 0 ? (
-                    <span className="m-ext-inbox-badge is-warn">
-                      {externalPendingApprovals > 99 ? "99+" : externalPendingApprovals}
-                    </span>
-                  ) : externalHasUnread ? (
-                    <span className="m-unread-dot" aria-label={tr("有未读外部消息", "Unread external messages")} />
-                  ) : null}
-                </span>
-              </button>
-            )}
-            </div>
-          )}
-          <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
-            {filterChips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === chip.id}
-                className={`m-chip${filter === chip.id ? " is-active" : ""}`}
-                onClick={() => setFilter(chip.id)}
-              >
-                <span>{chip.label}</span>
-                {chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
-              </button>
-            ))}
-          </div>
-        </div>
 
       {store.loading ? (
         <WorkspaceLoading label={tr("正在读取任务", "Loading tasks")} />
@@ -417,7 +354,7 @@ export function MobileTasksTab({
             <>
               <p>
                 {store.workstationOnline
-                  ? tr("点击底部「+」或下方按钮发起新任务。", "Tap + below to create a task.")
+                  ? tr("点击右上角「+」或下方按钮发起新任务。", "Tap + above to create a task.")
                   : tr("电脑上线后可新建并执行任务。", "Connect a computer to create and run tasks.")}
               </p>
               {store.workstationOnline && (
@@ -450,25 +387,21 @@ export function MobileTasksTab({
                 onClick={() => setAutomatedSheetOpen(true)}
               >
                 <span className="m-auto-fold-title">
-                  {tr("自动化执行 ({n})", "Automated Runs ({n})", { n: automatedItems.length })}
+                  {tr("自动化执行 · {n} 项", "Automated Runs · {n}", { n: automatedItems.length })}
                 </span>
-                <span className="m-auto-fold-badges">
-                  {automatedSummary.urgentCount > 0 && (
-                    <span className="m-pill is-warn">
-                      {tr("{n} 待处理", "{n} urgent", { n: automatedSummary.urgentCount })}
-                    </span>
-                  )}
-                  {automatedSummary.newReplyCount > 0 && (
-                    <span className="m-pill is-ready">
-                      {tr("{n} 新交付", "{n} new", { n: automatedSummary.newReplyCount })}
-                    </span>
-                  )}
-                  {automatedSummary.inProgressCount > 0 && (
-                    <span className="m-pill is-busy">
-                      {tr("{n} 运行中", "{n} running", { n: automatedSummary.inProgressCount })}
-                    </span>
-                  )}
-                </span>
+                {automatedMetaSummary && (
+                  <span
+                    className={`m-auto-fold-summary${
+                      automatedSummary.urgentCount > 0
+                        ? " is-warn"
+                        : automatedSummary.newReplyCount > 0
+                          ? " is-ready"
+                          : ""
+                    }`}
+                  >
+                    {automatedMetaSummary}
+                  </span>
+                )}
                 <ChevronRightIcon />
               </button>
             </section>
@@ -537,9 +470,9 @@ export function MobileTasksTab({
                     </div>
                     {preview && <div className="m-cell-sub m-approval-row-preview">{preview}</div>}
                     <div className="m-approval-row-meta">
-                      <span className={`m-pill ${isSecret ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
+                      <span className={`m-task-status-note ${isSecret ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
                       {showDeviceTag && ap.sourceDeviceName && (
-                        <span className="m-task-device-tag">{ap.sourceDeviceName}</span>
+                        <span className="m-task-device-note">{ap.sourceDeviceName}</span>
                       )}
                     </div>
                   </div>

@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto";
+import { WORK_SCHEMA_V49 } from "../subagent-work.ts";
+import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
 import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
@@ -1531,5 +1532,39 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
           ON subagent_routing_runs(root_task_id, plan_step_id, finished_at DESC);
       `);
     },
+  },
+  {
+    version: 48,
+    name: "0048_canonical_primary_partner",
+    mode: "transactional",
+    up({ db }) {
+      const hasTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agents'").get(),
+      );
+      if (!hasTable) return;
+      const cols = new Set(
+        (db.prepare("PRAGMA table_info(agents)").all() as Array<{ name: string }>).map((c) => c.name),
+      );
+      if (!cols.has("canonical_id")) {
+        db.exec("ALTER TABLE agents ADD COLUMN canonical_id TEXT");
+      }
+      if (!cols.has("identity_revision")) {
+        db.exec("ALTER TABLE agents ADD COLUMN identity_revision INTEGER NOT NULL DEFAULT 1");
+      }
+      if (!cols.has("is_unbound_default")) {
+        db.exec("ALTER TABLE agents ADD COLUMN is_unbound_default INTEGER NOT NULL DEFAULT 0 CHECK(is_unbound_default IN (0, 1))");
+      }
+      const rows = db.prepare("SELECT id FROM agents WHERE canonical_id IS NULL OR trim(canonical_id) = ''").all() as Array<{ id: string }>;
+      const backfill = db.prepare("UPDATE agents SET canonical_id = ? WHERE id = ?");
+      for (const row of rows) {
+        backfill.run(`canon:${randomUUID().slice(0, 12)}`, row.id);
+      }
+    },
+  },
+  {
+    version: 49,
+    name: "0049_subagent_attempts",
+    mode: "transactional",
+    up({ db }) { db.exec(WORK_SCHEMA_V49); },
   },
 ];

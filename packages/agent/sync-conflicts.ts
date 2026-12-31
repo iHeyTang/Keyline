@@ -103,7 +103,14 @@ function normStrArray(val: unknown): string[] {
   return [...new Set(val.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((s) => s.trim()))].sort();
 }
 
-export function logicalKeyForAgent(name: string): string {
+export function logicalKeyForAgent(
+  name: string,
+  opts?: { isPrimary?: boolean; organizationName?: string },
+): string {
+  if (opts?.isPrimary) {
+    const scope = opts.organizationName?.trim().toLowerCase();
+    return scope ? `agent::primary:${scope}` : "agent::primary";
+  }
   return `agent::name:${name.trim().toLowerCase()}`;
 }
 
@@ -148,6 +155,22 @@ export function logicalKeyForWikiFile(projectName: string, relPath: string, spac
 // ---------------------------------------------------------------------------
 // Per-entity canonical projections (machine-local paths & UUIDs excluded!)
 // ---------------------------------------------------------------------------
+
+export function canonicalPrimaryPartnerProjection(agent: {
+  canonicalId?: string;
+  name?: string;
+  description?: string;
+  systemPrompt?: string;
+  avatar?: unknown;
+}): Record<string, unknown> {
+  return {
+    canonicalId: normStr(agent.canonicalId),
+    name: normStr(agent.name),
+    description: normStr(agent.description),
+    systemPrompt: normStr(agent.systemPrompt),
+    avatar: agent.avatar ?? null,
+  };
+}
 
 export function canonicalAgentProjection(agent: {
   name?: string;

@@ -359,3 +359,77 @@ test("BYO-Storage folder sync and private Git repo sync push & pull across two w
     rmSync(gitSyncDir, { recursive: true, force: true });
   }
 });
+
+test("BYO sync catches up on an unchanged manifest when conversation sync is enabled", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-thread-catchup-"));
+  const source = new AgentStore(join(root, "source"));
+  const destination = new AgentStore(join(root, "destination"));
+  const syncFolderPath = join(root, "sync");
+  mkdirSync(syncFolderPath);
+  try {
+    const sourceConfig = updateBackupSyncConfig(source, { syncMode: "folder", syncFolderPath });
+    updateBackupSyncConfig(destination, { syncMode: "folder", syncFolderPath, syncThreads: false });
+    const text = "Offline conversation from the origin device";
+    const run = source.begin({ requestId: "offline-chat", text }, text);
+    source.finish(run.id, "completed");
+    assert.equal((await runWorkspaceByoSync(source, "push")).ok, true);
+    const manifest = join(syncFolderPath, "devices", sourceConfig.deviceId, "manifest.json");
+    const unchangedManifest = readFileSync(manifest, "utf8");
+    const threadPath = Object.keys(JSON.parse(unchangedManifest).files).find((path) => path.startsWith("threads/"));
+    assert.ok(threadPath);
+    const shardFile = join(syncFolderPath, "devices", sourceConfig.deviceId, threadPath);
+    const shardContents = readFileSync(shardFile);
+
+    assert.equal((await runWorkspaceByoSync(destination, "pull")).ok, true);
+    assert.equal(destination.exportSyncThreadShards().flatMap((shard) => shard.messages).some((message) => message.text === text), false);
+
+    updateBackupSyncConfig(destination, { syncThreads: true });
+    writeFileSync(shardFile, "{}");
+    assert.equal((await runWorkspaceByoSync(destination, "pull")).stats.importedMessages, 0);
+    writeFileSync(shardFile, shardContents);
+    assert.equal((await runWorkspaceByoSync(destination, "pull")).ok, true);
+    assert.equal(destination.exportSyncThreadShards().flatMap((shard) => shard.messages).filter((message) => message.text === text).length, 1);
+    assert.equal((await runWorkspaceByoSync(destination, "pull")).stats.importedMessages, 0);
+    assert.equal(readFileSync(manifest, "utf8"), unchangedManifest);
+  } finally {
+    source.close();
+    destination.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("automatic BYO sync keeps offline changes pending across a restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-offline-sync-"));
+  const dataDir = join(root, "data");
+  const unavailable = join(root, "unavailable");
+  const syncFolderPath = join(root, "sync");
+  writeFileSync(unavailable, "");
+  mkdirSync(syncFolderPath);
+  let store = new AgentStore(dataDir);
+  let engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    updateBackupSyncConfig(store, { syncMode: "folder", syncFolderPath: unavailable });
+    store.memoryUpdate("global", "offline_marker", "made during outage", "owner");
+    engine.markWorkspaceSyncDirty();
+    const failure = await engine.handle("workspace_sync_run", { action: "push" });
+    assert.equal(failure.ok, false);
+    assert.equal(store.workspace.getWorkspaceSettingJson("workspaceSyncPendingPush"), true);
+    await engine.close();
+    store.close();
+
+    store = new AgentStore(dataDir);
+    engine = new AgentEngine(store, async () => ({}), () => {});
+    const config = updateBackupSyncConfig(store, { syncMode: "folder", syncFolderPath });
+    engine.initAutoWorkspaceSync();
+    assert.ok(engine.workspaceSyncDirtyAt > 0);
+    const recovery = await engine.handle("workspace_sync_run", { action: "both" });
+    assert.equal(recovery.ok && recovery.pushed, true);
+    assert.equal(store.workspace.getWorkspaceSettingJson("workspaceSyncPendingPush"), false);
+    const workspace = JSON.parse(readFileSync(join(syncFolderPath, "devices", config.deviceId, "workspace.json"), "utf8"));
+    assert.ok(workspace.memories.some((memory) => memory.key === "offline_marker" && memory.value === "made during outage"));
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,5 @@
+import { chooseConversationDevice, invokeMobileDeviceWorkspace } from "./mobile/mobile-device-routing.ts";
+import { cloudBridge } from "./cloud-bridge.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -5,7 +7,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { personalFilesPage, useMobileNavigation } from "./mobile/mobile-navigation.ts";
+import {
+  formatMobileLocationHash,
+  parseMobileLocationHash,
+  personalFilesPage,
+  useMobileNavigation,
+} from "./mobile/mobile-navigation.ts";
 import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
@@ -262,16 +269,18 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.doesNotMatch(matterDetailSrc, /ownerSheetOpen|更换负责伙伴/);
   assert.match(matterDetailSrc, /deleteSheetOpen/);
   assert.match(matterDetailSrc, /m-composer-state-strip/);
-  assert.match(matterDetailSrc, /runningSendMode=\{isRunning && !composerStateTone \? runningSendMode : undefined\}/);
-  assert.doesNotMatch(matterDetailSrc, /runningSendModeLabel=\{RUNNING_SEND_MODE_META/, "mobile composer must keep 2-char compact mode labels");
-  assert.match(matterDetailSrc, /runningSendModeToDeliveryMode/);
+  assert.doesNotMatch(matterDetailSrc, /m-segmented-wrap/, "task detail defaults to thread stream without top segmented bar");
+  assert.match(matterDetailSrc, /label=\{tr\("任务总览", "Overview"\)\}/, "overview entry lives in top-right menu");
+  assert.match(matterDetailSrc, /label=\{tr\("交付物", "Deliverables"\)\}/, "deliverables entry lives in top-right menu");
+  assert.match(matterDetailSrc, /runningSendModeToDeliveryMode\("insert"\)/, "running mobile task composer defaults to insert delivery");
+  assert.doesNotMatch(matterDetailSrc, /runningSendMode=/, "mobile composer omits running send-mode selector");
   assert.match(matterDetailSrc, /<MobileUnifiedLiveBar/);
   assert.match(matterDetailSrc, /partitionMatterWikiReceipts/);
   assert.match(matterDetailSrc, /m-approval-sticky-bar/);
   assert.match(matterDetailSrc, /formatApprovalDisplayTitle\(primaryApproval/, "sticky approval bar must format approval title consistently");
   assert.match(matterDetailSrc, /approvalDeckRef\.current\?\.scrollIntoView\(\{\s*behavior:\s*"smooth",\s*block:\s*"start"\s*\}\)/);
-  assert.match(mobileCss, /\.m-composer-mode-pill\s*\{/);
-  assert.match(mobileCss, /\.m-composer-mode-pill::after\s*\{/);
+  assert.doesNotMatch(mobileCss, /\.m-composer-mode-pill\s*\{/, "retired composer mode-pill CSS must be cleaned up");
+  assert.doesNotMatch(mobileCss, /\.m-voice-trigger\s*\{/, "voice trigger must inherit unified composer control color and icon size");
   assert.doesNotMatch(mobileCss, /\.m-delivery-mode-bar\s*\{/, "retired delivery-mode-bar CSS must be cleaned up");
   assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*>\s*strong\s*\{[^}]*text-overflow:\s*ellipsis/);
   assert.match(mobileCss, /\.m-msg-row\.is-user > \.m-message-foot\s*\{[^}]*align-self:\s*flex-end/);
@@ -314,12 +323,24 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(mobileAppSrc, /pages\.map\(\(page, index\) =>/);
   assert.match(mobileAppSrc, /<div key=\{page\.key\} hidden=\{!current\}>/);
   assert.match(mobileAppSrc, /<MobileMatterDetail\s+taskId=\{page\.taskId\}/);
-  assert.match(mobileAppSrc, /<MobilePartnerChat\s+target=\{page\.target\}/);
+  assert.match(mobileAppSrc, /<MobilePartnerChat\b[\s\S]*?target=\{resolveChatTarget\(page\.target\)\}/);
 
-  // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and centers the scroll-to-bottom button above the composer
+  // Stream stage & inner wrapper ensure ResizeObserver tracks content growth and floats the scroll-to-bottom button over the stream
   assert.match(mobileCss, /\.m-chat-stream-stage\s*\{[\s\S]*position:\s*relative;/);
+  assert.match(mobileCss, /\.m-chat-stream-stage::before\s*\{[\s\S]*top:\s*0;/, "stream top keeps symmetric fade mask under header");
+  assert.match(mobileCss, /\.m-chat-stream-stage::after\s*\{[\s\S]*bottom:\s*0;/, "stream bottom keeps fade mask above composer");
   assert.match(mobileCss, /\.m-chat-stream-inner\s*\{[\s\S]*flex-direction:\s*column;/);
-  assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[^}]*align-self:\s*center;[^}]*width:\s*44px;[^}]*height:\s*44px;/);
+  assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[^}]*position:\s*absolute;[^}]*left:\s*50%;[^}]*bottom:\s*14px;[^}]*width:\s*38px;[^}]*height:\s*38px;/);
+
+  // Turn head row hugs its content so the chevron sits right after the text, and idle composer collapses to a single compact pill
+  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s*\{[^}]*width:\s*fit-content;/);
+  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s+\.m-autowork-trigger\s*\{[^}]*flex:\s*0 1 auto;/);
+  assert.match(mobileCss, /\.m-msg-meta\.is-turn-head\s+\.m-autowork-headline\s*\{[^}]*flex:\s*0 1 auto;/);
+  assert.match(mobileCss, /\.m-composer-box\.is-compact\s*\{[^}]*grid-template-areas:\s*"attach input end";/);
+
+  // Opening any matter always stays in the conversation thread by default (no auto-switch to deliverables tab on doc/artifact attention targets)
+  assert.doesNotMatch(matterDetailSrc, /if\s*\(requestedDoc\)\s*\{\s*setTab\("deliverables"\)/);
+  assert.doesNotMatch(matterDetailSrc, /target\.kind === "artifact" && tab !== "deliverables"/);
 });
 
 test("mobile closing card actions are centered and mobile pills define accent and error tones", () => {
@@ -354,7 +375,7 @@ test("mobile closing card actions are centered and mobile pills define accent an
   assert.match(cardsCss, /\.agent-triage-group-select\s*\{[^}]*font-size:\s*16px;/);
 
   const tasksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
-  assert.match(tasksSrc, /onOpenMatter\(matter\.task\.id,\s*attention\?\.target\)/, "mobile task rows must forward attention.target on tap");
+  assert.match(tasksSrc, /onOpenMatter\(matter\.task\.id,\s*attention\?\.target,\s*matter\.sourceDeviceId\)/, "mobile task rows must forward attention.target on tap");
 });
 
 test("filterMobileMatters partitions matters by interaction state, project, and search query", () => {
@@ -842,7 +863,9 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(primitivesSrc, /m-sheet-subtitle/);
   assert.match(primitivesSrc, /handleHeadTouchStart/);
   assert.match(primitivesSrc, /ExternalPlatformIcon/);
-  assert.match(primitivesSrc, /id:\s*"partners"/);
+  assert.match(primitivesSrc, /MobileHomeSegmentSwitch/);
+  assert.match(primitivesSrc, /m-tabbar-pill/);
+  assert.match(primitivesSrc, /m-tab-create-btn/);
   assert.match(execTraceSrc, /presentation = "sheet"/);
   assert.match(execTraceSrc, /MobileBottomSheet/);
   assert.match(liveDocksSrc, /MobileBottomSheet/);
@@ -850,16 +873,13 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(tasksTabSrc, /automatedSheetOpen/);
   assert.doesNotMatch(tasksTabSrc, /m-squad-strip|m-squad-avatar-chip/, "Tasks tab must not render the horizontal multi-partner squad wall");
   assert.doesNotMatch(tasksTabSrc, /m-nav-chief-btn|MobileChiefCommandSheet|PartnerAvatar/, "Tasks tab must not render Chief button in navbar or owner avatars on task rows");
-  assert.match(tasksTabSrc, /m-ext-inbox-chip/);
+  assert.doesNotMatch(tasksTabSrc, /m-ext-inbox-chip/, "External messages entry must live in Partners tab rather than Tasks tab");
+  assert.match(tasksTabSrc, /m-task-filter-bar/);
   assert.match(tasksTabSrc, /inert=\{anySheetOpen\}/);
-  assert.match(meTabSrc, /数字伙伴/);
-  assert.match(meTabSrc, /MobileChiefCommandSheet/);
-  assert.match(meTabSrc, /MobilePartnerProfileSheet/);
-  assert.match(meTabSrc, /MobileLegacyChatsSheet/);
+  assert.doesNotMatch(meTabSrc, /数字伙伴/);
   assert.match(profileSheetSrc, /MobileChiefCommandSheet/);
   assert.match(profileSheetSrc, /MobileChiefCommandContent/);
-  assert.match(profileSheetSrc, /工作区伙伴/);
-  assert.match(profileSheetSrc, /发起新任务/);
+  assert.match(profileSheetSrc, /进入对话/);
   assert.match(profileSheetSrc, /归档历史私聊至任务/);
   assert.doesNotMatch(profileSheetSrc, /向首席发起任务|专精帮手|用 TA 发起任务|设为首席搭档|Set as Chief of Staff/);
   assert.match(profileSheetSrc, /已绑定外部消息/);
@@ -876,16 +896,15 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(reviewCtrlSrc, /busyAction/);
   assert.match(draftSrc, /hasDraftContent/);
   assert.match(mobileAppSrc, /lastPrefilledText/);
-  assert.match(mobileAppSrc, /kind:\s*"external-channels"/);
+  assert.match(mobileAppSrc, /page\.kind === "external-channels"/);
   assert.match(mobileAppSrc, /MobileExternalChannelsPage/);
-  assert.match(mobileAppSrc, /onOpenExternalChannels=\{handleOpenExternalChannels\}/);
-  assert.match(mobileAppSrc, /activeTab === "partners"[\s\S]*?<MobilePartnerHome/);
+  assert.match(mobileAppSrc, /activeTab === "partners"[\s\S]*?<MobilePartnersTab/);
   assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
 
-  assert.match(partnersSrc, /m-partner-hero/);
-  assert.doesNotMatch(partnersSrc, /m-specialist-grid|专精小队/);
+  assert.match(partnersSrc, /m-partners-hub/);
+  assert.doesNotMatch(partnersSrc, /m-partner-hero|m-specialist-grid|专精小队|RefreshIcon/);
   assert.match(partnersSrc, /外部消息/);
-  assert.match(partnersSrc, /工作区伙伴/);
+  assert.match(partnersSrc, /协作伙伴/);
   assert.match(partnersSrc, /转为任务/);
   assert.doesNotMatch(partnersSrc, /总管家/);
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
@@ -896,7 +915,8 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.doesNotMatch(detailSrc, /requestIndependentVerify/);
   assert.doesNotMatch(detailSrc, /MobileIndependentVerifySheet/);
   assert.match(detailSrc, /setMatterRuntime/);
-  assert.match(detailSrc, /retryMatterWithRuntime/);
+  assert.doesNotMatch(detailSrc, /retryMatterWithRuntime/);
+  assert.match(detailSrc, /retryMatterWithProvider/);
   assert.match(detailSrc, /handleReviewAction/);
   assert.match(detailSrc, /undoLearningReceipt/);
   assert.match(detailSrc, /MobileParallelCollabRow/);
@@ -916,8 +936,9 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
 
   // Mobile CSS opaque & >= 44px touch targets + compact floating capsule dock + circular create button + bottom compose sheet + Me tab partners entry
   assert.match(mobileCss, /\.m-tabbar-dock\s*\{/);
-  assert.match(mobileCss, /\.m-tabbar-items\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/);
-  assert.match(mobileCss, /\.m-nav-icon-btn\.m-task-create\s*\{[^}]*var\(--m-primary-bg\)/);
+  assert.match(mobileCss, /\.m-tabbar-pill\s*\{[^}]*border-radius:\s*999px/);
+  assert.match(mobileCss, /\.m-tab-create-btn\s*\{[^}]*var\(--m-primary-bg\)/);
+  assert.match(mobileCss, /\.m-home-segment\s*\{/);
   assert.match(mobileCss, /\.m-compose-sheet\b/);
   assert.match(mobileCss, /\.m-approval-pin\b/);
   assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
@@ -1071,4 +1092,179 @@ test("mobile composers anchor the native file picker to the visible attachment c
   assert.match(newTask, /<MobileAttachmentPicker[\s\S]*onFiles=\{handleFiles\}/);
   assert.match(newTask, /panelClassName="m-compose-sheet"\s+closeOnBackdrop=\{false\}/);
   assert.doesNotMatch(newTask, /fileRef\.current\?\.click\(\)/);
+});
+
+test("mobile hash routing writes hierarchical URLs for tasks and sub-views and guards back navigation", () => {
+  assert.equal(formatMobileLocationHash({ tab: "tasks", pages: [] }), "#/tasks");
+  assert.equal(formatMobileLocationHash({ tab: "partners", pages: [] }), "#/partners");
+  assert.equal(formatMobileLocationHash({ tab: "me", pages: [] }), "#/me");
+  assert.equal(
+    formatMobileLocationHash({ tab: "tasks", pages: [{ kind: "matter", taskId: "task-1", key: "k1" }] }),
+    "#/tasks/task-1",
+  );
+  assert.equal(
+    formatMobileLocationHash({ tab: "tasks", pages: [{ kind: "matter", taskId: "task-1", view: "overview", key: "k1" }] }),
+    "#/tasks/task-1/overview",
+  );
+  assert.equal(
+    formatMobileLocationHash({ tab: "tasks", pages: [{ kind: "matter", taskId: "task-1", view: "deliverables", key: "k1" }] }),
+    "#/tasks/task-1/deliverables",
+  );
+
+  const deep = parseMobileLocationHash("#/tasks/task%2042/overview", "acc1", "tasks");
+  assert.equal(deep?.tab, "tasks");
+  assert.equal(deep?.pages.length, 1);
+  assert.equal(deep?.pages[0]?.kind, "matter");
+  assert.equal(deep?.pages[0]?.taskId, "task 42");
+  assert.equal(deep?.pages[0]?.view, "overview");
+
+  const saved = globalThis.window;
+  const entries = [];
+  let cursor = -1;
+  const locationObj = { pathname: "/app/", search: "", hash: "#/tasks" };
+  const history = {
+    get state() { return cursor >= 0 ? entries[cursor]?.state : null; },
+    replaceState(state, _title, url) {
+      const nextUrl = typeof url === "string" ? url : `${locationObj.pathname}${locationObj.search}${locationObj.hash}`;
+      const hashIndex = nextUrl.indexOf("#");
+      locationObj.hash = hashIndex >= 0 ? nextUrl.slice(hashIndex) : "";
+      if (cursor < 0) {
+        entries.push({ state, url: nextUrl });
+        cursor = 0;
+      } else {
+        entries[cursor] = { state, url: nextUrl };
+      }
+    },
+    pushState(state, _title, url) {
+      const nextUrl = typeof url === "string" ? url : `${locationObj.pathname}${locationObj.search}${locationObj.hash}`;
+      const hashIndex = nextUrl.indexOf("#");
+      locationObj.hash = hashIndex >= 0 ? nextUrl.slice(hashIndex) : "";
+      entries.splice(cursor + 1);
+      entries.push({ state, url: nextUrl });
+      cursor = entries.length - 1;
+    },
+    back() {
+      if (cursor > 0) {
+        cursor -= 1;
+        const url = entries[cursor].url;
+        const hashIndex = url.indexOf("#");
+        locationObj.hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+      }
+    },
+  };
+  let navigation;
+  function Page() {
+    navigation = useMobileNavigation("alice", "tasks");
+    return null;
+  }
+  try {
+    globalThis.window = { history, location: locationObj, scrollY: 0 };
+    history.replaceState({ keylineMobile: { accountId: "alice", tab: "tasks", pages: [], picker: null, rootScrollY: 0, depth: 0 } }, "", "/app/#/tasks");
+    renderToStaticMarkup(createElement(Page));
+
+    navigation.pushPage({ kind: "matter", taskId: "m1" });
+    assert.equal(locationObj.hash, "#/tasks/m1");
+    assert.equal(entries.length, 2);
+
+    navigation.setMatterView("overview");
+    assert.equal(locationObj.hash, "#/tasks/m1/overview");
+    assert.equal(entries.length, 3);
+
+    // Switching directly between overview and deliverables replaces the sub-view entry.
+    navigation.setMatterView("deliverables");
+    assert.equal(locationObj.hash, "#/tasks/m1/deliverables");
+    assert.equal(entries.length, 3);
+
+    // Stepping back pops deliverables -> thread -> task list.
+    navigation.goBack();
+    assert.equal(locationObj.hash, "#/tasks/m1");
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.pages[0]?.kind, "matter");
+    assert.equal(navigation.location.pages[0]?.view, undefined);
+
+    navigation.goBack();
+    assert.equal(locationObj.hash, "#/tasks");
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.pages.length, 0);
+
+    // Guard: if depth is 0 on a sub-page, goBack falls back in-app instead of leaving /app/.
+    const prevCursor = cursor;
+    history.replaceState({
+      keylineMobile: {
+        accountId: "alice",
+        tab: "tasks",
+        pages: [{ kind: "matter", taskId: "m2", key: "k2" }],
+        picker: null,
+        rootScrollY: 0,
+        depth: 0,
+      },
+    }, "", "/app/#/tasks/m2");
+    renderToStaticMarkup(createElement(Page));
+    navigation.goBack();
+    assert.equal(cursor, prevCursor);
+    assert.equal(locationObj.hash, "#/tasks");
+  } finally {
+    if (saved === undefined) delete globalThis.window;
+    else globalThis.window = saved;
+  }
+});
+
+test("mobile fullscreen image viewer uses pure frosted glass backdrop and pull-down-to-dismiss gesture", () => {
+  const viewerSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileAttachments.tsx"), "utf8");
+  const viewerCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-attachments.css"), "utf8");
+
+  assert.match(viewerCss, /--m-viewer-backdrop-blur:\s*24px;/);
+  assert.match(viewerCss, /\.m-attachment-viewer\s*\{[^}]*background:\s*transparent;/);
+  assert.match(viewerCss, /backdrop-filter:\s*blur\(var\(--m-viewer-backdrop-blur\)\)/);
+  assert.match(viewerCss, /\.m-attachment-viewer::backdrop\s*\{\s*background:\s*transparent;\s*\}/);
+  assert.match(viewerCss, /\.m-attachment-viewer-stage\s*\{[^}]*touch-action:\s*pinch-zoom;/);
+  assert.match(viewerSrc, /animateDismissClose/);
+  assert.match(viewerSrc, /snapDismissBack/);
+  assert.match(viewerSrc, /start\.axis === "y"/);
+  assert.match(viewerSrc, /--m-viewer-backdrop-blur/);
+});
+
+test("mobile conversation and task links retain the source device across reload", () => {
+  const channelId = "channel:general";
+  for (const deviceId of ["mac-home", "mac-office"]) {
+    const target = { channelId, deviceId, title: "伙伴" };
+    const chatHash = formatMobileLocationHash({ tab: "partners", pages: [{ kind: "chat", target }] });
+    const chat = parseMobileLocationHash(chatHash, "account").pages[0];
+    assert.equal(chat.target.channelId, channelId);
+    assert.equal(chat.target.deviceId, deviceId);
+
+    const taskHash = formatMobileLocationHash({
+      tab: "tasks",
+      pages: [{ kind: "matter", taskId: "task:123", deviceId, view: "deliverables" }],
+    });
+    const task = parseMobileLocationHash(taskHash, "account").pages[0];
+    assert.equal(task.taskId, "task:123");
+    assert.equal(task.deviceId, deviceId);
+    assert.equal(task.view, "deliverables");
+  }
+});
+
+test("new conversation chooses a preferred online device or the latest available device", () => {
+  const home = { deviceId: "home", online: true, lastSeenAt: 10 };
+  const work = { deviceId: "office", online: true, lastSeenAt: 20 };
+  const offline = { deviceId: "tablet", online: false, lastSeenAt: 30 };
+  assert.equal(chooseConversationDevice([home, work, offline], home.deviceId), home);
+  assert.equal(chooseConversationDevice([home, work, offline], offline.deviceId), work);
+  assert.equal(chooseConversationDevice([offline], offline.deviceId), undefined);
+});
+
+test("a conversation or task pinned to a peer never retries on the selected device", async ctx => {
+  ctx.mock.method(cloudBridge, "getSnapshot", () => ({ workstation: { deviceId: "home" } }));
+  const onCurrent = ctx.mock.method(cloudBridge, "invokeCloudWorkspaceRpc", async () => {});
+  const onPeer = ctx.mock.method(cloudBridge, "invokeDeviceWorkspaceRpc", async () => {
+    throw new Error("office offline");
+  });
+  const scope = { channelId: "channel:general" };
+  await assert.rejects(invokeMobileDeviceWorkspace("send", scope, "office"), /office offline/);
+  const task = { taskId: "task:123" };
+  await assert.rejects(invokeMobileDeviceWorkspace("matter_instruct", task, "office"), /office offline/);
+  assert.deepEqual(onPeer.mock.calls.map(call => call.arguments), [
+    ["office", "send", scope], ["office", "matter_instruct", task],
+  ]);
+  assert.equal(onCurrent.mock.callCount(), 0);
 });

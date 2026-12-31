@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { webRandomUuid } from "../random-uuid.ts";
 import { consumeServicesLink, consumeTeamInvite } from "../services-link.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import { normalizeMobileRootTab, type MobileRootTab } from "./mobile-helpers.ts";
@@ -17,9 +18,11 @@ export function personalFilesPage(capabilities?: readonly string[]) {
     : undefined;
 }
 
+export type MobileMatterView = "thread" | "overview" | "deliverables";
+
 export type MobilePage =
   | MobileMePage
-  | { kind: "matter"; taskId: string; deviceId?: string; target?: MatterAttentionTarget }
+  | { kind: "matter"; taskId: string; deviceId?: string; target?: MatterAttentionTarget; view?: MobileMatterView }
   | { kind: "external-channels" }
   | { kind: "chat"; target: MobileChatTarget }
   | { kind: "new-task"; projectId?: string; ownerAgentId?: string; deviceId?: string };
@@ -33,18 +36,170 @@ interface MobileLocation {
   picker: MobileTaskPicker | null;
   partnerChooser?: boolean;
   rootScrollY: number;
+  depth?: number;
+}
+
+function normalizeMatterView(view: unknown): MobileMatterView {
+  return view === "overview" || view === "deliverables" ? view : "thread";
+}
+
+export function formatMobileLocationHash(location: Pick<MobileLocation, "tab" | "pages">): string {
+  const top = location.pages.at(-1);
+  if (!top) return `#/${location.tab}`;
+  const withDevice = (base: string, deviceId?: string) => deviceId ? `${base}?device=${encodeURIComponent(deviceId)}` : base;
+  switch (top.kind) {
+    case "matter": {
+      const base = `#/tasks/${encodeURIComponent(top.taskId)}`;
+      const view = normalizeMatterView(top.view);
+      return withDevice(view === "thread" ? base : `${base}/${view}`, top.deviceId);
+    }
+    case "external-channels":
+      return "#/external";
+    case "chat":
+      return withDevice(`#/chat/${encodeURIComponent(top.target.channelId)}`, top.target.deviceId);
+    case "new-task":
+      return "#/new-task";
+    case "appearance":
+      return "#/me/appearance";
+    case "devices":
+      return "#/me/devices";
+    case "teams":
+      return top.teamId ? `#/me/teams/${encodeURIComponent(top.teamId)}` : "#/me/teams";
+    case "services":
+      return top.target === "personal-files" ? "#/me/services/personal-files" : "#/me/services";
+  }
+}
+
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function parseMobileLocationHash(
+  hash: string,
+  accountId: string,
+  fallbackTab: MobileRootTab = "tasks",
+): MobileLocation | null {
+  const [path, query] = hash.split("?", 2);
+  const cleaned = path.replace(/^#\/?/, "").replace(/\/+$/, "");
+  const deviceId = new URLSearchParams(query).get("device") || undefined;
+  if (!cleaned) return null;
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  const [head, second, third] = parts;
+  if (head === "tasks") {
+    if (!second) {
+      return { accountId, tab: "tasks", pages: [], picker: null, rootScrollY: 0, depth: 0 };
+    }
+    const taskId = decodeSegment(second);
+    const view = third === "overview" || third === "deliverables" ? third : undefined;
+    return {
+      accountId,
+      tab: "tasks",
+      pages: [{ kind: "matter", taskId, ...(deviceId ? { deviceId } : {}), ...(view ? { view } : {}), key: webRandomUuid() }],
+      picker: null,
+      rootScrollY: 0,
+      depth: view ? 2 : 1,
+    };
+  }
+  if (head === "partners") {
+    return { accountId, tab: "partners", pages: [], picker: null, rootScrollY: 0, depth: 0 };
+  }
+  if (head === "external") {
+    return {
+      accountId,
+      tab: "tasks",
+      pages: [{ kind: "external-channels", key: webRandomUuid() }],
+      picker: null,
+      rootScrollY: 0,
+      depth: 1,
+    };
+  }
+  if (head === "new-task") {
+    return {
+      accountId,
+      tab: "tasks",
+      pages: [{ kind: "new-task", key: webRandomUuid() }],
+      picker: null,
+      rootScrollY: 0,
+      depth: 1,
+    };
+  }
+  if (head === "me") {
+    if (!second) {
+      return { accountId, tab: "me", pages: [], picker: null, rootScrollY: 0, depth: 0 };
+    }
+    if (second === "appearance" || second === "devices") {
+      return {
+        accountId,
+        tab: "me",
+        pages: [{ kind: second, key: webRandomUuid() }],
+        picker: null,
+        rootScrollY: 0,
+        depth: 1,
+      };
+    }
+    if (second === "teams") {
+      const teamId = third ? decodeSegment(third) : undefined;
+      return {
+        accountId,
+        tab: "me",
+        pages: [{ kind: "teams", ...(teamId ? { teamId } : {}), key: webRandomUuid() }],
+        picker: null,
+        rootScrollY: 0,
+        depth: teamId ? 2 : 1,
+      };
+    }
+    if (second === "services") {
+      const target = third === "personal-files" ? "personal-files" as const : undefined;
+      return {
+        accountId,
+        tab: "me",
+        pages: [{ kind: "services", ...(target ? { target } : {}), key: webRandomUuid() }],
+        picker: null,
+        rootScrollY: 0,
+        depth: 1,
+      };
+    }
+  }
+  if (head === "chat") {
+    if (second && deviceId) {
+      return {
+        accountId, tab: "partners", picker: null, rootScrollY: 0, depth: 1,
+        pages: [{ kind: "chat", target: { channelId: decodeSegment(second), title: "", deviceId }, key: webRandomUuid() }],
+      };
+    }
+    return { accountId, tab: "partners", pages: [], picker: null, rootScrollY: 0, depth: 0 };
+  }
+  return { accountId, tab: normalizeMobileRootTab(fallbackTab), pages: [], picker: null, rootScrollY: 0, depth: 0 };
+}
+
+function buildHistoryUrl(location: MobileLocation): string | undefined {
+  if (typeof window === "undefined" || !window.location) return undefined;
+  const pathname = window.location.pathname ?? "";
+  const search = window.location.search ?? "";
+  return `${pathname}${search}${formatMobileLocationHash(location)}`;
 }
 
 function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"): MobileLocation {
   const normalizedFallback = normalizeMobileRootTab(fallbackTab);
-  const location = window.history.state?.keylineMobile as (Omit<MobileLocation, "tab"> & { tab?: unknown }) | undefined;
-  if (location?.accountId !== accountId || !Array.isArray(location.pages)) {
-    return { accountId, tab: normalizedFallback, pages: [], picker: null, rootScrollY: 0 };
+  const rawState = window.history.state?.keylineMobile as (Omit<MobileLocation, "tab"> & { tab?: unknown }) | undefined;
+  if (!rawState) {
+    const hash = typeof window !== "undefined" ? window.location?.hash ?? "" : "";
+    const fromHash = hash ? parseMobileLocationHash(hash, accountId, normalizedFallback) : null;
+    if (fromHash) return fromHash;
+    return { accountId, tab: normalizedFallback, pages: [], picker: null, rootScrollY: 0, depth: 0 };
   }
-  const tab = normalizeMobileRootTab(location.tab, normalizedFallback);
+  if (rawState.accountId !== accountId || !Array.isArray(rawState.pages)) {
+    return { accountId, tab: normalizedFallback, pages: [], picker: null, rootScrollY: 0, depth: 0 };
+  }
+  const tab = normalizeMobileRootTab(rawState.tab, normalizedFallback);
   // Old history can contain a team-only plan page or a link to its former plan tab.
   // Restore the regular membership view instead of substituting a personal purchase page.
-  const pages = location.pages.map(page => {
+  const pages = rawState.pages.map(page => {
     if (page.kind === "services" && "teamId" in page && typeof page.teamId === "string") {
       return { kind: "teams" as const, key: page.key, teamId: page.teamId };
     }
@@ -53,11 +208,51 @@ function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"
     }
     return page;
   });
-  return { ...location, tab, pages };
+  return { ...rawState, tab, pages };
 }
 
 function writeLocation(location: MobileLocation, mode: "pushState" | "replaceState") {
-  window.history[mode]({ ...window.history.state, keylineMobile: location }, "");
+  const nextState = { ...window.history.state, keylineMobile: location };
+  const url = buildHistoryUrl(location);
+  if (url !== undefined) {
+    window.history[mode](nextState, "", url);
+  } else {
+    window.history[mode](nextState, "");
+  }
+}
+
+function buildSeedTrail(location: MobileLocation): MobileLocation[] {
+  const root: MobileLocation = {
+    accountId: location.accountId,
+    tab: location.tab,
+    pages: [],
+    picker: null,
+    rootScrollY: location.rootScrollY,
+    depth: 0,
+  };
+  if (location.pages.length === 0) return [root];
+  const trail: MobileLocation[] = [root];
+  let depth = 0;
+  location.pages.forEach((page, index) => {
+    const prefix = location.pages.slice(0, index);
+    if (page.kind === "matter" && page.view && page.view !== "thread") {
+      const baseMatter: MobilePageEntry = { ...page, view: undefined };
+      depth += 1;
+      trail.push({ ...root, pages: [...prefix, baseMatter], depth });
+    } else if (page.kind === "teams" && page.teamId) {
+      const baseTeams: MobilePageEntry = { ...page, teamId: undefined };
+      depth += 1;
+      trail.push({ ...root, pages: [...prefix, baseTeams], depth });
+    }
+    depth += 1;
+    trail.push({
+      ...root,
+      pages: [...prefix, page],
+      picker: index === location.pages.length - 1 ? location.picker : null,
+      depth,
+    });
+  });
+  return trail;
 }
 
 export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTab) {
@@ -73,8 +268,8 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
     if (!code && !services) return;
     setTeamInvite(code);
     // Recreate navigation from Me so swipe and browser back work on a deep link.
-    const me: MobileLocation = { accountId, tab: "me", pages: [], picker: null, rootScrollY: 0 };
-    const next: MobileLocation = { ...me, pages: [{ kind: code ? "teams" : "services", key: crypto.randomUUID() }] };
+    const me: MobileLocation = { accountId, tab: "me", pages: [], picker: null, rootScrollY: 0, depth: 0 };
+    const next: MobileLocation = { ...me, pages: [{ kind: code ? "teams" : "services", key: webRandomUuid() }], depth: 1 };
     writeLocation(me, "replaceState");
     writeLocation(next, "pushState");
     setLocation(next);
@@ -83,12 +278,31 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   useEffect(() => {
     const previousRestoration = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
-    writeLocation(initialLocation(accountId, fallbackTab), "replaceState");
+    const resolved = initialLocation(accountId, fallbackTab);
+    const hasHistoryAnchor = typeof window.history.state?.keylineMobile?.depth === "number"
+      && window.history.state.keylineMobile.accountId === accountId;
+    if (resolved.pages.length > 0 && !hasHistoryAnchor) {
+      // Seed parent breadcrumb entries (e.g. #/tasks -> #/tasks/<id>) so browser back
+      // steps up to the task list instead of exiting /app/.
+      const trail = buildSeedTrail(resolved);
+      writeLocation(trail[0], "replaceState");
+      for (let i = 1; i < trail.length; i += 1) {
+        writeLocation(trail[i], "pushState");
+      }
+      setLocation(trail[trail.length - 1]);
+    } else {
+      const normalized: MobileLocation = {
+        ...resolved,
+        depth: typeof resolved.depth === "number" ? resolved.depth : resolved.pages.length,
+      };
+      writeLocation(normalized, "replaceState");
+      setLocation(normalized);
+    }
 
     const onPop = () => {
       goingBack.current = false;
       setTeamInvite("");
-      setLocation(initialLocation(accountId));
+      setLocation(initialLocation(accountId, fallbackTab));
     };
     window.addEventListener("popstate", onPop);
     return () => {
@@ -100,6 +314,16 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const goBack = useCallback(() => {
     const current = initialLocation(accountId);
     if (goingBack.current || (!current.pages.length && !current.partnerChooser)) return;
+    if (typeof current.depth === "number" && current.depth <= 0) {
+      // Guard against popping out of /app/ if browser history lacks a parent anchor.
+      const top = current.pages.at(-1);
+      const fallback: MobileLocation = top?.kind === "matter" && top.view && top.view !== "thread"
+        ? { ...current, pages: [...current.pages.slice(0, -1), { ...top, view: undefined }], depth: 0 }
+        : { ...current, pages: current.pages.slice(0, -1), picker: null, partnerChooser: false, depth: 0 };
+      writeLocation(fallback, "replaceState");
+      setLocation(fallback);
+      return;
+    }
     goingBack.current = true;
     window.history.back();
   }, [accountId]);
@@ -108,11 +332,38 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
     if (goingBack.current) return;
     const current = initialLocation(accountId);
     if (current.partnerChooser) return;
-    const from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
+    const currentDepth = typeof current.depth === "number" ? current.depth : current.pages.length;
+    const from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY, depth: currentDepth } : { ...current, depth: currentDepth };
     if (from !== current) writeLocation(from, "replaceState");
 
-    const next = { ...from, pages: [...from.pages, { ...page, key: crypto.randomUUID() }], picker: null };
+    const next: MobileLocation = {
+      ...from,
+      pages: [...from.pages, { ...page, key: webRandomUuid() }],
+      picker: null,
+      depth: currentDepth + 1,
+    };
     writeLocation(next, "pushState");
+    setLocation(next);
+  }, [accountId]);
+
+  const setMatterView = useCallback((view: MobileMatterView) => {
+    if (goingBack.current) return;
+    const current = initialLocation(accountId);
+    const page = current.pages.at(-1);
+    if (page?.kind !== "matter") return;
+    const prevView = normalizeMatterView(page.view);
+    if (prevView === view) return;
+    const currentDepth = typeof current.depth === "number" ? current.depth : current.pages.length;
+    const nextPage: MobilePageEntry = view === "thread"
+      ? { ...page, view: undefined }
+      : { ...page, view };
+    const shouldPush = prevView === "thread" && view !== "thread";
+    const next: MobileLocation = {
+      ...current,
+      pages: [...current.pages.slice(0, -1), nextPage],
+      depth: shouldPush ? currentDepth + 1 : currentDepth,
+    };
+    writeLocation(next, shouldPush ? "pushState" : "replaceState");
     setLocation(next);
   }, [accountId]);
 
@@ -125,8 +376,14 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
       return;
     }
     // Keep the list as a separate history entry when opening a team.
-    const next = { ...current, pages: [...current.pages.slice(0, -1), { ...page, teamId }] };
-    writeLocation(next, page.teamId ? "replaceState" : "pushState");
+    const currentDepth = typeof current.depth === "number" ? current.depth : current.pages.length;
+    const shouldPush = !page.teamId;
+    const next: MobileLocation = {
+      ...current,
+      pages: [...current.pages.slice(0, -1), { ...page, teamId }],
+      depth: shouldPush ? currentDepth + 1 : currentDepth,
+    };
+    writeLocation(next, shouldPush ? "pushState" : "replaceState");
     setLocation(next);
   }, [accountId, goBack]);
 
@@ -134,7 +391,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
     const nextTab = normalizeMobileRootTab(tab);
     const current = initialLocation(accountId);
     if (current.pages.length || current.partnerChooser || current.tab === nextTab) return;
-    const next = { ...current, tab: nextTab, rootScrollY: 0 };
+    const next: MobileLocation = { ...current, tab: nextTab, rootScrollY: 0, depth: current.depth ?? 0 };
     writeLocation(next, "replaceState");
     setLocation(next);
   }, [accountId]);
@@ -142,7 +399,8 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const openPicker = useCallback((picker: MobileTaskPicker) => {
     const current = initialLocation(accountId);
     if (goingBack.current || current.picker || current.pages.at(-1)?.kind !== "new-task") return;
-    const next = { ...current, picker };
+    const currentDepth = typeof current.depth === "number" ? current.depth : current.pages.length;
+    const next: MobileLocation = { ...current, picker, depth: currentDepth + 1 };
     writeLocation(next, "pushState");
     setLocation(next);
   }, [accountId]);
@@ -150,12 +408,13 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const openPartnerChooser = useCallback(() => {
     const current = initialLocation(accountId);
     if (goingBack.current || current.tab !== "partners" || current.pages.length || current.partnerChooser) return;
-    const next = { ...current, partnerChooser: true };
+    const currentDepth = typeof current.depth === "number" ? current.depth : current.pages.length;
+    const next: MobileLocation = { ...current, partnerChooser: true, depth: currentDepth + 1 };
     writeLocation(next, "pushState");
     setLocation(next);
   }, [accountId]);
 
-  const finishNewTask = useCallback((pageKey: string, taskId: string) => {
+  const finishNewTask = useCallback((pageKey: string, taskId: string, deviceId?: string) => {
     const current = initialLocation(accountId);
     if (goingBack.current || current.pages.at(-1)?.key !== pageKey) return;
     if (!taskId) {
@@ -163,8 +422,13 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
       return;
     }
 
-    const page: MobilePageEntry = { kind: "matter", taskId, key: crypto.randomUUID() };
-    const next = { ...current, pages: [...current.pages.slice(0, -1), page], picker: null };
+    const page: MobilePageEntry = { kind: "matter", taskId, deviceId, key: webRandomUuid() };
+    const next: MobileLocation = {
+      ...current,
+      pages: [...current.pages.slice(0, -1), page],
+      picker: null,
+      depth: current.depth ?? current.pages.length,
+    };
     writeLocation(next, "replaceState");
     setLocation(next);
   }, [accountId, goBack]);
@@ -174,7 +438,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
 
   return {
     location, selectTab, pushPage, goBack, openPicker, openPartnerChooser, finishNewTask,
-    selectTeam, teamInvite, clearTeamInvite: () => setTeamInvite(""),
+    selectTeam, setMatterView, teamInvite, clearTeamInvite: () => setTeamInvite(""),
   };
 }
 

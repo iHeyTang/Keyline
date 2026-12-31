@@ -1,3 +1,4 @@
+import { progressText } from "./run-progress.ts";
 import { boundText, LOCKED_RUNTIME_PAUSE_PREFIX, type RuntimeProviderRecord } from "./protocol.ts";
 import { detectRateLimitFromErrorText, type RuntimeQuickHealth } from "./runtime-quota.ts";
 
@@ -159,8 +160,9 @@ export function buildFailoverHandoffPrompt(params: {
   const parts = [
     `【引擎自动接力说明】原执行引擎「${params.fromProviderName}」因「${params.reason}」中断，现已自动切换由你继续完成，当前工作目录中的已有文件改动均已保留。`,
   ];
-  if (params.partialText?.trim()) {
-    parts.push(`上一引擎已输出的部分进展（供衔接参考，请检查并补全，勿重复造轮子）：\n${boundText(params.partialText.trim(), 2_400)}`);
+  const progress = progressText(params.partialText);
+  if (progress) {
+    parts.push(`上一引擎已输出的部分进展（供衔接参考，请检查并补全，勿重复造轮子）：\n${boundText(progress, 2_400)}`);
   }
   parts.push(`原始任务要求：\n${params.originalPrompt}`);
   return parts.join("\n\n");

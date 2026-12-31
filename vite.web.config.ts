@@ -1,11 +1,27 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
+const proxyTarget = process.env.KEYLINE_WEB_PROXY_TARGET?.trim() || "http://127.0.0.1:8787";
+const devHost = process.env.KEYLINE_WEB_HOST?.trim() || "127.0.0.1";
+
 export default defineConfig({
   base: "/app/",
   clearScreen: false,
   publicDir: false,
   plugins: [
+    {
+      name: "serve-web-html-at-app-root",
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          const url = req.url ?? "";
+          if (url === "/" || url === "/app" || url === "/app/" || url.startsWith("/app/?")) {
+            const q = url.includes("?") ? url.slice(url.indexOf("?")) : "";
+            req.url = `/app/web.html${q}`;
+          }
+          next();
+        });
+      },
+    },
     {
       name: "rename-web-html-to-index",
       enforce: "post",
@@ -40,25 +56,26 @@ export default defineConfig({
     },
   },
   server: {
-    host: "127.0.0.1",
+    host: devHost,
     port: 1421,
     strictPort: true,
     proxy: {
       "/v1": {
-        target: "http://127.0.0.1:8787",
+        target: proxyTarget,
         changeOrigin: true,
         ws: true,
+        cookieDomainRewrite: "",
       },
       "/health": {
-        target: "http://127.0.0.1:8787",
+        target: proxyTarget,
         changeOrigin: true,
       },
       "/share": {
-        target: "http://127.0.0.1:8787",
+        target: proxyTarget,
         changeOrigin: true,
       },
       "/s": {
-        target: "http://127.0.0.1:8787",
+        target: proxyTarget,
         changeOrigin: true,
       },
     },

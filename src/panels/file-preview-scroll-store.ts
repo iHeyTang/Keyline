@@ -26,6 +26,7 @@ export interface FileViewerSubState {
   htmlViewMode?: "render" | "source";
   csvViewMode?: "table" | "raw";
   jsonViewMode?: "formatted" | "raw";
+  diffViewMode?: "diff" | "raw";
   rtfViewMode?: "render" | "raw";
   showDocRevisions?: boolean;
   showSlideNotes?: boolean;

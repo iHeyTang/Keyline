@@ -585,7 +585,8 @@ test("v46 -> v47 migration adds plan_step_id columns/index and supports determin
   store.close();
 
   const upgraded = trackStore(new AgentStore(dir));
-  assert.deepEqual(upgraded.migrationReport.appliedVersions, [47]);
+  assert.deepEqual(upgraded.migrationReport.appliedVersions,
+    Array.from({ length: LATEST_LOCAL_SCHEMA_VERSION - 46 }, (_, i) => 47 + i));
   assert.equal(upgraded.migrationReport.toVersion, LATEST_LOCAL_SCHEMA_VERSION);
 
   const cols = new Set(

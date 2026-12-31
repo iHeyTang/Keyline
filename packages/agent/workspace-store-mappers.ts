@@ -6,7 +6,7 @@ import { DEFAULT_MATTER_RELAY_MAX_HOPS } from "./matter-relay.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID,
-  DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
+  DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, DECLINE_PROPOSALS_OPTION_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
@@ -592,7 +592,9 @@ export function spaceDeviceBindingFromRow(row: SpaceDeviceBindingRow): SpaceDevi
 }
 
 export type AgentRow = {
-  id: string; org_id?: string | null; slug: string; name: string;
+  id: string; org_id?: string | null; canonical_id?: string | null;
+  identity_revision?: number | null; is_unbound_default?: number | null;
+  slug: string; name: string;
   description: string; avatar_json: string;
   runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
@@ -804,6 +806,9 @@ export function agentFromRow(row: AgentRow): AgentProfile {
   return {
     id: row.id,
     ...(row.org_id ? { orgId: row.org_id } : {}),
+    ...(row.canonical_id ? { canonicalId: row.canonical_id } : {}),
+    ...(typeof row.identity_revision === "number" && row.identity_revision > 0 ? { identityRevision: row.identity_revision } : { identityRevision: 1 }),
+    ...(row.is_unbound_default ? { isUnboundDefault: true } : {}),
     slug: row.slug,
     name: row.name,
     description: row.description,
@@ -902,12 +907,13 @@ export function reviewFromRow(row: ReviewRow): TaskReview {
 export function normalizeDecisionOptions(raw: unknown): DecisionOption[] {
   if (!Array.isArray(raw)) return [];
   const out: DecisionOption[] = [];
-  for (const item of raw.slice(0, 8)) {
+  for (const [index, item] of raw.slice(0, 9).entries()) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : "";
     const label = typeof obj.label === "string" && obj.label.trim() ? boundText(obj.label.trim(), 120) : "";
     if (!id || !label) continue;
+    if (index === 8 && id !== DECLINE_PROPOSALS_OPTION_ID) continue;
     const description = typeof obj.description === "string" && obj.description.trim()
       ? boundText(obj.description.trim(), 320) : undefined;
     const tone = obj.tone === "primary" || obj.tone === "destructive" || obj.tone === "default"

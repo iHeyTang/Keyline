@@ -92,7 +92,6 @@ import {
 } from "../../shared/matter-thread-receipts.ts";
 import { formatApprovalDisplayTitle } from "../../shared/approval-presentation.ts";
 import { runningSendModeToDeliveryMode } from "../../shared/running-send-mode.ts";
-import { useRunningSendMode } from "../../shared/use-running-send-mode.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileApprovalDeck } from "./MobileApprovalCard.tsx";
@@ -151,8 +150,8 @@ import {
   MobileRecoveryCard,
   MobileScrollToBottomButton,
   MoreIcon,
+  OverviewIcon,
   PlayResumeIcon,
-  ReanswerIcon,
   RefreshIcon,
   RenameIcon,
   ReopenCircleIcon,
@@ -869,9 +868,6 @@ function MobileAutonomousWorkRow({
                             {subNode.detached && (
                               <span className="m-autowork-meta-tag">{tr("自动转后台", "Auto-detached")}</span>
                             )}
-                            {subNode.stepCount > 0 && (
-                              <span className="m-autowork-meta-tag">{tr("{n} 步", "{n} steps", { n: subNode.stepCount })}</span>
-                            )}
                             {subNodeDur && <span className="m-autowork-meta-tag">{subNodeDur}</span>}
                             <span className="m-sys-notice-chev" data-open={subNodeOpen || undefined} aria-hidden="true">›</span>
                           </button>
@@ -918,9 +914,6 @@ function MobileAutonomousWorkRow({
                           <span className="m-autowork-subagent-title">{liveSub.title}</span>
                           {liveSub.detachedFromSync && (
                             <span className="m-autowork-meta-tag">{tr("已转后台", "Detached")}</span>
-                          )}
-                          {liveSub.stepCount > 0 && (
-                            <span className="m-autowork-meta-tag">{tr("{n} 步", "{n} steps", { n: liveSub.stepCount })}</span>
                           )}
                           {liveDur && (
                             <span className="m-autowork-meta-tag">{liveDur}</span>
@@ -2121,21 +2114,32 @@ export function MobileMatterThread({
 
 export function MobileMatterDetail({
   taskId,
+  deviceId,
   current,
   target,
+  activeView,
+  onChangeView,
   store,
   backLabel,
   onBack,
 }: {
   taskId: string;
+  deviceId?: string;
   current: boolean;
   target?: MatterAttentionTarget;
+  activeView?: MobileMatterDetailTab;
+  onChangeView?: (view: MobileMatterDetailTab) => void;
   store: MobileWorkspaceStore;
   backLabel: string;
   onBack: () => void;
 }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<MobileMatterDetailTab>("thread");
+  const [localTab, setLocalTab] = useState<MobileMatterDetailTab>("thread");
+  const tab: MobileMatterDetailTab = onChangeView ? (activeView ?? "thread") : localTab;
+  const setTab = useCallback((next: MobileMatterDetailTab) => {
+    if (onChangeView) onChangeView(next);
+    else setLocalTab(next);
+  }, [onChangeView]);
   const [xray, setXray] = useState<MatterXray | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -2148,7 +2152,7 @@ export function MobileMatterDetail({
   const [renameValue, setRenameValue] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
-  const [runtimeSheetMode, setRuntimeSheetMode] = useState<"switch" | "reanswer" | null>(null);
+  const [runtimeSheetOpen, setRuntimeSheetOpen] = useState(false);
   const [runtimeSubmitting, setRuntimeSubmitting] = useState(false);
   const [actedReviews, setActedReviews] = useState<Record<string, "revise" | "accept">>({});
   const [busyReview, setBusyReview] = useState<{ reviewId: string; action: "revise" | "accept" } | null>(null);
@@ -2163,7 +2167,6 @@ export function MobileMatterDetail({
     executedActions: StagedActionRecord[];
   }>({ matterId: "", revisions: [], executedActions: [] });
   const [receiptsRefreshSeq, setReceiptsRefreshSeq] = useState(0);
-  const [runningSendMode, setRunningSendMode] = useRunningSendMode();
   const docRequest = useRef(0);
   const pendingPrefillRef = useRef<string | null>(null);
   const closeDocument = useCallback(() => {
@@ -2212,8 +2215,8 @@ export function MobileMatterDetail({
   }, []);
 
   const fallbackMatter = useMemo(
-    () => store.matters.find((m) => m.task.id === taskId) ?? null,
-    [store.matters, taskId],
+    () => store.matters.find((m) => m.task.id === taskId && (!deviceId || m.sourceDeviceId === deviceId)) ?? null,
+    [store.matters, taskId, deviceId],
   );
   const mattersById = useMemo(
     () => new Map(store.matters.map((m) => [m.task.id, m])),
@@ -2228,6 +2231,8 @@ export function MobileMatterDetail({
     [store.agents],
   );
 
+  const originDeviceId = deviceId ?? fallbackMatter?.sourceDeviceId;
+  const originDevice = store.workstations?.find(device => device.deviceId === originDeviceId);
   const { fetchMatterXray, fetchMatterReceipts } = store;
   const readXray = useCallback(async (silent = false) => {
     const requestedTaskId = taskId;
@@ -2236,7 +2241,7 @@ export function MobileMatterDetail({
       setError("");
     }
     try {
-      const next = await fetchMatterXray(requestedTaskId);
+      const next = await fetchMatterXray(requestedTaskId, undefined, originDeviceId);
       if (!mountedRef.current || taskIdRef.current !== requestedTaskId) return;
       setXray((previous) => loadedHistory.current && previous
         && Boolean(previous.historyLimited) === Boolean(next.historyLimited)
@@ -2250,19 +2255,19 @@ export function MobileMatterDetail({
     } finally {
       if (mountedRef.current && taskIdRef.current === requestedTaskId) setLoading(false);
     }
-  }, [fetchMatterXray, taskId, tr]);
+  }, [fetchMatterXray, taskId, originDeviceId, tr]);
 
   useEffect(() => {
     setXray(null);
     setLoading(true);
     setError("");
-    setTab("thread");
+    setLocalTab("thread");
     setMenuOpen(false);
     setShelveSheetOpen(false);
     setRenameSheetOpen(false);
     setProjectSheetOpen(false);
     setDeleteSheetOpen(false);
-    setRuntimeSheetMode(null);
+    setRuntimeSheetOpen(false);
     setRuntimeSubmitting(false);
     setActedReviews({});
     setBusyReview(null);
@@ -2296,7 +2301,9 @@ export function MobileMatterDetail({
   );
   const matterProjectId = matter?.task.projectId;
   const matterDeviceName = fallbackMatter?.sourceDeviceName ?? store.workstationName;
-  const matterDeviceOnline = store.workstationOnline && !fallbackMatter?.sourceDeviceOffline;
+  const matterDeviceOnline = originDeviceId
+    ? Boolean(originDevice?.online) && !fallbackMatter?.sourceDeviceOffline
+    : store.workstationOnline && !fallbackMatter?.sourceDeviceOffline;
 
 
   useEffect(() => {
@@ -2593,7 +2600,7 @@ export function MobileMatterDetail({
     active: current && tab === "thread",
     scroll: threadScroll,
     async loadEarlier(cursor, beforePrepend) {
-      const page = await fetchMatterXray(taskId, cursor);
+      const page = await fetchMatterXray(taskId, cursor, originDeviceId);
       if (!mountedRef.current || taskIdRef.current !== taskId || !page.threadPage) return;
       if (Boolean(page.historyLimited) !== Boolean(xray?.historyLimited)) {
         await loadXray(true);
@@ -2768,37 +2775,28 @@ export function MobileMatterDetail({
   }, [handleOpenMatterLink]);
 
   const jumpState = deliveryJumpState(target, xray, fallbackMatter);
-  const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
-    || (target.kind === "approval" && !pendingDecisions.some(ap => ap.id === target.id)));
-  // Only navigate after the requested detail has loaded. Files are never downloaded automatically.
+  const isApprovalTarget = target?.kind === "approval";
+  const missingJump = !revealedTarget && isApprovalTarget && xray && (jumpState === "missing" || jumpState === "outdated"
+    || !pendingDecisions.some(ap => ap.id === target.id));
+  // Every task opens in the conversation stream by default; only approval targets auto-scroll within the thread.
   useEffect(() => {
     if (!current || !target || !xray || xray.matter.task.id !== taskId || revealedTarget
       || missingJump || jumpState === "loading") return;
-    const requestedDoc = target.kind === "document" ? xray.documents?.find((doc) => doc.id === target.id) : undefined;
-    if (requestedDoc) {
-      setTab("deliverables");
-      void openDocument(requestedDoc);
-    } else if (target.kind === "artifact" && tab !== "deliverables") {
-      setTab("deliverables");
-      return;
-    } else if (target.kind === "approval") {
+    if (target.kind === "approval") {
       if (!approvalTarget.current) return;
       threadScroll.unpin();
       approvalTarget.current.scrollIntoView({ block: "start" });
-    } else {
-      if (!artifactTarget.current) return;
-      artifactTarget.current.scrollIntoView({ block: "center" });
     }
     setRevealedTarget(true);
-  }, [current, target, taskId, xray, tab, revealedTarget, missingJump, jumpState, openDocument, threadScroll.unpin]);
+  }, [current, target, taskId, xray, revealedTarget, missingJump, jumpState, threadScroll.unpin]);
 
   const deliveryKey = loadedDeliveryKey(xray?.matter, fallbackMatter);
   const latest = xray?.matter.latestDeliverable;
   const showingDelivery = tab === "thread"
-    ? !threadScroll.showLatest && (!target || revealedTarget)
+    ? !threadScroll.showLatest && (!isApprovalTarget || revealedTarget)
     : tab === "deliverables" && (latest?.kind === "document"
       ? activeDoc?.id === latest.id && !activeDoc.contentDeferred && activeDoc.currentRevision === latest.revision
-      : latest?.kind === "artifact" && target?.id === latest.id && revealedTarget && !activeDoc
+      : latest?.kind === "artifact" && !activeDoc
         && xray?.artifacts.some((artifact) => artifact.id === latest.id));
   useEffect(() => {
     if (!current || !showingDelivery || !deliveryKey || !store.workstationOnline || error || loading || pendingDecisions.length) return;
@@ -2819,23 +2817,18 @@ export function MobileMatterDetail({
     if (tab !== "thread") {
       setTab("thread");
     }
-    const deliveryMode = isRunning ? runningSendModeToDeliveryMode(runningSendMode) : undefined;
-    const willDockInQueue = isRunning && deliveryMode === "queue";
-    if (!willDockInQueue) {
-      threadScroll.scrollToBottom("instant");
-    }
+    const deliveryMode = isRunning ? runningSendModeToDeliveryMode("insert") : undefined;
+    threadScroll.scrollToBottom("instant");
     setUpdating(true);
     try {
-      await store.instructMatter({ taskId, text, attachments, deliveryMode });
+      await store.instructMatter({ taskId, deviceId: originDeviceId, text, attachments, deliveryMode });
       await loadXray(true);
     } finally {
       setUpdating(false);
     }
-    if (!willDockInQueue) {
-      window.requestAnimationFrame(() => {
-        threadScroll.scrollToBottom("instant");
-      });
-    }
+    window.requestAnimationFrame(() => {
+      threadScroll.scrollToBottom("instant");
+    });
   };
 
   const changeDisposition = async (disposition: "closed" | "needs_action" | "waiting", waitingMeta?: MatterWaitingMeta) => {
@@ -2953,28 +2946,14 @@ export function MobileMatterDetail({
     if (runtimeSubmitting || !store.workstationOnline) return;
     setRuntimeSubmitting(true);
     try {
-      if (runtimeSheetMode === "reanswer" && providerId) {
-        const res = await store.retryMatterWithRuntime({ taskId, runtimeProviderId: providerId });
-        setRuntimeSheetMode(null);
-        if (tab !== "thread") setTab("thread");
-        if (mountedRef.current && taskIdRef.current === taskId && res?.matter?.task?.id === taskId) {
-          setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, res) : res));
-        } else {
-          await loadXray(true);
-        }
-        window.requestAnimationFrame(() => {
-          threadScroll.scrollToBottom("smooth");
-        });
-      } else {
-        await store.setMatterRuntime({
-          taskId,
-          runtimeProviderId: providerId,
-          runtimeModel: null,
-          reasoningEffort: null,
-        });
-        setRuntimeSheetMode(null);
-        await loadXray(true);
-      }
+      await store.setMatterRuntime({
+        taskId,
+        runtimeProviderId: providerId,
+        runtimeModel: null,
+        reasoningEffort: null,
+      });
+      setRuntimeSheetOpen(false);
+      await loadXray(true);
     } catch (err) {
       store.showToast(
         err instanceof Error ? err.message : tr("切换引擎失败，请稍后重试", "Failed to switch runtime"),
@@ -2983,7 +2962,7 @@ export function MobileMatterDetail({
     } finally {
       if (mountedRef.current) setRuntimeSubmitting(false);
     }
-  }, [runtimeSubmitting, store, runtimeSheetMode, taskId, tab, loadXray, threadScroll, tr]);
+  }, [runtimeSubmitting, store, taskId, loadXray, tr]);
 
   const handleThreadReviewAction = useCallback(async (reviewId: string, action: "revise" | "accept") => {
     if (busyReview || !store.workstationOnline) return;
@@ -3156,58 +3135,68 @@ export function MobileMatterDetail({
   ) : undefined;
 
   const composerPlaceholder = isRunning
-    ? (runningSendMode === "insert"
-      ? tr("立即插入当前轮次…", "Send to steer or interrupt now…")
-      : tr("排队等待本轮完成…", "Send to queue after this turn…"))
+    ? tr("立即插入当前轮次…", "Send to steer or interrupt now…")
     : interactionState === "waiting"
       ? tr("任务已搁置，输入并发送将自动恢复推进…", "Shelved — send a message to unshelve and continue…")
       : interactionState === "closed"
         ? tr("任务已闭环，输入并发送将自动重新打开…", "Completed — send a message to reopen and continue…")
         : tr("补充要求、追问或继续推进…", "Reply with follow-up instructions…");
 
-  const anySheetOpen = (menuOpen && store.workstationOnline)
+  const anySheetOpen = menuOpen
     || shelveSheetOpen
     || renameSheetOpen
     || projectSheetOpen
     || deleteSheetOpen
-    || Boolean(runtimeSheetMode)
+    || runtimeSheetOpen
     || Boolean(activeDoc)
     || Boolean(previewArtifact)
     || Boolean(previewToolImage);
+
+  const navTitle = tab === "overview"
+    ? tr("任务总览", "Task Overview")
+    : tab === "deliverables"
+      ? tr("交付物", "Deliverables")
+      : matter?.task.title || tr("任务详情", "Task Details");
+
+  const navSubtitle = tab !== "thread"
+    ? (matter?.task.title || undefined)
+    : queued ? tr("{name} · 等待上线", "{name} · Queued", { name: store.workstationName })
+    : !store.workstationOnline ? tr("{name} · 上次记录", "{name} · Saved record", { name: store.workstationName })
+    : sidebarStatus ? (
+      <>
+        <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+        <span>
+          {sidebarStatus.statusLabel}
+          {(() => {
+            const sourceDevice = (matter as { sourceDeviceName?: string } | null)?.sourceDeviceName;
+            const computerText = store.isAllDevicesMode
+              ? (sourceDevice || "")
+              : (store.workstations.length > 1 ? store.computerLabel : "");
+            return computerText ? ` · ${computerText}` : "";
+          })()}
+        </span>
+      </>
+    ) : undefined;
 
   return (
     <section className="m-pushed-page" aria-label={tr("任务详情", "Task Details")}>
       <MobileNavBar
         left={
-          <button type="button" className="m-nav-back-btn is-compact" aria-label={backLabel} onClick={onBack}>
+          <button
+            type="button"
+            className="m-nav-back-btn is-compact"
+            aria-label={tab === "thread" ? backLabel : tr("返回对话", "Back to conversation")}
+            onClick={tab === "thread" || onChangeView ? onBack : () => setTab("thread")}
+          >
             <BackChevronIcon />
           </button>
         }
-        title={matter?.task.title || tr("任务详情", "Task Details")}
-        subtitle={
-          queued ? tr("{name} · 等待上线", "{name} · Queued", { name: store.workstationName })
-          : !store.workstationOnline ? tr("{name} · 上次记录", "{name} · Saved record", { name: store.workstationName })
-          : sidebarStatus ? (
-            <>
-              <MatterStatusGlyph kind={sidebarStatus.iconKind} />
-              <span>
-                {sidebarStatus.statusLabel}
-                {(() => {
-                  const sourceDevice = (matter as { sourceDeviceName?: string } | null)?.sourceDeviceName;
-                  const computerText = store.isAllDevicesMode
-                    ? (sourceDevice || "")
-                    : (store.workstations.length > 1 ? store.computerLabel : "");
-                  return computerText ? ` · ${computerText}` : "";
-                })()}
-              </span>
-            </>
-          ) : undefined
-        }
+        title={navTitle}
+        subtitle={navSubtitle}
         right={
           <button
             type="button"
             className="m-nav-icon-btn"
-            disabled={!store.workstationOnline}
             aria-label={tr("更多操作", "More actions")}
             onClick={() => setMenuOpen(true)}
           >
@@ -3215,39 +3204,6 @@ export function MobileMatterDetail({
           </button>
         }
       />
-
-      <div className="m-segmented-wrap" inert={anySheetOpen}>
-        <div className="m-segmented" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "thread"}
-            className={`m-seg-btn${tab === "thread" ? " is-active" : ""}`}
-            onClick={() => { setTab("thread"); setRevealedTarget(true); }}
-          >
-            {tr("进展", "Thread")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "overview"}
-            className={`m-seg-btn${tab === "overview" ? " is-active" : ""}`}
-            onClick={() => { setTab("overview"); setRevealedTarget(true); }}
-          >
-            {tr("总览", "Overview")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "deliverables"}
-            className={`m-seg-btn${tab === "deliverables" ? " is-active" : ""}`}
-            onClick={() => { setTab("deliverables"); setRevealedTarget(true); }}
-          >
-            <span>{tr("交付物", "Files")}</span>
-            {deliverablesCount > 0 && <span className="m-seg-badge">{deliverablesCount}</span>}
-          </button>
-        </div>
-      </div>
 
       {missingJump && (
         <div className="m-task-jump-notice" role="status">
@@ -3570,7 +3526,7 @@ export function MobileMatterDetail({
                         disabled={!matterDeviceOnline}
                         onClick={() => {
                           if (previewable) setPreviewArtifact(art);
-                          else void store.downloadArtifact(art.id, art.name);
+                          else void store.downloadArtifact(art.id, art.name, originDeviceId);
                         }}
                       >
                         <FileIcon />
@@ -3611,100 +3567,126 @@ export function MobileMatterDetail({
 
       {tab === "thread" && (
         <div className="m-thread-footer-wrap" inert={anySheetOpen}>
-          {(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0) && (
-            <div className="m-composer-docks">
-              <MobileUnifiedLiveBar
-                commands={activeAsyncCommands}
-                watches={activeWakeupWatches}
-                queuedItems={queueDock.queuedItems}
-                agentsById={store.agentsById}
-                partnerName={owner?.name}
-                workstationOnline={store.workstationOnline}
-                busyFollowupId={busyFollowupId}
-                onFetchCommandStatus={store.fetchAsyncCommandStatus}
-                onCancelCommand={async (jobId) => {
-                  try {
-                    await store.cancelAsyncCommand(jobId);
-                    await loadXray(true);
-                  } catch (err) {
-                    store.showToast(
-                      err instanceof Error ? err.message : tr("取消后台命令失败", "Failed to cancel background command"),
-                      "error",
-                    );
-                  }
-                }}
-                onCheckWatchNow={async (watchId, triggerId) => {
-                  try {
-                    const res = await store.checkWakeupWatchNow(watchId, triggerId);
-                    await loadXray(true);
-                    return res;
-                  } catch (err) {
-                    store.showToast(
-                      err instanceof Error ? err.message : tr("立即检测失败", "Failed to check watch"),
-                      "error",
-                    );
-                    return null;
-                  }
-                }}
-                onTriggerWatchNow={async (watchId) => {
-                  try {
-                    await store.triggerWakeupWatchNow(watchId);
-                    await loadXray(true);
-                  } catch (err) {
-                    store.showToast(
-                      err instanceof Error ? err.message : tr("立即唤醒失败", "Failed to trigger wakeup"),
-                      "error",
-                    );
-                  }
-                }}
-                onCancelWatch={async (watchId, triggerId) => {
-                  try {
-                    await store.cancelWakeupWatch(watchId, triggerId);
-                    await loadXray(true);
-                  } catch (err) {
-                    store.showToast(
-                      err instanceof Error ? err.message : tr("取消监听失败", "Failed to cancel watch"),
-                      "error",
-                    );
-                  }
-                }}
-                onPrioritizeFollowup={handlePrioritizeFollowup}
-                onEditFollowup={handleEditQueuedFollowup}
-                onCancelFollowup={handleCancelFollowup}
-                onDownloadArtifact={(art) => {
-                  if (isMobilePreviewableArtifact(art)) setPreviewArtifact(art);
-                  else void store.downloadArtifact(art.id, art.name);
-                }}
-              />
-            </div>
-          )}
-
           <MobileComposer
             prefillRef={prefillRef}
-            draftSlot={store.draftSlot("task", taskId)}
+            draftSlot={store.draftSlot("task", taskId, originDeviceId)}
             placeholder={composerPlaceholder}
             running={isRunning}
-            runningSendMode={isRunning && !composerStateTone ? runningSendMode : undefined}
-            onToggleRunningSendMode={() => setRunningSendMode(runningSendMode === "queue" ? "insert" : "queue")}
-            topAccessory={composerTopAccessory}
+            topAccessory={(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0 || composerTopAccessory) ? (
+              <>
+                {(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0) && (
+                  <MobileUnifiedLiveBar
+                    commands={activeAsyncCommands}
+                    watches={activeWakeupWatches}
+                    queuedItems={queueDock.queuedItems}
+                    agentsById={store.agentsById}
+                    partnerName={owner?.name}
+                    workstationOnline={store.workstationOnline}
+                    busyFollowupId={busyFollowupId}
+                    onFetchCommandStatus={store.fetchAsyncCommandStatus}
+                    onCancelCommand={async (jobId) => {
+                      try {
+                        await store.cancelAsyncCommand(jobId);
+                        await loadXray(true);
+                      } catch (err) {
+                        store.showToast(
+                          err instanceof Error ? err.message : tr("取消后台命令失败", "Failed to cancel background command"),
+                          "error",
+                        );
+                      }
+                    }}
+                    onCheckWatchNow={async (watchId, triggerId) => {
+                      try {
+                        const res = await store.checkWakeupWatchNow(watchId, triggerId);
+                        await loadXray(true);
+                        return res;
+                      } catch (err) {
+                        store.showToast(
+                          err instanceof Error ? err.message : tr("立即检测失败", "Failed to check watch"),
+                          "error",
+                        );
+                        return null;
+                      }
+                    }}
+                    onTriggerWatchNow={async (watchId) => {
+                      try {
+                        await store.triggerWakeupWatchNow(watchId);
+                        await loadXray(true);
+                      } catch (err) {
+                        store.showToast(
+                          err instanceof Error ? err.message : tr("立即唤醒失败", "Failed to trigger wakeup"),
+                          "error",
+                        );
+                      }
+                    }}
+                    onCancelWatch={async (watchId, triggerId) => {
+                      try {
+                        await store.cancelWakeupWatch(watchId, triggerId);
+                        await loadXray(true);
+                      } catch (err) {
+                        store.showToast(
+                          err instanceof Error ? err.message : tr("取消监听失败", "Failed to cancel watch"),
+                          "error",
+                        );
+                      }
+                    }}
+                    onPrioritizeFollowup={handlePrioritizeFollowup}
+                    onEditFollowup={handleEditQueuedFollowup}
+                    onCancelFollowup={handleCancelFollowup}
+                    onDownloadArtifact={(art) => {
+                      if (isMobilePreviewableArtifact(art)) setPreviewArtifact(art);
+                      else void store.downloadArtifact(art.id, art.name, originDeviceId);
+                    }}
+                  />
+                )}
+                {composerTopAccessory}
+              </>
+            ) : undefined}
             sendDisabled={!matterDeviceOnline}
             hintText={!matterDeviceOnline
               ? tr("「{name}」离线，可继续写草稿，上线后可发送", "{name} is offline. Keep drafting and send when it is online.", { name: matterDeviceName })
               : undefined}
             onSend={handleInstruct}
             onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
-            onUploadFiles={store.uploadFiles}
+            onUploadFiles={files => store.uploadFiles(files, originDeviceId)}
             onTranscribeAudio={store.transcribeAudio}
           />
         </div>
       )}
 
       <MobileBottomSheet
-        open={menuOpen && store.workstationOnline}
+        open={menuOpen}
         title={tr("任务操作", "Task Actions")}
         surface="grouped"
         onClose={() => setMenuOpen(false)}
       >
+        <MobileActionGroup label={tr("任务视图", "Task Views")}>
+          <MobileActionRow
+            icon={<OverviewIcon />}
+            label={tr("任务总览", "Overview")}
+            value={tab === "overview" ? tr("当前", "Current") : undefined}
+            disclosure
+            onClick={() => {
+              setMenuOpen(false);
+              setTab("overview");
+              setRevealedTarget(true);
+            }}
+          />
+          <MobileActionRow
+            icon={<FileIcon />}
+            label={tr("交付物", "Deliverables")}
+            value={deliverablesCount > 0 ? String(deliverablesCount) : tr("暂无", "None")}
+            disclosure
+            onClick={() => {
+              setMenuOpen(false);
+              setTab("deliverables");
+              setRevealedTarget(true);
+            }}
+          />
+        </MobileActionGroup>
+
+        {store.workstationOnline && (
+        <>
         <MobileActionQuickGrid>
           {isRunning && (
             <MobileActionQuickTile
@@ -3761,18 +3743,7 @@ export function MobileMatterDetail({
               disclosure
               onClick={() => {
                 setMenuOpen(false);
-                setRuntimeSheetMode("switch");
-              }}
-            />
-            <MobileActionRow
-              icon={<ReanswerIcon />}
-              label={tr("换引擎重答本轮", "Re-answer with Another Engine")}
-              description={isActiveMatter ? tr("运行中暂不可用", "Wait until idle") : tr("保留原回复", "Keep original")}
-              disclosure
-              disabled={isActiveMatter || runtimeSubmitting}
-              onClick={() => {
-                setMenuOpen(false);
-                setRuntimeSheetMode("reanswer");
+                setRuntimeSheetOpen(true);
               }}
             />
           </MobileActionGroup>
@@ -3834,6 +3805,8 @@ export function MobileMatterDetail({
             }}
           />
         </MobileActionGroup>
+        </>
+        )}
       </MobileBottomSheet>
 
       <MobileBottomSheet
@@ -4000,25 +3973,21 @@ export function MobileMatterDetail({
       </MobileBottomSheet>
 
       <MobileBottomSheet
-        open={Boolean(runtimeSheetMode) && store.workstationOnline}
-        title={runtimeSheetMode === "reanswer"
-          ? tr("换引擎重答本轮", "Re-answer with Another Engine")
-          : tr("切换本任务执行引擎", "Switch Task Runtime Engine")}
+        open={runtimeSheetOpen && store.workstationOnline}
+        title={tr("切换本任务执行引擎", "Switch Task Runtime Engine")}
         surface="grouped"
-        onClose={() => setRuntimeSheetMode(null)}
+        onClose={() => setRuntimeSheetOpen(false)}
       >
-        {runtimeSheetMode === "switch" && (
-          <MobileActionGroup>
-            <MobileActionRow
-              icon={<EngineSwitchIcon />}
-              label={tr("恢复跟随默认", "Reset to Default")}
-              description={tr("空间或全局主力", "Space / Global")}
-              selected={!matter?.task.runtimeProviderId}
-              disabled={runtimeSubmitting}
-              onClick={() => { void handleSelectMatterRuntime(null); }}
-            />
-          </MobileActionGroup>
-        )}
+        <MobileActionGroup>
+          <MobileActionRow
+            icon={<EngineSwitchIcon />}
+            label={tr("恢复跟随默认", "Reset to Default")}
+            description={tr("空间或全局主力", "Space / Global")}
+            selected={!matter?.task.runtimeProviderId}
+            disabled={runtimeSubmitting}
+            onClick={() => { void handleSelectMatterRuntime(null); }}
+          />
+        </MobileActionGroup>
         <MobileActionGroup label={tr("可用引擎", "Available Engines")}>
           {selectableProviders.map((prov) => {
             const isCurrent = prov.id === activeMatterProviderId;
@@ -4050,14 +4019,16 @@ export function MobileMatterDetail({
       <MobileArtifactPreviewSheet
         artifact={previewArtifact}
         workstationOnline={matterDeviceOnline}
+        deviceId={originDeviceId}
         onClose={() => setPreviewArtifact(null)}
-        onDownload={store.downloadArtifact}
+        onDownload={(id, name) => store.downloadArtifact(id, name, originDeviceId)}
         onOpenLink={handleOpenMatterLink}
       />
 
       <MobileToolImagePreviewSheet
         target={previewToolImage}
-        workstationOnline={store.workstationOnline}
+        deviceId={originDeviceId}
+        workstationOnline={matterDeviceOnline}
         onClose={() => setPreviewToolImage(null)}
       />
     </section>

@@ -1,7 +1,7 @@
 import { boundText, type BackgroundTask, type MailboxMessage } from "./protocol.ts";
 
 // The durable task, cold starts and retries all use the full prompt.
-export const OWNER_FOLLOWUP_GUIDANCE = `请你作为任务负责人响应用户的最新消息：动手前先快速对照「原始任务要求」与「当前任务概览」，若新消息明显偏离当前任务目标且需要多步执行、改代码或独立跟踪（而非同目标延伸、关联根因排查或简短顺口插问），先停手不动当前工作区，简短说明差异并给出含 \`splitMatter\` 主按钮与「就在本任务继续」次按钮的 \`\`\`a2ui 分流建议卡；若属于当前任务目标范围（或用户已明确要求在当前任务继续），直接处理。只检查时给出结论和依据，按授权范围修改。仅在用户要求协作或缺少必要专长、工具或通道时再通过 \`team_handoff\` 或 \`team_plan_subtasks\` 邀请合适的伙伴，避免重复派单。缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`;
+export const OWNER_FOLLOWUP_GUIDANCE = `请你作为任务负责人响应用户的最新消息：只检查时给出结论和依据，按授权范围修改。仅在用户要求协作或缺少必要专长、工具或通道时再通过 \`team_handoff\` 或 \`team_plan_subtasks\` 邀请合适的伙伴，避免重复派单。缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`;
 const GROUP_OWNER_GUIDANCE = "承接原目标、进展与文档。明显偏题且需独立执行时先停手，用文字确认范围，用户已明确继续则按要求推进。只检查时说明结论和依据，不改动。明确要求修正才按授权修改。用户指定或确需协作才用 team_handoff 或 team_plan_subtasks，勿重复派单。缺宿主权限立即用 boss_request_capability，机密只用 boss_request_secret 盲填。失效子任务可用 team_skip_subtask 关闭，重要计划或报告写入 matter_doc_write。";
 
 export function ownerFollowupLead(matter: Pick<BackgroundTask, "title" | "id">) {

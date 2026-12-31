@@ -1468,15 +1468,15 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
   const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, { store, onOpenMatter: () => {}, onOpenNewTask: () => {} }));
   assert.match(tasksHtml, /手动任务/);
   assert.match(tasksHtml, /已人工介入的巡检/);
-  assert.match(tasksHtml, /自动化执行 \(1\)/);
+  assert.match(tasksHtml, /自动化执行 · 1 项/);
   assert.doesNotMatch(tasksHtml, /定时巡检任务/, "collapsed automated run stays folded by default");
 
   assert.equal(isMobileChannelUnread(store.channels[0]), true);
   assert.equal(isMobileChannelUnread({ lastReplyAt: 200, lastViewedAt: 200 }), false);
   const partnersHtml = renderToStaticMarkup(h(MobilePartnersTab, { store, onOpenChat: () => {} }));
-  assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 2, "external message row and legacy chats disclosure both indicate unread");
+  assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 3, "primary partner row, external message row, and legacy chats disclosure indicate unread");
   assert.match(partnersHtml, /data-unread="true"/);
-  assert.match(partnersHtml, /外部消息 \(1\)/);
+  assert.match(partnersHtml, /外部消息<\/span><span class="m-partners-group-count">1<\/span>/);
   assert.match(partnersHtml, /移动端协同群/);
   assert.doesNotMatch(partnersHtml, /独立对话 \(/, "legacy top-level Topics section must be removed");
 });
@@ -1776,26 +1776,27 @@ test("unified workstation v2: MobilePartnersTab renders Chief Hero Card, Special
   const html = renderToStaticMarkup(h(MobilePartnersTab, {
     store,
     onOpenChat: () => {},
-    onStartTask: () => {},
     onPromoteExternalToTask: () => {},
   }));
-  // Top Hero Card for the single Workspace Partner using unified "工作区伙伴" terminology
-  assert.match(html, /class="m-card m-partner-hero"/);
+  // Primary partner renders as a calm paper row without engineering pill stack, duplicate New Task CTA, or manual refresh button
+  assert.match(html, /class="m-partners-hub"/);
+  assert.match(html, /is-partner-primary/);
   assert.match(html, /Keyline 首席搭档/);
-  assert.match(html, /工作区伙伴/);
+  assert.doesNotMatch(html, /m-partner-hero|工作区伙伴|Claude Code · claude-sonnet-4|发新任务|刷新/);
   assert.doesNotMatch(html, /总管家/);
-  assert.match(html, /Claude Code · claude-sonnet-4/);
-  assert.match(html, /发新任务/);
 
-  // Single-Partner architecture removes multi-partner Specialist Squad grid
-  assert.doesNotMatch(html, /专精小队|m-specialist-card|m-specialist-grid/, "single-partner view must not render legacy specialist squad grid");
-  assert.doesNotMatch(html, /class="m-btn m-btn-secondary m-btn-sm m-specialist-cta"/, "specialist cards must not repeat inline full-width buttons");
+  // Multi-partner workspaces list collaborators cleanly under 协作伙伴 without legacy specialist card grid
+  assert.match(html, /协作伙伴<\/span><span class="m-partners-group-count">2<\/span>/);
+  assert.match(html, /代码专家/);
+  assert.match(html, /视觉设计/);
+  assert.doesNotMatch(html, /专精小队|m-specialist-card|m-specialist-grid/, "must not render legacy specialist squad card grid");
 
-  // External Messages section shows Feishu / WeCom rows with trailing 44px More action sheet button
-  assert.match(html, /外部消息 \(2\)/);
+  // External Messages section is the sole primary entry for external channels, de-pilled with trailing 44px More button
+  assert.match(html, /外部消息<\/span><span class="m-partners-group-count">2<\/span>/);
   assert.match(html, /产品研发群/);
   assert.match(html, /飞书群聊/);
   assert.match(html, /客户私聊/);
+  assert.doesNotMatch(html, /m-ext-platform-pill/, "external channel rows must not stack colored platform pills");
   assert.match(html, /class="m-ext-more-btn" aria-label="更多操作：产品研发群" aria-haspopup="dialog"/);
   assert.doesNotMatch(html, /m-ext-promote-btn/, "external channel rows must not squeeze titles with inline promote buttons");
   assert.doesNotMatch(html, /独立对话 \(/);
@@ -1803,19 +1804,21 @@ test("unified workstation v2: MobilePartnersTab renders Chief Hero Card, Special
   // Secondary legacy chats disclosure respects authoritative legacyMigratableChannelIds and opens sheet
   assert.match(html, /class="m-legacy-disclosure"/);
   assert.match(html, /class="m-legacy-disclosure-trigger" aria-haspopup="dialog"/);
-  assert.match(html, /历史私聊记录 \(1\)/);
+  assert.match(html, /历史私聊记录 · 1/);
 
-  // After migration (legacyMigratableChannelIds: []), channel:general stays out of legacy disclosure even with old lastReplyAt
-  const migratedHtml = renderToStaticMarkup(h(MobilePartnersTab, {
+  // Single-partner workspace omits the Collaborators section completely
+  const singlePartnerHtml = renderToStaticMarkup(h(MobilePartnersTab, {
     store: {
       ...store,
+      agents: [chief],
+      agentsById: new Map([[chief.id, chief]]),
       legacyMigratableChannelIds: [],
     },
     onOpenChat: () => {},
-    onStartTask: () => {},
   }));
-  assert.doesNotMatch(migratedHtml, /m-legacy-disclosure/);
-  assert.doesNotMatch(migratedHtml, /历史私聊记录/);
+  assert.doesNotMatch(singlePartnerHtml, /协作伙伴/);
+  assert.doesNotMatch(singlePartnerHtml, /m-legacy-disclosure/);
+  assert.doesNotMatch(singlePartnerHtml, /历史私聊记录/);
 });
 
 test("unified workstation v2: MobileNewTaskPage defaults project to auto and lead to Chief-of-Staff", () => {
@@ -2461,14 +2464,15 @@ test("mobile root tabs open Partners, Tasks and Me while external messages remai
   const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
     activeTab: "tasks",
     onSelectTab: () => {},
+    onCreateTask: () => {},
     tasksBadge: 3,
     tasksUrgent: true,
     meAlertDot: true,
   }));
-  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 3);
-  assert.match(tabBarHtml, />伙伴<.*>任务<.*>我的</);
-  assert.match(tabBarHtml, />任务</);
-  assert.match(tabBarHtml, />我的</);
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 2);
+  assert.match(tabBarHtml, /class="m-tabbar-pill"/);
+  assert.match(tabBarHtml, /class="m-tab-create-btn"/);
+  assert.match(tabBarHtml, />任务<.*m-tab-create-btn.*>我的</);
   assert.doesNotMatch(tabBarHtml, />待处理<|>设备</, "redundant inbox/devices root tabs must not appear in bottom bar");
   assert.match(tabBarHtml, /m-tab-badge is-danger">3</);
   assert.match(tabBarHtml, /m-tab-dot is-warn/);
@@ -2575,24 +2579,22 @@ test("mobile root tabs open Partners, Tasks and Me while external messages remai
     ],
   };
 
-  // Tasks tab keeps header clean (Search + New only, no Chief crown button) and hides owner names/avatars on task list rows
+  // Tasks tab keeps header clean (Search + New only), single-row filter bar, and no duplicate external messages entry
   const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, {
     store: baseStore,
     attentionCounts: "",
     onOpenMatter: () => {},
     onOpenNewTask: () => {},
-    onOpenChat: () => {},
-    onOpenExternalChannels: () => {},
   }));
   assert.doesNotMatch(tasksHtml, /m-nav-chief-btn/, "Chief crown button must not render in Tasks navbar");
   assert.doesNotMatch(tasksHtml, /m-squad-strip|m-squad-avatar-chip/, "horizontal multi-partner squad wall must be removed from Tasks tab");
   assert.doesNotMatch(tasksHtml, /Mofli 总管|研发专家|已归档伙伴|默认伙伴/, "task rows and Tasks header must not display partner owner names");
+  assert.match(tasksHtml, /m-task-filter-bar/);
   assert.match(tasksHtml, /整理季度复盘/);
   assert.match(tasksHtml, /已完成初稿/);
-  assert.match(tasksHtml, /class="m-ext-inbox-chip is-unread" data-unread="true"/);
-  assert.match(tasksHtml, /class="m-ext-inbox-label">外部消息</);
+  assert.doesNotMatch(tasksHtml, /m-ext-inbox-chip|外部消息/, "external messages belong exclusively to Partners tab");
 
-  // Digital Partners entry lives inside MobileMeTab under Workspace & Services with partner count and unread legacy dot
+  // Me tab omits the duplicate Digital Partners row now that Partners tab is the dedicated hub
   const installGuideStub = { isStandalone: true, canNativeInstall: false, triggerNativeInstall: async () => {}, openGuide: () => {} };
   const meHtml = renderToStaticMarkup(h(MobileMeTab, {
     store: baseStore,
@@ -2600,19 +2602,9 @@ test("mobile root tabs open Partners, Tasks and Me while external messages remai
     installGuide: installGuideStub,
     onOpenPage: () => {},
   }));
-  assert.match(meHtml, /数字伙伴/);
-  assert.match(meHtml, /class="m-me-partners-value"[^>]*>.*class="m-unread-dot".*<span>首席搭档<\/span>/s);
+  assert.doesNotMatch(meHtml, /数字伙伴/, "Me tab must not duplicate Partners tab entry");
 
-  // Disconnected workstation or zero active agents hides the Digital Partners row in Me tab
-  const meNoAgentsHtml = renderToStaticMarkup(h(MobileMeTab, {
-    store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
-    teamCount: 0,
-    installGuide: installGuideStub,
-    onOpenPage: () => {},
-  }));
-  assert.doesNotMatch(meNoAgentsHtml, /数字伙伴/, "Digital Partners entry hides when no active agents exist");
-
-  // Pending external approvals elevate external chip to warn badge; 0 legacy hides unread dot in Me tab
+  // Pending external approvals surface cleanly inside Partners tab external messages row
   const chiefBusyWarnStore = {
     ...baseStore,
     liveRuns: [{ id: "run-chief", channelId: "ch-c1", agentId: chief.id, phase: "answer", kind: "task", startedAt: 950 }],
@@ -2622,22 +2614,18 @@ test("mobile root tabs open Partners, Tasks and Me while external messages remai
     ],
     legacyMigratableChannelIds: [],
   };
-  const warnHtml = renderToStaticMarkup(h(MobileTasksTab, {
+  const warnPartnersHtml = renderToStaticMarkup(h(MobilePartnersTab, {
     store: chiefBusyWarnStore,
-    attentionCounts: "",
-    onOpenMatter: () => {},
-    onOpenNewTask: () => {},
+    onOpenChat: () => {},
   }));
-  assert.doesNotMatch(warnHtml, /m-nav-chief-btn/);
-  assert.match(warnHtml, /class="m-ext-inbox-chip is-warn"/);
-  assert.match(warnHtml, /class="m-ext-inbox-badge is-warn">1</);
+  assert.match(warnPartnersHtml, /1 项待审批/);
   const meCleanHtml = renderToStaticMarkup(h(MobileMeTab, {
     store: chiefBusyWarnStore,
     teamCount: 0,
     installGuide: installGuideStub,
     onOpenPage: () => {},
   }));
-  assert.match(meCleanHtml, /数字伙伴/);
+  assert.doesNotMatch(meCleanHtml, /数字伙伴/);
   assert.doesNotMatch(meCleanHtml, /有未读历史私聊/);
 
   // Zero external channels takes zero space (on-demand chip omitted completely)
@@ -2827,26 +2815,19 @@ test("mobile thread redesign P0+P1: single-line turn header, inline wiki receipt
   assert.match(planRailHtml, /\$ npm run build:web/);
   assert.doesNotMatch(planRailHtml, /390px 浅暗色实景验收/, "distant future step is folded behind All toggle");
 
-  // 3. The editor precedes an independent toolbar that contains the running mode.
+  // 3. The editor precedes an independent toolbar with plus attachment icon and no running mode pill.
   const composerHtml = renderToStaticMarkup(h(MobileComposer, {
     draftSlot: { cache: new Map(), key: "test-composer" },
     placeholder: "补充要求…",
     running: true,
-    runningSendMode: "insert",
-    runningSendModeLabel: "插入",
-    onToggleRunningSendMode: () => {},
     onSend: async () => true,
   }));
   assert.match(composerHtml, /<textarea\b[^>]*>[\s\S]*?<\/textarea>\s*<div class="m-composer-action-bar">[\s\S]*?class="m-attachment-picker m-composer-control"/);
-  assert.match(composerHtml, /class="m-composer-mode-pill is-insert"/);
-  assert.match(composerHtml, />插入</);
+  assert.doesNotMatch(composerHtml, /m-composer-mode-pill/, "running send mode pill is retired; mobile defaults to insert");
   const idleComposerHtml = renderToStaticMarkup(h(MobileComposer, {
     draftSlot: { cache: new Map(), key: "test-composer-idle" },
     placeholder: "补充要求…",
     running: false,
-    runningSendMode: "insert",
-    runningSendModeLabel: "插入",
-    onToggleRunningSendMode: () => {},
     onSend: async () => true,
   }));
   assert.doesNotMatch(idleComposerHtml, /m-composer-mode-pill/, "send mode pill stays hidden when task is idle");
@@ -3179,25 +3160,14 @@ test("mobile thread redesign review regressions: diff loader cache, collab hoist
   }));
   assert.doesNotMatch(chatHtml, /<time>[^<]*VERY_LONG_TOOL_COMMAND_NAME_FOR_NARROW_SCREEN/, "active partner chat <time> must not hold verbose tool names");
 
-  // 4. MobileComposer defaults to compact 2-char Chinese labels ("排队" / "插入") when runningSendModeLabel is omitted
-  const defaultQueueComposer = renderToStaticMarkup(h(MobileComposer, {
-    draftSlot: { cache: new Map(), key: "compact-q" },
-    placeholder: "排队等待本轮完成…",
-    running: true,
-    runningSendMode: "queue",
-    onToggleRunningSendMode: () => {},
-    onSend: async () => true,
-  }));
-  assert.match(defaultQueueComposer, /class="m-composer-mode-pill"[^>]*><span>排队<\/span>/);
-  const defaultInsertComposer = renderToStaticMarkup(h(MobileComposer, {
-    draftSlot: { cache: new Map(), key: "compact-i" },
+  // 4. MobileComposer omits the retired queue/insert selector pill when running
+  const runningComposer = renderToStaticMarkup(h(MobileComposer, {
+    draftSlot: { cache: new Map(), key: "compact-running" },
     placeholder: "立即插入当前轮次…",
     running: true,
-    runningSendMode: "insert",
-    onToggleRunningSendMode: () => {},
     onSend: async () => true,
   }));
-  assert.match(defaultInsertComposer, /class="m-composer-mode-pill is-insert"[^>]*><span>插入<\/span>/);
+  assert.doesNotMatch(runningComposer, /m-composer-mode-pill/);
 
   // 5. Cross-engine step empty active/failed states render feedback + single-round waiting keeps MobileExecutionPlanRail
   const waitingMatter = {

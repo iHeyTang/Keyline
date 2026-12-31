@@ -1516,6 +1516,18 @@
   background: color-mix(in srgb, var(--keyline-text-primary) 3%, transparent);
 }
 
+.a2ui-diff-truncated-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--keyline-surface-border);
+  background: color-mix(in srgb, var(--keyline-text-primary) 3%, transparent);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+}
+
 .a2ui-diff-uni-line {
   display: flex;
   gap: 10px;

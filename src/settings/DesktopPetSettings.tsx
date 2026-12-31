@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Button, Switch } from "../../packages/ui/index.js";
-import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
+import type { AgentProfile } from "../../packages/agent/protocol.ts";
 import {
   DESKTOP_PET_DEFAULT_SIZE,
   DESKTOP_PET_MAX_SIZE,
@@ -11,32 +11,34 @@ import {
   DESKTOP_PET_SIZE_STEP,
   clampDesktopPetSize,
 } from "../panels/desktop-pet-bubble";
-import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
+import { PartnerAvatar } from "../panels/PartnerAvatar";
 import { SettingsInfoTip } from "./controls";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import {
-  defaultDesktopPetMofli,
-  resolveDesktopPetMofli,
+  resolvePartnerMofliConfig,
   type DesktopPetSettingsRecord,
 } from "../panels/mofli-partner";
 
-export {
-  defaultDesktopPetMofli,
-  resolveDesktopPetMofli,
-  type DesktopPetSettingsRecord,
-};
+export type { DesktopPetSettingsRecord };
 
-export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotifications?: () => void } = {}) {
+export interface DesktopPetSettingsProps {
+  primaryPartner?: AgentProfile | null;
+  onOpenNotifications?: () => void;
+  onOpenPartnerSettings?: () => void;
+}
+
+export function DesktopPetSettings({
+  primaryPartner = null,
+  onOpenNotifications,
+  onOpenPartnerSettings,
+}: DesktopPetSettingsProps = {}) {
   const { tr } = useI18n();
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
-    name: "Keyline",
     showOnStartup: true,
     bubbleNotifications: true,
     size: DESKTOP_PET_DEFAULT_SIZE,
-    mofli: undefined,
   });
-  const [nameInput, setNameInput] = useState("Keyline");
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const showNotice = useNotice();
@@ -55,7 +57,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       .then((loaded) => {
         if (!mountedRef.current || !loaded) return;
         setSettings(loaded);
-        setNameInput(loaded.name || "Keyline");
       })
       .catch(() => {});
     void invoke<boolean>("desktop_pet_is_visible")
@@ -76,7 +77,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
             ? { ...incoming, size: prev.size }
             : incoming
         ));
-        setNameInput(incoming.name || "Keyline");
       }),
     ]).then((list) => {
       if (mountedRef.current) unlisteners.push(...list);
@@ -94,7 +94,8 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     const resolvedNotice = notice ?? tr("已同步到桌面宠物", "Synced to Desktop Pet");
     const seq = ++saveSeqRef.current;
     const normalized: DesktopPetSettingsRecord = {
-      ...next,
+      showOnStartup: Boolean(next.showOnStartup),
+      bubbleNotifications: next.bubbleNotifications !== false,
       size: clampDesktopPetSize(next.size),
     };
     setError("");
@@ -103,17 +104,14 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     try {
       const saved = await invoke<DesktopPetSettingsRecord>("desktop_pet_save_settings", {
         settings: {
-          name: normalized.name.trim() || "Keyline",
           showOnStartup: normalized.showOnStartup,
-          bubbleNotifications: normalized.bubbleNotifications !== false,
+          bubbleNotifications: normalized.bubbleNotifications,
           size: normalized.size,
-          ...(normalized.mofli ? { mofli: normalized.mofli } : {}),
         },
       });
       if (!mountedRef.current || saveSeqRef.current !== seq) return;
       setSettings(saved);
       settingsRef.current = saved;
-      setNameInput(saved.name || "Keyline");
       showNotice(resolvedNotice);
     } catch (failure) {
       if (!mountedRef.current || saveSeqRef.current !== seq) return;
@@ -194,22 +192,19 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     }
   };
 
-  const commitName = () => {
-    const trimmed = nameInput.trim() || "Keyline";
-    setNameInput(trimmed);
-    if (trimmed !== settings.name) {
-      void persist({ ...settings, name: trimmed });
-    }
-  };
-
   const currentSize = clampDesktopPetSize(settings.size);
   const sizePercent = Math.round(
     ((currentSize - DESKTOP_PET_MIN_SIZE) / (DESKTOP_PET_MAX_SIZE - DESKTOP_PET_MIN_SIZE)) * 100,
   );
 
-  const resolvedMofli = useMemo(
-    () => resolveDesktopPetMofli(settings.mofli),
-    [settings.mofli],
+  const partnerName = primaryPartner?.name?.trim() || "Keyline";
+  const partnerIdentity = useMemo(
+    () => primaryPartner ?? { name: partnerName },
+    [primaryPartner, partnerName],
+  );
+  const partnerMofli = useMemo(
+    () => resolvePartnerMofliConfig(partnerIdentity),
+    [partnerIdentity],
   );
 
   const getSizePresetLabel = (preset: { id: string; label: string }) => {
@@ -229,6 +224,38 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
 
   return (
     <div className="pp-mofli-editor">
+      <div className="pp-set-section">
+        <div className="pp-set-section-head">
+          <h3>{tr("伙伴化身", "Partner Avatar")}</h3>
+        </div>
+        <div className="pp-set-card">
+          <div className="pp-set-row" data-settings-target="desktop-pet-partner">
+            <div className="pp-pet-partner-summary">
+              <PartnerAvatar
+                agent={partnerIdentity}
+                mofliConfig={partnerMofli}
+                size="md"
+                title={partnerName}
+              />
+              <div className="pp-set-copy">
+                <span className="pp-set-label">{partnerName}</span>
+                <span className="pp-set-desc">
+                  {tr(
+                    "桌宠与当前专属伙伴共用同一形象与称呼，随伙伴设定实时同步。",
+                    "Desktop Pet shares the same appearance and name as your active Partner and stays in sync automatically.",
+                  )}
+                </span>
+              </div>
+            </div>
+            {onOpenPartnerSettings && (
+              <Button variant="text" size="small" onClick={onOpenPartnerSettings}>
+                {tr("编辑伙伴形象 →", "Edit Partner →")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
       <div className="pp-set-section">
         <div className="pp-set-section-head">
           <h3>{tr("常驻与交互", "Presence & Interaction")}</h3>
@@ -311,26 +338,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
           </div>
 
           <div className="pp-set-row">
-            <label className="pp-set-label" htmlFor="desktop-pet-name">{tr("桌宠称呼", "Desktop Pet Name")}</label>
-            <input
-              id="desktop-pet-name"
-              type="text"
-              className="pp-set-input"
-              maxLength={40}
-              value={nameInput}
-              placeholder="Keyline"
-              onChange={(e) => setNameInput(e.target.value)}
-              onBlur={commitName}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitName();
-                }
-              }}
-            />
-          </div>
-
-          <div className="pp-set-row">
             <div className="pp-set-copy">
               <span className="pp-set-label">{tr("桌宠气泡提醒", "Desktop Pet Bubbles")}</span>
               <span className="pp-set-desc">
@@ -350,19 +357,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
         </div>
         {error && <p className="pp-field-error" role="alert">{error}</p>}
       </div>
-
-      <MofliAvatarEditor
-        value={resolvedMofli}
-        partnerName={settings.name || "Keyline"}
-        actionsLabel={tr("全局运行态动作试看（任务推进 / 待拍板 / 完成时自动联动）", "Global status animations preview (automatically reacts to In Progress / Needs Decision / Completed)")}
-        hasCustomOverride={Boolean(settings.mofli)}
-        onChange={(nextConfig) => {
-          void persist({ ...settings, mofli: nextConfig as AgentMofliConfig });
-        }}
-        onResetDefault={() => {
-          void persist({ ...settings, mofli: undefined }, tr("已恢复默认桌宠形象", "Restored default Desktop Pet appearance"));
-        }}
-      />
     </div>
   );
 }

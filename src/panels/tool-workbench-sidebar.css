@@ -25,16 +25,6 @@
   border-bottom: 1px solid var(--pp-hairline);
 }
 
-.tools-side > .pp-xray-embedded > .pp-xray-embedded-head {
-  justify-content: flex-end;
-  padding-block: 3px;
-  min-height: 32px;
-}
-
-.tools-side > .pp-xray-embedded > .pp-xray-embedded-head:not(:has(button)) {
-  display: none;
-}
-
 .tools-side-action,
 .tools-side-topic,
 .tools-side-item {

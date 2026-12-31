@@ -405,6 +405,7 @@ export interface McpBridgeCallbacks {
     input: RunEngineSubagentInput,
     opts?: { requestSignal?: AbortSignal },
   ) => Promise<RunEngineSubagentCallResult>;
+  onSubagentReview?: (grant:McpRunGrant,args:{attemptId:string;decision:string;evidence:string}) => {attemptId:string;decision:string;recorded:boolean};
   onEngineSubagentStatus?: (
     grant: McpRunGrant,
     args: { jobId?: string },

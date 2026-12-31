@@ -45,12 +45,23 @@ describe("quick-tools 0-token local utilities and legacy cleanup", () => {
   });
 
   it("never emits retired legacy extension IDs in clipboard previews", () => {
-    const retired = new Set(["keyline.image-studio", "keyline.calculator", "keyline.translation", "keyline.snippets", "keyline.local-files"]);
+    const retired = new Set([
+      "keyline.image-studio",
+      "keyline.calculator",
+      "keyline.translation",
+      "keyline.snippets",
+      "keyline.local-files",
+      "keyline.diff",
+      "keyline.json-viewer",
+      "keyline.qr-code",
+    ]);
     const samples = [
       { sequence: 1, kind: "image", imageWidth: 100, imageHeight: 100 },
       { sequence: 2, kind: "text", text: "12 * 34" },
       { sequence: 3, kind: "text", text: "Hello world this is a long enough English sentence for preview." },
       { sequence: 4, kind: "text", text: "这是一段比较长的中文文本，用来测试不再推荐旧版扩展和存入笔记。" },
+      { sequence: 5, kind: "text", text: '{"ok":true,"count":3}' },
+      { sequence: 6, kind: "text", text: "https://keyline.dev/docs" },
     ];
     for (const s of samples) {
       const hit = inspectClipboardPreview(s);

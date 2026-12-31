@@ -1,3 +1,4 @@
+import { WorkJournal, WORK_SCHEMA_V49 } from "./subagent-work.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -314,14 +315,17 @@ function roundRate(numerator: number, denominator: number): number {
 
 export class SubagentRoutingStore implements SubagentStatsLookup {
   private readonly db: DatabaseSync;
+  readonly work: WorkJournal;
   private writesSincePrune = 0;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.work = new WorkJournal(db);
   }
 
   initialize(): void {
     this.db.exec(SUBAGENT_ROUTING_SCHEMA_LATEST);
+    this.db.exec(WORK_SCHEMA_V49);
   }
 
   getExact(
@@ -391,6 +395,7 @@ export class SubagentRoutingStore implements SubagentStatsLookup {
 
   recordRun(record: SubagentRoutingRunRecord): string {
     const id = record.id?.trim() || `srr_${randomUUID().slice(0, 12)}`;
+    if (record.id && this.db.prepare("SELECT 1 FROM subagent_routing_runs WHERE id=?").get(id)) return id;
     const nowMs = record.finishedAt || Date.now();
     const metrics = computeObservationMetrics({
       status: record.status,
@@ -855,6 +860,7 @@ export class SubagentRoutingStore implements SubagentStatsLookup {
 
   resetLearningStats(): void {
     this.db.exec(`
+      DELETE FROM subagent_attempts;
       DELETE FROM subagent_arm_stats;
       DELETE FROM subagent_routing_runs;
     `);
@@ -862,6 +868,7 @@ export class SubagentRoutingStore implements SubagentStatsLookup {
 
   pruneOldRuns(nowMs = Date.now()): void {
     const cutoff = nowMs - RUN_RETENTION_MS;
+    this.db.prepare("DELETE FROM subagent_attempts WHERE state!='running' AND updated < ?").run(cutoff);
     this.db.prepare("DELETE FROM subagent_routing_runs WHERE created_at < ?").run(cutoff);
     this.db.prepare(`
       DELETE FROM subagent_routing_runs
@@ -871,6 +878,9 @@ export class SubagentRoutingStore implements SubagentStatsLookup {
         LIMIT ?
       )
     `).run(MAX_RETAINED_RUNS);
+    this.db.prepare(`DELETE FROM subagent_attempts WHERE rowid IN (
+      SELECT rowid FROM subagent_attempts WHERE state!='running' ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?
+    )`).run(MAX_RETAINED_RUNS);
   }
 }
 
@@ -958,6 +968,8 @@ export interface SubagentDispatchContext {
 }
 
 export interface SubagentFinishEvent {
+  explicitUnit?: boolean;
+  attemptId?: string;
   scopeKey: string;
   createdAt: number;
   finishedAt?: number;
@@ -1156,6 +1168,7 @@ export class SubagentTelemetryTracker {
     });
 
     const runId = this.store.recordRun({
+      id: event.attemptId,
       createdAt: event.createdAt,
       finishedAt: nowMs,
       parentRunId: event.parentRunId,
@@ -1183,7 +1196,7 @@ export class SubagentTelemetryTracker {
       ...(event.tierOverrideDirection ? { tierOverrideDirection: event.tierOverrideDirection } : {}),
     });
 
-    if (event.status === "completed" && !isDegenerate) {
+    if (!event.explicitUnit && event.status === "completed" && !isDegenerate) {
       const list = this.recentByScope.get(event.scopeKey) ?? [];
       list.push({
         runId,

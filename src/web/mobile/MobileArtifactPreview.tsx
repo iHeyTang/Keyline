@@ -1,3 +1,4 @@
+import { invokeMobileDeviceWorkspace } from "./mobile-device-routing.ts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   formatCode,
@@ -43,6 +44,7 @@ interface ToolImageSliceResponse {
 
 export async function readMobileToolImageBlob(
   target: MobileToolImageTarget,
+  deviceId?: string,
 ): Promise<{ blob: Blob; name: string; mimeType: string }> {
   const ensureCurrent = cloudBridge.captureWorkstation();
   let offset = 0;
@@ -52,13 +54,13 @@ export async function readMobileToolImageBlob(
 
   for (;;) {
     ensureCurrent();
-    const res = await cloudBridge.invokeCloudWorkspaceRpc<ToolImageSliceResponse>("run_tool_image_read", {
+    const res = await invokeMobileDeviceWorkspace<ToolImageSliceResponse>("run_tool_image_read", {
       runId: target.runId,
       ...(target.toolCallId ? { toolCallId: target.toolCallId } : {}),
       path: target.path,
       offset,
       length: TOOL_IMAGE_CHUNK_BYTES,
-    });
+    }, deviceId);
     ensureCurrent();
     if (!res || typeof res.base64 !== "string") {
       throw new Error("Unable to load tool image.");
@@ -99,12 +101,14 @@ type ArtifactPreviewState =
 export function MobileArtifactPreviewSheet({
   artifact,
   workstationOnline,
+  deviceId,
   onClose,
   onDownload,
   onOpenLink,
 }: {
   artifact: Artifact | null;
   workstationOnline: boolean;
+  deviceId?: string;
   onClose: () => void;
   onDownload: (artifactId: string, fallbackName?: string) => Promise<void> | void;
   onOpenLink?: (href: string) => void;
@@ -148,7 +152,7 @@ export function MobileArtifactPreviewSheet({
     let createdUrl: string | null = null;
     setState({ status: "loading" });
 
-    void readMobileArtifactForPreview(artifact.id, maxBytes)
+    void readMobileArtifactForPreview(artifact.id, maxBytes, undefined, deviceId)
       .then(async ({ blob, mimeType, size }) => {
         if (cancelled) return;
         if (size > maxBytes) {
@@ -192,7 +196,7 @@ export function MobileArtifactPreviewSheet({
       cancelled = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [artifact, kind, workstationOnline, reloadNonce, tr]);
+  }, [artifact, kind, workstationOnline, reloadNonce, tr, deviceId]);
 
   const ext = artifact ? fileExtension(artifact.name) : "";
   const codeLang = normalizeCodeLanguage(ext);
@@ -386,10 +390,12 @@ export function MobileArtifactPreviewSheet({
 export function MobileToolImagePreviewSheet({
   target,
   workstationOnline,
+  deviceId,
   onClose,
 }: {
   target: MobileToolImageTarget | null;
   workstationOnline: boolean;
+  deviceId?: string;
   onClose: () => void;
 }) {
   const { tr } = useI18n();
@@ -412,7 +418,7 @@ export function MobileToolImagePreviewSheet({
     let objectUrl: string | null = null;
     setLoading(true);
     setError("");
-    void readMobileToolImageBlob(target)
+    void readMobileToolImageBlob(target, deviceId)
       .then(({ blob }) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
@@ -429,7 +435,7 @@ export function MobileToolImagePreviewSheet({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [target, workstationOnline, reloadNonce, tr]);
+  }, [target, workstationOnline, reloadNonce, tr, deviceId]);
 
   return (
     <MobileBottomSheet

@@ -1,10 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, CapsuleSelect, SegmentedCapsule, TextField, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { docExportFileName, docExportMimeType } from "./doc-open-model";
+import { FileOpenMenuTrigger, FileOpenSplitButton } from "./FileOpenMenu";
 import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
 import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import { ConversationSelectionQuoteBar } from "./ConversationSelectionQuoteBar";
@@ -137,6 +139,10 @@ export function InlineDocAttachmentCard({
   onOpen: (doc: MatterDocument) => void;
 }) {
   const { tr } = useI18n();
+  const [actionError, setActionError] = useState("");
+  const desktop = isTauri();
+  const fileName = useMemo(() => docExportFileName(doc), [doc.title, doc.docKey, doc.format]);
+  const mimeType = useMemo(() => docExportMimeType(doc.format), [doc.format]);
   const statusMeta = getVisibleDocStatusMeta(doc);
   const pillTone = statusMeta?.tone === "ok"
     ? "ready"
@@ -146,18 +152,21 @@ export function InlineDocAttachmentCard({
         ? "muted"
         : "accent";
   const subtitle = `${formatRelativeDay(doc.updatedAt)} · v${doc.currentRevision}`;
+  const docPayload = { id: doc.id, rootTaskId: doc.rootTaskId ?? null };
   return (
     <StreamCard
-      as="button"
+      as={desktop ? undefined : "button"}
       category="resource"
       tone="neutral"
       size="compact"
-      interactive
+      interactive={!desktop}
       active={active}
       className="pp-inline-doc-stream-card"
-      onClick={() => onOpen(doc)}
+      onClick={desktop ? undefined : () => onOpen(doc)}
     >
       <StreamCardHeader
+        onPrimaryClick={desktop ? () => onOpen(doc) : undefined}
+        primaryAriaLabel={desktop ? tr("打开 {title}", "Open {title}", { title: doc.title }) : undefined}
         leading={(
           <StreamCardIcon tone="doc">
             <span>DOC</span>
@@ -167,8 +176,22 @@ export function InlineDocAttachmentCard({
         titleAttr={doc.title}
         badge={statusMeta ? <StreamCardPill tone={pillTone}>{statusMeta.label}</StreamCardPill> : undefined}
         subtitle={subtitle}
-        trailing={<span className="kl-sc-nav-hint" aria-hidden="true">{tr("打开 →", "Open →")}</span>}
+        trailing={desktop ? (
+          <FileOpenSplitButton
+            fileName={fileName}
+            mimeType={mimeType}
+            onPreviewFallback={() => onOpen(doc)}
+            onOpenWithApp={(app) => invoke<void>("agent_doc_open", { ...docPayload, appPath: app.id })}
+            onRevealInFileManager={() => invoke<void>("agent_doc_reveal", docPayload)}
+            onSaveCopy={async () => { await invoke<boolean>("agent_doc_save", docPayload); }}
+            saveCopyLabel={tr("下载副本", "Download Copy")}
+            onError={setActionError}
+          />
+        ) : (
+          <span className="kl-sc-nav-hint" aria-hidden="true">{tr("打开 →", "Open →")}</span>
+        )}
       />
+      {actionError && <p className="agent-file-save-error keyline-error-text" role="alert">{actionError}</p>}
     </StreamCard>
   );
 }
@@ -545,6 +568,33 @@ export function DocumentSidebar({
               <Button variant="text" size="small" disabled={bodyUnavailable} onClick={() => { void handleCopy(); }}>
                 {tr("复制", "Copy")}
               </Button>
+              {isTauri() && (
+                <FileOpenMenuTrigger
+                  fileName={docExportFileName(activeDoc)}
+                  mimeType={docExportMimeType(activeDoc.format)}
+                  tooltipPlacement="down"
+                  preferUp={false}
+                  saveCopyLabel={tr("下载副本", "Download Copy")}
+                  onOpenWithApp={(app) => invoke<void>("agent_doc_open", {
+                    id: activeDoc.id,
+                    rootTaskId: activeDoc.rootTaskId ?? defaultRootTaskId ?? null,
+                    appPath: app.id,
+                  })}
+                  onRevealInFileManager={() => invoke<void>("agent_doc_reveal", {
+                    id: activeDoc.id,
+                    rootTaskId: activeDoc.rootTaskId ?? defaultRootTaskId ?? null,
+                  })}
+                  onSaveCopy={async () => {
+                    await invoke<boolean>("agent_doc_save", {
+                      id: activeDoc.id,
+                      rootTaskId: activeDoc.rootTaskId ?? defaultRootTaskId ?? null,
+                    });
+                  }}
+                  onError={(msg) => {
+                    if (msg) showNotice(msg, { tone: "error" });
+                  }}
+                />
+              )}
             </div>
           </div>
         )}

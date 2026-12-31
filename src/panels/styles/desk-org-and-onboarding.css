@@ -732,14 +732,6 @@
   color: var(--keyline-text-secondary);
 }
 
-.pp-xray-embedded .pp-composer-routing-strip {
-  max-width: 100%;
-}
-
-.pp-ws-split-preview .pp-xray-embedded .pp-composer-routing-strip {
-  max-width: 820px;
-}
-
 .pp-matter-composer .agent-composer-box {
   position: relative;
   z-index: 2;
@@ -878,14 +870,6 @@
 
 .pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-composer {
   padding: 6px 12px 14px;
-}
-
-.pp-xray-embedded .pp-task-thread-composer .pp-matter-composer {
-  max-width: 100%;
-}
-
-.pp-ws-split-preview .pp-xray-embedded .pp-task-thread-composer .pp-matter-composer {
-  max-width: 820px;
 }
 
 .pp-task-props-rail {

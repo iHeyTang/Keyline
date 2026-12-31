@@ -36,7 +36,7 @@ interface MobileNewTaskComposerProps {
   picker?: MobileTaskPicker | null;
   onOpenPicker?: (picker: MobileTaskPicker | null) => void;
   onClose: () => void;
-  onCreated: (taskId: string) => void;
+  onCreated: (taskId: string, deviceId: string) => void;
   presentation: "sheet" | "page";
   autoFocus?: boolean;
 }
@@ -237,7 +237,7 @@ function MobileNewTaskComposer({
       const remaining = { ...draft.attachmentsByDevice };
       delete remaining[targetDevice.deviceId];
       clearSubmitted({ text: "", attachments: [], attachmentsByDevice: remaining });
-      onCreated(taskId);
+      onCreated(taskId, targetDevice.deviceId);
     } catch (error) {
       store.showToast(
         error instanceof Error ? error.message : tr("创建任务失败", "Failed to create task"),
@@ -612,7 +612,7 @@ export function MobileNewTaskSheet({
   defaultDeviceId?: string;
   store: MobileWorkspaceStore;
   onClose: () => void;
-  onCreated: (taskId: string) => void;
+  onCreated: (taskId: string, deviceId: string) => void;
 }) {
   return (
     <MobileBottomSheet
@@ -655,7 +655,7 @@ export function MobileNewTaskPage({
   picker: MobileTaskPicker | null;
   onOpenPicker: (picker: MobileTaskPicker) => void;
   onBack: () => void;
-  onCreated: (taskId: string) => void;
+  onCreated: (taskId: string, deviceId: string) => void;
 }) {
   const { tr } = useI18n();
   const title = tr("新建任务", "New Task");

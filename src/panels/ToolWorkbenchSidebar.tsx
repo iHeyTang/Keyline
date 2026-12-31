@@ -43,8 +43,9 @@ import {
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { selectPrimaryPartner } from "./mofli-partner";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
-import { ToolConversationContext } from "./ToolConversationContext";
+import { EmbeddedMatterShellContext } from "./ToolConversationContext";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import "./tool-workbench-sidebar.css";
@@ -525,6 +526,7 @@ export function useToolWorkbench({
     snapshot: browserSnapshot,
     onSnapshotChange: onBrowserSnapshotChange,
     occluded: browserOccluded,
+    primaryPartner: selectPrimaryPartner(roster),
     onOpenSettings: onOpenBrowserSettings,
     onOpenFullBrowser: onOpenFullBrowser ? (tabId) => onOpenFullBrowser(tabId ?? null) : undefined,
   });
@@ -641,39 +643,31 @@ export function useToolWorkbench({
         const showDetail = Boolean(task && current && mappedId === current.task.id);
         return showDetail && task && current ? (
           <div className="tools-side">
-            <div className="tools-side-top">
-              <button
-                type="button"
-                className="tools-side-topic"
-                aria-label={backToTasks}
-                title={backToTasks}
-                onClick={() => {
-                  setTabMatterIds((all) => ({ ...all, [tabKey]: null }));
-                  task.onClose();
-                }}
-              >
-                <Glyph name="back" /><span>{current.task.title}</span>
-              </button>
-              <button type="button" className="tools-side-action" onMouseDown={e => e.preventDefault()} onClick={task.onOpen}
-                title={tr("在任务工作台打开，保留当前工具", "Open task workbench with this tool alongside")}>
-                <Glyph name="expand" />{tr("在任务工作台打开", "Open task workbench")}
-              </button>
-            </div>
-            <ToolConversationContext.Provider value={(
-              <div className="tools-side-prefill">
-                {closed ? <span>{tr("已完成", "Completed")}</span> : (
-                  <button type="button" className="tools-side-action" disabled={quoteDisabled}
-                    onMouseDown={e => e.preventDefault()} onClick={quoteView}>
-                    <Glyph name="quote" />{tr("引用当前视图", "Reference this view")}
+            <EmbeddedMatterShellContext.Provider value={{
+              onBack: () => {
+                setTabMatterIds((all) => ({ ...all, [tabKey]: null }));
+                task.onClose();
+              },
+              backLabel: backToTasks,
+              onOpenInWorkbench: task.onOpen,
+              openLabel: tr("在任务工作台打开", "Open task workbench"),
+              openTitle: tr("在任务工作台打开，保留当前工具", "Open task workbench with this tool alongside"),
+              composerActions: (
+                <div className="tools-side-prefill">
+                  {closed ? <span>{tr("已完成", "Completed")}</span> : (
+                    <button type="button" className="tools-side-action" disabled={quoteDisabled}
+                      onMouseDown={e => e.preventDefault()} onClick={quoteView}>
+                      <Glyph name="quote" />{tr("引用当前视图", "Reference this view")}
+                    </button>
+                  )}
+                  <button type="button" className="tools-side-action" onClick={() => createTask()}>
+                    <Glyph name="plus" />{newTask}
                   </button>
-                )}
-                <button type="button" className="tools-side-action" onClick={() => createTask()}>
-                  <Glyph name="plus" />{newTask}
-                </button>
-              </div>
-            )}>
+                </div>
+              ),
+            }}>
               {task.content}
-            </ToolConversationContext.Provider>
+            </EmbeddedMatterShellContext.Provider>
           </div>
         ) : (
           <ToolTaskChooser matters={workspaceTasks} agents={roster} recentId={recentMatterId}

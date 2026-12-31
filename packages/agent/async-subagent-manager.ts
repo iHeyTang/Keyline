@@ -25,6 +25,7 @@ import {
   RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC,
   runIsolatedEngineSubagent,
   sanitizeSubagentError,
+  SubagentDeadlineError,
   type RunEngineSubagentAsyncResult,
   type RunEngineSubagentCallResult,
   type RunEngineSubagentInput,
@@ -113,6 +114,7 @@ interface AsyncSubagentJobInternal {
   tracker?: SubagentProgressTracker;
   onAsyncCompleted?: (snapshot: AsyncSubagentJobSnapshot) => void;
   finalized: boolean;
+  onRunFinished?: StartOrWaitSubagentParams["onRunFinished"];
   lastStatePublishAt: number;
 }
 
@@ -151,6 +153,7 @@ export interface StartOrWaitSubagentParams {
     usage: RunUsage;
     durationMs: number;
   }) => void;
+  tryResume?: () => Promise<boolean>;
   onSyncCompleted?: (result: RunEngineSubagentResult) => void;
   onAsyncCompleted?: (snapshot: AsyncSubagentJobSnapshot) => void;
   onRunFinished?: (outcome: {
@@ -188,9 +191,8 @@ function scopeKey(ref: { rootTaskId?: string; taskId?: string; channelId: string
 export function buildAsyncSubagentTriggerLabel(job: AsyncSubagentJobSnapshot): string {
   const dur = formatAsyncCommandDuration(job.durationMs);
   const title = boundText(job.title, 42);
-  const stepPart = job.stepCount > 0 ? `${job.stepCount} 步 · ` : "";
   if (job.status === "completed") {
-    return `${job.providerName} 子代理已完成（${title}，${stepPart}${dur}）`;
+    return `${job.providerName} 子代理已完成（${title}，${dur}）`;
   }
   if (job.status === "timed_out") {
     return `${job.providerName} 子代理超时终止（${title}，${dur}）`;
@@ -495,6 +497,7 @@ export class AsyncSubagentManager {
       controller,
       onAsyncCompleted,
       finalized: false,
+      onRunFinished,
       lastStatePublishAt: 0,
     };
 
@@ -555,6 +558,7 @@ export class AsyncSubagentManager {
       if (job.finalized || !job.isAsync) return;
       job.finalized = true;
       job.finishedAt = Date.now();
+      job.onRunFinished = undefined;
       if (outcome.ok) {
         job.status = "completed";
         job.output = outcome.result.output;
@@ -562,10 +566,11 @@ export class AsyncSubagentManager {
         if (outcome.result.model) job.model = outcome.result.model;
         job.outputPath = this.writeOutputFile(job.jobId, outcome.result.output);
       } else {
+        job.usage = job.tracker?.currentUsage ?? job.latestPayload?.usage;
         const msg = errorMessage(outcome.error);
         if (job.status === "cancelled") {
           job.error = job.error || msg;
-        } else if (/已超时/.test(msg)) {
+        } else if (outcome.error instanceof SubagentDeadlineError) {
           job.status = "timed_out";
           job.error = msg;
         } else {
@@ -595,7 +600,11 @@ export class AsyncSubagentManager {
         // Non-fatal callback error
       }
       if (job.wakeOnComplete && !job.suppressWakeup && job.status !== "cancelled" && !this.closed) {
-        this.onJobFinished?.(snapshot);
+        if (snapshot.status === "timed_out" && params.tryResume) {
+          void params.tryResume().catch(() => false).then(resumed => {
+            if (!resumed && !this.closed && !job.suppressWakeup) this.onJobFinished?.(snapshot);
+          });
+        } else this.onJobFinished?.(snapshot);
       }
     };
 
@@ -658,10 +667,11 @@ export class AsyncSubagentManager {
     const reportSyncFailure = (err: unknown) => {
       const msg = errorMessage(err);
       const isCancelled = Boolean(parentSignal?.aborted || requestSignal?.aborted || controller.signal.aborted);
-      const status = isCancelled ? "cancelled" : /已超时/.test(msg) ? "timed_out" : "failed";
+      const status = isCancelled ? "cancelled" : err instanceof SubagentDeadlineError ? "timed_out" : "failed";
       try {
         onRunFinished?.({
           status,
+          usage: job.tracker?.currentUsage ?? job.latestPayload?.usage,
           model: job.model,
           durationMs: Math.max(0, Date.now() - job.startedAt),
           stepCount: job.latestPayload?.steps.length ?? 0,
@@ -871,6 +881,18 @@ export class AsyncSubagentManager {
     return Boolean(this.jobs.get(jobId)?.wakeAcknowledged);
   }
 
+  private settleCancelled(job: AsyncSubagentJobInternal) {
+    job.usage = job.tracker?.currentUsage ?? job.latestPayload?.usage;
+    job.tracker?.finish({ error: job.error, usage: job.usage });
+    job.controller.abort();
+    try {
+      job.onRunFinished?.({status:"cancelled", model:job.model, usage:job.usage,
+        durationMs:Math.max(0,(job.finishedAt ?? Date.now())-job.startedAt),
+        stepCount:job.latestPayload?.steps.length ?? 0, outputChars:0,error:job.error});
+    } catch { /* telemetry must not prevent cancellation */ }
+    job.onRunFinished = undefined;
+  }
+
   cancel(
     jobId: string,
     opts?: { reason?: string; suppressWakeup?: boolean },
@@ -885,8 +907,7 @@ export class AsyncSubagentManager {
     job.error = redactSensitiveSubagentText(opts?.reason ?? "").trim() || "子任务已取消。";
     job.suppressWakeup = opts?.suppressWakeup !== false;
     job.finalized = true;
-    job.tracker?.finish({ error: job.error, usage: job.usage });
-    job.controller.abort();
+    this.settleCancelled(job);
     this.recordHistory(job.jobId);
     const snapshot = this.toSnapshot(job);
     this.emitStateChanged(job, true);
@@ -944,8 +965,7 @@ export class AsyncSubagentManager {
         job.error = message;
         job.suppressWakeup = true;
         job.finalized = true;
-        job.tracker?.finish({ error: message, usage: job.usage });
-        job.controller.abort();
+        this.settleCancelled(job);
       }
     }
   }

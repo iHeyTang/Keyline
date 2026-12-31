@@ -15,7 +15,8 @@ import type {
   Snapshot,
 } from "../../packages/agent/protocol.ts";
 import {
-  resolveDesktopPetMofli,
+  resolvePartnerMofliConfig,
+  selectPrimaryPartner,
   type DesktopPetSettingsRecord,
   type PartnerCompanionScene,
 } from "./mofli-partner";
@@ -76,6 +77,7 @@ import "./desktop-pet.css";
 interface GlobalPetBundle {
   organizations?: Organization[];
   activeOrgId: string | null;
+  secretaryAgentId?: string | null;
   sideChatChannels?: { id: string; title?: string; parentTaskId?: string }[];
   agents: AgentProfile[];
   matters: MatterSummary[];
@@ -209,11 +211,9 @@ export function DesktopPetWindow() {
   const { tr } = useI18n();
   const useSvgSurface = (window as Window & { __KEYLINE_PET_USE_SVG__?: true }).__KEYLINE_PET_USE_SVG__;
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
-    name: "Keyline",
     showOnStartup: true,
     bubbleNotifications: true,
     size: DESKTOP_PET_DEFAULT_SIZE,
-    mofli: undefined,
   });
   const [petSettingsLoaded, setPetSettingsLoaded] = useState(false);
   const [bundle, setBundle] = useState<GlobalPetBundle | null>(null);
@@ -587,12 +587,21 @@ export function DesktopPetWindow() {
       .map((t) => `${t.id}:${t.status}:${t.title}`)
       .join(",");
     const snapshotSig = `${channelId}|m:${snapshot.messages?.length ?? 0}|r:${runsSig}|bg:${tasksSig}`;
+    const hasRunningInSnapshot = (snapshot.runs ?? []).some((r) => r.status === "running");
+    const isIdleMetadataBroadcast = !shouldRefreshImmediate
+      && !hasRunningInSnapshot
+      && Boolean(lastPetSnapshotSigRef.current)
+      && snapshotSig === lastPetSnapshotSigRef.current;
     const isPureTextDelta = !shouldRefreshImmediate
+      && hasRunningInSnapshot
       && Boolean(lastPetSnapshotSigRef.current)
       && snapshotSig === lastPetSnapshotSigRef.current;
     lastPetSnapshotSigRef.current = snapshotSig;
     const hasUrgentOrQueued = bubbleQueueRef.current.length > 0 || pendingApprovalsCountRef.current > 0;
-    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta && !hasUrgentOrQueued ? 3_500 : 800);
+    scheduleBundleSync(
+      shouldRefreshImmediate || isIdleMetadataBroadcast,
+      isPureTextDelta && !hasUrgentOrQueued ? 3_500 : 800,
+    );
   }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
 
   const showTransientNotice = useCallback((msg: string) => {
@@ -704,12 +713,19 @@ export function DesktopPetWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeBubble, bubbleStackFanned, expanded]);
 
-  const petMofli = useMemo(
-    () => resolveDesktopPetMofli(petSettings.mofli),
-    [petSettings.mofli],
+  const primaryPartner = useMemo(
+    () => selectPrimaryPartner(bundle?.agents, bundle?.secretaryAgentId),
+    [bundle?.agents, bundle?.secretaryAgentId],
   );
-  const petName = petSettings.name?.trim() || "Keyline";
-  const petIdentity = useMemo(() => ({ name: petName }), [petName]);
+  const petName = primaryPartner?.name?.trim() || "Keyline";
+  const petIdentity = useMemo(
+    () => primaryPartner ?? { name: petName },
+    [primaryPartner, petName],
+  );
+  const petMofli = useMemo(
+    () => resolvePartnerMofliConfig(petIdentity),
+    [petIdentity],
+  );
 
   const agentsById = useMemo(() => {
     const map = new Map((bundle?.agents ?? []).map((a) => [a.id, a]));

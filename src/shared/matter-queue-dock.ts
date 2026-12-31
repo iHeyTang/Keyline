@@ -240,9 +240,6 @@ function buildSyntheticQueuedPresentation(
       : (cleanedTrigger || tr("跨引擎异步子代理已结束", "Async sub-agent finished"));
     const metaParts: string[] = [];
     if (meta?.asyncSubagentDetached === true) metaParts.push(tr("自动转后台", "Auto-detached"));
-    if (typeof meta?.asyncSubagentStepCount === "number" && meta.asyncSubagentStepCount > 0) {
-      metaParts.push(tr("{n} 步", "{n} steps", { n: meta.asyncSubagentStepCount }));
-    }
     return withDetail(displaySummary, sourceBadge, metaParts.length > 0 ? metaParts.join(" · ") : undefined);
   }
 

@@ -59,7 +59,10 @@ export const SUBAGENT_MAX_DOCUMENT_BYTES = 12_000;
 export const SUBAGENT_MAX_TOTAL_DOCUMENT_BYTES = 36_000;
 export const SUBAGENT_MAX_OUTPUT_SNAPSHOT_BYTES = 48_000;
 
+import { parseWork, type WorkUnit } from "./subagent-work.ts";
+
 export interface RunEngineSubagentInput {
+  workUnit?: WorkUnit;
   engine?: string;
   prompt: string;
   title?: string;
@@ -79,6 +82,8 @@ export interface RunEngineSubagentInput {
 }
 
 export interface RunEngineSubagentResult {
+  attemptId?: string;
+  suggestedStages?: string[];
   ok: true;
   executionPath: "external_adapter" | "in_process_pi";
   providerId: string;
@@ -95,6 +100,8 @@ export interface RunEngineSubagentResult {
 }
 
 export interface RunEngineSubagentAsyncResult {
+  attemptId?: string;
+  suggestedStages?: string[];
   ok: true;
   mode: "async" | "detached_async";
   status: "running";
@@ -241,6 +248,7 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
   const paths = cleanStringArray(args.paths, 24, 512);
   const documentIds = cleanStringArray(args.documentIds, SUBAGENT_MAX_DOCUMENTS, 120);
   const timeoutSec = parseTimeoutSec(args.timeoutSec, RUN_ENGINE_SUBAGENT_DEFAULT_TIMEOUT_SEC, RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC);
+  const workUnit = parseWork(args.workUnit);
   const async = args.async === true;
   const rawSyncWait = typeof args.syncWaitSec === "number" && Number.isFinite(args.syncWaitSec)
     ? Math.max(SUBAGENT_MIN_SYNC_WAIT_SEC, Math.min(RUN_ENGINE_SUBAGENT_MAX_TIMEOUT_SEC, Math.floor(args.syncWaitSec)))
@@ -249,6 +257,7 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     ? boundText(redactSensitiveSubagentText(args.wakeNote.trim()), 500)
     : undefined;
   return {
+    ...(workUnit ? { workUnit } : {}),
     ...(engine ? { engine } : {}),
     prompt,
     ...(title ? { title } : {}),
@@ -261,7 +270,7 @@ export function normalizeRunEngineSubagentInput(args: Record<string, unknown>): 
     ...(cwd ? { cwd } : {}),
     ...(paths ? { paths } : {}),
     ...(documentIds ? { documentIds } : {}),
-    timeoutSec,
+    timeoutSec: Math.min(timeoutSec,workUnit?.budgetSec ?? timeoutSec),
     ...(async ? { async: true } : {}),
     ...(rawSyncWait !== undefined ? { syncWaitSec: rawSyncWait } : {}),
     ...(wakeNote ? { wakeNote } : {}),
@@ -478,6 +487,8 @@ function sanitizeSubagentStepLabel(name: string, label?: string, input?: string)
   }
   return boundText(summarizeToolCallLabel(name, redactSensitiveSubagentText(input ?? "")), 96);
 }
+
+export class SubagentDeadlineError extends Error {}
 
 export function sanitizeSubagentError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
@@ -1022,6 +1033,16 @@ export async function runIsolatedEngineSubagent(
         touchRunTimeout();
         timeout.touch();
         tracker.onEvent(event);
+        if (event.type === "usage" && input.workUnit) {
+          const u=tracker.currentUsage;
+          const {tokenBudget,costBudgetUsd}=input.workUnit;
+          if ((tokenBudget !== undefined && (u?.totalTokens ?? ((u?.inputTokens??0)+(u?.outputTokens??0))) >= tokenBudget)
+            || (costBudgetUsd !== undefined && u?.costUsd !== undefined && u.costUsd > costBudgetUsd)) {
+            blockedModelError ??= new Error("工作单元已到预算，停止执行并保留检查点。");
+            controller.abort();
+            return;
+          }
+        }
         if (protectAutomaticWrite && isUltraWeakNanoModel(tracker.runtimeModel)) {
           blockedModelError ??= new Error("目标引擎报告使用了极弱档模型，已停止自动派发的可写子任务。");
           controller.abort();
@@ -1046,6 +1067,7 @@ export async function runIsolatedEngineSubagent(
           : abortReason === "parent_aborted" || (parentSignal?.aborted && !shouldIgnoreParentAbort?.())
             ? "当前任务或对话已停止，子任务已取消。"
             : `子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`;
+      if (abortReason === "timeout") throw new SubagentDeadlineError(msg);
       throw new Error(msg);
     }
     if (runtimeError) {
@@ -1073,7 +1095,9 @@ export async function runIsolatedEngineSubagent(
       ...(usage ? { usage } : {}),
     };
   } catch (err) {
-    const error = sanitizeSubagentError(blockedModelError ?? err);
+    const error = abortReason === "timeout"
+      ? new SubagentDeadlineError(`子任务执行超过 ${timeoutSec} 秒已超时，请缩小范围后重试。`)
+      : sanitizeSubagentError(blockedModelError ?? err);
     tracker.finish({ error: error.message });
     throw error;
   } finally {

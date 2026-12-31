@@ -181,12 +181,7 @@ export const ActiveAsyncSubagentDock = memo(function ActiveAsyncSubagentDock({
             {summary.wakeBadge}
           </span>
           <span className="pp-async-cmd-elapsed pp-mono">
-            {summary.totalSteps > 0
-              ? tr("{steps} 步 · {elapsed}", "{steps} steps · {elapsed}", {
-                  steps: summary.totalSteps,
-                  elapsed: elapsedLabel,
-                })
-              : tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}
+            {tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}
           </span>
         </button>
 
@@ -237,7 +232,6 @@ export const ActiveAsyncSubagentDock = memo(function ActiveAsyncSubagentDock({
             const steps = (detail?.steps && detail.steps.length > 0 ? detail.steps : sub.steps) ?? [];
             const activeLabel = detail?.activeLabel ?? sub.activeLabel;
             const modelLabel = (detail?.model ?? sub.model) ? formatCompactModelLabel((detail?.model ?? sub.model)!) : "";
-            const stepCount = Math.max(detail?.stepCount ?? 0, sub.stepCount ?? 0, steps.length);
             const isCancelling = Boolean(cancellingIds[sub.jobId]);
 
             return (
@@ -306,9 +300,7 @@ export const ActiveAsyncSubagentDock = memo(function ActiveAsyncSubagentDock({
 
                 <div className="pp-async-cmd-log-head">
                   <span className="pp-async-cmd-log-meta">
-                    {stepCount > 0
-                      ? tr("实时执行步骤（共 {count} 步）", "Live steps ({count})", { count: stepCount })
-                      : tr("实时执行步骤", "Live steps")}
+                    {tr("实时执行记录", "Live activity")}
                   </span>
                   <div className="pp-async-cmd-log-actions">
                     {onFetchStatus && (
