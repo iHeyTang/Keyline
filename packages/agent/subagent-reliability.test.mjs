@@ -139,6 +139,8 @@ function fixture(t) {
   return { db, store, journal: store.work, file, work, start, save };
 }
 test("resume only one verified checkpoint within parent budgets", (t) => {
+  // Keep the continuation lookup and admission in the same budget window.
+  t.mock.method(Date, "now", () => 1_800_000_000_000);
   const { journal, start, save, file } = fixture(t);
   save(start("a"));
   journal.finish("a", "timed_out");
