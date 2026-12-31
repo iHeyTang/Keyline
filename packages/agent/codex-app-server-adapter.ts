@@ -2124,6 +2124,8 @@ export async function runCodexViaAppServer(
   } else if (child && stdoutLines && stderrLines) {
     stdoutLines.on("line", handleStdoutLine);
     stderrLines.on("line", handleStderrLine);
+    // The peer can close stdin between the writable check and the write.
+    child.stdin.on("error", handleProcessError);
     child.once("error", handleProcessError);
     child.once("exit", handleProcessExit);
   }
