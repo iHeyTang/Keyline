@@ -30,6 +30,8 @@ const EXT_TO_MIME: Record<string, string> = {
   ".opus": "audio/opus",
   ".amr": "audio/amr",
   ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
 };
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -54,6 +56,8 @@ const MIME_TO_EXT: Record<string, string> = {
   "audio/opus": ".opus",
   "audio/amr": ".amr",
   "video/mp4": ".mp4",
+  "video/quicktime": ".mov",
+  "video/webm": ".webm",
 };
 
 export function isSafeHttpUrl(raw?: string | null): boolean {
@@ -92,6 +96,13 @@ export function detectPlaintextMagicMime(buf: Buffer): string | null {
   }
   if (buf.length >= 4 && buf.subarray(0, 4).toString("ascii") === "OggS") {
     return "audio/ogg";
+  }
+  if (buf.length >= 12 && buf.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = buf.subarray(8, 12).toString("ascii");
+    return brand === "qt  " ? "video/quicktime" : "video/mp4";
+  }
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return "video/webm";
   }
   return null;
 }
@@ -135,12 +146,12 @@ export function defaultAttachmentName(
   placeholderStem?: string,
 ): string {
   const trimmed = (providedName ?? "").replace(/[\\/:\u0000-\u001F\u007F]/g, "_").trim();
-  const ext = MIME_TO_EXT[mime.toLowerCase()] ?? (kind === "image" ? ".png" : kind === "audio" ? ".ogg" : ".bin");
+  const ext = MIME_TO_EXT[mime.toLowerCase()] ?? (kind === "image" ? ".png" : kind === "audio" ? ".ogg" : kind === "video" ? ".mp4" : ".bin");
   if (trimmed) {
     if (/\.[a-z0-9]{1,8}$/i.test(trimmed)) {
-      // If a generic placeholder like "image.png" was provided but magic bytes say JPEG, align extension
+      // If a generic placeholder like "image.png" or "video.mp4" was provided but magic bytes say otherwise, align extension
       const stem = trimmed.slice(0, trimmed.lastIndexOf("."));
-      if ((stem.toLowerCase() === "image" || stem.toLowerCase() === placeholderStem?.toLowerCase()) && MIME_TO_EXT[mime.toLowerCase()]) {
+      if ((stem.toLowerCase() === "image" || stem.toLowerCase() === "video" || stem.toLowerCase() === placeholderStem?.toLowerCase()) && MIME_TO_EXT[mime.toLowerCase()]) {
         return `${stem}${ext}`;
       }
       return trimmed.slice(0, 180);
