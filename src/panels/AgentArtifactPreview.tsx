@@ -2613,6 +2613,290 @@ interface PreviewProps {
   scrollVisible?: boolean;
 }
 
+const IMAGE_ZOOM_MIN = 0.1;
+const IMAGE_ZOOM_MAX = 8;
+const IMAGE_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
+
+function clampImageZoom(value: number, minScale = IMAGE_ZOOM_MIN): number {
+  return Math.min(IMAGE_ZOOM_MAX, Math.max(minScale, value));
+}
+
+function ArtifactImageViewer({
+  url,
+  alt,
+  onDimensions,
+  onError,
+}: {
+  url: string;
+  alt: string;
+  onDimensions?: (dims: { width: number; height: number }) => void;
+  onError?: () => void;
+}) {
+  const { tr } = useI18n();
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  /** `null` means fit-to-viewport mode; a positive number is absolute scale relative to natural pixels (1 = 100%). */
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragOriginRef = useRef<{ pointerId: number; startX: number; startY: number; panX: number; panY: number } | null>(null);
+
+  useEffect(() => {
+    setZoom(null);
+    setPan({ x: 0, y: 0 });
+    setNaturalSize(null);
+    setDragging(false);
+    dragOriginRef.current = null;
+  }, [url]);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      setStageSize({ width: el.clientWidth, height: el.clientHeight });
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const fitScale = useMemo(() => {
+    if (!naturalSize || stageSize.width <= 0 || stageSize.height <= 0) return 1;
+    const availW = Math.max(32, stageSize.width - 28);
+    const availH = Math.max(32, stageSize.height - 28);
+    return Math.min(availW / naturalSize.width, availH / naturalSize.height, 1);
+  }, [naturalSize, stageSize.height, stageSize.width]);
+
+  const effectiveScale = zoom ?? fitScale;
+  const minZoom = Math.min(IMAGE_ZOOM_MIN, fitScale);
+  const isZoomedBeyondFit = zoom !== null && zoom > fitScale + 0.005;
+  const zoomPercent = Math.round(effectiveScale * 100);
+
+  const clampPan = useCallback((nextPan: { x: number; y: number }, scale: number) => {
+    if (!naturalSize || stageSize.width <= 0 || stageSize.height <= 0) return { x: 0, y: 0 };
+    const renderedW = naturalSize.width * scale;
+    const renderedH = naturalSize.height * scale;
+    const maxX = Math.max(0, (renderedW - stageSize.width) / 2 + 48);
+    const maxY = Math.max(0, (renderedH - stageSize.height) / 2 + 48);
+    return {
+      x: Math.min(maxX, Math.max(-maxX, nextPan.x)),
+      y: Math.min(maxY, Math.max(-maxY, nextPan.y)),
+    };
+  }, [naturalSize, stageSize.height, stageSize.width]);
+
+  const applyZoomAt = useCallback((targetScale: number, anchor?: { clientX: number; clientY: number }) => {
+    const nextScale = clampImageZoom(targetScale, minZoom);
+    const prevScale = effectiveScale;
+    setZoom(nextScale);
+    if (!anchor || !stageRef.current || prevScale <= 0) {
+      setPan((prev) => clampPan(prev, nextScale));
+      return;
+    }
+    const rect = stageRef.current.getBoundingClientRect();
+    const cx = anchor.clientX - (rect.left + rect.width / 2);
+    const cy = anchor.clientY - (rect.top + rect.height / 2);
+    const ratio = nextScale / prevScale;
+    setPan((prev) => clampPan({
+      x: cx - (cx - prev.x) * ratio,
+      y: cy - (cy - prev.y) * ratio,
+    }, nextScale));
+  }, [clampPan, effectiveScale, minZoom]);
+
+  const resetFit = useCallback(() => {
+    setZoom(null);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const stepZoom = useCallback((direction: 1 | -1) => {
+    const current = effectiveScale;
+    if (direction > 0) {
+      const next = IMAGE_ZOOM_STEPS.find((s) => s > current + 0.02) ?? Math.min(IMAGE_ZOOM_MAX, current * 1.25);
+      applyZoomAt(next);
+    } else {
+      const prev = [...IMAGE_ZOOM_STEPS].reverse().find((s) => s < current - 0.02) ?? Math.max(minZoom, current / 1.25);
+      applyZoomAt(prev);
+    }
+  }, [applyZoomAt, effectiveScale, minZoom]);
+
+  const toggleFitOrActual = useCallback((anchor?: { clientX: number; clientY: number }) => {
+    if (zoom !== null && Math.abs(zoom - fitScale) > 0.02) {
+      resetFit();
+      return;
+    }
+    const target = fitScale < 0.95 ? 1 : Math.min(IMAGE_ZOOM_MAX, Math.max(2, fitScale * 2));
+    applyZoomAt(target, anchor);
+  }, [applyZoomAt, fitScale, resetFit, zoom]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const factor = Math.exp(-event.deltaY * 0.008);
+        applyZoomAt(effectiveScale * factor, { clientX: event.clientX, clientY: event.clientY });
+      } else if (isZoomedBeyondFit) {
+        event.preventDefault();
+        setPan((prev) => clampPan({
+          x: prev.x - event.deltaX,
+          y: prev.y - event.deltaY,
+        }, effectiveScale));
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [applyZoomAt, clampPan, effectiveScale, isZoomedBeyondFit]);
+
+  const handlePointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !isZoomedBeyondFit) return;
+    if ((event.target as HTMLElement | null)?.closest(".agent-image-zoom-bar")) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragOriginRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+    setDragging(true);
+  }, [isZoomedBeyondFit, pan.x, pan.y]);
+
+  const handlePointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin || origin.pointerId !== event.pointerId) return;
+    setPan(clampPan({
+      x: origin.panX + (event.clientX - origin.startX),
+      y: origin.panY + (event.clientY - origin.startY),
+    }, effectiveScale));
+  }, [clampPan, effectiveScale]);
+
+  const handlePointerEnd = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin || origin.pointerId !== event.pointerId) return;
+    dragOriginRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }, []);
+
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      stepZoom(1);
+    } else if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      stepZoom(-1);
+    } else if (event.key === "0") {
+      event.preventDefault();
+      resetFit();
+    } else if (event.key === "1") {
+      event.preventDefault();
+      applyZoomAt(1);
+    }
+  }, [applyZoomAt, resetFit, stepZoom]);
+
+  const imgStyle: CSSProperties | undefined = naturalSize && zoom !== null
+    ? {
+        width: `${naturalSize.width}px`,
+        height: `${naturalSize.height}px`,
+        maxWidth: "none",
+        maxHeight: "none",
+        transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${effectiveScale})`,
+      }
+    : undefined;
+
+  return (
+    <div
+      ref={stageRef}
+      className="agent-image-stage"
+      data-zoomed={isZoomedBeyondFit || undefined}
+      data-dragging={dragging || undefined}
+      tabIndex={0}
+      aria-label={tr("图片预览，支持双指缩放、滚轮平移与双击放大", "Image preview; pinch or Cmd+scroll to zoom, double-click to toggle size")}
+      onKeyDown={handleKeyDown}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onDoubleClick={(event) => {
+        if ((event.target as HTMLElement | null)?.closest(".agent-image-zoom-bar")) return;
+        toggleFitOrActual({ clientX: event.clientX, clientY: event.clientY });
+      }}
+    >
+      <img
+        key={url}
+        src={url}
+        alt={alt}
+        draggable={false}
+        style={imgStyle}
+        onLoad={(e) => {
+          const el = e.currentTarget;
+          if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+            const dims = { width: el.naturalWidth, height: el.naturalHeight };
+            setNaturalSize(dims);
+            onDimensions?.(dims);
+          }
+        }}
+        onError={onError}
+      />
+      <div className="agent-image-zoom-bar" role="toolbar" aria-label={tr("图片缩放控制", "Image zoom controls")}>
+        <button
+          type="button"
+          className="agent-image-zoom-btn"
+          onClick={() => stepZoom(-1)}
+          disabled={effectiveScale <= minZoom + 0.005}
+          title={tr("缩小 (-)", "Zoom out (-)")}
+          aria-label={tr("缩小", "Zoom out")}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          className="agent-image-zoom-pct"
+          onClick={() => toggleFitOrActual()}
+          title={tr("切换适应窗口 / 原始尺寸", "Toggle fit / actual size")}
+        >
+          {zoomPercent}%
+        </button>
+        <button
+          type="button"
+          className="agent-image-zoom-btn"
+          onClick={() => stepZoom(1)}
+          disabled={effectiveScale >= IMAGE_ZOOM_MAX - 0.005}
+          title={tr("放大 (+)", "Zoom in (+)")}
+          aria-label={tr("放大", "Zoom in")}
+        >
+          +
+        </button>
+        <span className="agent-image-zoom-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="agent-image-zoom-text-btn"
+          data-active={zoom !== null && Math.abs(zoom - 1) < 0.01 ? "true" : undefined}
+          onClick={() => applyZoomAt(1)}
+          title={tr("原始像素尺寸 (1)", "Actual size 1:1 (1)")}
+        >
+          1:1
+        </button>
+        <button
+          type="button"
+          className="agent-image-zoom-text-btn"
+          data-active={zoom === null ? "true" : undefined}
+          onClick={resetFit}
+          disabled={zoom === null}
+          title={tr("适应窗口 (0)", "Fit to view (0)")}
+        >
+          {tr("适应", "Fit")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function AgentArtifactPreview({
   artifact,
   compact = false,
@@ -4051,16 +4335,10 @@ function FilePreviewCore({
             )}
           </div>
         ) : effectivePreview.kind === "image" ? (
-          <img
-            key={effectivePreview.url}
-            src={effectivePreview.url}
+          <ArtifactImageViewer
+            url={effectivePreview.url}
             alt={name}
-            onLoad={(e) => {
-              const el = e.currentTarget;
-              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                handleModalMediaDimensions({ width: el.naturalWidth, height: el.naturalHeight });
-              }
-            }}
+            onDimensions={handleModalMediaDimensions}
             onError={isStreamMediaKind ? mediaSource.handleMediaError : undefined}
           />
         ) : effectivePreview.kind === "video" ? (
