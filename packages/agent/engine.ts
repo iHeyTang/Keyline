@@ -410,6 +410,7 @@ import {
 } from "./runtime-pool.ts";
 import {
   detectRateLimitFromErrorText,
+  detectSilentQuotaCompletionError,
   RUNTIME_QUOTA_CACHE_SETTING_KEY,
   RuntimeQuotaService,
   type PersistedRuntimeQuotaState,
@@ -22803,6 +22804,21 @@ export class AgentEngine {
           currentResumeSessionId = undefined;
           attemptIdx -= 1;
           continue;
+        }
+
+        // Some CLIs (e.g. Antigravity on third-party Claude models) emit a standalone quota banner
+        // like `⚠️ 5-hour third-party usage limit reached... Resets in 17m51s.` as normal assistant
+        // text and exit 0 (`completed`). Convert it into a quota failure so failover & cooldown run.
+        if (
+          status === "completed"
+          && answer
+          && !active.stopRequested
+          && !active.interruptedByShutdown
+          && !this.closed
+          && detectSilentQuotaCompletionError(answer)
+        ) {
+          status = "failed";
+          failure = answer.trim();
         }
 
         // Check mid-run automatic failover when a rate-limit / auth / unavailable error occurred

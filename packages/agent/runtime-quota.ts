@@ -1323,6 +1323,24 @@ export function detectRateLimitFromErrorText(
   };
 }
 
+const SILENT_QUOTA_COMPLETION_PREFIX_RE = /^(?:(?:⚠️?|❗|error[:：]?)\s*)?(?:(?:\d+\s*[- ]?\s*(?:hour|hr|day)\s+)?(?:third[- ]party\s+)?(?:usage\s+limit|rate\s+limit|quota\s+(?:exceeded|reached)|limit\s+reached)|your\s+ai\s+credits\s+balance\s+is\s+too\s+low|http\s*429\b|resource[_\s-]*exhausted)/i;
+
+/**
+ * Some CLIs (e.g. Antigravity on third-party Claude models) emit a standalone quota banner
+ * such as `⚠️ 5-hour third-party usage limit reached. ... Resets in 17m51s.` as normal
+ * assistant text and exit 0 (`completed`). Detect those short standalone banners so the
+ * engine records the rate-limit alert and triggers mid-run failover.
+ */
+export function detectSilentQuotaCompletionError(
+  finalText: string,
+  now = Date.now(),
+): RuntimeRateLimitAlert | undefined {
+  const cleaned = finalText.replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length > 320) return undefined;
+  if (!SILENT_QUOTA_COMPLETION_PREFIX_RE.test(cleaned)) return undefined;
+  return detectRateLimitFromErrorText(cleaned, now);
+}
+
 function readJsonFileSafe(filePath: string): Record<string, unknown> | undefined {
   try {
     if (!existsSync(filePath)) return undefined;

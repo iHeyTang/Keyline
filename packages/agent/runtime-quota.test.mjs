@@ -7,6 +7,7 @@ import { parseStructuredCliLine } from "./execution-trace.ts";
 import { extractAcpUsage } from "./runtime-adapter.ts";
 import {
   detectRateLimitFromErrorText,
+  detectSilentQuotaCompletionError,
   emptyLocalUsageSummary,
   maskAccountEmail,
   matchQuotaWindowsForModel,
@@ -258,6 +259,18 @@ test("detectRateLimitFromErrorText identifies 429 / quota errors and extracts re
 
   const nonRateLimit = detectRateLimitFromErrorText("ENOENT: no such file or directory, open '/tmp/foo.txt'", now);
   assert.equal(nonRateLimit, undefined);
+
+  const silentBanner = detectSilentQuotaCompletionError(
+    "⚠️ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 17m51s.",
+    now,
+  );
+  assert.ok(silentBanner, "expected Antigravity 5-hour third-party usage limit banner to be detected");
+  assert.equal(silentBanner.resetsAt, now + ((17 * 60) + 51) * 1000);
+  assert.equal(
+    detectSilentQuotaCompletionError("刚查了日志，报错是 5-hour third-party usage limit reached，建议切 Gemini。", now),
+    undefined,
+    "normal discussion mentioning usage limit must not be misclassified as a standalone quota banner",
+  );
 });
 
 test("extractAcpUsage reads ACP usage_update cost.amount in USD", () => {
